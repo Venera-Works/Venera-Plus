@@ -13,6 +13,7 @@ import 'package:venera_plus/app_runtime/app_runtime.dart';
 import 'package:venera_plus/app_shell/app_shell.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
+import 'package:venera_plus/routing/app_links.dart';
 import 'package:window_manager/window_manager.dart';
 import 'components/button.dart';
 import 'components/gesture.dart';
@@ -42,6 +43,8 @@ void main(List<String> args) {
         });
         JsEngine.configureUiMessageHandler(JsUiApi());
         if (App.isAndroid) {
+          setAppLinkNavigationUnlocked(false);
+          startAppLinkHandlers();
           runApp(
             StartupPage(
               initialize: () => init(deferBackgroundTasks: true),
@@ -105,6 +108,11 @@ class MyApp extends StatefulWidget {
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   AndroidDownloads? _downloads;
   WindowHotkeyController? _windowHotkey;
+  late final bool _startupAuthRequired;
+  late bool _awaitingAppAuth;
+  int _appLockGeneration = 0;
+  AppLifecycleState? _lastLifecycleState;
+
   @override
   void initState() {
     if (App.isAndroid) {
@@ -123,20 +131,20 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       }
     });
     App.registerForceRebuild(forceRebuild);
-    isAuthPageActive = appdata.settings['authorizationRequired'] == true;
+    _startupAuthRequired = appdata.settings['authorizationRequired'] == true;
+    _awaitingAppAuth = _startupAuthRequired;
+    setAppLinkNavigationUnlocked(!_awaitingAppAuth);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    _lastLifecycleState = WidgetsBinding.instance.lifecycleState;
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       StartupTiming.mark('Local app ready');
       startBackgroundTasks();
       checkUpdates();
-      if (!appdata.settings['authorizationRequired']) startAppLinkHandlers();
     });
     super.initState();
   }
-
-  late bool isAuthPageActive;
 
   OverlayEntry? hideContentOverlay;
 
@@ -149,6 +157,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final previousState = _lastLifecycleState;
+    _lastLifecycleState = state;
     if (state == AppLifecycleState.detached) {
       unawaited(_downloads?.close());
       unawaited(shutdownRemoteComicLibraryRuntime());
@@ -178,29 +188,61 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       hideContentOverlay!.remove();
       hideContentOverlay = null;
     }
+    // Flutter also reports hidden when coming back from paused.
     if (state == AppLifecycleState.hidden &&
-        !isAuthPageActive &&
+        previousState != AppLifecycleState.paused &&
+        !_awaitingAppAuth &&
         !IO.isSelectingFiles) {
-      isAuthPageActive = true;
-      App.rootContext.to(
-        () => AuthPage(
-          onSuccessfulAuth: () {
-            App.rootContext.pop();
-            isAuthPageActive = false;
-          },
-        ),
-      );
+      setAppLinkNavigationUnlocked(false);
+      _awaitingAppAuth = true;
+      final generation = ++_appLockGeneration;
+      unawaited(App.rootContext.to<void>(() => _authPage(generation)));
     }
     super.didChangeAppLifecycleState(state);
   }
 
   @override
   void dispose() {
+    setAppLinkNavigationUnlocked(false);
     unawaited(_downloads?.close());
     unawaited(_windowHotkey?.close());
     WidgetsBinding.instance.removeObserver(this);
     unawaited(shutdownRemoteComicLibraryRuntime());
     super.dispose();
+  }
+
+  Widget _authPage(int generation, {bool replaceHome = false}) {
+    return Builder(
+      builder: (context) {
+        final route = ModalRoute.of(context)!;
+        return AuthPage(
+          onSuccessfulAuth: () => unawaited(
+            _finishAppAuth(route, generation, replaceHome: replaceHome),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _finishAppAuth(
+    ModalRoute<dynamic> route,
+    int generation, {
+    required bool replaceHome,
+  }) async {
+    if (!mounted || generation != _appLockGeneration || !route.isCurrent) {
+      return;
+    }
+    _awaitingAppAuth = false;
+    if (replaceHome) {
+      unawaited(route.navigator!.context.toReplacement(() => const MainPage()));
+    } else {
+      route.navigator!.pop();
+    }
+    await route.completed;
+    // A new background transition can relock during route dismissal.
+    if (mounted && generation == _appLockGeneration) {
+      setAppLinkNavigationUnlocked(true);
+    }
   }
 
   void forceRebuild() {
@@ -338,20 +380,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    Widget home;
-    if (appdata.settings['authorizationRequired']) {
-      home = AuthPage(
-        onSuccessfulAuth: () {
-          App.rootContext.toReplacement(() => const MainPage());
-          isAuthPageActive = false;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) startAppLinkHandlers();
-          });
-        },
-      );
-    } else {
-      home = const MainPage();
-    }
+    final home = _startupAuthRequired
+        ? _authPage(0, replaceHome: true)
+        : const MainPage();
     return DynamicColorBuilder(
       builder: (light, dark) {
         Color? primary, secondary, tertiary;

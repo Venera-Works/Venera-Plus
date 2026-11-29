@@ -458,7 +458,7 @@ void startBackgroundTasks() {
 
 bool _appLinkHandlersStarted = false;
 
-/// Subscribe after main navigation exists, including after startup auth.
+/// Listen during startup so external events can queue until navigation opens.
 void startAppLinkHandlers() {
   if (!App.isAndroid || _appLinkHandlersStarted) return;
   _appLinkHandlersStarted = true;

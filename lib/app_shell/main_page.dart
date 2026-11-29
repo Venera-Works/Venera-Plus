@@ -59,6 +59,7 @@ class _MainPageState extends State<MainPage> {
   void initState() {
     _observer = NaviObserver();
     _navigatorKey = GlobalKey();
+    setAppLinkNavigationReady(false);
     App.mainNavigatorKey = _navigatorKey;
 
     final startup = StartupPage.fromId(appdata.settings['initialPage']);
@@ -88,14 +89,20 @@ class _MainPageState extends State<MainPage> {
 
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) setAppLinkNavigationReady(true);
+      if (mounted &&
+          App.mainNavigatorKey == _navigatorKey &&
+          _navigatorKey?.currentState != null) {
+        setAppLinkNavigationReady(true);
+      }
     });
   }
 
   @override
   void dispose() {
-    setAppLinkNavigationReady(false);
-    if (App.mainNavigatorKey == _navigatorKey) App.mainNavigatorKey = null;
+    if (App.mainNavigatorKey == _navigatorKey) {
+      setAppLinkNavigationReady(false);
+      App.mainNavigatorKey = null;
+    }
     super.dispose();
   }
 

@@ -6,6 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+// Use the platform interface to deliver real authentication outcomes to AuthPage.
+// ignore: depend_on_referenced_packages
+import 'package:local_auth_platform_interface/local_auth_platform_interface.dart';
+import 'package:venera_plus/app_shell/auth_page.dart';
 import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/window_frame.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
@@ -15,6 +19,7 @@ import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/reader/reader_page.dart' show ReaderState;
+import 'package:venera_plus/features/search/search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/appdata.dart';
@@ -22,30 +27,37 @@ import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/routing/app_links.dart';
+import 'package:venera_plus/routing/handle_text_share.dart';
 
 import '../support/sqlite.dart';
 import '../widget_test_io.dart';
 
 const _eventChannel = MethodChannel('com.llfbandit.app_links/events');
+const _textShareChannel = MethodChannel('venera/text_share');
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   var subscriptions = 0;
 
   setUpAll(() async {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_eventChannel, (call) async {
-          if (call.method == 'listen') subscriptions++;
-          return null;
-        });
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_eventChannel, (call) async {
+      if (call.method == 'listen') subscriptions++;
+      return null;
+    });
+    messenger.setMockMethodCallHandler(_textShareChannel, (_) async => null);
     // 单例订阅不能绑定到某一项 Widget 测试的 FakeAsync Zone。
     handleLinks();
+    handleTextShare();
     await Future<void>.delayed(Duration.zero);
   });
 
   tearDownAll(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_eventChannel, null);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_eventChannel, null);
+    messenger.setMockMethodCallHandler(_textShareChannel, null);
   });
 
   setUp(() {
@@ -60,6 +72,7 @@ void main() {
         );
     addTearDown(() {
       setAppLinkNavigationReady(false);
+      setAppLinkNavigationUnlocked(true);
       App.mainNavigatorKey = previousKey;
       Log.isMuted = previousMuted;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -179,9 +192,9 @@ void main() {
 
     // 未识别链接不阻塞，已识别但暂时无导航的链接不能提前消费。
     setAppLinkNavigationReady(true);
-    await _sendLink(tester, 'https://unsupported.test/book');
-    await _sendLink(tester, 'https://example.test/first');
-    await _sendLink(tester, 'https://example.test/second');
+    await _sendExternalEvent(tester, 'https://unsupported.test/book');
+    await _sendExternalEvent(tester, 'https://example.test/first');
+    await _sendExternalEvent(tester, 'https://example.test/second');
     expect(App.rootNavigatorKey.currentContext, isNull);
     final root = _Routes();
     await _mountNavigation(tester, root: root);
@@ -292,8 +305,8 @@ void main() {
     await _mountNavigation(tester, root: root);
     handleLinks();
     await tester.pump();
-    await _sendLink(tester, 'https://nhentai.net/g/123/2/');
-    await _sendLink(tester, 'https://nhentai.net/g/456/3/');
+    await _sendExternalEvent(tester, 'https://nhentai.net/g/123/2/');
+    await _sendExternalEvent(tester, 'https://nhentai.net/g/456/3/');
     setAppLinkNavigationReady(true);
     await tester.pump(const Duration(milliseconds: 400));
     expect(
@@ -319,6 +332,87 @@ void main() {
     await runWidgetIo(tester, () => fixture.histories.flushReadingProgress());
     expect(tester.takeException(), isNull);
   }, skip: !isSqliteAvailable());
+
+  testWidgets('重新上锁期间保留系统事件，取消留在认证页，成功撤除后各入栈一次', (tester) async {
+    const sharedText = '分享的关键词';
+    final source = _source(
+      'relocked_link_fixture',
+      LinkHandler(['nhentai.net'], (url) => Uri.parse(url).pathSegments[1]),
+    );
+    _registerSource(source);
+    final previousAuth = LocalAuthPlatform.instance;
+    final auth = _AuthPlatform();
+    LocalAuthPlatform.instance = auth;
+    addTearDown(() => LocalAuthPlatform.instance = previousAuth);
+
+    final root = _Routes();
+    final nested = _Routes();
+    await _mountNavigation(tester, root: root, nested: nested);
+    setAppLinkNavigationReady(true);
+    final navigator = App.rootNavigatorKey.currentState!;
+    final home = root.routes.single;
+    late final AppPageRoute<void> authRoute;
+    authRoute = AppPageRoute<void>(
+      builder: (_) => AuthPage(
+        onSuccessfulAuth: () async {
+          navigator.pop();
+          await authRoute.completed;
+          setAppLinkNavigationUnlocked(true);
+        },
+      ),
+    );
+
+    setAppLinkNavigationUnlocked(false);
+    unawaited(navigator.push(authRoute));
+    await tester.pumpAndSettle();
+    expect(authRoute.isCurrent, isTrue);
+
+    await _sendExternalEvent(tester, 'https://nhentai.net/g/123/7/');
+    await _sendExternalEvent(tester, sharedText, channel: _textShareChannel);
+    expect(root.routes, [home, authRoute]);
+
+    auth.attempts.single.completeError(
+      const LocalAuthException(code: LocalAuthExceptionCode.userCanceled),
+    );
+    setAppLinkNavigationReady(true);
+    await tester.pumpAndSettle();
+    expect(root.routes, [home, authRoute]);
+    expect(authRoute.isCurrent, isTrue);
+    expect(find.byType(AuthPage), findsOneWidget);
+
+    await tester.tap(find.byType(FilledButton));
+    expect(auth.attempts, hasLength(2));
+    auth.attempts.last.complete(true);
+    await tester.pump();
+    expect(root.routes, [home]);
+    expect(find.byType(AuthPage, skipOffstage: false), findsOneWidget);
+
+    await tester.pump(
+      authRoute.reverseTransitionDuration + const Duration(milliseconds: 16),
+    );
+    await tester.idle();
+    expect(find.byType(AuthPage, skipOffstage: false), findsNothing);
+    expect(root.routes, hasLength(3));
+    final linkRoute = root.routes[1] as AppPageRoute;
+    final shareRoute = root.routes[2] as AppPageRoute;
+    final details = linkRoute.builder(App.rootContext) as ComicPage;
+    final search = shareRoute.builder(App.rootContext) as AggregatedSearchPage;
+    expect(details.id, '123');
+    expect(details.sourceKey, source.key);
+    expect(details.initialReaderPage, 7);
+    expect(shareRoute.isCurrent, isTrue);
+    expect(search.keyword, sharedText);
+    expect(nested.routes, hasLength(1));
+
+    setAppLinkNavigationReady(false);
+    setAppLinkNavigationReady(true);
+    await tester.idle();
+    expect(root.routes, [home, linkRoute, shareRoute]);
+    navigator.removeRoute(shareRoute);
+    navigator.removeRoute(linkRoute);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
 }
 
 void _registerSource(ComicSource source) {
@@ -326,12 +420,16 @@ void _registerSource(ComicSource source) {
   addTearDown(() => ComicSourceManager().remove(source.key));
 }
 
-Future<void> _sendLink(WidgetTester tester, String url) async {
+Future<void> _sendExternalEvent(
+  WidgetTester tester,
+  String value, {
+  MethodChannel channel = _eventChannel,
+}) async {
   await tester.runAsync(() async {
     final delivered = Completer<void>();
     tester.binding.defaultBinaryMessenger.handlePlatformMessage(
-      _eventChannel.name,
-      const StandardMethodCodec().encodeSuccessEnvelope(url),
+      channel.name,
+      const StandardMethodCodec().encodeSuccessEnvelope(value),
       (_) => delivered.complete(),
     );
     await delivered.future;
@@ -377,6 +475,21 @@ class _Routes extends NavigatorObserver {
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
       routes.remove(route);
+}
+
+class _AuthPlatform extends LocalAuthPlatform {
+  final attempts = <Completer<bool>>[];
+
+  @override
+  Future<bool> authenticate({
+    required String localizedReason,
+    required Iterable<AuthMessages> authMessages,
+    AuthenticationOptions options = const AuthenticationOptions(),
+  }) {
+    final attempt = Completer<bool>();
+    attempts.add(attempt);
+    return attempt.future;
+  }
 }
 
 ComicSource _source(

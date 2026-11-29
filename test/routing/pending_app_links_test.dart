@@ -84,6 +84,51 @@ void main() {
     expect(opened, [first, second]);
   });
 
+  test('链接与分享在解锁且导航就绪后按接收顺序各处理一次', () async {
+    final first = Uri.parse('https://example.test/first');
+    const sharedText = '分享的关键词';
+    final second = Uri.parse('https://example.test/second');
+    final firstFinished = Completer<bool>();
+    final opened = <Object>[];
+    final pending = PendingAppLinks((uri) {
+      opened.add(uri);
+      return uri == first ? firstFinished.future : true;
+    }, (error, stack) => fail('$error\n$stack'));
+
+    pending.setUnlocked(false);
+    pending.add(first);
+    pending.enqueue(() {
+      opened.add(sharedText);
+      return true;
+    });
+    pending.add(second);
+
+    pending.setReady(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(opened, isEmpty);
+
+    pending.setReady(false);
+    pending.setUnlocked(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(opened, isEmpty);
+
+    pending.setReady(true);
+    expect(opened, [first]);
+    pending.setUnlocked(false);
+    firstFinished.complete(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(opened, [first]);
+
+    pending.setUnlocked(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(opened, [first, sharedText, second]);
+
+    pending.setReady(true);
+    pending.setUnlocked(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(opened, [first, sharedText, second]);
+  });
+
   test('导航失效时保留当前链接，下一次挂载后再处理', () async {
     final first = Uri.parse('https://example.test/first');
     final second = Uri.parse('https://example.test/second');

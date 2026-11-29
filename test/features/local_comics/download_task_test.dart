@@ -11,9 +11,11 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:venera_plus/app_runtime/android_downloads.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/network/images.dart';
 
 import '../../support/sqlite.dart';
@@ -415,6 +417,190 @@ void main() {
     expect(LocalManager().downloadingTasks, isNot(contains(task)));
   });
 
+  group(
+    '图片下载恢复',
+    () {
+      late Directory root;
+      late LocalManager manager;
+      final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
+      );
+      final imageData = ImageDownloadProgress(
+        currentBytes: png.length,
+        totalBytes: png.length,
+        imageBytes: png,
+      );
+
+      setUp(() async {
+        root = Directory.systemTemp.createTempSync('venera-download-recovery-');
+        App.dataPath = App.cachePath = root.path;
+        File('${root.path}/local_path').writeAsStringSync(root.path);
+        manager = LocalManager();
+        addTearDown(() async {
+          await manager.pendingDownloadTaskWrites;
+          LocalManager.resetForTesting();
+          await root.delete(recursive: true);
+        });
+        final skipInit = LocalManager.debugSkipComicSourceInit;
+        LocalManager.debugSkipComicSourceInit = true;
+        try {
+          await manager.init();
+        } finally {
+          LocalManager.debugSkipComicSourceInit = skipInit;
+        }
+      });
+
+      test('追加第 2 章期间移除库记录再取消会保留旧封面和第 1 章', () async {
+        final output = Directory('${root.path}/existing-book')..createSync();
+        final chapter = Directory('${output.path}/ch1')..createSync();
+        final cover = File('${output.path}/cover.png')..writeAsBytesSync(png);
+        final oldPageBytes = [...png, 7];
+        final oldPage = File('${chapter.path}/0.png')
+          ..writeAsBytesSync(oldPageBytes);
+        const chapters = ComicChapters({'ch1': '第 1 章', 'ch2': '第 2 章'});
+        final local = LocalComic(
+          id: 'append-chapter',
+          title: 'Existing comic',
+          subtitle: '',
+          tags: const [],
+          directory: 'existing-book',
+          chapters: chapters,
+          cover: 'cover.png',
+          comicType: ComicType(sourceKey.hashCode),
+          downloadedChapters: const ['ch1'],
+          createdAt: DateTime(2026),
+        );
+        await manager.add(local);
+
+        ImageDownloader.configureSourceImageLoading(
+          thumbnailLoadingConfig: (_, _) => {
+            'loadBytes': (CancelToken _) async => png,
+          },
+        );
+        addTearDown(ImageDownloader.debugResetSourceImageLoading);
+        addTearDown(CacheManager.resetForTesting);
+
+        final streamStarted = Completer<void>();
+        final stream = StreamController<ImageDownloadProgress>.broadcast(
+          onListen: streamStarted.complete,
+        );
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (image, _, _, _, {target}) =>
+                image == 'ch2-page-1' ? Stream.value(imageData) : stream.stream;
+        final task = ImagesDownloadTask(
+          source: _testSource(
+            sourceKey,
+            loadComicPages: (_, _) async => Res(['ch2-page-1', 'ch2-page-2']),
+          ),
+          comicId: local.id,
+          comic: ComicDetails.fromJson({
+            'title': local.title,
+            'cover': local.cover,
+            'tags': <String, List<String>>{},
+            'chapters': chapters.toJson(),
+            'sourceKey': sourceKey,
+            'comicId': local.id,
+          }),
+          chapters: const ['ch2'],
+        );
+        manager.addTask(task);
+        try {
+          await Future.any([
+            streamStarted.future,
+            task.debugResumeFuture!,
+          ]).timeout(const Duration(seconds: 5));
+          expect(streamStarted.isCompleted, isTrue, reason: task.message);
+          manager.deleteComic(local, false);
+          expect(manager.find(local.id, local.comicType), isNull);
+        } finally {
+          task.cancel();
+          await task.pendingCleanup;
+          await stream.close();
+        }
+
+        expect(cover.readAsBytesSync(), orderedEquals(png));
+        expect(oldPage.readAsBytesSync(), orderedEquals(oldPageBytes));
+      });
+
+      test('旧队列恢复只补丢失的第 3 页和空白的第 7 页', () async {
+        final output = Directory('${root.path}/restored-book')..createSync();
+        final cover = File('${output.path}/cover.png')..writeAsBytesSync(png);
+        final pages = List.generate(
+          10,
+          (index) => File('${output.path}/$index.png'),
+        );
+        for (final page in pages) {
+          page.writeAsBytesSync(png);
+        }
+        pages[2].deleteSync();
+        pages[6].writeAsBytesSync([]);
+        File('${root.path}/downloading_tasks.json').writeAsStringSync(
+          jsonEncode([
+            {
+              'type': 'ImagesDownloadTask',
+              'source': sourceKey,
+              'comicId': 'restored-comic',
+              'comic': {
+                'title': 'Restored comic',
+                'subtitle': '',
+                'cover': 'cover.png',
+                'tags': <String, List<String>>{},
+                'chapters': null,
+                'sourceKey': sourceKey,
+                'comicId': 'restored-comic',
+              },
+              'path': output.path,
+              'cover': 'file://${cover.path}',
+              'images': {'': List.generate(10, (index) => 'page-${index + 1}')},
+              'downloadedCount': 10,
+              'totalCount': 10,
+              'index': 10,
+              'chapter': 0,
+            },
+          ]),
+        );
+        manager.restoreDownloadingTasks();
+        final task = manager.downloadingTasks.single as ImagesDownloadTask;
+
+        final requests = <String>[];
+        final lastPageStarted = Completer<void>();
+        final releaseLastPage = Completer<void>();
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (image, _, _, _, {target}) async* {
+              requests.add(image);
+              if (requests.length == 2) {
+                lastPageStarted.complete();
+                await releaseLastPage.future;
+              }
+              yield imageData;
+            };
+
+        await manager.resumeTask(task);
+        final finished = task.debugResumeFuture!;
+        try {
+          await Future.any([
+            lastPageStarted.future,
+            finished,
+          ]).timeout(const Duration(seconds: 5));
+          expect(requests, unorderedEquals(['page-3', 'page-7']));
+          expect(manager.find(task.id, task.comicType), isNull);
+          expect(manager.downloadingTasks.single, same(task));
+        } finally {
+          releaseLastPage.complete();
+          await finished;
+        }
+
+        expect(requests, unorderedEquals(['page-3', 'page-7']));
+        expect(pages[2].readAsBytesSync(), orderedEquals(png));
+        expect(pages[6].readAsBytesSync(), orderedEquals(png));
+        expect(task.progress, 1);
+        expect(manager.find(task.id, task.comicType), isNotNull);
+        expect(manager.downloadingTasks, isEmpty);
+      });
+    },
+    skip: isSqliteAvailable() ? false : 'sqlite3 native library is unavailable',
+  );
+
   test(
     '入库失败保留下载任务并支持重试',
     () async {
@@ -566,7 +752,11 @@ class _CompletedTask extends _QueuedTask {
   );
 }
 
-ComicSource _testSource(String key, {LoadComicFunc? loadComicInfo}) {
+ComicSource _testSource(
+  String key, {
+  LoadComicFunc? loadComicInfo,
+  LoadComicPagesFunc? loadComicPages,
+}) {
   return ComicSource(
     'Test Source',
     key,
@@ -579,7 +769,7 @@ ComicSource _testSource(String key, {LoadComicFunc? loadComicInfo}) {
     null,
     loadComicInfo,
     null,
-    null,
+    loadComicPages,
     null,
     null,
     '',

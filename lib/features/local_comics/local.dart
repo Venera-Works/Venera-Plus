@@ -233,6 +233,7 @@ class LocalManager with ChangeNotifier {
 
   LocalManager._();
   (String, String)? _relocatedRoot;
+  Future<void>? _storageMove;
 
   factory LocalManager() {
     return _instance ??= LocalManager._();
@@ -280,9 +281,17 @@ class LocalManager with ChangeNotifier {
         task.pause();
         await task.pendingCleanup;
       }
-      await downloadTransition;
-      await pendingDownloadTaskWrites;
-      await _storageMigration.move(directory, newDir);
+      final previousDownloads = downloadTransition;
+      final move = Completer<void>();
+      _storageMove = move.future;
+      try {
+        await previousDownloads;
+        await pendingDownloadTaskWrites;
+        await _storageMigration.move(directory, newDir);
+      } finally {
+        _storageMove = null;
+        move.complete();
+      }
     } catch (e, s) {
       Log.error("IO", e, s);
       return e.toString();
@@ -299,7 +308,7 @@ class LocalManager with ChangeNotifier {
     publish: (source, destination) {
       path = destination;
       _relocatedRoot = (source, destination);
-      for (final task in downloadingTasks) {
+      for (final task in downloadsWithUnfinishedOutput) {
         task.relocateOutput(source, destination);
       }
       final cancelledOutputs = _cancelledDownloadOutputs.toList();
@@ -1002,14 +1011,14 @@ class LocalManager with ChangeNotifier {
     );
   }
 
-  Future<Directory> findValidDirectory(
+  ({Directory directory, LocalComic? local}) findValidDirectory(
     String id,
     ComicType type,
     String name,
-  ) async {
-    var comic = find(id, type);
+  ) {
+    final comic = find(id, type);
     if (comic != null) {
-      return Directory(FilePath.join(path, comic.directory));
+      return (directory: Directory(comic.baseDir), local: comic);
     }
     const comicDirectoryMaxLength = 80;
     if (name.length > comicDirectoryMaxLength) {
@@ -1019,11 +1028,13 @@ class LocalManager with ChangeNotifier {
     _cancelledDownloadOutputs.removeWhere(
       (output) => p.equals(output, directory.path),
     );
-    return directory;
+    return (directory: directory, local: null);
   }
 
   Future<void> completeTask(DownloadTask task) async {
-    await add(task.toLocalComic());
+    _writeComic(task.toLocalComic(), null);
+    task.keepDownloadedOutput();
+    notifyListeners();
     final index = downloadingTasks.indexWhere(
       (entry) => identical(entry, task),
     );
@@ -1058,6 +1069,7 @@ class LocalManager with ChangeNotifier {
     required Future<void> Function(String output) cleanOutput,
   }) {
     final done = Completer<void>();
+    final moving = _storageMove;
     _cancellingDownloads[task] = done.future;
     removeTask(task);
     done.complete(() async {
@@ -1070,6 +1082,7 @@ class LocalManager with ChangeNotifier {
             checkpointSaved = true;
           }),
           ?stopped,
+          ?moving,
         ]);
         final output = task.path;
         if (output != null && output.isNotEmpty) {

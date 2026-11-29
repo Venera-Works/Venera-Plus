@@ -1,19 +1,23 @@
 import 'dart:async';
 import 'dart:collection';
 
-/// 导航就绪后依次处理链接；返回 false 的链接保留到下一次就绪通知。
+/// 解锁且导航就绪后按接收顺序处理外部导航。
+/// 返回 false 的事件保留到下一次就绪通知。
 class PendingAppLinks {
   PendingAppLinks(this.open, this.onError);
 
-  final Future<bool> Function(Uri) open;
+  final FutureOr<bool> Function(Uri) open;
   final void Function(Object, StackTrace) onError;
-  final _pending = Queue<Uri>();
+  final _pending = Queue<FutureOr<bool> Function()>();
   bool _ready = false;
+  bool _unlocked = true;
   bool _opening = false;
   int _readinessVersion = 0;
 
-  void add(Uri uri) {
-    _pending.add(uri);
+  void add(Uri uri) => enqueue(() => open(uri));
+
+  void enqueue(FutureOr<bool> Function() action) {
+    _pending.add(action);
     unawaited(_drain());
   }
 
@@ -23,15 +27,22 @@ class PendingAppLinks {
     if (ready) unawaited(_drain());
   }
 
+  void setUnlocked(bool unlocked) {
+    if (_unlocked == unlocked) return;
+    _unlocked = unlocked;
+    _readinessVersion++;
+    if (unlocked) unawaited(_drain());
+  }
+
   Future<void> _drain() async {
     if (_opening) return;
     _opening = true;
     try {
-      while (_ready && _pending.isNotEmpty) {
+      while (_ready && _unlocked && _pending.isNotEmpty) {
         final readinessVersion = _readinessVersion;
         try {
-          if (!await open(_pending.first)) {
-            // 异步处理期间可能已重新挂载，不能覆盖较新的就绪通知。
+          if (!await _pending.first()) {
+            // 异步处理期间可能已重新挂载或解锁，保留较新的状态。
             if (readinessVersion == _readinessVersion) _ready = false;
             continue;
           }
