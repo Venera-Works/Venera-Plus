@@ -39,6 +39,25 @@ Fields supplied in the sibling JSON take precedence over embedded metadata. Imag
 
 With Bangumi connected and **Automatic metadata scraping** enabled, the app looks for matches for imported books that lack both sibling and embedded metadata. You can also retry scraping or select a subject in the details menu. Automatic matches only create new metadata files. Selecting a subject merges its information while preserving valid chapter ranges and custom fields. Linked image directories need write access to save the result in the original directory. A valid `bangumiSubjectId` uses the same automatic binding as a cloud library. An uncollected subject is added as **Wish**, and later progress updates follow the Bangumi automatic sync setting.
 
+## Import a Multi-volume Comic
+
+Open **Library → Local Comics → Import → Single Comic** and select the folder for the whole series. Each volume can be a CBZ, ZIP, PDF, or image-based EPUB. You can mix these formats. The app keeps each original file and adds one book to the shelf. Open its details to choose a volume.
+
+```text
+Book/
+├── Book Vol.01.cbz
+├── Book Vol.02.pdf
+├── Book Vol.03.epub
+├── cover.jpg
+└── metadata.json
+```
+
+The optional `cover.jpg` and `metadata.json` describe the whole book. Bangumi scraping writes to this `metadata.json`. Each volume can also have its own companion files, such as `Book Vol.01.cbz.cover.png`.
+
+To keep multiple editions, place their volumes in separate folders such as `EPUB/` and `PDF/`. Choose an edition on the details page. To use your own edition names, such as `First print/` and `Reprint/`, put a `metadata.json` in the book’s root folder and place each edition’s volume files directly in its folder.
+
+Use **Multiple Comics** to import several books at once. When they share a folder, include the series title and volume number in each filename, such as `Book Vol.01.cbz` and `Book Vol.02.cbz`. Use `Book.metadata.json` and `Book.cover.jpg` for that series in the shared folder.
+
 ## Restore Local Downloads
 
 If you migrated the app and kept the local download folder but lost `local.db`,

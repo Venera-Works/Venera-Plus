@@ -6,8 +6,7 @@ import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 
 const remoteArchiveImagePrefix = 'remote-zip:';
 
-bool isRemoteComicArchive(String name) =>
-    const {'zip', 'cbz', 'epub', 'pdf'}.contains(comicFileExtension(name));
+bool isRemoteComicArchive(String name) => isComicVolumeFileName(name);
 
 /// A persisted remote comic page index, without image contents or native handles.
 class RemoteArchiveComic {

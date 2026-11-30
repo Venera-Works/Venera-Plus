@@ -1,11 +1,15 @@
 import 'dart:convert';
 import 'dart:isolate';
 
+import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
+import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:zip_flutter/zip_flutter.dart';
+
+import '../local_comic_volume_work.dart';
 
 /// 各导出格式使用阅读器的章节顺序和正文页标识。
 Future<List<({String title, List<String> pages})>> localComicExportChapters(
@@ -21,9 +25,16 @@ Future<List<({String title, List<String> pages})>> localComicExportChapters(
     return [(title: comic.title, pages: pages)];
   }
   final downloaded = comic.downloadedChapters.toSet();
+  final titles = comic.isVolumeWork && chapters.isGrouped
+      ? {
+          for (final edition in chapters.groups)
+            for (final chapter in chapters.getGroup(edition).entries)
+              chapter.key: '${chapter.value} ($edition)',
+        }
+      : chapters.allChapters;
   return [
-    for (final chapter in chapters.allChapters.entries)
-      if (downloaded.contains(chapter.key))
+    for (final chapter in titles.entries)
+      if (comic.isVolumeWork || downloaded.contains(chapter.key))
         (
           title: chapter.value,
           pages: await manager.getImages(
@@ -52,6 +63,7 @@ class ComicExportInfo {
   final int createdAt;
   final String sourceDirectory;
   final String? originalFileName;
+  final bool isVolumeWork;
   final String description;
   final int? bangumiSubjectId;
   final Map<String, int> chapterPageCounts;
@@ -69,6 +81,7 @@ class ComicExportInfo {
     required this.createdAt,
     required this.sourceDirectory,
     this.originalFileName,
+    this.isVolumeWork = false,
     this.description = '',
     this.bangumiSubjectId,
     this.chapterPageCounts = const {},
@@ -88,6 +101,7 @@ class ComicExportInfo {
       'createdAt': createdAt,
       'sourceDirectory': sourceDirectory,
       if (originalFileName != null) 'originalFileName': originalFileName,
+      if (isVolumeWork) 'isVolumeWork': true,
       if (description.isNotEmpty) 'description': description,
       if (bangumiSubjectId != null) 'bangumiSubjectId': bangumiSubjectId,
       if (chapterPageCounts.isNotEmpty) 'chapterPageCounts': chapterPageCounts,
@@ -144,6 +158,13 @@ class ComicExportInfo {
         ? null
         : asString(json['originalFileName'], 'originalFileName');
     if (fileName != null) validateFileNameComponent(fileName);
+    final comicType = asInt(json['comicType'], 'comicType');
+    final isVolumeWork = json['isVolumeWork'] ?? false;
+    if (isVolumeWork is! bool ||
+        isVolumeWork &&
+            (fileName != null || comicType != ComicType.local.value)) {
+      throw const FormatException('Invalid metadata: isVolumeWork');
+    }
     final counts = json['chapterPageCounts'];
     if (counts != null &&
         (counts is! Map<String, dynamic> ||
@@ -162,7 +183,7 @@ class ComicExportInfo {
       directory: asString(json['directory'], 'directory'),
       chapters: asStringMap(json['chapters'], 'chapters'),
       cover: asString(json['cover'], 'cover'),
-      comicType: asInt(json['comicType'], 'comicType'),
+      comicType: comicType,
       downloadedChapters: asStringList(
         json['downloadedChapters'],
         'downloadedChapters',
@@ -170,6 +191,7 @@ class ComicExportInfo {
       createdAt: asInt(json['createdAt'], 'createdAt'),
       sourceDirectory: asString(json['sourceDirectory'], 'sourceDirectory'),
       originalFileName: fileName,
+      isVolumeWork: isVolumeWork,
       description: asString(json['description'] ?? '', 'description'),
       bangumiSubjectId: subjectId as int?,
       chapterPageCounts: counts == null
@@ -197,10 +219,33 @@ class ComicExportInfo {
       createdAt: comic.createdAt.millisecondsSinceEpoch,
       sourceDirectory: sourceDirectory,
       originalFileName: comic.originalFileName,
+      isVolumeWork: comic.isVolumeWork,
       description: comic.description,
       bangumiSubjectId: comic.bangumiSubjectId,
       chapterPageCounts: comic.chapterPageCounts,
     );
+  }
+}
+
+/// 确认备份的每个分卷成员都有原件，按保存的相对路径恢复。
+Future<void> verifyVolumeWorkFiles(
+  Directory root,
+  ComicChapters? chapters,
+) async {
+  final members = chapters?.ids;
+  if (members == null || members.isEmpty) {
+    throw const FormatException(
+      'Invalid metadata: volume work has no chapters',
+    );
+  }
+  for (final member in members) {
+    final file = localComicVolumeFile(root, member);
+    if (!await file.exists()) {
+      throw FileSystemException(
+        'Original comic file is unavailable',
+        file.path,
+      );
+    }
   }
 }
 
@@ -282,6 +327,9 @@ class ComicExporter {
           );
         }
         await copyDirectoryIsolate(sourceDir, targetDir);
+        if (comic.isVolumeWork) {
+          await verifyVolumeWorkFiles(targetDir, comic.chapters);
+        }
 
         onProgress?.call(i + 1, comics.length);
       }

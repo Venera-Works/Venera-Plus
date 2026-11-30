@@ -195,10 +195,14 @@ class ComicImporter {
         downloadedChapters: info.downloadedChapters,
         createdAt: DateTime.fromMillisecondsSinceEpoch(info.createdAt),
         originalFileName: info.originalFileName,
+        isVolumeWork: info.isVolumeWork,
         description: info.description,
         bangumiSubjectId: info.bangumiSubjectId,
         chapterPageCounts: info.chapterPageCounts,
       );
+      if (comic.isVolumeWork) {
+        await verifyVolumeWorkFiles(target, comic.chapters);
+      }
       final original = comic.originalFile;
       if (original != null && !await original.exists()) {
         throw FileSystemException(

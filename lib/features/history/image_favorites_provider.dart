@@ -102,6 +102,12 @@ class ImageFavoritesProvider
     if (localComic == null) {
       return null;
     }
+    if (localComic.isVolumeWork) {
+      return readLocalComicPage(
+        imageFavorite.imageKey,
+        expectedVolumePage: (comic: localComic, member: eid, page: page),
+      );
+    }
     if (localComic.originalFileName != null &&
         isLocalDocumentPageKey(imageFavorite.imageKey)) {
       // 用原档页位置显示已收藏的图片，章节重分后仍定位到同一页。

@@ -26,6 +26,7 @@ import 'local_storage_migration.dart';
 import 'incomplete_chapter.dart';
 import 'local_comic_document.dart';
 import 'local_comic_metadata_rules.dart';
+import 'local_comic_volume_work.dart';
 import 'package:venera_plus/foundation/missing_download_page.dart';
 import 'import_export/document_import.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -54,15 +55,16 @@ class LocalComic with HistoryMixin implements Comic {
   /// 作品目录内保留的原始 ZIP、CBZ、EPUB 或 PDF 文件名。
   final String? originalFileName;
 
+  /// 章节键是相对于作品目录的原件路径，每个原件对应一卷。
+  final bool isVolumeWork;
+
   @override
   final String description;
 
   final int? bangumiSubjectId;
   final Map<String, int> chapterPageCounts;
 
-  /// key: chapter id, value: chapter title
-  ///
-  /// chapter id is the name of the directory in `LocalManager.path/$directory`
+  /// 章节键用于查找正文，分卷作品使用相对 POSIX 路径。
   final ComicChapters? chapters;
 
   bool get hasChapters => chapters != null;
@@ -97,6 +99,7 @@ class LocalComic with HistoryMixin implements Comic {
     required this.createdAt,
     this.incompleteChapters = const {},
     this.originalFileName,
+    this.isVolumeWork = false,
     this.description = '',
     this.bangumiSubjectId,
     this.chapterPageCounts = const {},
@@ -114,6 +117,7 @@ class LocalComic with HistoryMixin implements Comic {
       downloadedChapters = List.from(jsonDecode(row[8] as String)),
       createdAt = DateTime.fromMillisecondsSinceEpoch(row[9] as int),
       originalFileName = row['original_file_name'] as String?,
+      isVolumeWork = row['is_volume_work'] == 1,
       description = row['description'] as String? ?? '',
       bangumiSubjectId = row['bangumi_subject_id'] as int?,
       chapterPageCounts = Map<String, int>.from(
@@ -138,6 +142,11 @@ class LocalComic with HistoryMixin implements Comic {
     return File(FilePath.join(baseDir, name));
   }
 
+  File? volumeFile(String member) {
+    if (!isVolumeWork || chapters?[member] == null) return null;
+    return localComicVolumeFile(Directory(baseDir), member);
+  }
+
   String get baseDir => (directory.contains('/') || directory.contains('\\'))
       ? directory
       : FilePath.join(LocalManager().path, directory);
@@ -158,6 +167,7 @@ class LocalComic with HistoryMixin implements Comic {
       "sourceKey": sourceKey,
       "chapters": chapters?.toJson(),
       if (originalFileName != null) "originalFileName": originalFileName,
+      if (isVolumeWork) "isVolumeWork": true,
       if (bangumiSubjectId != null) "bangumiSubjectId": bangumiSubjectId,
       if (chapterPageCounts.isNotEmpty) "chapterPageCounts": chapterPageCounts,
     };
@@ -167,52 +177,40 @@ class LocalComic with HistoryMixin implements Comic {
   int? get maxPage => null;
 
   void read() {
-    var history = HistoryManager().find(id, comicType);
-    int? firstDownloadedChapter;
-    int? firstDownloadedChapterGroup;
-    final availableChapters = {
-      ...downloadedChapters,
-      ...incompleteChapters.keys,
-    };
-    if (availableChapters.isNotEmpty && chapters != null) {
-      final chapters = this.chapters!;
-      if (chapters.isGrouped) {
-        for (int i = 0; i < chapters.groupCount; i++) {
-          var group = chapters.getGroupByIndex(i);
-          var keys = group.keys.toList();
-          for (int j = 0; j < keys.length; j++) {
-            var chapterId = keys[j];
-            if (availableChapters.contains(chapterId)) {
-              firstDownloadedChapter = j + 1;
-              firstDownloadedChapterGroup = i + 1;
-              break;
-            }
+    final history = HistoryManager().find(id, comicType);
+    final hasReadingProgress = history?.hasReadingProgress ?? false;
+    ReadingChapter? firstChapter;
+    if (!hasReadingProgress && chapters != null) {
+      final availableChapters = {
+        ...downloadedChapters,
+        ...incompleteChapters.keys,
+      };
+      if (isVolumeWork || availableChapters.isNotEmpty) {
+        bool isReadable(ReadingChapter chapter) {
+          if (!isVolumeWork) return availableChapters.contains(chapter.id);
+          try {
+            return volumeFile(chapter.id)!.existsSync();
+          } on FormatException {
+            return false;
+          } on FileSystemException {
+            return false;
           }
         }
-      } else {
-        var keys = chapters.allChapters.keys;
-        for (int i = 0; i < keys.length; i++) {
-          if (availableChapters.contains(keys.elementAt(i))) {
-            firstDownloadedChapter = i + 1;
-            break;
-          }
-        }
+
+        firstChapter = readingCatalogFromComicChapters(
+          chapters,
+        )!.chapters.where(isReadable).firstOrNull;
       }
     }
-    final hasReadingProgress = history?.hasReadingProgress ?? false;
     App.rootContext.to(
       () => Reader(
         type: comicType,
         cid: id,
         name: title,
         chapters: chapters,
-        initialChapter: hasReadingProgress ? null : firstDownloadedChapter,
-        initialPage: hasReadingProgress || firstDownloadedChapter == null
-            ? null
-            : 1,
-        initialChapterGroup: hasReadingProgress
-            ? null
-            : firstDownloadedChapterGroup,
+        initialChapter: firstChapter?.ep,
+        initialPage: firstChapter == null ? null : 1,
+        initialChapterGroup: firstChapter?.group,
         initialNavigationSource: ReadingNavigationSource.restore,
         history: history ?? History.fromModel(model: this, ep: 0, page: 0),
         author: subtitle,
@@ -452,6 +450,7 @@ class LocalManager with ChangeNotifier {
     }
     const detailColumns = {
       'original_file_name': 'TEXT',
+      'is_volume_work': 'INTEGER NOT NULL DEFAULT 0',
       'description': "TEXT NOT NULL DEFAULT ''",
       'bangumi_subject_id': 'INTEGER',
       'chapter_page_counts': "TEXT NOT NULL DEFAULT '{}'",
@@ -571,8 +570,8 @@ class LocalManager with ChangeNotifier {
       INSERT INTO comics (
         id, title, subtitle, tags, directory, chapters, cover, comic_type,
         downloadedChapters, created_at, incomplete_pages, original_file_name,
-        description, bangumi_subject_id, chapter_page_counts
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        description, bangumi_subject_id, chapter_page_counts, is_volume_work
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id, comic_type) DO UPDATE SET
         title = excluded.title, subtitle = excluded.subtitle, tags = excluded.tags,
         directory = excluded.directory, chapters = excluded.chapters,
@@ -580,7 +579,8 @@ class LocalManager with ChangeNotifier {
         created_at = excluded.created_at, incomplete_pages = excluded.incomplete_pages,
         original_file_name = excluded.original_file_name,
         description = excluded.description, bangumi_subject_id = excluded.bangumi_subject_id,
-        chapter_page_counts = excluded.chapter_page_counts;
+        chapter_page_counts = excluded.chapter_page_counts,
+        is_volume_work = excluded.is_volume_work;
       ''',
       [
         id ?? comic.id,
@@ -601,6 +601,7 @@ class LocalManager with ChangeNotifier {
         comic.description,
         comic.bangumiSubjectId,
         jsonEncode(comic.chapterPageCounts),
+        comic.isVolumeWork ? 1 : 0,
       ],
     );
   }
@@ -718,14 +719,19 @@ class LocalManager with ChangeNotifier {
       comic.comicType.value,
       comic.createdAt.millisecondsSinceEpoch,
       comic.originalFileName,
+      comic.isVolumeWork ? 1 : 0,
     ];
     const where =
-        'id = ? AND comic_type = ? AND created_at = ? AND original_file_name IS ?';
+        'id = ? AND comic_type = ? AND created_at = ? AND original_file_name IS ? AND is_volume_work = ?';
     final row = _db
         .select('SELECT * FROM comics WHERE $where', identity)
         .firstOrNull;
     if (row == null) return;
     final original = _mergeImportedSearchMetadata(row, comic.tags);
+    final pageCounts = comic.isVolumeWork
+        ? (LocalComic.fromRow(row).chapterPageCounts
+            ..removeWhere((id, _) => comic.chapters?[id] == null))
+        : comic.chapterPageCounts;
     final changes = <String, Object?>{
       'title': comic.title,
       'subtitle': comic.subtitle,
@@ -733,7 +739,7 @@ class LocalManager with ChangeNotifier {
       'description': comic.description,
       'bangumi_subject_id': comic.bangumiSubjectId,
       'chapters': jsonEncode(comic.chapters),
-      'chapter_page_counts': jsonEncode(comic.chapterPageCounts),
+      'chapter_page_counts': jsonEncode(pageCounts),
       'downloadedChapters': jsonEncode(comic.downloadedChapters),
       'cover': comic.cover,
     };
@@ -914,6 +920,9 @@ class LocalManager with ChangeNotifier {
         : ep is int
         ? comic.chapters!.ids.elementAt(ep - 1)
         : ep as String;
+    if (comic.isVolumeWork) {
+      return _getVolumeImages(comic, chapterId);
+    }
     final original = comic.originalFile;
     if (original != null) {
       final document = await LocalComicDocument.inspect(original);
@@ -983,6 +992,39 @@ class LocalManager with ChangeNotifier {
     return files.map((e) => "file://${e.path}").toList();
   }
 
+  Future<List<String>> _getVolumeImages(LocalComic comic, String member) async {
+    final file = comic.volumeFile(member);
+    if (file == null) {
+      throw FileSystemException(
+        'Original comic chapter is unavailable',
+        member,
+      );
+    }
+    final images = await LocalComicDocument.volumeImageKeys(
+      file,
+      comic,
+      member,
+    );
+
+    // 等待索引时可能有其他卷打开、资料刷新或迁库，只合并这一卷的页数。
+    final current = find(comic.id, comic.comicType);
+    if (current != null &&
+        current.createdAt == comic.createdAt &&
+        current.volumeFile(member)?.path == file.path &&
+        current.chapterPageCounts[member] != images.length) {
+      _db.execute(
+        'UPDATE comics SET chapter_page_counts = ? WHERE id = ? AND comic_type = ?',
+        [
+          jsonEncode({...current.chapterPageCounts, member: images.length}),
+          comic.id,
+          comic.comicType.value,
+        ],
+      );
+      notifyListeners();
+    }
+    return images;
+  }
+
   /// Preserve the actual saved image on the first read after the sort upgrade.
   /// Record the mapping before writing history so an interrupted migration can
   /// be resumed without interpreting an already converted page a second time.
@@ -990,8 +1032,10 @@ class LocalManager with ChangeNotifier {
     History history, [
     List<String>? loadedImages,
   ]) async {
+    final comic = find(history.id, history.type);
     if (loadedImages?.any(isLocalDocumentPageKey) == true ||
-        find(history.id, history.type)?.originalFileName != null) {
+        comic?.originalFileName != null ||
+        comic?.isVolumeWork == true) {
       return;
     }
     final key = [history.id, history.type.value];
@@ -1005,7 +1049,6 @@ class LocalManager with ChangeNotifier {
         List<String>? images = loadedImages;
         if (images == null) {
           var chapter = history.ep;
-          final comic = find(history.id, history.type);
           if (comic != null) {
             final chapters = comic.chapters;
             if (chapters != null &&
@@ -1052,6 +1095,10 @@ class LocalManager with ChangeNotifier {
   ]) {
     var comic = find(id, type);
     if (comic == null) return false;
+    if (comic.isVolumeWork) {
+      return ep == null ||
+          (ep > 0 && comic.chapters?.ids.elementAtOrNull(ep - 1) != null);
+    }
     if (comic.chapters == null || ep == null) return true;
     if (chapters != null) {
       if (comic.chapters?.length != chapters.length) {
@@ -1070,6 +1117,7 @@ class LocalManager with ChangeNotifier {
             createdAt: comic.createdAt,
             incompleteChapters: comic.incompleteChapters,
             originalFileName: comic.originalFileName,
+            isVolumeWork: comic.isVolumeWork,
             description: comic.description,
             bangumiSubjectId: comic.bangumiSubjectId,
             chapterPageCounts: comic.chapterPageCounts,
@@ -1343,7 +1391,11 @@ class LocalManager with ChangeNotifier {
   void deleteComicChapters(LocalComic comic, List<String> chapters) {
     if (chapters.isEmpty) return;
     final current = find(comic.id, comic.comicType);
-    if (current == null || current.originalFileName != null) return;
+    if (current == null ||
+        current.originalFileName != null ||
+        current.isVolumeWork) {
+      return;
+    }
 
     final selected = {
       ...current.downloadedChapters,

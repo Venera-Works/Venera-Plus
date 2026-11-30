@@ -169,14 +169,15 @@ class ReaderGestureDetectorState
         fingers--;
         if (fingers <= 0) reader.autoReading.pause(_pointerPause, false);
         final pullImage = _pullImage;
-        bool? result;
+        FutureOr<bool?> result;
         if (pullImage != null &&
             fingers == 0 &&
             _canPullToCollect &&
             _isPullReady) {
           result = context.readerScaffold.toggleImageFavorite(pullImage);
         }
-        _returnPull(result: result);
+        _returnPull(result: result is bool ? result : null);
+        if (result is Future<bool?>) unawaited(result);
         _primaryPointer = null;
       },
       onPointerCancel: (event) {

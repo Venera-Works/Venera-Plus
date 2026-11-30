@@ -47,9 +47,10 @@ class _ImportComicsDialogState extends State<ImportComicsDialog> {
   @override
   Widget build(BuildContext context) {
     String info = [
-      "Select a directory containing one comic, either image pages or a document with its sidecars."
+      "Select a directory containing one comic, such as image pages, a document, or a set of volumes."
           .tl,
-      "Select a directory containing comic folders or comic documents.".tl,
+      "Select a directory containing comic folders or documents. Numbered volumes of the same series are imported together."
+          .tl,
       "Select an archive file (cbz, zip, 7z, cb7)".tl,
       "Select a directory which contains multiple archive files.".tl,
       "Select PDF comic files. The original files are kept.".tl,

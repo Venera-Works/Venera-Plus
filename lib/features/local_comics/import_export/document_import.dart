@@ -82,7 +82,7 @@ class DocumentImportSession {
     bool allowDuplicateTitle = false,
   }) {
     final normalizedTitle = title.trim();
-    _checkTitle(normalizedTitle, allowDuplicateTitle);
+    checkTitle(normalizedTitle, allowDuplicateTitle: allowDuplicateTitle);
     final directory = allocateDirectory(LocalManager().path, normalizedTitle);
     return DocumentImportSession._(
       title: normalizedTitle,
@@ -90,9 +90,9 @@ class DocumentImportSession {
     );
   }
 
-  static void _checkTitle(
-    String normalizedTitle,
-    bool allowDuplicateTitle, {
+  static void checkTitle(
+    String normalizedTitle, {
+    bool allowDuplicateTitle = false,
     bool matchDirectory = true,
   }) {
     if (normalizedTitle.isEmpty) {
@@ -185,7 +185,11 @@ class DocumentImportSession {
         cancellation: cancellation,
       );
       cancellation?.throwIfCancelled();
-      _checkTitle(comic.title, allowDuplicateTitle, matchDirectory: false);
+      checkTitle(
+        comic.title,
+        allowDuplicateTitle: allowDuplicateTitle,
+        matchDirectory: false,
+      );
       await registerComic?.call(comic);
       return comic;
     } catch (_) {
@@ -223,24 +227,13 @@ class DocumentImportSession {
     );
     cancellation?.throwIfCancelled();
     final metadata = document.metadata;
-    final String coverName;
-    if (coverSidecar != null) {
-      coverName = coverSidecar.name;
-    } else {
-      final cover = await document.readCover();
-      cancellation?.throwIfCancelled();
-      final format = detectFileType(cover.bytes);
-      final detected = format.mime == 'image/jpeg'
-          ? 'jpg'
-          : comicFileExtension('cover${format.ext}');
-      final extension = comicImageExtensions.contains(detected)
-          ? detected
-          : _normalizeExtension(cover.extension);
-      coverName = '${original.name}.cover.$extension';
-      await original.parent
-          .joinFile(coverName)
-          .writeAsBytes(cover.bytes, flush: true);
-    }
+    final cover =
+        coverSidecar ??
+        await writeOriginalCover(
+          original,
+          document,
+          cancellation: cancellation,
+        );
     return LocalComic(
       id: LocalManager().findValidId(ComicType.local),
       title: title?.trim() ?? metadata.title.trim(),
@@ -248,7 +241,7 @@ class DocumentImportSession {
       tags: metadata.tags,
       directory: directory,
       chapters: ComicChapters(document.chapterTitles),
-      cover: coverName,
+      cover: cover.name,
       comicType: ComicType.local,
       downloadedChapters: document.chapterTitles.keys.toList(),
       createdAt: createdAt ?? DateTime.now(),
@@ -257,6 +250,25 @@ class DocumentImportSession {
       bangumiSubjectId: metadata.bangumiSubjectId,
       chapterPageCounts: document.chapterPageCounts,
     );
+  }
+
+  static Future<File> writeOriginalCover(
+    File original,
+    LocalComicDocument document, {
+    DocumentImportCancellation? cancellation,
+  }) async {
+    final cover = await document.readCover();
+    cancellation?.throwIfCancelled();
+    final format = detectFileType(cover.bytes);
+    final detected = format.mime == 'image/jpeg'
+        ? 'jpg'
+        : comicFileExtension('cover${format.ext}');
+    final extension = comicImageExtensions.contains(detected)
+        ? detected
+        : _normalizeExtension(cover.extension);
+    final file = original.parent.joinFile('${original.name}.cover.$extension');
+    await file.writeAsBytes(cover.bytes, flush: true);
+    return file;
   }
 
   static Future<({File? metadata, File? cover})> findSidecars(
@@ -275,19 +287,30 @@ class DocumentImportSession {
       return (metadata: null, cover: null);
     }
     siblings.sort((a, b) => compareComicFileNames(a.name, b.name));
-    final metadataName = '$fileName.metadata.json';
+    return matchSidecars(siblings, fileName);
+  }
+
+  static ({File? metadata, File? cover}) matchSidecars(
+    List<File> sortedSiblings,
+    String? prefix,
+  ) {
+    final metadataName = prefix == null
+        ? 'metadata.json'
+        : '$prefix.metadata.json';
     return (
       metadata:
-          siblings.where((file) => file.name == metadataName).firstOrNull ??
-          siblings
+          sortedSiblings
+              .where((file) => file.name == metadataName)
+              .firstOrNull ??
+          sortedSiblings
               .where(
                 (file) => file.name.toLowerCase() == metadataName.toLowerCase(),
               )
               .firstOrNull,
       cover: findMatchingComicCover(
-        siblings,
+        sortedSiblings,
         nameOf: (file) => file.name,
-        prefix: fileName,
+        prefix: prefix,
       ),
     );
   }

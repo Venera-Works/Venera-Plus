@@ -17,6 +17,7 @@ ComicMetaData mergeLocalComicMetadata(
   ComicMetaData fallback,
   Map<String, dynamic>? sidecar, {
   int? pageCount,
+  bool useChapterRanges = true,
 }) {
   if (sidecar == null) return fallback;
   final title = sidecar['title'];
@@ -37,7 +38,8 @@ ComicMetaData mergeLocalComicMetadata(
       null when sidecar.containsKey('bangumiSubjectId') => null,
       _ => fallback.bangumiSubjectId,
     },
-    chapters: chapters == null && sidecar.containsKey('chapters')
+    chapters:
+        !useChapterRanges || chapters == null && sidecar.containsKey('chapters')
         ? null
         : parseLocalComicChapterRanges(chapters, pageCount: pageCount) ??
               fallback.chapters,

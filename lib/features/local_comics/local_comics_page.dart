@@ -939,7 +939,11 @@ Future<bool> deleteLocalComics(
 enum _LocalDeleteAction { chapters, work }
 
 Set<String> _deletableChapterIds(LocalComic comic) {
-  if (comic.originalFileName != null || !comic.hasChapters) return {};
+  if (comic.isVolumeWork ||
+      comic.originalFileName != null ||
+      !comic.hasChapters) {
+    return {};
+  }
   return {
     for (final id in {
       ...comic.downloadedChapters,

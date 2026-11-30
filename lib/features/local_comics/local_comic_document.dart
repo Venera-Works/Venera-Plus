@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/file_system.dart';
@@ -11,6 +12,7 @@ import 'local.dart';
 import 'local_comic_metadata_rules.dart';
 
 const _documentPagePrefix = ImageDownloader.localDocumentPagePrefix;
+const _pdfPageDigestPrefix = 'sha256:';
 
 bool isLocalDocumentPageKey(String key) => key.startsWith(_documentPagePrefix);
 
@@ -136,23 +138,44 @@ class LocalComicDocument {
         _original.path,
       );
     }
-    return [for (final position in positions) _imageKey(comic, position)];
+    return [
+      for (final position in positions) _imageKey(_index, comic, position),
+    ];
   }
 
-  String _imageKey(LocalComic comic, int position) {
-    final entry = _index.entryAt(position);
-    // 路径从入库身份解析，页位置独立于旁车章节，版本用于刷新图片缓存。
-    final value = jsonEncode([
-      comic.comicType.value,
-      comic.id,
-      comic.createdAt.millisecondsSinceEpoch,
-      comic.originalFileName,
-      position,
-      entry?.name,
-      _index.extensionOf(entry),
-      _index.stamp,
-    ]);
-    return '$_documentPagePrefix${base64Url.encode(utf8.encode(value))}';
+  static Future<List<String>> volumeImageKeys(
+    File original,
+    LocalComic comic,
+    String member,
+  ) async {
+    final index = await _LocalDocumentIndex.load(original);
+    return List.generate(
+      index.pageCount,
+      (position) => _imageKey(index, comic, position, member: member),
+    );
+  }
+
+  static String _imageKey(
+    _LocalDocumentIndex index,
+    LocalComic comic,
+    int position, {
+    String? member,
+  }) {
+    final entry = index.entryAt(position);
+    // PDF 使用文件修订标识。ZIP 和 EPUB 可从已有索引识别原始图片。
+    return _encodeDocumentPage((
+      type: comic.comicType,
+      id: comic.id,
+      createdAt: comic.createdAt.millisecondsSinceEpoch,
+      relativePath: member ?? comic.originalFileName!,
+      position: position,
+      entry: entry?.name,
+      extension: index.extensionOf(entry),
+      stamp: member == null || entry == null
+          ? index.stamp
+          : _archivePageStamp(entry),
+      isVolumeWork: member != null,
+    ));
   }
 }
 
@@ -160,37 +183,80 @@ typedef _DocumentPage = ({
   ComicType type,
   String id,
   int createdAt,
-  String originalFileName,
+  String relativePath,
   int position,
   String? entry,
   String extension,
+  String stamp,
+  bool isVolumeWork,
 });
+
+String _encodeDocumentPage(_DocumentPage page, {String? stamp}) {
+  final value = jsonEncode([
+    page.type.value,
+    page.id,
+    page.createdAt,
+    page.relativePath,
+    page.position,
+    page.entry,
+    page.extension,
+    stamp ?? page.stamp,
+    if (page.isVolumeWork) true,
+  ]);
+  return '$_documentPagePrefix${base64Url.encode(utf8.encode(value))}';
+}
 
 _DocumentPage _parseDocumentPage(String key) {
   final value = jsonDecode(
     utf8.decode(base64Url.decode(key.substring(_documentPagePrefix.length))),
   );
-  if (value case [
-    final int type,
-    final String id,
-    final int createdAt,
-    final String originalFileName,
-    final int position,
-    final String? entry,
-    final String extension,
-    final String _,
-  ] when position >= 0 && comicImageExtensions.contains(extension)) {
+  if (value
+      case [
+        final int type,
+        final String id,
+        final int createdAt,
+        final String relativePath,
+        final int position,
+        final String? entry,
+        final String extension,
+        final String stamp,
+        ...final suffix,
+      ]
+      when position >= 0 &&
+          comicImageExtensions.contains(extension) &&
+          (suffix.isEmpty || suffix.length == 1 && suffix.single == true)) {
     return (
       type: ComicType(type),
       id: id,
       createdAt: createdAt,
-      originalFileName: originalFileName,
+      relativePath: relativePath,
       position: position,
       entry: entry,
       extension: extension,
+      stamp: stamp,
+      isVolumeWork: suffix.isNotEmpty,
     );
   }
   throw const FormatException('Invalid original comic page key');
+}
+
+String _archivePageStamp(RemoteZipEntry entry) =>
+    '${entry.crc32}:${entry.uncompressedSize}';
+
+String _pdfPageStamp(Uint8List bytes) =>
+    '$_pdfPageDigestPrefix${sha256.convert(bytes)}';
+
+bool isLocalPdfVolumePageKey(String key) {
+  if (!isLocalDocumentPageKey(key)) return false;
+  final page = _parseDocumentPage(key);
+  return page.isVolumeWork && page.entry == null;
+}
+
+/// 只为收藏的 PDF 页保存可跨迁库校验的内容标识。
+Future<String> localPdfVolumeFavoriteKey(String imageKey) async {
+  final page = _parseDocumentPage(imageKey);
+  final bytes = await readLocalComicPage(imageKey);
+  return _encodeDocumentPage(page, stamp: _pdfPageStamp(bytes));
 }
 
 /// 扩展名不带点，兼容旧导出器传入的路径。
@@ -203,8 +269,15 @@ Future<Uint8List> readLocalComicPage(
   String imageKey, {
   void Function()? checkStop,
   Future<void>? cancelSignal,
+  ({LocalComic comic, String member, int page})? expectedVolumePage,
 }) async {
   if (!isLocalDocumentPageKey(imageKey)) {
+    if (expectedVolumePage != null) {
+      throw FileSystemException(
+        'Original comic page is unavailable',
+        expectedVolumePage.member,
+      );
+    }
     return ImageDownloader.readLocalComicImage(
       imageKey,
       checkStop: checkStop,
@@ -214,16 +287,42 @@ Future<Uint8List> readLocalComicPage(
 
   checkStop?.call();
   final page = _parseDocumentPage(imageKey);
+  final hasPdfDigest =
+      page.isVolumeWork &&
+      page.entry == null &&
+      page.stamp.startsWith(_pdfPageDigestPrefix);
+  if (expectedVolumePage != null &&
+      (!page.isVolumeWork ||
+          page.id != expectedVolumePage.comic.id ||
+          page.type != expectedVolumePage.comic.comicType ||
+          page.relativePath != expectedVolumePage.member ||
+          page.position + 1 != expectedVolumePage.page ||
+          (page.entry == null && !hasPdfDigest))) {
+    throw FileSystemException(
+      'Original comic page is unavailable',
+      expectedVolumePage.member,
+    );
+  }
   final comic = LocalManager().find(page.id, page.type);
   if (comic == null ||
       comic.createdAt.millisecondsSinceEpoch != page.createdAt ||
-      comic.originalFileName != page.originalFileName) {
+      comic.isVolumeWork != page.isVolumeWork) {
     throw FileSystemException(
       'Original comic is unavailable',
-      page.originalFileName,
+      page.relativePath,
     );
   }
-  final original = comic.originalFile!;
+  final original = page.isVolumeWork
+      ? comic.volumeFile(page.relativePath)
+      : comic.originalFileName == page.relativePath
+      ? comic.originalFile
+      : null;
+  if (original == null) {
+    throw FileSystemException(
+      'Original comic is unavailable',
+      page.relativePath,
+    );
+  }
   final index = await _LocalDocumentIndex.load(original);
   checkStop?.call();
   if (page.position >= index.pageCount) {
@@ -236,7 +335,17 @@ Future<Uint8List> readLocalComicPage(
   if (page.entry != entry?.name || page.extension != index.extensionOf(entry)) {
     throw FileSystemException('Original comic page has changed', original.path);
   }
+  if (page.isVolumeWork &&
+      !hasPdfDigest &&
+      page.stamp != (entry == null ? index.stamp : _archivePageStamp(entry))) {
+    throw FileSystemException('Original comic page has changed', original.path);
+  }
   final bytes = await index.readImage(original, entry, page.position);
+  if ((page.isVolumeWork &&
+          await _LocalDocumentIndex._revisionOf(original) != index.revision) ||
+      (hasPdfDigest && _pdfPageStamp(bytes) != page.stamp)) {
+    throw FileSystemException('Original comic page has changed', original.path);
+  }
   checkStop?.call();
   return bytes;
 }

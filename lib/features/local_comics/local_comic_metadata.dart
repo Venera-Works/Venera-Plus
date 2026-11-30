@@ -246,14 +246,39 @@ class LocalComicMetadata {
         work.current != null &&
         (!automatic || _automaticEnabled);
 
-    final title = current.comic.title;
-    final original = work.comic.originalFileName;
+    final indexed = current.comic;
+    final original = indexed.originalFileName;
+    final fileNames = <String>[?original];
+    if (indexed.isVolumeWork) {
+      final workSeries = comicSeriesKey(indexed.title);
+      final namedVolumes = <String, ({String series, int number})>{};
+      for (final id in indexed.chapters!.ids) {
+        final name = id.split('/').last;
+        final volume = ComicVolumeName.parse(name);
+        final series = comicSeriesKey(volume.series);
+        if (volume.first case final number? when series.isNotEmpty) {
+          namedVolumes[name] = (series: series, number: number);
+        }
+      }
+      // 文件名中的系列须与书名一致，或有不同卷号的文件相互印证。
+      final sameSeries =
+          namedVolumes.values.map((volume) => volume.series).toSet().length ==
+          1;
+      final differentVolumes =
+          namedVolumes.values.map((volume) => volume.number).toSet().length > 1;
+      for (final entry in namedVolumes.entries) {
+        if (entry.value.series == workSeries ||
+            sameSeries && differentVolumes) {
+          fileNames.add(entry.key);
+        }
+      }
+    }
     try {
       final subject = await _bangumi.matchSubjectForMetadata(
-        title,
+        indexed.title,
         directoryTitle: original == null ? Directory(work.root).name : null,
-        fileNames: [?original],
-        authors: [current.comic.subtitle],
+        fileNames: fileNames,
+        authors: [indexed.subtitle],
         isCurrent: isCurrent,
       );
       if (!isCurrent()) {
@@ -368,33 +393,39 @@ class LocalComicMetadata {
 
     await ensureCurrent();
     final existing = snapshot.sidecar;
-    // 手动更新保留自定义字段和有效章节，无法解析的旁车须先修复。
+    // 手动更新保留自定义字段，无法解析的旁车须先修复。
     if (existing.present && existing.document == null) {
       if (existing.error case final error?) throw error;
       throw FileSystemException('Cannot read metadata', existing.file.path);
     }
     final metadata = comicMetadataFromBangumiSubject(subject);
-    final existingChapters = existing.document?['chapters'];
-    final ranges = snapshot.metadata.chapters;
-    final validChapters = parseLocalComicChapterRanges(existingChapters);
-    final preserveChapterDocument =
-        validChapters != null &&
-        ranges != null &&
-        validChapters.length == ranges.length &&
-        validChapters.indexed.every((entry) {
-          final chapter = ranges[entry.$1];
-          final candidate = entry.$2;
-          return candidate.title == chapter.title &&
-              candidate.start == chapter.start &&
-              candidate.end == chapter.end;
-        });
+    final fields = metadata.toJson();
+    if (snapshot.comic.isVolumeWork) {
+      // 分卷由独立原件组成，保留作品 JSON 中已有的章节字段。
+      fields.remove('chapters');
+    } else {
+      final existingChapters = existing.document?['chapters'];
+      final ranges = snapshot.metadata.chapters;
+      final validChapters = parseLocalComicChapterRanges(existingChapters);
+      final preserveChapterDocument =
+          validChapters != null &&
+          ranges != null &&
+          validChapters.length == ranges.length &&
+          validChapters.indexed.every((entry) {
+            final chapter = ranges[entry.$1];
+            final candidate = entry.$2;
+            return candidate.title == chapter.title &&
+                candidate.start == chapter.start &&
+                candidate.end == chapter.end;
+          });
+      fields['chapters'] = preserveChapterDocument
+          ? existingChapters
+          : ranges?.map((chapter) => chapter.toJson()).toList();
+    }
     final document = <String, dynamic>{
       ...?existing.document,
-      ...metadata.toJson(),
+      ...fields,
       'title': metadata.title.isEmpty ? snapshot.comic.title : metadata.title,
-      'chapters': preserveChapterDocument
-          ? existingChapters
-          : ranges?.map((chapter) => chapter.toJson()).toList(),
     };
     final written = await _writeSidecar(
       existing,
@@ -423,13 +454,14 @@ class _LocalMetadataWork {
     comic.directory,
     comic.originalFileName,
     comic.createdAt.millisecondsSinceEpoch,
+    if (comic.isVolumeWork) true,
   ]);
 
   String get key => jsonEncode([comic.id, identity, root]);
 
   String get sidecarPath => FilePath.join(
     root,
-    comic.originalFileName == null
+    comic.isVolumeWork || comic.originalFileName == null
         ? 'metadata.json'
         : '${comic.originalFileName}.metadata.json',
   );
@@ -441,6 +473,7 @@ class _LocalMetadataWork {
             current.createdAt.millisecondsSinceEpoch ==
                 comic.createdAt.millisecondsSinceEpoch &&
             current.directory == comic.directory &&
+            current.isVolumeWork == comic.isVolumeWork &&
             current.originalFileName == comic.originalFileName &&
             current.baseDir == root
         ? current
@@ -451,14 +484,17 @@ class _LocalMetadataWork {
       current ?? (throw StateError('This local comic has changed'.tl));
 
   Future<File?> findArchiveSidecar() async {
-    final original = requireCurrent().originalFile;
+    final original = _originalFile(requireCurrent());
     return original == null
         ? null
         : LocalComicDocument.findMetadataSidecar(original);
   }
 
+  File? _originalFile(LocalComic indexed) =>
+      indexed.isVolumeWork ? null : indexed.originalFile;
+
   Future<_OriginalRevision?> originalRevision() async {
-    final original = requireCurrent().originalFile;
+    final original = _originalFile(requireCurrent());
     if (original == null) {
       if (!await Directory(root).exists()) {
         throw FileSystemException('Local comic directory is unavailable', root);
@@ -482,13 +518,13 @@ class _LocalMetadataWork {
   }
 
   Future<_LocalMetadataSnapshot> inspect() async {
-    final indexed = requireCurrent();
-    final original = indexed.originalFile;
+    final original = _originalFile(requireCurrent());
     final revision = await originalRevision();
     final metadataFile = await findArchiveSidecar();
     final existing = await _SidecarSnapshot.read(
       metadataFile ?? File(sidecarPath),
     );
+    final indexed = requireCurrent();
     final ComicChapters? chapters;
     final Map<String, int> counts;
     final ComicMetaData metadata;
@@ -504,9 +540,10 @@ class _LocalMetadataWork {
       metadata = document.metadata;
       hasEmbedded = document.hasEmbeddedMetadata;
     } else {
-      final layout = await ComicFileSystemLayout.inspectAsync(Directory(root));
-      final rootPages = layout.rootPages.length;
-      if (!layout.hasImages) {
+      final layout = indexed.isVolumeWork
+          ? null
+          : await ComicFileSystemLayout.inspectAsync(Directory(root));
+      if (layout?.hasImages == false) {
         throw FileSystemException('Local comic directory has no pages', root);
       }
       metadata = mergeLocalComicMetadata(
@@ -518,10 +555,17 @@ class _LocalMetadataWork {
           bangumiSubjectId: indexed.bangumiSubjectId,
         ),
         existing.document,
-        pageCount: layout.useChapterDirectories ? null : rootPages,
+        pageCount: layout?.useChapterDirectories == true
+            ? null
+            : layout?.rootPages.length,
+        useChapterRanges: !indexed.isVolumeWork,
       );
       final ranges = metadata.chapters ?? const <ComicChapter>[];
-      if (layout.useChapterDirectories) {
+      if (layout == null) {
+        // 卷的相对路径、版本分组和已缓存页数来自索引。
+        chapters = indexed.chapters;
+        counts = indexed.chapterPageCounts;
+      } else if (layout.useChapterDirectories) {
         counts = {
           for (final chapter in layout.chapters)
             chapter.title: chapter.pages.length,
@@ -551,7 +595,7 @@ class _LocalMetadataWork {
         };
       } else {
         chapters = null;
-        counts = {'': rootPages};
+        counts = {'': layout.rootPages.length};
       }
       hasEmbedded = false;
     }
@@ -570,10 +614,13 @@ class _LocalMetadataWork {
         chapters: chapters,
         cover: live.cover,
         comicType: indexed.comicType,
-        downloadedChapters: chapters?.ids.toList() ?? const [],
+        downloadedChapters: indexed.isVolumeWork
+            ? indexed.downloadedChapters
+            : chapters?.ids.toList() ?? const [],
         incompleteChapters: live.incompleteChapters,
         createdAt: indexed.createdAt,
         originalFileName: indexed.originalFileName,
+        isVolumeWork: indexed.isVolumeWork,
         description: metadata.description,
         bangumiSubjectId: metadata.bangumiSubjectId,
         chapterPageCounts: counts,

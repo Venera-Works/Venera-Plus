@@ -19,7 +19,8 @@ Future<File> createPdfFromComicIsolate(
   final chapters = await localComicExportChapters(comic);
   final pages = [for (final chapter in chapters) ...chapter.pages];
   final cover = 'file://${comic.coverFile.path}';
-  if (comic.originalFileName == null &&
+  if (!comic.isVolumeWork &&
+      comic.originalFileName == null &&
       comic.cover.isNotEmpty &&
       !pages.contains(cover)) {
     pages.insert(0, cover);

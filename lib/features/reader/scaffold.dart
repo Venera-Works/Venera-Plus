@@ -13,6 +13,7 @@ import 'package:venera_plus/components/side_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/history/history.dart';
+import 'package:venera_plus/features/local_comics/local_comic_document.dart';
 import 'package:venera_plus/features/reader/brightness.dart';
 import 'package:venera_plus/features/reader/auto_reading.dart';
 import 'package:venera_plus/features/reader/chapter_comments.dart';
@@ -403,10 +404,10 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   void addImageFavorite() async {
     final selection = await _selectImageReference();
     if (!mounted || selection == null) return;
-    toggleImageFavorite(selection);
+    await toggleImageFavorite(selection);
   }
 
-  bool? toggleImageFavorite(ReaderImageReference selection) {
+  FutureOr<bool?> toggleImageFavorite(ReaderImageReference selection) {
     final reader = context.reader;
     final images = reader.images;
     final page = selection.page;
@@ -418,10 +419,13 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         chapter != reader.chapter) {
       return null;
     }
-    try {
-      final sourceKey = reader.type.sourceKey;
+    final sourceKey = reader.type.sourceKey;
+    final chapterTitle = reader.chapterTitle ?? 'Full comic'.tl;
+    final coordinates = (selection.eid, chapter, page);
+    bool save(String imageKey, String? firstImageKey) {
+      final manager = ImageFavoriteManager();
       final comic =
-          ImageFavoriteManager().find(reader.cid, sourceKey) ??
+          manager.find(reader.cid, sourceKey) ??
           ImageFavoritesComic(
             reader.cid,
             [],
@@ -435,34 +439,25 @@ class ReaderScaffoldState extends State<ReaderScaffold>
             reader.history?.subtitle ?? '',
             images.length,
           );
+      final image = ImageFavorite(
+        page,
+        imageKey,
+        false,
+        selection.eid,
+        reader.cid,
+        chapter,
+        sourceKey,
+        chapterTitle,
+      );
+      final previous = _imageFavorites[coordinates];
       final collected = comic.toggleImageFavorite(
-        ImageFavorite(
-          page,
-          selection.imageKey,
-          false,
-          selection.eid,
-          reader.cid,
-          chapter,
-          sourceKey,
-          reader.chapterTitle ?? "Full comic".tl,
-        ),
-        firstImageKey: images.first,
+        image,
+        firstImageKey: firstImageKey,
         chapterPageCount: images.length,
       );
-      ImageFavoriteManager().addOrUpdateOrDelete(comic);
+      manager.addOrUpdateOrDelete(comic);
       if (!collected) {
-        ImageFavoritesProvider.deleteFromCache(
-          ImageFavorite(
-            page,
-            selection.imageKey,
-            false,
-            selection.eid,
-            reader.cid,
-            chapter,
-            sourceKey,
-            reader.chapterTitle ?? '',
-          ),
-        );
+        unawaited(ImageFavoritesProvider.deleteFromCache(previous ?? image));
       }
       showToast(
         message: collected
@@ -472,10 +467,34 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         seconds: 1,
       );
       return collected;
-    } catch (e, stackTrace) {
-      Log.error("Image Favorite", e, stackTrace);
-      showToast(message: e.toString(), context: context, seconds: 1);
+    }
+
+    bool? onError(Object error, StackTrace stackTrace) {
+      Log.error('Image Favorite', error, stackTrace);
+      if (mounted) {
+        showToast(message: error.toString(), context: context, seconds: 1);
+      }
       return null;
+    }
+
+    try {
+      final key = selection.imageKey;
+      if (!isLocalPdfVolumePageKey(key)) return save(key, images.first);
+      if (canUncollectImageFavorite(_imageFavorites[coordinates])) {
+        return save(key, null);
+      }
+      // 分卷 PDF 收藏只读取用户选中的一页。
+      return localPdfVolumeFavoriteKey(key)
+          .then<bool?>((savedKey) {
+            if (!mounted ||
+                canUncollectImageFavorite(_imageFavorites[coordinates])) {
+              return null;
+            }
+            return save(savedKey, null);
+          })
+          .catchError(onError);
+    } catch (error, stackTrace) {
+      return onError(error, stackTrace);
     }
   }
 

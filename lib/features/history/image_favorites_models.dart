@@ -185,7 +185,7 @@ class ImageFavoritesComic {
   /// Toggle an explicit favorite while retaining the gallery's automatic cover.
   bool toggleImageFavorite(
     ImageFavorite image, {
-    required String firstImageKey,
+    required String? firstImageKey,
     required int chapterPageCount,
   }) {
     var chapter = imageFavoritesEp.where((ep) => ep.ep == image.ep).firstOrNull;
@@ -216,9 +216,8 @@ class ImageFavoritesComic {
     }
     if (chapter.imageFavorites.every((entry) => entry.isAutoFavorite == true)) {
       imageFavoritesEp.remove(chapter);
-    } else if (!chapter.imageFavorites.any(
-      (entry) => entry.page == firstPage,
-    )) {
+    } else if (firstImageKey != null &&
+        !chapter.imageFavorites.any((entry) => entry.page == firstPage)) {
       chapter.imageFavorites.add(
         image.copyWith(
           page: firstPage,
