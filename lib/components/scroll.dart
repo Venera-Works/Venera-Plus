@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -280,14 +282,19 @@ class AppRefreshIndicator extends StatefulWidget {
   State<AppRefreshIndicator> createState() => _AppRefreshIndicatorState();
 }
 
+enum _TouchPullPhase { idle, dragging, ignoringBounce }
+
 class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
+  static const _maxTouchPullDistance = 56.0;
   static const _trackpadPullDistance = 56.0;
   static const _mouseDragDistance = 72.0;
 
   final _refreshIndicatorKey = GlobalKey<RefreshIndicatorState>();
+  final _touchPointers = <int>{};
 
   ScrollMetrics? _metrics;
   Future<void>? _activeRefresh;
+  _TouchPullPhase _touchPullPhase = _TouchPullPhase.idle;
   double _pendingPullDistance = 0;
   bool _pullLatched = false;
   _MouseRefreshDrag? _mouseDrag;
@@ -334,6 +341,17 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
     if (notification.depth == 0) {
       _metrics = notification.metrics;
       _resetPullWhenAwayFromTop();
+      if (notification is ScrollStartNotification) {
+        final isTouchPull =
+            _touchPointers.length == 1 &&
+            notification.dragDetails?.kind == PointerDeviceKind.touch &&
+            _isAtTop;
+        _touchPullPhase = isTouchPull
+            ? _TouchPullPhase.dragging
+            : _TouchPullPhase.idle;
+      } else if (notification is ScrollEndNotification) {
+        _touchPullPhase = _TouchPullPhase.idle;
+      }
     }
     return false;
   }
@@ -382,6 +400,14 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
   void _handlePointerDown(PointerDownEvent event) {
     _pendingPullDistance = 0;
     _pullLatched = false;
+    if (event.kind == PointerDeviceKind.touch &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS)) {
+      _touchPointers.add(event.pointer);
+      if (_touchPullPhase == _TouchPullPhase.dragging) {
+        _touchPullPhase = _TouchPullPhase.idle;
+      }
+    }
     if (event.kind == PointerDeviceKind.mouse &&
         (event.buttons & kPrimaryMouseButton) != 0 &&
         _isAtTop) {
@@ -432,6 +458,32 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
       _pendingPullDistance = 0;
       _pullLatched = false;
     }
+
+    if (!_touchPointers.remove(event.pointer) ||
+        _touchPullPhase != _TouchPullPhase.dragging) {
+      return;
+    }
+    _touchPullPhase = _TouchPullPhase.idle;
+    final metrics = _metrics;
+    if (event is! PointerUpEvent || _activeRefresh != null || metrics == null) {
+      return;
+    }
+
+    final pullDistance = switch (metrics.axisDirection) {
+      AxisDirection.down => metrics.minScrollExtent - metrics.pixels,
+      AxisDirection.up => metrics.pixels - metrics.maxScrollExtent,
+      _ => 0.0,
+    };
+    final triggerDistance = math.min(
+      _maxTouchPullDistance,
+      metrics.viewportDimension / 8,
+    );
+    if (pullDistance < triggerDistance) {
+      // 松手后的惯性位移不计入本次下拉距离。
+      _touchPullPhase = _TouchPullPhase.ignoringBounce;
+      return;
+    }
+    _showRefresh();
   }
 
   void _handlePanZoomStart(PointerPanZoomStartEvent event) {
@@ -457,9 +509,7 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
                 exception: error,
                 stack: stackTrace,
                 library: 'AppRefreshIndicator',
-                context: ErrorDescription(
-                  'while refreshing from desktop scroll input',
-                ),
+                context: ErrorDescription('处理下拉刷新手势时'),
               ),
             );
           },
@@ -485,6 +535,11 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
           child: RefreshIndicator(
             key: _refreshIndicatorKey,
             onRefresh: _handleRefresh,
+            notificationPredicate: (notification) =>
+                defaultScrollNotificationPredicate(notification) &&
+                !(_touchPullPhase == _TouchPullPhase.ignoringBounce &&
+                    notification is ScrollUpdateNotification &&
+                    notification.dragDetails == null),
             child: widget.child,
           ),
         ),

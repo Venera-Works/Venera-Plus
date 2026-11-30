@@ -279,31 +279,61 @@ void main() {
     refreshes.last.complete();
     await tester.pumpAndSettle();
   });
-  testWidgets('touch pull-to-refresh remains available', (tester) async {
-    final refresh = Completer<void>();
+  testWidgets('touch refresh uses the shorter pull distance on release', (
+    tester,
+  ) async {
     var refreshCount = 0;
     await tester.pumpWidget(
       _refreshTestApp(
-        onRefresh: () {
+        onRefresh: () async {
           refreshCount++;
-          return refresh.future;
         },
+        child: ListView.builder(
+          key: _listKey,
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
+          itemCount: 30,
+          itemExtent: 48,
+          itemBuilder: (context, index) => Text('Item $index'),
+        ),
       ),
     );
     await tester.pump();
 
-    final gesture = await tester.startGesture(
-      tester.getCenter(find.byKey(_listKey)),
+    final pointerPosition = tester.getCenter(find.byKey(_listKey));
+    final scrollPosition = tester
+        .state<ScrollableState>(find.byType(Scrollable))
+        .position;
+    final shortPull = await tester.startGesture(pointerPosition);
+    for (var step = 1; step <= 3; step++) {
+      await shortPull.moveBy(
+        const Offset(0, 27),
+        timeStamp: Duration(milliseconds: 6 * step),
+      );
+    }
+    expect(
+      scrollPosition.minScrollExtent - scrollPosition.pixels,
+      inExclusiveRange(0.0, 56.0),
     );
-    await gesture.moveBy(const Offset(0, 300));
-    await gesture.up();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-
-    expect(refreshCount, 1);
-    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
-
-    refresh.complete();
+    await shortPull.up(timeStamp: const Duration(milliseconds: 24));
     await tester.pumpAndSettle();
+    expect(refreshCount, 0);
+
+    final pull = await tester.startGesture(pointerPosition);
+    await pull.moveBy(const Offset(0, 30));
+    await pull.moveBy(const Offset(0, 64));
+    expect(
+      scrollPosition.minScrollExtent - scrollPosition.pixels,
+      allOf(
+        greaterThanOrEqualTo(56.0),
+        lessThan(scrollPosition.viewportDimension / 6),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(refreshCount, 0);
+    await pull.up();
+    await tester.pumpAndSettle();
+    expect(refreshCount, 1);
   });
 }
