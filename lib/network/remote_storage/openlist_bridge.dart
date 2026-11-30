@@ -36,9 +36,7 @@ class EmbeddedOpenListRpc implements OpenListRpcClient {
       }
       final response = Platform.isAndroid || Platform.isIOS
           ? await _channel.invokeMethod<String>('invoke', message)
-          : await Isolate.run(
-              () => _invokeDesktop(message, desktopLibraryPath),
-            );
+          : await _invokeDesktop(message, desktopLibraryPath);
       return _decodeResponse(response);
     } catch (error) {
       return {
@@ -52,9 +50,12 @@ class EmbeddedOpenListRpc implements OpenListRpcClient {
       .then((value) => value == true)
       .catchError((_) => false);
 
-  static String _invokeDesktop(String request, String? libraryPath) {
-    final abi = _OpenListAbi.open(libraryPath);
-    return abi.invoke(request);
+  static Future<String> _invokeDesktop(String request, String? libraryPath) {
+    // 在静态方法内创建闭包，避免把持有 Future 的 RPC 实例传给 isolate。
+    return Isolate.run(() {
+      final abi = _OpenListAbi.open(libraryPath);
+      return abi.invoke(request);
+    });
   }
 
   static Map<String, dynamic> _decodeResponse(String? response) {
