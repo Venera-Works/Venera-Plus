@@ -13,6 +13,7 @@ import "package:venera_plus/features/comic_source/comic_source.dart";
 import "package:venera_plus/foundation/translations.dart";
 import "package:venera_plus/foundation/widget_utils.dart";
 import 'package:venera_plus/foundation/search_history.dart';
+import 'package:venera_plus/routing/comic_navigation.dart';
 
 import 'search_filter.dart';
 import 'search_options.dart';
@@ -245,7 +246,7 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
       onTap: onComicTap != null
           ? () => onComicTap(c)
           : c is LocalComic
-          ? c.read
+          ? () => openComic(context, c, read: false)
           : null,
       withTitle: true,
     ).paddingLeft(_kLeftPadding).paddingBottom(2);

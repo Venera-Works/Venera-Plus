@@ -290,9 +290,9 @@ void main() {
           expect(images, hasLength(2));
           for (final imageUri in images) {
             final imagePath = imageUri.replaceFirst('file://', '');
-            expect(File(imagePath).readAsBytesSync(), pageBytes);
+            expect(await readLocalComicPage(imagePath), pageBytes);
             expect(
-              image.decodeJpg(File(imagePath).readAsBytesSync())!.height,
+              image.decodeJpg(await readLocalComicPage(imagePath))!.height,
               3,
             );
           }

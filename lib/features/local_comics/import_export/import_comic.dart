@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -10,6 +9,8 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
+import 'package:venera_plus/features/local_comics/local_comic_metadata.dart';
+import 'package:venera_plus/features/local_comics/local_comic_metadata_rules.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -33,15 +34,15 @@ class ImportComic {
   const ImportComic({this.selectedFolder, this.copyToLocal = true});
 
   Future<bool> cbz() => LocalComicStorageGuard.instance.runImport(() async {
-    var file = await selectFile(ext: ['cbz', 'zip', '7z', 'cb7']);
-    if (file == null) {
-      return false;
-    }
+    final selection = await selectNamedFile(ext: ['cbz', 'zip', '7z', 'cb7']);
+    if (selection == null) return false;
     var controller = showLoadingDialog(App.rootContext, allowCancel: false);
     late final ({int importedCount, List<String> failures}) result;
     try {
       result = await CBZ.importArchive(
-        File(file.path),
+        await selection.prepare(),
+        originalFileName: selection.name,
+        discoverSidecars: selection.canAccessAdjacentFiles,
         registerComic: (comic) => registerComic(comic, folder: selectedFolder),
       );
     } catch (e, s) {
@@ -50,6 +51,7 @@ class ImportComic {
       return false;
     } finally {
       controller.close();
+      await _releaseSelection(selection);
     }
     await _showArchiveImportResult(
       importedCount: result.importedCount,
@@ -61,11 +63,13 @@ class ImportComic {
   Future<bool> multipleCbz() =>
       LocalComicStorageGuard.instance.runImport(() async {
         var picker = DirectoryPicker();
-        var dir = await picker.pickDirectory(directAccess: true);
+        var dir = await picker.pickDirectory();
         if (dir == null) {
           return false;
         }
-        var files = (await dir.list().toList()).whereType<File>().toList();
+        var files = (await dir.list(followLinks: false).toList())
+            .whereType<File>()
+            .toList();
         files.removeWhere((file) => !isComicArchiveFileName(file.name));
         files.sort((a, b) => compareComicFileNames(a.name, b.name));
         var controller = showLoadingDialog(App.rootContext, allowCancel: false);
@@ -142,19 +146,22 @@ class ImportComic {
       if (selected.isEmpty) return false;
       final task = PdfImportTasks.instance.add(
         files: selected,
-        batch: PdfImportBatch(
-          containsTitle: (title) => LocalManager().findByName(title) != null,
-          importFile: (file, title, onProgress, cancellation) async {
-            await PdfComicImporter.import(
-              file,
-              title: title,
-              onProgress: onProgress,
-              cancellation: cancellation,
-              registerComic: (comic) =>
-                  registerComic(comic, folder: selectedFolder),
-            );
-          },
-        ),
+        batch: PdfImportBatch.documents((
+          selection,
+          file,
+          onProgress,
+          cancellation,
+        ) async {
+          await PdfComicImporter.import(
+            file,
+            originalFileName: selection.name,
+            discoverSidecars: selection.canAccessAdjacentFiles,
+            onProgress: onProgress,
+            cancellation: cancellation,
+            registerComic: (comic) =>
+                registerComic(comic, folder: selectedFolder),
+          );
+        }),
       );
       await showPdfImportDialog(context: App.rootContext, task: task);
       // Closing the view accepts the task. Its eventual completion must not
@@ -168,7 +175,7 @@ class ImportComic {
   }
 
   Future<bool> epub() => LocalComicStorageGuard.instance.runImport(() async {
-    final selected = await selectFile(ext: ['epub']);
+    final selected = await selectNamedFile(ext: ['epub']);
     if (selected == null) return false;
     final controller = showLoadingDialog(
       App.rootContext,
@@ -176,29 +183,50 @@ class ImportComic {
       withProgress: true,
       message: 'Importing EPUB'.tl,
     );
-    LocalComic? comic;
     try {
-      comic = await EpubComicImporter.import(
-        File(selected.path),
+      await EpubComicImporter.import(
+        await selected.prepare(),
+        originalFileName: selected.name,
+        discoverSidecars: selected.canAccessAdjacentFiles,
+        registerComic: (comic) => registerComic(comic, folder: selectedFolder),
         onProgress: (current, total) {
-          controller
-            ..setProgress(current / total)
-            ..setMessage(
-              'Importing EPUB (@a/@b)'.tlParams({'a': current, 'b': total}),
-            );
+          if (total <= 0 || current < total) {
+            controller
+              ..setProgress(total <= 0 ? null : current / total)
+              ..setMessage(
+                'Copying EPUB (@current/@total)'.tlParams({
+                  'current': bytesToReadableString(current),
+                  'total': total <= 0 ? '—' : bytesToReadableString(total),
+                }),
+              );
+          } else {
+            controller
+              ..setProgress(1)
+              ..setMessage('Importing EPUB'.tl);
+          }
         },
       );
     } catch (e, s) {
       Log.error('Import EPUB', e.toString(), s);
       App.rootContext.showMessage(message: _documentImportError(e));
+      return false;
     } finally {
       controller.close();
+      await _releaseSelection(selected);
     }
-    if (comic == null) return false;
-    return registerComics({
-      selectedFolder: [comic],
-    }, false);
+    App.rootContext.showMessage(
+      message: 'Imported @a comics'.tlParams({'a': 1}),
+    );
+    return true;
   });
+
+  static Future<void> _releaseSelection(FileSelection selection) async {
+    try {
+      await selection.dispose();
+    } catch (error, stack) {
+      Log.error('Import Comic cleanup', error, stack);
+    }
+  }
 
   static String _documentImportError(Object error) {
     final message = error is FormatException
@@ -325,36 +353,102 @@ class ImportComic {
   Future<bool> directory(bool single) =>
       LocalComicStorageGuard.instance.runImport(() async {
         final picker = DirectoryPicker();
-        final path = await picker.pickDirectory();
-        if (path == null) {
-          return false;
+        final directory = await picker.pickDirectory();
+        if (directory == null) return false;
+        final images = <LocalComic>[];
+        final originals = <File>[];
+        final failures = <String>[];
+        var importedFiles = 0;
+        final controller = showLoadingDialog(
+          App.rootContext,
+          allowCancel: false,
+        );
+
+        Future<void> inspect(Directory candidate) async {
+          final layout = await ComicFileSystemLayout.inspectAsync(candidate);
+          if (layout.hasImages) {
+            final comic = await _checkSingleComic(candidate, layout: layout);
+            if (comic != null) images.add(comic);
+          } else {
+            originals.addAll(await _findOriginals(candidate));
+          }
         }
-        Map<String?, List<LocalComic>> imported = {selectedFolder: []};
+
         try {
           if (single) {
-            var result = await _checkSingleComic(path);
-            if (result != null) {
-              imported[selectedFolder]!.add(result);
-            } else {
+            await inspect(directory);
+            if (images.isEmpty && originals.length != 1) {
               App.rootContext.showMessage(message: "Invalid Comic".tl);
               return false;
             }
           } else {
-            await for (var entry in path.list()) {
+            await for (final entry in directory.list(followLinks: false)) {
+              if (isIgnoredComicStorageEntry(entry.name)) continue;
               if (entry is Directory) {
-                var result = await _checkSingleComic(entry);
-                if (result != null) {
-                  imported[selectedFolder]!.add(result);
-                }
+                await inspect(entry);
+              } else if (entry is File && _isImportableOriginal(entry)) {
+                originals.add(entry);
               }
+            }
+          }
+          originals.sort((a, b) => compareComicFileNames(a.name, b.name));
+          for (final file in originals) {
+            try {
+              final extension = comicFileExtension(file.name);
+              Future<void> register(LocalComic comic) =>
+                  registerComic(comic, folder: selectedFolder);
+              if (isComicArchiveFileName(file.name)) {
+                final result = await CBZ.importArchive(
+                  file,
+                  registerComic: register,
+                  failurePrefix: file.name,
+                );
+                importedFiles += result.importedCount;
+                failures.addAll(result.failures);
+              } else {
+                if (extension == 'pdf') {
+                  await PdfComicImporter.import(file, registerComic: register);
+                } else {
+                  await EpubComicImporter.import(file, registerComic: register);
+                }
+                importedFiles++;
+              }
+            } catch (error, stack) {
+              Log.error('Import Comic', '${file.name}: $error', stack);
+              failures.add('${file.name}: ${_documentImportError(error)}');
             }
           }
         } catch (e, s) {
           Log.error("Import Comic", e.toString(), s);
           App.rootContext.showMessage(message: e.toString());
+        } finally {
+          controller.close();
         }
-        return registerComics(imported, copyToLocal);
+        if (originals.isNotEmpty) {
+          await _showArchiveImportResult(
+            importedCount: importedFiles,
+            failures: failures,
+          );
+        }
+        final registeredImages = await registerComics({
+          selectedFolder: images,
+        }, copyToLocal);
+        return registeredImages || importedFiles > 0;
       });
+
+  static bool _isImportableOriginal(File file) =>
+      isComicArchiveFileName(file.name) ||
+      const {'epub', 'pdf'}.contains(comicFileExtension(file.name));
+
+  static Future<List<File>> _findOriginals(Directory directory) async =>
+      (await directory.list(followLinks: false).toList())
+          .whereType<File>()
+          .where(
+            (file) =>
+                !isIgnoredComicStorageEntry(file.name) &&
+                _isImportableOriginal(file),
+          )
+          .toList();
 
   Future<bool> localDownloads() async {
     try {
@@ -370,6 +464,10 @@ class ImportComic {
   Future<bool> _scanLocalDownloads() async {
     final manager = LocalManager();
     final localDir = manager.directory;
+    final registeredDirectories = {
+      for (final comic in manager.getComics(LocalSortType.name))
+        path.canonicalize(comic.baseDir),
+    };
     // 保留任务引用，扫描期间仍可识别刚分配目录或进入取消清理的任务。
     final downloads = manager.downloadsWithUnfinishedOutput.toList();
     final cancelledOutputs = manager.cancelledDownloadOutputs.toList();
@@ -394,20 +492,46 @@ class ImportComic {
         controller.close();
         return false;
       }
-      await for (var entry in localDir.list()) {
+      await for (var entry in localDir.list(followLinks: false)) {
         if (cancelled) {
           break;
         }
-        if (entry is Directory && !isDownloadOutput(entry.path)) {
-          var stat = await entry.stat();
-          var result = await _checkSingleComic(
-            entry,
-            createTime: stat.modified,
-            useRelativePath: true,
-          );
-          if (result != null && !isDownloadOutput(entry.path)) {
-            imported[null]!.add(result);
+        if (entry is! Directory ||
+            isIgnoredComicStorageEntry(entry.name) ||
+            isDownloadOutput(entry.path) ||
+            registeredDirectories.contains(path.canonicalize(entry.path))) {
+          continue;
+        }
+        try {
+          final stat = await entry.stat();
+          final layout = await ComicFileSystemLayout.inspectAsync(entry);
+          final LocalComic? comic;
+          if (layout.hasImages) {
+            comic = await _checkSingleComic(
+              entry,
+              layout: layout,
+              createTime: stat.modified,
+              useRelativePath: true,
+            );
+          } else {
+            final originals = await _findOriginals(entry);
+            if (originals.length != 1 ||
+                const {
+                  '7z',
+                  'cb7',
+                }.contains(comicFileExtension(originals.single.name))) {
+              continue;
+            }
+            comic = await DocumentImportSession.readOriginal(
+              originals.single,
+              createdAt: stat.modified,
+            );
           }
+          if (comic != null && !isDownloadOutput(entry.path)) {
+            imported[null]!.add(comic);
+          }
+        } catch (error, stack) {
+          Log.error('Import Comic', '${entry.name}: $error', stack);
         }
       }
       if (!cancelled && imported[null]!.isEmpty) {
@@ -425,6 +549,7 @@ class ImportComic {
   //Automatically search for cover image and chapters
   Future<LocalComic?> _checkSingleComic(
     Directory directory, {
+    ComicFileSystemLayout? layout,
     String? id,
     String? title,
     String? subtitle,
@@ -434,11 +559,7 @@ class ImportComic {
   }) async {
     if (!(await directory.exists())) return null;
     var name = title ?? directory.name;
-    if (LocalManager().findByName(name) != null) {
-      Log.info("Import Comic", "Comic already exists: $name");
-      return null;
-    }
-    final layout = await ComicFileSystemLayout.inspectAsync(directory);
+    layout ??= await ComicFileSystemLayout.inspectAsync(directory);
     if (layout.nestedDirectories.isNotEmpty) {
       final nested = layout.nestedDirectories.first;
       Log.info(
@@ -452,39 +573,70 @@ class ImportComic {
       Log.info("Import Comic", "Invalid Comic: $name\nNo cover image found.");
       return null;
     }
-    final chapters = layout.useChapterDirectories
-        ? layout.chapters.map((chapter) => chapter.title).toList()
-        : const <String>[];
     final coverPath = layout.relativePath(cover);
     var directoryPath = useRelativePath ? directory.name : directory.path;
-    ComicMetaData? metadata;
+    final fallback = ComicMetaData(
+      title: name,
+      author: subtitle ?? '',
+      tags: const [],
+    );
+    ComicMetaData metadata = fallback;
     final metadataFile = directory.joinFile('metadata.json');
     try {
       if (await metadataFile.exists()) {
-        metadata = ComicMetaData.fromJson(
-          jsonDecode(await metadataFile.readAsString()),
+        metadata = mergeLocalComicMetadata(
+          fallback,
+          decodeLocalComicMetadata(await metadataFile.readAsString()),
+          pageCount: layout.useChapterDirectories
+              ? null
+              : layout.rootPages.length,
         );
       }
     } catch (error) {
       Log.warning('Import Comic', '读取目录元数据失败：$error');
     }
+    name = title ?? metadata.title.trim();
+    if (LocalManager().findByName(name) != null ||
+        (useRelativePath &&
+            LocalManager().findByName(directory.name) != null)) {
+      Log.info("Import Comic", "Comic already exists: $name");
+      return null;
+    }
+    final chapterTitles = <String, String>{};
+    final pageCounts = <String, int>{};
+    if (layout.useChapterDirectories) {
+      for (final chapter in layout.chapters) {
+        chapterTitles[chapter.title] = chapter.title;
+        pageCounts[chapter.title] = chapter.pages.length;
+      }
+    } else if (metadata.chapters case final chapters?
+        when chapters.isNotEmpty) {
+      for (final (index, chapter) in chapters.indexed) {
+        final id = '$localComicRangeChapterPrefix$index';
+        chapterTitles[id] = chapter.title;
+        pageCounts[id] = chapter.end - chapter.start + 1;
+      }
+    } else {
+      pageCounts[''] = layout.rootPages.length;
+    }
     return LocalComic(
       id: id ?? '0',
       title: name,
       subtitle: subtitle == null || subtitle.isEmpty
-          ? metadata?.author ?? ''
+          ? metadata.author
           : subtitle,
-      tags: {...?tags, ...?metadata?.tags}.toList(),
+      tags: {...?tags, ...metadata.tags}.toList(),
       directory: directoryPath,
-      chapters: layout.useChapterDirectories
-          ? ComicChapters(Map.fromIterables(chapters, chapters))
-          : null,
+      chapters: chapterTitles.isEmpty ? null : ComicChapters(chapterTitles),
       cover: coverPath,
       comicType: ComicType.local,
-      downloadedChapters: chapters,
+      downloadedChapters: chapterTitles.keys.toList(),
       createdAt: createTime != null && createTime.millisecondsSinceEpoch > 0
           ? createTime
           : DateTime.now(),
+      description: metadata.description,
+      bangumiSubjectId: metadata.bangumiSubjectId,
+      chapterPageCounts: pageCounts,
     );
   }
 
@@ -554,6 +706,7 @@ class ImportComic {
 
   Future<Map<String?, List<LocalComic>>> _copyComicsToLocalDir(
     Map<String?, List<LocalComic>> comics,
+    Set<String> ownedDirectories,
   ) async {
     var destPath = LocalManager().path;
     Map<String?, List<LocalComic>> result = {};
@@ -576,15 +729,14 @@ class ImportComic {
       }
 
       try {
-        // copy the comics to the local directory
+        final targets = _reserveCopyDirectories(
+          comics[favoriteFolder]!.map((e) => e.directory).toList(),
+          destPath,
+        );
+        ownedDirectories.addAll(targets.values);
         var pathMap = await compute<Map<String, dynamic>, Map<String, String>>(
           _copyDirectories,
-          {
-            'targets': _reserveCopyDirectories(
-              comics[favoriteFolder]!.map((e) => e.directory).toList(),
-              destPath,
-            ),
-          },
+          {'targets': targets},
         );
         //Construct a new object since LocalComic.directory is a final String
         for (var c in comics[favoriteFolder]!) {
@@ -604,6 +756,10 @@ class ImportComic {
               comicType: c.comicType,
               downloadedChapters: c.downloadedChapters,
               createdAt: c.createdAt,
+              originalFileName: c.originalFileName,
+              description: c.description,
+              bangumiSubjectId: c.bangumiSubjectId,
+              chapterPageCounts: c.chapterPageCounts,
             ),
           );
         }
@@ -621,14 +777,19 @@ class ImportComic {
     bool copy,
   ) async {
     if (importedComics.values.every((comics) => comics.isEmpty)) return false;
+    final ownedDirectories = <String>{};
     try {
       if (copy) {
-        importedComics = await _copyComicsToLocalDir(importedComics);
+        importedComics = await _copyComicsToLocalDir(
+          importedComics,
+          ownedDirectories,
+        );
       }
       int importedCount = 0;
       for (var folder in importedComics.keys) {
         for (var comic in importedComics[folder]!) {
           await registerComic(comic, folder: folder);
+          ownedDirectories.remove(comic.directory);
           importedCount++;
         }
       }
@@ -640,21 +801,27 @@ class ImportComic {
       App.rootContext.showMessage(message: "Failed to register comics".tl);
       Log.error("Import Comic", e.toString(), s);
       return false;
+    } finally {
+      for (final directory in ownedDirectories) {
+        await Directory(directory).deleteIgnoreError(recursive: true);
+      }
     }
     return true;
   }
 
   Future<void> registerComic(LocalComic comic, {String? folder}) async {
     final manager = LocalManager();
-    final id = manager.findValidId(ComicType.local);
+    final id = manager.findValidId(comic.comicType);
     final favorites = folder == null ? null : LocalFavoritesManager();
     if (folder != null && !favorites!.existsFolder(folder)) {
       throw const FormatException('Favorite folder no longer exists');
     }
     await manager.add(comic, id);
+    var addingFavorite = false;
     try {
       if (folder != null) {
-        favorites!.addComic(
+        addingFavorite = true;
+        final added = favorites!.addComic(
           folder,
           FavoriteItem(
             id: id,
@@ -666,14 +833,29 @@ class ImportComic {
             favoriteTime: comic.createdAt,
           ),
         );
+        if (!added) {
+          addingFavorite = false;
+          throw const FormatException(
+            'Comic already exists in this favorite folder',
+          );
+        }
       }
     } catch (_) {
       manager.remove(id, comic.comicType);
-      if (folder != null &&
+      if (addingFavorite &&
+          folder != null &&
           favorites!.find(id, comic.comicType).contains(folder)) {
         favorites.deleteComicWithId(folder, id, comic.comicType);
       }
       rethrow;
+    }
+    if (comic.comicType == ComicType.local) {
+      try {
+        final saved = manager.find(id, comic.comicType);
+        if (saved != null) await LocalComicMetadata.refresh(saved);
+      } catch (error, stack) {
+        Log.error('Local comic metadata', error, stack);
+      }
     }
   }
 }

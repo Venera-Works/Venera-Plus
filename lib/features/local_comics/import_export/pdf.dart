@@ -1,150 +1,36 @@
-import 'package:venera_plus/foundation/translations.dart';
-import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
-import 'package:flutter_saf/flutter_saf.dart';
-import 'package:venera_plus/foundation/app.dart';
+
 import 'package:venera_plus/features/local_comics/local.dart';
+import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/foundation/image_processing.dart';
-import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:zip_flutter/zip_flutter.dart';
 
+import '../local_comic_document.dart';
+import 'comic_export.dart';
+
 typedef DecodeImage = Future<Image> Function(Uint8List data);
-
-Future<void> _createPdfFromComic({
-  required LocalComic comic,
-  required String savePath,
-  required String localPath,
-  required DecodeImage decodeImage,
-}) async {
-  var images = <String>[];
-
-  var baseDir = comic.directory.contains('/') || comic.directory.contains('\\')
-      ? comic.directory
-      : FilePath.join(localPath, comic.directory);
-
-  // add cover
-  images.add(FilePath.join(baseDir, comic.cover));
-
-  bool multiChapters = comic.chapters != null;
-
-  void reorderFiles(List<FileSystemEntity> files) {
-    files.removeWhere(
-      (element) => element is! File || element.path.startsWith('cover'),
-    );
-    files.sort((a, b) {
-      var aName = (a as File).basenameWithoutExt;
-      var bName = (b as File).basenameWithoutExt;
-      var aNumber = int.tryParse(aName);
-      var bNumber = int.tryParse(bName);
-      if (aNumber != null && bNumber != null) {
-        return aNumber.compareTo(bNumber);
-      }
-      return a.name.compareTo(b.name);
-    });
-  }
-
-  if (!multiChapters) {
-    var files = Directory(baseDir).listSync();
-    reorderFiles(files);
-
-    for (var file in files) {
-      images.add(file.path);
-    }
-  } else {
-    for (var chapter in comic.downloadedChapters) {
-      var files = Directory(FilePath.join(baseDir, chapter)).listSync();
-      reorderFiles(files);
-      for (var file in files) {
-        images.add(file.path);
-      }
-    }
-  }
-
-  var generator = PdfGenerator(
-    title: comic.title,
-    author: comic.subtitle,
-    imagePaths: images,
-    outputPath: savePath,
-    decodeImage: decodeImage,
-  );
-  await generator.generate();
-}
-
-Future<Isolate> _runIsolate(
-  LocalComic comic,
-  String savePath,
-  SendPort sendPort,
-) {
-  var localPath = LocalManager().path;
-  return Isolate.spawn<SendPort>(
-    (sendPort) => overrideIO(() async {
-      if (App.isAndroid) {
-        await SAFTaskWorker().init();
-      }
-      var receivePort = ReceivePort();
-      sendPort.send(receivePort.sendPort);
-
-      Completer<Image>? completer;
-
-      Future<Image> decodeImage(Uint8List data) async {
-        if (completer != null) {
-          throw Exception('Another image is being decoded');
-        }
-        sendPort.send(data);
-        completer = Completer();
-        return completer!.future;
-      }
-
-      receivePort.listen((message) {
-        if (message is Image) {
-          if (completer == null) {
-            throw Exception('No image is being decoded');
-          }
-          completer!.complete(message);
-          completer = null;
-        }
-      });
-
-      await _createPdfFromComic(
-        comic: comic,
-        savePath: savePath,
-        localPath: localPath,
-        decodeImage: decodeImage,
-      );
-
-      sendPort.send(null);
-    }),
-    sendPort,
-  );
-}
 
 Future<File> createPdfFromComicIsolate(
   LocalComic comic,
   String savePath,
 ) async {
-  if (comic.isIncomplete) {
-    throw StateError('Retry missing images before exporting this comic.'.tl);
+  final chapters = await localComicExportChapters(comic);
+  final pages = [for (final chapter in chapters) ...chapter.pages];
+  final cover = 'file://${comic.coverFile.path}';
+  if (comic.originalFileName == null &&
+      comic.cover.isNotEmpty &&
+      !pages.contains(cover)) {
+    pages.insert(0, cover);
   }
-  var receivePort = ReceivePort();
-  SendPort? sendPort;
-  Isolate? isolate;
-  var completer = Completer<void>();
-  receivePort.listen((message) {
-    if (message is SendPort) {
-      sendPort = message;
-    } else if (message is Uint8List) {
-      Image.decodeImage(message).then((image) {
-        sendPort!.send(image);
-      });
-    } else if (message == null) {
-      receivePort.close();
-      completer.complete();
-      isolate!.kill();
-    }
-  });
-  isolate = await _runIsolate(comic, savePath, receivePort.sendPort);
-  await completer.future;
+  await PdfGenerator(
+    title: comic.title,
+    author: comic.subtitle,
+    imagePaths: pages,
+    outputPath: savePath,
+    decodeImage: Image.decodeImage,
+  ).generate();
   return File(savePath);
 }
 
@@ -173,9 +59,15 @@ class PdfGenerator {
   });
 
   Future<void> generate() async {
-    var file = File(outputPath);
-    final output = file.openWrite();
+    final output = File(outputPath).openWrite();
+    try {
+      await _write(output);
+    } finally {
+      await output.close();
+    }
+  }
 
+  Future<void> _write(IOSink output) async {
     int length = 0;
 
     void write(String str) {
@@ -326,8 +218,6 @@ class PdfGenerator {
     write('startxref\n');
     write('$xrefOffset\n');
     write('%%EOF\n');
-
-    await output.close();
   }
 
   int _codeUnitForDigit(int digit) =>
@@ -401,18 +291,21 @@ class PdfGenerator {
   Future<({int width, int height, Uint8List data})> _getImage(
     String imagePath,
   ) async {
-    var data = await File(imagePath).readAsBytes();
-    var image = await decodeImage(data);
-    var width = image.width;
-    var height = image.height;
-    data = Uint8List(width * height * 3);
-    for (var i = 0; i < width * height; i++) {
-      var pixel = image.getPixelAtIndex(i);
-      data[i * 3] = pixel.r;
-      data[i * 3 + 1] = pixel.g;
-      data[i * 3 + 2] = pixel.b;
-    }
-    data = tdeflCompressData(data, true, true, 9);
-    return (width: width, height: height, data: data);
+    final image = await decodeImage(await readLocalComicPage(imagePath));
+    // Flutter 解码留在主 isolate，像素转换和压缩逐页交给后台。
+    return Isolate.run(() {
+      final rgb = Uint8List(image.width * image.height * 3);
+      for (var i = 0; i < image.width * image.height; i++) {
+        final pixel = image.getPixelAtIndex(i);
+        rgb[i * 3] = pixel.r;
+        rgb[i * 3 + 1] = pixel.g;
+        rgb[i * 3 + 2] = pixel.b;
+      }
+      return (
+        width: image.width,
+        height: image.height,
+        data: tdeflCompressData(rgb, true, true, 9),
+      );
+    });
   }
 }

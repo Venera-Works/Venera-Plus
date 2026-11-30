@@ -23,6 +23,7 @@ class ComicFavoritePanel extends StatefulWidget {
     required this.onFavorite,
     required this.favoriteItem,
     this.updateSnapshot,
+    this.allowNetwork = true,
   });
 
   final String cid;
@@ -39,6 +40,7 @@ class ComicFavoritePanel extends StatefulWidget {
   final FavoriteItem favoriteItem;
 
   final ComicUpdateSnapshot? updateSnapshot;
+  final bool allowNetwork;
 
   @override
   State<ComicFavoritePanel> createState() => _FavoritePanelState();
@@ -46,9 +48,7 @@ class ComicFavoritePanel extends StatefulWidget {
 
 class _FavoritePanelState extends State<ComicFavoritePanel>
     with SingleTickerProviderStateMixin {
-  late ComicSource comicSource;
-
-  late bool hasNetwork;
+  ComicSource? networkSource;
 
   late List<FavoriteFolder> localFolders;
 
@@ -56,10 +56,12 @@ class _FavoritePanelState extends State<ComicFavoritePanel>
 
   @override
   void initState() {
-    comicSource = widget.type.comicSource!;
+    final source = widget.allowNetwork ? widget.type.comicSource : null;
+    if (source != null && source.favoriteData != null && source.isLogged) {
+      networkSource = source;
+    }
     localFolders = LocalFavoritesManager().folders;
     added = LocalFavoritesManager().find(widget.cid, widget.type);
-    hasNetwork = comicSource.favoriteData != null && comicSource.isLogged;
     super.initState();
   }
 
@@ -74,8 +76,7 @@ class _FavoritePanelState extends State<ComicFavoritePanel>
         onFavorite: widget.onFavorite,
         favoriteItem: widget.favoriteItem,
         updateSnapshot: widget.updateSnapshot,
-        comicSource: comicSource,
-        hasNetwork: hasNetwork,
+        networkSource: networkSource,
         localFolders: localFolders,
         added: added,
       ),
@@ -91,8 +92,7 @@ class _FavoriteList extends StatefulWidget {
     required this.onFavorite,
     required this.favoriteItem,
     this.updateSnapshot,
-    required this.comicSource,
-    required this.hasNetwork,
+    required this.networkSource,
     required this.localFolders,
     required this.added,
   });
@@ -103,8 +103,7 @@ class _FavoriteList extends StatefulWidget {
   final void Function(bool?, bool?) onFavorite;
   final FavoriteItem favoriteItem;
   final ComicUpdateSnapshot? updateSnapshot;
-  final ComicSource comicSource;
-  final bool hasNetwork;
+  final ComicSource? networkSource;
   final List<FavoriteFolder> localFolders;
   final List<String> added;
 
@@ -129,10 +128,11 @@ class _FavoriteListState extends State<_FavoriteList> {
       },
     );
 
-    final networkSection = widget.hasNetwork
+    final source = widget.networkSource;
+    final networkSection = source != null
         ? _NetworkSection(
             cid: widget.cid,
-            comicSource: widget.comicSource,
+            comicSource: source,
             isFavorite: widget.isFavorite,
             onFavorite: (network) {
               widget.onFavorite(null, network);
@@ -140,21 +140,19 @@ class _FavoriteListState extends State<_FavoriteList> {
           )
         : null;
 
-    final divider = widget.hasNetwork
-        ? Container(
-            height: 1,
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            color: context.colorScheme.outlineVariant.withValues(alpha: 0.3),
-          )
-        : null;
+    final divider = Container(
+      height: 1,
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      color: context.colorScheme.outlineVariant.withValues(alpha: 0.3),
+    );
 
     return ListView(
       children: [
         if (localFavoritesFirst) ...[
           localSection,
-          if (widget.hasNetwork) ...[divider!, networkSection!],
+          if (networkSection != null) ...[divider, networkSection],
         ] else ...[
-          if (widget.hasNetwork) ...[networkSection!, divider!],
+          if (networkSection != null) ...[networkSection, divider],
           localSection,
         ],
       ],

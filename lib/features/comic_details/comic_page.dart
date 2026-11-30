@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shimmer_animation/shimmer_animation.dart';
 import 'package:venera_plus/components/appbar.dart';
@@ -13,7 +15,6 @@ import 'package:venera_plus/features/comic_details/chapters.dart';
 import 'package:venera_plus/features/comic_details/comments_preview.dart';
 import 'package:venera_plus/features/comic_details/cover_viewer.dart';
 import 'package:venera_plus/features/comic_details/thumbnails.dart';
-import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/consts.dart';
@@ -23,6 +24,9 @@ import 'package:venera_plus/features/follow_updates/follow_updates.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
+import 'package:venera_plus/features/search/search.dart' show libraryTagLabel;
+import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -61,6 +65,7 @@ class ComicPage extends StatefulWidget {
     super.key,
     required this.id,
     required this.sourceKey,
+    this.comicType,
     this.cover,
     this.title,
     this.heroID,
@@ -73,6 +78,7 @@ class ComicPage extends StatefulWidget {
   final String id;
 
   final String sourceKey;
+  final ComicType? comicType;
 
   final String? cover;
 
@@ -106,6 +112,16 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   bool get _isVisible => _tickerModeEnabled && (_route?.isCurrent ?? true);
 
+  @override
+  LocalComic? get localComic => switch (data) {
+    _LocalComicDetails(:final localComic) => localComic,
+    _ => null,
+  };
+
+  bool _watchingLocalDetails = false;
+  bool _startedLocalRefresh = false;
+  String? _sourceLoadError;
+
   bool showAppbarTitle = false;
 
   final scrollController = ScrollController();
@@ -115,7 +131,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   @override
   void onReadEnd() => _onHistoryChanged();
 
-  ComicType get _historyType => ComicType.fromKey(widget.sourceKey);
+  ComicType get _historyType =>
+      widget.comicType ?? ComicType.fromKey(widget.sourceKey);
 
   bool _refreshHistory() {
     _needsHistoryRefresh = false;
@@ -144,39 +161,15 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   @override
   Widget buildLoading() {
+    final local = LocalManager().find(widget.id, _historyType);
     return _ComicPageLoadingPlaceHolder(
       cover: widget.cover,
+      localCover: local == null ? null : LocalComicImageProvider(local),
       title: widget.title,
       sourceKey: widget.sourceKey,
       cid: widget.id,
       heroID: widget.heroID,
     );
-  }
-
-  @override
-  Widget buildError() {
-    final isDownloaded = LocalManager().isDownloaded(
-      widget.id,
-      ComicType.fromKey(widget.sourceKey),
-    );
-    Widget? action;
-    if (isDownloaded) {
-      action = FilledButton.tonal(
-        child: Text("Read".tl),
-        onPressed: () {
-          final localComic = LocalManager().find(
-            widget.id,
-            ComicType.fromKey(widget.sourceKey),
-          );
-          if (localComic == null) {
-            context.showMessage(message: "Local comic not found".tl);
-            return;
-          }
-          localComic.read();
-        },
-      );
-    }
-    return NetworkError(message: error!, retry: retry, action: action);
   }
 
   @override
@@ -200,6 +193,9 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   @override
   void dispose() {
     _historyManager.removeListener(_onHistoryChanged);
+    if (_watchingLocalDetails) {
+      LocalManager().removeListener(_onLocalDetailsChanged);
+    }
     scrollController.dispose();
     super.dispose();
   }
@@ -212,8 +208,10 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   @override
   Future<void> refreshDetails({bool coverOnly = false}) async {
     // 刷新封面时跳过收藏元数据刷新与阅读进度校正。
+    final source = comicSource;
+    if (coverOnly && source == null) return;
     final res = coverOnly
-        ? await comicSource.loadComicInfoForReading(comic.id, refresh: true)
+        ? await source!.loadComicInfoForReading(comic.id, refresh: true)
         : await loadData();
     if (!mounted) return;
     if (res.success) {
@@ -243,8 +241,6 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       showAppbarTitle = showTitle;
     });
   }
-
-  var isFirst = true;
 
   @override
   Widget buildContent(BuildContext context, ComicDetails data) {
@@ -289,7 +285,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
           buildDescription(),
           buildInfo(),
           buildChapters(),
-          if (!widget.selectSource) ...[
+          if (!widget.selectSource && localComic == null) ...[
             buildComments(),
             buildThumbnails(),
             buildRecommend(),
@@ -306,70 +302,39 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   @override
   Future<Res<ComicDetails>> loadData() async {
-    if (widget.sourceKey == 'local') {
-      final localComic = LocalManager().find(widget.id, ComicType.local);
-      if (localComic == null) {
-        return const Res.error('Local comic not found');
-      }
-      var resolvedHistory =
-          _historyManager.find(widget.id, ComicType.local) ??
-          History.fromModel(model: localComic, ep: 0, page: 0);
-      final catalog = readingCatalogFromComicChapters(localComic.chapters);
-      if (catalog != null) {
-        try {
-          resolvedHistory = await _historyManager.resolveReadingProgressCatalog(
-            resolvedHistory,
-            catalog,
-          );
-        } catch (error) {
-          return Res.error(error.toString());
-        }
-      }
-      _rememberHistory(_historyManager.find(widget.id, ComicType.local));
-      if (isFirst) {
-        Future.microtask(() {
-          App.rootContext.to(() {
-            return Reader(
-              type: ComicType.local,
-              cid: widget.id,
-              name: localComic.title,
-              chapters: localComic.chapters,
-              history: resolvedHistory,
-              author: localComic.subTitle ?? '',
-              tags: localComic.tags,
-            );
-          });
-          App.mainNavigatorKey!.currentContext!.pop();
-        });
-        isFirst = false;
-      }
-      await Future.delayed(const Duration(milliseconds: 200));
-      return const Res.error('Local comic');
+    _rememberHistory(_historyManager.find(widget.id, _historyType));
+    if (_historyType == ComicType.local) {
+      return _loadLocalDetails();
     }
     final comicSource = ComicSource.find(widget.sourceKey);
-    if (comicSource == null) {
-      return const Res.error('Comic source not found');
+    if (comicSource?.loadComicInfo == null) {
+      return _loadLocalDetails(sourceError: 'Comic source not found');
     }
     final favorites = LocalFavoritesManager();
-    final type = ComicType.fromKey(widget.sourceKey);
-    isAddToLocalFav = favorites.isExist(widget.id, type);
-    _rememberHistory(_historyManager.find(widget.id, _historyType));
+    isAddToLocalFav = favorites.isExist(widget.id, _historyType);
     final Res<ComicDetails> result;
-    if (widget.selectSource ||
-        (!isAddToLocalFav &&
-            favorites.getUpdateState(widget.id, type).isEmpty)) {
-      result = await comicSource.loadComicInfoForReading(
-        widget.id,
-        refresh: true,
-      );
-    } else {
-      final refreshed = await refreshComic(widget.id, type);
-      if (refreshed.errorMessage != null) {
-        return Res.error(refreshed.errorMessage!);
+    try {
+      if (widget.selectSource ||
+          (!isAddToLocalFav &&
+              favorites.getUpdateState(widget.id, _historyType).isEmpty)) {
+        result = await comicSource!.loadComicInfoForReading(
+          widget.id,
+          refresh: true,
+        );
+      } else {
+        final refreshed = await refreshComic(widget.id, _historyType);
+        if (refreshed.errorMessage case final error?) {
+          return _loadLocalDetails(sourceError: error);
+        }
+        result = Res(refreshed.details!);
       }
-      result = Res(refreshed.details!);
+    } catch (error) {
+      return _loadLocalDetails(sourceError: error.toString());
     }
-    if (result.error) return result;
+    if (result.error) {
+      return _loadLocalDetails(sourceError: result.errorMessage!);
+    }
+    _sourceLoadError = null;
     if (widget.selectSource) return result;
     final catalog = readingCatalogFromComicChapters(result.data.chapters);
     if (catalog != null) {
@@ -386,15 +351,76 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     return result;
   }
 
+  Res<ComicDetails> _loadLocalDetails({String? sourceError}) {
+    if (!widget.selectSource) {
+      final local = LocalManager().find(widget.id, _historyType);
+      if (local != null) {
+        _sourceLoadError = sourceError;
+        return Res(_LocalComicDetails(local));
+      }
+    }
+    return Res.error(sourceError ?? 'Local comic not found');
+  }
+
+  void _onLocalDetailsChanged() {
+    final previous = localComic;
+    if (previous == null) return;
+    final current = LocalManager().find(previous.id, previous.comicType);
+    if (current == null || current.createdAt != previous.createdAt) {
+      setState(() => error = 'Local comic not found');
+      return;
+    }
+    final coverChanged =
+        current.cover != previous.cover ||
+        current.directory != previous.directory;
+    if (coverChanged) {
+      PaintingBinding.instance.imageCache.evict(
+        LocalComicImageProvider(previous),
+      );
+    }
+    setState(() {
+      if (coverChanged) _coverRevision++;
+      data = _LocalComicDetails(current);
+    });
+  }
+
+  Future<void> _refreshLocalDetails(LocalComic local) async {
+    try {
+      await LocalComicMetadata.refresh(local);
+    } catch (error, stackTrace) {
+      Log.error('Local comic metadata', error, stackTrace);
+    }
+  }
+
   @override
   Future<void> onDataLoaded() async {
     if (widget.selectSource) return;
+    final local = localComic;
+    if (local != null) {
+      if (!_watchingLocalDetails) {
+        LocalManager().addListener(_onLocalDetailsChanged);
+        _watchingLocalDetails = true;
+      }
+      isAddToLocalFav = LocalFavoritesManager().isExist(
+        local.id,
+        local.comicType,
+      );
+      if (local.comicType == ComicType.local && !_startedLocalRefresh) {
+        _startedLocalRefresh = true;
+        unawaited(_refreshLocalDetails(local));
+      }
+    } else if (_watchingLocalDetails) {
+      LocalManager().removeListener(_onLocalDetailsChanged);
+      _watchingLocalDetails = false;
+    }
     isLiked = comic.isLiked ?? false;
     isFavorite = comic.isFavorite ?? false;
     // For sources with multi-folder favorites, prefer querying folders to get accurate favorite status
     // Some sources may not set isFavorite reliably when multi-folder is enabled
-    if (comicSource.favoriteData?.loadFolders != null && comicSource.isLogged) {
-      var res = await comicSource.favoriteData!.loadFolders!(comic.id);
+    final source = comicSource;
+    final loadFolders = source?.favoriteData?.loadFolders;
+    if (loadFolders != null && source!.isLogged) {
+      var res = await loadFolders(comic.id);
       if (!mounted) return;
       if (!res.error) {
         if (res.subData is List) {
@@ -434,6 +460,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   Iterable<Widget> buildTitle() sync* {
+    final coverImage = _coverImage;
     yield SliverAppbar(
       title: AnimatedOpacity(
         opacity: showAppbarTitle ? 1.0 : 0.0,
@@ -477,15 +504,11 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                 height: 144,
                 width: 144 * 0.72,
                 clipBehavior: Clip.antiAlias,
-                child: _cover == null
+                child: coverImage == null
                     ? const SizedBox()
                     : AnimatedImage(
-                        key: ValueKey('${_cover}_$_coverRevision'),
-                        image: CachedImageProvider(
-                          _cover!,
-                          sourceKey: comic.sourceKey,
-                          cid: comic.id,
-                        ),
+                        key: ValueKey((coverImage, _coverRevision)),
+                        image: coverImage,
                         width: double.infinity,
                         height: double.infinity,
                       ),
@@ -498,13 +521,13 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SelectableText(comic.title, style: ts.s18),
-                if (comic.subTitle != null)
-                  SelectableText(
-                    comic.subTitle!,
-                    style: ts.s14,
-                  ).paddingVertical(4),
+                if (comic.subTitle case final subtitle?
+                    when subtitle.isNotEmpty)
+                  SelectableText(subtitle, style: ts.s14).paddingVertical(4),
                 Text(
-                  (ComicSource.find(comic.sourceKey)?.name) ?? '',
+                  localComic?.comicType == ComicType.local
+                      ? 'Local Comics'.tl
+                      : (ComicSource.find(comic.sourceKey)?.name ?? ''),
                   style: ts.s12,
                 ),
               ],
@@ -516,6 +539,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   Widget buildActions() {
+    final local = localComic;
+    final source = comicSource;
     bool hasHistory = history?.hasReadingProgress ?? false;
     bool hasUpdate = LocalFavoritesManager().hasNewUpdate(
       comic.id,
@@ -567,14 +592,15 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                 onLongPressed: quickFavorite,
                 iconColor: context.useTextColor(Colors.purple),
               ),
-              ComicDetailActionButton(
-                key: const Key('comic-detail-progress'),
-                icon: const Icon(Icons.update),
-                text: 'Progress'.tl,
-                onPressed: openBangumiProgress,
-                iconColor: context.useTextColor(Colors.orange),
-              ),
-              if (comicSource.commentsLoader != null)
+              if (local == null || local.comicType == ComicType.local)
+                ComicDetailActionButton(
+                  key: const Key('comic-detail-progress'),
+                  icon: const Icon(Icons.update),
+                  text: 'Progress'.tl,
+                  onPressed: openBangumiProgress,
+                  iconColor: context.useTextColor(Colors.orange),
+                ),
+              if (source?.commentsLoader != null)
                 ComicDetailActionButton(
                   icon: const Icon(Icons.comment),
                   text: (comic.commentCount ?? 'Comments'.tl).toString(),
@@ -589,16 +615,28 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
               constraints: const BoxConstraints(maxWidth: 520),
               child: Row(
                 children: [
-                  Expanded(
-                    child: FilledButton.tonal(
-                      onPressed: download,
-                      child: buildMainButtonChild(
-                        Icons.download,
-                        "Download".tl,
+                  if (source != null) ...[
+                    Expanded(
+                      child: FilledButton.tonal(
+                        onPressed: download,
+                        child: buildMainButtonChild(
+                          Icons.download,
+                          "Download".tl,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 16),
+                    const SizedBox(width: 16),
+                  ] else if (_sourceLoadError != null &&
+                      ComicSource.find(widget.sourceKey)?.loadComicInfo !=
+                          null) ...[
+                    Expanded(
+                      child: FilledButton.tonal(
+                        onPressed: retry,
+                        child: buildMainButtonChild(Icons.refresh, 'Retry'.tl),
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                  ],
                   Expanded(
                     child: hasHistory
                         ? FilledButton(
@@ -620,6 +658,15 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
               ),
             ),
           ).paddingHorizontal(16).paddingVertical(8),
+          if (_sourceLoadError case final sourceError?)
+            Tooltip(
+              message: sourceError.tl,
+              child: _StatusPill(
+                icon: Icons.download_done_rounded,
+                iconColor: context.colorScheme.secondary,
+                text: 'Showing downloaded details'.tl,
+              ),
+            ).toAlign(Alignment.centerLeft),
           if (hasUpdate)
             _StatusPill(
               icon: Icons.update,
@@ -705,17 +752,20 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   Widget buildInfo() {
-    if (comic.tags.isEmpty &&
+    final source = comicSource;
+    final subjectId = localComic?.bangumiSubjectId;
+    if (comic.tags.values.every((tags) => tags.isEmpty) &&
         comic.uploader == null &&
         comic.uploadTime == null &&
-        comic.uploadTime == null &&
-        comic.maxPage == null) {
+        comic.updateTime == null &&
+        comic.maxPage == null &&
+        subjectId == null) {
       return const SliverPadding(padding: EdgeInsets.zero);
     }
 
     int i = 0;
     final enableTranslation =
-        App.locale.languageCode == 'zh' && comicSource.enableTagsTranslate;
+        App.locale.languageCode == 'zh' && source?.enableTagsTranslate == true;
 
     Widget buildTag({
       required String text,
@@ -840,7 +890,9 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                 StarRating(
                   value: comic.stars!,
                   size: 24,
-                  onTap: widget.selectSource ? null : starRating,
+                  onTap: widget.selectSource || source == null
+                      ? null
+                      : starRating,
                 ),
                 const SizedBox(width: 8),
                 Text(comic.stars!.toStringAsFixed(2)),
@@ -850,7 +902,10 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
             buildWrap(
               children: [
                 if (e.value.isNotEmpty)
-                  buildTag(text: e.key.ts(comicSource.key), isTitle: true),
+                  buildTag(
+                    text: source == null ? e.key.tl : e.key.ts(source.key),
+                    isTitle: true,
+                  ),
                 for (var tag in e.value) buildTag(text: tag, namespace: e.key),
               ],
             ),
@@ -882,6 +937,13 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                 buildTag(text: comic.maxPage.toString()),
               ],
             ),
+          if (subjectId != null)
+            buildWrap(
+              children: [
+                buildTag(text: 'Bangumi subject ID'.tl, isTitle: true),
+                buildTag(text: '$subjectId'),
+              ],
+            ),
           const SizedBox(height: 12),
           const Divider(),
         ],
@@ -890,29 +952,51 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   Widget buildChapters() {
-    if (comic.chapters == null) {
+    final chapters = comic.chapters;
+    if (chapters == null) {
       return const SliverPadding(padding: EdgeInsets.zero);
     }
-    return ComicChaptersView(
-      chapters: comic.chapters!,
-      pageCounts: comic.chapterPageCounts,
-      chapterGroups: comic.chapterGroups,
-      history: history,
-      readChapter: widget.selectSource
-          ? null
-          : (chapter, group) => read(chapter, null, group),
+    final manager = LocalManager();
+    return ListenableBuilder(
+      listenable: manager,
+      builder: (context, _) {
+        final downloaded = localComic ?? manager.find(widget.id, _historyType);
+        final hasDownload =
+            downloaded != null && downloaded.comicType != ComicType.local;
+        return ComicChaptersView(
+          chapters: chapters,
+          pageCounts: comic.chapterPageCounts,
+          chapterGroups: comic.chapterGroups,
+          history: history,
+          downloadedChapters: hasDownload
+              ? downloaded.downloadedChapters.toSet().difference(
+                  downloaded.incompleteChapters.keys.toSet(),
+                )
+              : const {},
+          readableChapters: hasDownload && localComic != null
+              ? {
+                  ...downloaded.downloadedChapters,
+                  ...downloaded.incompleteChapters.keys,
+                }
+              : null,
+          readChapter: widget.selectSource
+              ? null
+              : (chapter, group) => read(chapter, null, group),
+        );
+      },
     );
   }
 
   Widget buildThumbnails() {
-    if (comic.thumbnails == null && comicSource.loadComicThumbnail == null) {
+    final loader = comicSource?.loadComicThumbnail;
+    if (comic.thumbnails == null && loader == null) {
       return const SliverPadding(padding: EdgeInsets.zero);
     }
     return ComicThumbnails(
       comicId: comic.id,
       sourceKey: widget.sourceKey,
       initialThumbnails: comic.thumbnails ?? const [],
-      loadComicThumbnail: comicSource.loadComicThumbnail,
+      loadComicThumbnail: loader,
       readPage: (page) => read(null, page),
     );
   }
@@ -940,15 +1024,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   void _viewCover(BuildContext context) {
-    final cover = _cover;
-    if (cover == null) {
-      return;
-    }
-    final imageProvider = CachedImageProvider(
-      cover,
-      sourceKey: comic.sourceKey,
-      cid: comic.id,
-    );
+    final imageProvider = _coverImage;
+    if (imageProvider == null) return;
     final canEditCover = !widget.selectSource && isRemoteLibraryComic;
 
     context.to(
@@ -967,17 +1044,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     if (_isSavingCover) return;
     _isSavingCover = true;
     try {
-      final cover = _cover;
-      if (cover == null) {
-        return;
-      }
-      final imageProvider = CachedImageProvider(
-        cover,
-        sourceKey: comic.sourceKey,
-        cid: comic.id,
-      );
-
-      await saveComicCover(imageProvider);
+      final imageProvider = _coverImage;
+      if (imageProvider != null) await saveComicCover(imageProvider);
     } catch (_) {
       if (context.mounted) {
         context.showMessage(message: "Error".tl);
@@ -987,13 +1055,56 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     }
   }
 
-  String? get _cover {
+  ImageProvider? get _coverImage {
+    if (localComic case final local?) return LocalComicImageProvider(local);
     final cover = comic.cover;
-    if (cover.trim().isEmpty) {
-      return null;
-    }
-    return cover;
+    return cover.trim().isEmpty
+        ? null
+        : CachedImageProvider(cover, sourceKey: comic.sourceKey, cid: comic.id);
   }
+}
+
+class _LocalComicDetails extends ComicDetails {
+  _LocalComicDetails(this.localComic)
+    : super.fromJson({
+        'title': localComic.title,
+        'subtitle': localComic.subtitle,
+        'cover': localComic.cover,
+        'description': localComic.description,
+        'tags': {
+          'Tags': localComic.tags
+              .map(libraryTagLabel)
+              .nonNulls
+              .toSet()
+              .toList(),
+        },
+        'chapters': localComic.chapters?.toJson(),
+        'chapterPageCounts': {
+          for (final entry in localComic.incompleteChapters.entries)
+            entry.key: entry.value.pageCount,
+          ...localComic.chapterPageCounts,
+        },
+        'maxPage': localComic.chapters == null
+            ? localComic.chapterPageCounts[''] ??
+                  localComic.incompleteChapters['']?.pageCount
+            : null,
+        'sourceKey': localComic.sourceKey,
+        'comicId': localComic.id,
+        'externalIds': {
+          if (localComic.bangumiSubjectId case final id?) 'bangumi': '$id',
+        },
+      });
+
+  final LocalComic localComic;
+
+  @override
+  ComicType get comicType => localComic.comicType;
+
+  @override
+  HistoryType get historyType => comicType;
+
+  @override
+  List<String> get plainTags => localComic.tags;
 }
 
 class _HistoryProgress {
@@ -1057,6 +1168,7 @@ class _StatusPill extends StatelessWidget {
 class _ComicPageLoadingPlaceHolder extends StatelessWidget {
   const _ComicPageLoadingPlaceHolder({
     this.cover,
+    this.localCover,
     this.title,
     required this.sourceKey,
     required this.cid,
@@ -1064,6 +1176,7 @@ class _ComicPageLoadingPlaceHolder extends StatelessWidget {
   });
 
   final String? cover;
+  final ImageProvider? localCover;
 
   final String? title;
 
@@ -1141,9 +1254,14 @@ class _ComicPageLoadingPlaceHolder extends StatelessWidget {
 
   Widget buildImage(BuildContext context) {
     Widget child;
-    if (cover?.trim().isNotEmpty == true) {
+    final image =
+        localCover ??
+        (cover?.trim().isNotEmpty == true
+            ? CachedImageProvider(cover!, sourceKey: sourceKey, cid: cid)
+            : null);
+    if (image != null) {
       child = AnimatedImage(
-        image: CachedImageProvider(cover!, sourceKey: sourceKey, cid: cid),
+        image: image,
         width: double.infinity,
         height: double.infinity,
         fit: BoxFit.cover,

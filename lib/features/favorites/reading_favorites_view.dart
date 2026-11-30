@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/scroll.dart';
-import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorite_actions.dart';
@@ -12,12 +11,13 @@ import 'package:venera_plus/features/favorites/favorites_display.dart';
 import 'package:venera_plus/features/favorites/favorites_manager.dart';
 import 'package:venera_plus/features/favorites/reorder_comics_page.dart';
 import 'package:venera_plus/features/follow_updates/follow_updates.dart';
-import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
+import 'package:venera_plus/routing/comic_navigation.dart';
 
 const _asyncDataFetchLimit = 500;
 Future<void> _createReadingFolder(LocalFavoritesManager manager) async {
@@ -289,53 +289,34 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
   }
 
   void _onComicTap(Comic c, int heroID) {
-    if (appdata.settings["onClickFavorite"] == "viewDetail") {
-      App.mainNavigatorKey?.currentContext?.to(
-        () => ComicPage(
-          id: c.id,
-          sourceKey: c.sourceKey,
-          cover: c.cover,
-          title: c.title,
-          heroID: heroID,
-        ),
-      );
-    } else {
-      App.mainNavigatorKey?.currentContext?.to(
-        () => ReaderWithLoading(id: c.id, sourceKey: c.sourceKey),
-      );
-    }
+    final item = c as FavoriteItem;
+    openComic(
+      App.mainNavigatorKey?.currentContext ?? context,
+      item,
+      read: _readOnTap(item),
+      heroID: heroID,
+    );
   }
+
+  bool _readOnTap(FavoriteItem item) =>
+      item.type != ComicType.local &&
+      appdata.settings['onClickFavorite'] != 'viewDetail';
 
   List<MenuEntry> _buildMenu(Comic c) {
     final item = c as FavoriteItem;
     final folder = manager.readingFolder;
+    final readOnTap = _readOnTap(item);
     return [
-      if (appdata.settings["onClickFavorite"] == "viewDetail")
-        MenuEntry(
-          icon: Icons.menu_book_outlined,
-          text: "Read".tl,
-          onClick: () {
-            App.mainNavigatorKey?.currentContext?.to(
-              () => ReaderWithLoading(id: item.id, sourceKey: item.sourceKey),
-            );
-          },
-        )
-      else
-        MenuEntry(
-          icon: Icons.info_outline,
-          text: "View Detail".tl,
-          onClick: () {
-            App.mainNavigatorKey?.currentContext?.to(
-              () => ComicPage(
-                id: item.id,
-                sourceKey: item.sourceKey,
-                cover: item.cover,
-                title: item.title,
-                heroID: item.id.hashCode,
-              ),
-            );
-          },
+      MenuEntry(
+        icon: readOnTap ? Icons.info_outline : Icons.menu_book_outlined,
+        text: (readOnTap ? 'View Detail' : 'Read').tl,
+        onClick: () => openComic(
+          App.mainNavigatorKey?.currentContext ?? context,
+          item,
+          read: !readOnTap,
+          heroID: readOnTap ? item.id.hashCode : null,
         ),
+      ),
       if (manager.hasNewUpdate(item.id, item.type))
         MenuEntry(
           icon: Icons.done_all,

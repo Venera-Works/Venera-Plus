@@ -11,6 +11,8 @@ import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/routing/page_jump_target.dart';
 
+import 'search_targets.dart';
+
 enum SearchShortcutKind { author, tag }
 
 class SearchShortcut {
@@ -123,6 +125,11 @@ class SearchShortcutManager extends ChangeNotifier {
 }
 
 PageJumpTarget? resolveSearchShortcut(SearchShortcut shortcut) {
+  if (shortcut.sourceKey == localSearchTargetKey) {
+    return PageJumpTarget(localSearchTargetKey, 'search', {
+      'options': [shortcut.value],
+    });
+  }
   return ComicSource.find(
     shortcut.sourceKey,
   )?.handleClickTagEvent?.call(shortcut.namespace, shortcut.value);
@@ -252,8 +259,12 @@ class _SearchShortcutsSliverState extends State<SearchShortcutsSliver> {
 
   Widget _buildItem(BuildContext context, SearchShortcut shortcut) {
     final source = ComicSource.find(shortcut.sourceKey);
-    final sourceName = source?.name ?? shortcut.sourceKey;
-    final subtitle = '$sourceName · ${shortcut.namespace}';
+    final isLocal = shortcut.sourceKey == localSearchTargetKey;
+    final sourceName = isLocal
+        ? 'Local Comics'.tl
+        : source?.name ?? shortcut.sourceKey;
+    final subtitle =
+        '$sourceName · ${isLocal ? shortcut.namespace.tl : shortcut.namespace}';
 
     return Builder(
       builder: (itemContext) {

@@ -197,6 +197,31 @@ class PdfImportDialog extends StatelessWidget {
     final progress = task.progress;
     if (progress == null) return const LinearProgressIndicator();
     final pageCount = progress.pageCount;
+    final totalBytes = progress.totalBytes;
+    final copiedBytes = progress.copiedBytes;
+    final String status;
+    final double? fraction;
+    if (totalBytes != null &&
+        copiedBytes != null &&
+        (totalBytes <= 0 || copiedBytes < totalBytes)) {
+      status = 'Copying PDF (@current/@total)'.tlParams({
+        'current': bytesToReadableString(copiedBytes),
+        'total': totalBytes <= 0 ? '—' : bytesToReadableString(totalBytes),
+      });
+      fraction = totalBytes <= 0 ? null : copiedBytes / totalBytes;
+    } else if (totalBytes != null) {
+      status = 'Processing PDF'.tl;
+      fraction = null;
+    } else if (pageCount != null) {
+      status = 'Pages: @current/@total'.tlParams({
+        'current': progress.currentPage,
+        'total': pageCount,
+      });
+      fraction = pageCount == 0 ? null : progress.currentPage / pageCount;
+    } else {
+      status = 'Preparing file'.tl;
+      fraction = null;
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -219,20 +244,9 @@ class PdfImportDialog extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-        Text(
-          pageCount == null
-              ? 'Preparing file'.tl
-              : 'Pages: @current/@total'.tlParams({
-                  'current': progress.currentPage,
-                  'total': pageCount,
-                }),
-        ),
+        Text(status),
         const SizedBox(height: 8),
-        LinearProgressIndicator(
-          value: pageCount == null || pageCount == 0
-              ? null
-              : progress.currentPage / pageCount,
-        ),
+        LinearProgressIndicator(value: fraction),
       ],
     );
   }

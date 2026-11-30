@@ -5,7 +5,6 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
-import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -15,6 +14,7 @@ import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/foundation/search_history.dart';
+import 'package:venera_plus/routing/comic_navigation.dart';
 
 import 'library_tag_picker.dart';
 import 'search_filter.dart';
@@ -293,7 +293,8 @@ class _SearchResultPageState extends State<SearchResultPage> {
         onTap: onComicTap != null
             ? (comic, _) => onComicTap(comic)
             : source.key == localSearchTargetKey
-            ? (comic, _) => (comic as LocalComic).read()
+            ? (comic, heroID) =>
+                  openComic(context, comic, read: false, heroID: heroID)
             : null,
         key: _listKey,
         initialPage: _initialPage,

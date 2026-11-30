@@ -18,11 +18,14 @@ import 'package:venera_plus/features/local_comics/download.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/search/library_search_query.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
+import 'package:venera_plus/network/images.dart';
 
 import 'package:venera_plus/foundation/translations.dart';
 import 'local_storage_guard.dart';
 import 'local_storage_migration.dart';
 import 'incomplete_chapter.dart';
+import 'local_comic_document.dart';
+import 'local_comic_metadata_rules.dart';
 import 'package:venera_plus/foundation/missing_download_page.dart';
 import 'import_export/document_import.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -47,6 +50,15 @@ class LocalComic with HistoryMixin implements Comic {
 
   /// The name of the directory where the comic is stored
   final String directory;
+
+  /// 作品目录内保留的原始 ZIP、CBZ、EPUB 或 PDF 文件名。
+  final String? originalFileName;
+
+  @override
+  final String description;
+
+  final int? bangumiSubjectId;
+  final Map<String, int> chapterPageCounts;
 
   /// key: chapter id, value: chapter title
   ///
@@ -84,6 +96,10 @@ class LocalComic with HistoryMixin implements Comic {
     required this.downloadedChapters,
     required this.createdAt,
     this.incompleteChapters = const {},
+    this.originalFileName,
+    this.description = '',
+    this.bangumiSubjectId,
+    this.chapterPageCounts = const {},
   });
 
   LocalComic.fromRow(Row row)
@@ -97,6 +113,12 @@ class LocalComic with HistoryMixin implements Comic {
       comicType = ComicType(row[7] as int),
       downloadedChapters = List.from(jsonDecode(row[8] as String)),
       createdAt = DateTime.fromMillisecondsSinceEpoch(row[9] as int),
+      originalFileName = row['original_file_name'] as String?,
+      description = row['description'] as String? ?? '',
+      bangumiSubjectId = row['bangumi_subject_id'] as int?,
+      chapterPageCounts = Map<String, int>.from(
+        jsonDecode(row['chapter_page_counts'] as String? ?? '{}') as Map,
+      ),
       incompleteChapters = {
         for (final entry
             in (jsonDecode(row['incomplete_pages'] as String)
@@ -109,12 +131,16 @@ class LocalComic with HistoryMixin implements Comic {
 
   File get coverFile => File(FilePath.join(baseDir, cover));
 
+  File? get originalFile {
+    final name = originalFileName;
+    if (name == null) return null;
+    validateFileNameComponent(name);
+    return File(FilePath.join(baseDir, name));
+  }
+
   String get baseDir => (directory.contains('/') || directory.contains('\\'))
       ? directory
       : FilePath.join(LocalManager().path, directory);
-
-  @override
-  String get description => "";
 
   @override
   String get sourceKey =>
@@ -131,6 +157,9 @@ class LocalComic with HistoryMixin implements Comic {
       "description": description,
       "sourceKey": sourceKey,
       "chapters": chapters?.toJson(),
+      if (originalFileName != null) "originalFileName": originalFileName,
+      if (bangumiSubjectId != null) "bangumiSubjectId": bangumiSubjectId,
+      if (chapterPageCounts.isNotEmpty) "chapterPageCounts": chapterPageCounts,
     };
   }
 
@@ -421,6 +450,19 @@ class LocalManager with ChangeNotifier {
         'ALTER TABLE comics ADD COLUMN original_search_metadata TEXT',
       );
     }
+    const detailColumns = {
+      'original_file_name': 'TEXT',
+      'description': "TEXT NOT NULL DEFAULT ''",
+      'bangumi_subject_id': 'INTEGER',
+      'chapter_page_counts': "TEXT NOT NULL DEFAULT '{}'",
+    };
+    for (final column in detailColumns.entries) {
+      if (!columns.contains(column.key)) {
+        _db.execute(
+          'ALTER TABLE comics ADD COLUMN ${column.key} ${column.value}',
+        );
+      }
+    }
     if (File(FilePath.join(App.dataPath, 'local_path')).existsSync()) {
       path = File(FilePath.join(App.dataPath, 'local_path')).readAsStringSync();
       if (!path.startsWith('android://') && !directory.existsSync()) {
@@ -443,6 +485,7 @@ class LocalManager with ChangeNotifier {
     await _storageMigration.recover();
     await _checkPathValidation();
     _checkNoMedia();
+    ImageDownloader.configureLocalDocumentImageReader(readLocalComicPage);
   }
 
   String findValidId(ComicType type) {
@@ -527,13 +570,17 @@ class LocalManager with ChangeNotifier {
       '''
       INSERT INTO comics (
         id, title, subtitle, tags, directory, chapters, cover, comic_type,
-        downloadedChapters, created_at, incomplete_pages
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        downloadedChapters, created_at, incomplete_pages, original_file_name,
+        description, bangumi_subject_id, chapter_page_counts
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id, comic_type) DO UPDATE SET
         title = excluded.title, subtitle = excluded.subtitle, tags = excluded.tags,
         directory = excluded.directory, chapters = excluded.chapters,
         cover = excluded.cover, downloadedChapters = excluded.downloadedChapters,
-        created_at = excluded.created_at, incomplete_pages = excluded.incomplete_pages;
+        created_at = excluded.created_at, incomplete_pages = excluded.incomplete_pages,
+        original_file_name = excluded.original_file_name,
+        description = excluded.description, bangumi_subject_id = excluded.bangumi_subject_id,
+        chapter_page_counts = excluded.chapter_page_counts;
       ''',
       [
         id ?? comic.id,
@@ -550,6 +597,10 @@ class LocalManager with ChangeNotifier {
           for (final entry in incomplete.entries)
             entry.key: entry.value.toJson(),
         }),
+        comic.originalFileName,
+        comic.description,
+        comic.bangumiSubjectId,
+        jsonEncode(comic.chapterPageCounts),
       ],
     );
   }
@@ -643,7 +694,61 @@ class LocalManager with ChangeNotifier {
     ''', identity).firstOrNull;
     if (row == null) return;
 
-    // 重选条目时用最新刮削结果替换上次补入的内容。
+    final original = _mergeImportedSearchMetadata(row, tags);
+    _db.execute(
+      '''
+      UPDATE comics SET subtitle = ?, tags = ?, original_search_metadata = ?
+      WHERE id = ? AND comic_type = ?;
+      ''',
+      [
+        original.subtitle.trim().isEmpty ? author : original.subtitle,
+        original.tags,
+        original.snapshot,
+        ...identity,
+      ],
+    );
+    notifyListeners();
+  }
+
+  /// 更新独立本地漫画的详情，避免覆盖归类或迁移后的目录。
+  Future<void> updateImportedDetails(LocalComic comic) async {
+    if (comic.comicType != ComicType.local) return;
+    final identity = [
+      comic.id,
+      comic.comicType.value,
+      comic.createdAt.millisecondsSinceEpoch,
+      comic.originalFileName,
+    ];
+    const where =
+        'id = ? AND comic_type = ? AND created_at = ? AND original_file_name IS ?';
+    final row = _db
+        .select('SELECT * FROM comics WHERE $where', identity)
+        .firstOrNull;
+    if (row == null) return;
+    final original = _mergeImportedSearchMetadata(row, comic.tags);
+    final changes = <String, Object?>{
+      'title': comic.title,
+      'subtitle': comic.subtitle,
+      'tags': original.tags,
+      'description': comic.description,
+      'bangumi_subject_id': comic.bangumiSubjectId,
+      'chapters': jsonEncode(comic.chapters),
+      'chapter_page_counts': jsonEncode(comic.chapterPageCounts),
+      'downloadedChapters': jsonEncode(comic.downloadedChapters),
+      'cover': comic.cover,
+    };
+    if (changes.entries.every((entry) => row[entry.key] == entry.value)) return;
+    _db.execute(
+      'UPDATE comics SET ${changes.keys.map((key) => '$key = ?').join(', ')}, '
+      'original_search_metadata = ? WHERE $where',
+      [...changes.values, original.snapshot, ...identity],
+    );
+    notifyListeners();
+  }
+
+  /// 重选条目时保留首次补充资料前的标签，替换上次刮削补入的标签。
+  ({String subtitle, String tags, String snapshot})
+  _mergeImportedSearchMetadata(Row row, List<String> tags) {
     final raw = row['original_search_metadata'] as String?;
     final original = raw == null
         ? {
@@ -651,7 +756,6 @@ class LocalManager with ChangeNotifier {
             'tags': jsonDecode(row['tags'] as String),
           }
         : jsonDecode(raw) as Map<String, dynamic>;
-    final subtitle = original['subtitle'] as String;
     final originalTags = (original['tags'] as List).cast<String>();
     final seen = {for (final tag in originalTags) tag.trim().toLowerCase()};
     final mergedTags = [
@@ -659,19 +763,11 @@ class LocalManager with ChangeNotifier {
       for (final tag in tags)
         if (seen.add(tag.trim().toLowerCase())) tag,
     ];
-    _db.execute(
-      '''
-      UPDATE comics SET subtitle = ?, tags = ?, original_search_metadata = ?
-      WHERE id = ? AND comic_type = ?;
-      ''',
-      [
-        subtitle.trim().isEmpty ? author : subtitle,
-        jsonEncode(mergedTags),
-        raw ?? jsonEncode(original),
-        ...identity,
-      ],
+    return (
+      subtitle: original['subtitle'] as String,
+      tags: jsonEncode(mergedTags),
+      snapshot: raw ?? jsonEncode(original),
     );
-    notifyListeners();
   }
 
   LocalComic? find(String id, ComicType comicType) {
@@ -812,32 +908,65 @@ class LocalManager with ChangeNotifier {
     if (ep is! String && ep is! int) {
       throw "Invalid ep";
     }
-    var comic = find(id, type) ?? (throw "Comic Not Found");
-    var directory = Directory(comic.baseDir);
+    final comic = find(id, type) ?? (throw "Comic Not Found");
     final chapterId = comic.chapters == null
         ? ''
         : ep is int
         ? comic.chapters!.ids.elementAt(ep - 1)
         : ep as String;
-    if (comic.hasChapters) {
-      var cid = ep is int
-          ? comic.chapters!.ids.elementAt(ep - 1)
-          : (ep as String);
-      cid = getChapterDirectoryName(cid);
-      directory = Directory(FilePath.join(directory.path, cid));
+    final original = comic.originalFile;
+    if (original != null) {
+      final document = await LocalComicDocument.inspect(original);
+      final chapter = comic.chapters == null
+          ? document.chapterTitles.keys.single
+          : chapterId;
+      return document.imageKeys(comic, chapter);
     }
-    var files = <File>[];
-    await for (var entity in directory.list()) {
-      if (entity is File) {
-        if (isIgnoredComicStorageEntry(entity.name) ||
-            !isComicImageFileName(entity.name) ||
-            isNamedComicCover(entity.name)) {
-          continue;
+
+    var directory = Directory(comic.baseDir);
+    final independent = type == ComicType.local;
+    Future<List<File>> listImages(Directory dir) async =>
+        sortedComicImageEntries(
+          (await dir.list().toList()).whereType<File>().where(
+            (file) => !independent || !isSidecarComicCover(file.name),
+          ),
+          nameOf: (file) => file.name,
+          includeCover: false,
+        );
+    if (independent && chapterId.startsWith(localComicRangeChapterPrefix)) {
+      final rootPages = await listImages(directory);
+      if (rootPages.isNotEmpty) {
+        final sidecar = directory.joinFile('metadata.json');
+        final metadata = decodeLocalComicMetadata(
+          utf8.decode(await readFileBytesChecked(sidecar)),
+        );
+        final ranges = parseLocalComicChapterRanges(
+          metadata['chapters'],
+          pageCount: rootPages.length,
+        );
+        final position = int.tryParse(
+          chapterId.substring(localComicRangeChapterPrefix.length),
+        );
+        final range = position == null || position < 0
+            ? null
+            : ranges?.elementAtOrNull(position);
+        if (range == null) {
+          throw FileSystemException(
+            'Local comic chapter is unavailable',
+            sidecar.path,
+          );
         }
-        files.add(entity);
+        return [
+          for (var page = range.start - 1; page < range.end; page++)
+            'file://${rootPages[page].path}',
+        ];
       }
     }
-    files.sort((a, b) => compareComicFileNames(a.name, b.name));
+    if (comic.hasChapters) {
+      final cid = getChapterDirectoryName(chapterId);
+      directory = Directory(FilePath.join(directory.path, cid));
+    }
+    final files = await listImages(directory);
     final incomplete = comic.incompleteChapters[chapterId];
     if (incomplete != null) {
       final byIndex = {
@@ -861,6 +990,10 @@ class LocalManager with ChangeNotifier {
     History history, [
     List<String>? loadedImages,
   ]) async {
+    if (loadedImages?.any(isLocalDocumentPageKey) == true ||
+        find(history.id, history.type)?.originalFileName != null) {
+      return;
+    }
     final key = [history.id, history.type.value];
     var rows = _db.select(
       'SELECT * FROM natural_sort_migration WHERE id = ? AND comic_type = ?',
@@ -936,6 +1069,10 @@ class LocalManager with ChangeNotifier {
             downloadedChapters: comic.downloadedChapters,
             createdAt: comic.createdAt,
             incompleteChapters: comic.incompleteChapters,
+            originalFileName: comic.originalFileName,
+            description: comic.description,
+            bangumiSubjectId: comic.bangumiSubjectId,
+            chapterPageCounts: comic.chapterPageCounts,
           ),
         );
       }
@@ -1206,12 +1343,15 @@ class LocalManager with ChangeNotifier {
   void deleteComicChapters(LocalComic comic, List<String> chapters) {
     if (chapters.isEmpty) return;
     final current = find(comic.id, comic.comicType);
-    if (current == null) return;
+    if (current == null || current.originalFileName != null) return;
 
     final selected = {
       ...current.downloadedChapters,
       ...current.incompleteChapters.keys,
     }..retainAll(chapters);
+    if (current.comicType == ComicType.local) {
+      selected.removeWhere((id) => id.startsWith(localComicRangeChapterPrefix));
+    }
     if (selected.isEmpty) return;
 
     final newDownloadedChapters = current.downloadedChapters
@@ -1221,12 +1361,16 @@ class LocalManager with ChangeNotifier {
       ..removeWhere((chapter, _) => selected.contains(chapter));
     if (newDownloadedChapters.isNotEmpty || incomplete.isNotEmpty) {
       _db.execute(
-        'UPDATE comics SET downloadedChapters = ?, incomplete_pages = ? WHERE id = ? AND comic_type = ?;',
+        'UPDATE comics SET downloadedChapters = ?, incomplete_pages = ?, chapter_page_counts = ? WHERE id = ? AND comic_type = ?;',
         [
           jsonEncode(newDownloadedChapters),
           jsonEncode({
             for (final entry in incomplete.entries)
               entry.key: entry.value.toJson(),
+          }),
+          jsonEncode({
+            for (final entry in current.chapterPageCounts.entries)
+              if (!selected.contains(entry.key)) entry.key: entry.value,
           }),
           current.id,
           current.comicType.value,

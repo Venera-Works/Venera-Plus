@@ -4,7 +4,6 @@ import 'dart:ui' show TargetImageSize;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
-import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/foundation/js_engine.dart';
 import 'package:venera_plus/network/images.dart';
 import 'base_image_provider.dart';
@@ -233,7 +232,8 @@ class ReaderImageProvider
   }
 
   @override
-  bool get retryFileSystemErrors => !imageKey.startsWith('file://');
+  bool get retryFileSystemErrors =>
+      !ImageDownloader.isLocalComicImage(imageKey);
   @override
   Future<Uint8List> load(chunkEvents, checkStop) async {
     if (imageKey.startsWith(missingDownloadPagePrefix)) {
@@ -244,26 +244,21 @@ class ReaderImageProvider
     }
     _pendingCacheBytes[this] = null;
     Uint8List? imageBytes;
+    final isLocal = ImageDownloader.isLocalComicImage(imageKey);
     final diagnostics = ReaderDiagnostics.current;
     final readSpan = diagnostics?.beginImageSpan(
       hashCode,
-      imageKey.startsWith('file://')
+      isLocal
           ? ReaderDiagnosticStage.localRead
           : ReaderDiagnosticStage.sourceRead,
     );
     try {
-      if (imageKey.startsWith('file://')) {
-        var file = File(imageKey.substring(7));
-        if (await file.exists()) {
-          imageBytes = await readFileBytesChecked(
-            file,
-            requireNonEmpty: true,
-            checkStop: checkStop,
-            cancelSignal: BaseImageProvider.cancelSignalOf(checkStop),
-          );
-        } else {
-          throw FileSystemException('File not found', file.path);
-        }
+      if (isLocal) {
+        imageBytes = await ImageDownloader.readLocalComicImage(
+          imageKey,
+          checkStop: checkStop,
+          cancelSignal: BaseImageProvider.cancelSignalOf(checkStop),
+        );
       } else {
         await for (var event in ImageDownloader.loadComicImage(
           imageKey,

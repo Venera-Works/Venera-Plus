@@ -4,19 +4,11 @@
 
 ## Introduction
 
-VeneraPlus can import comics from local directories, comic archives, PDF files,
-and image-based EPUB files. Imported content is normalized into the existing
-local image-comic layout so all reader modes, progress tracking, and split-spread
-features continue to work.
+VeneraPlus imports image directories, comic archives, PDFs, and image-based EPUBs. In **Library → Local Comics**, tap a book to see its cover, description, tags, and chapters. You can then start reading, resume your last page, or open a specific chapter. Downloads from a comic source open that source’s details when available and can be read from the local copy offline.
 
-Local comics are located under `Library` -> `Local Comics`. Imported comics
-can be browsed, sorted, and read directly there.
+In the main **Search** tab, select **Local Comics** to search across local categories, or select a cloud library by name to search its indexed titles. **Aggregated Search** shows results across enabled sources. Use the gear beside **Search in**, or open **Settings → Browsing and Favorites → Search Sources**, to add, remove, or reorder sources.
 
-In the main **Search** tab, select **Local Comics** to search across all local categories, or select a cloud library by name to search its indexed titles. **Aggregated Search** shows results from all enabled sources. Use the gear beside **Search in**, or open **Settings → Browsing and Favorites → Search Sources**, to add, remove, or reorder sources. Tapping a local result opens the downloaded or imported copy.
-
-In Local Comics, search the current category by title, author, or tag text. Open the tag filter to select complete tags. Selecting both “school” and “mystery” shows comics with both tags. For an imported comic, choose **Match Bangumi tags** from its menu, search by title or subject ID, and confirm the match. Matching again replaces the supplemental tags and keeps the tags supplied by the original import.
-
-When importing an image directory, the app reads author and tag information from its `metadata.json`. Select multiple comics to move them into a category together. Each comic can belong to one manual category. Removing a comic from a category or deleting the category returns it to **Uncategorized**. Category assignments are stored on the device and the comic files stay in place.
+In the local library, search the current category by title, author, or tag. Select multiple tags to find books that have all of them. You can move several comics into a category together. Removing the category assignment or deleting a category returns its comics to **Uncategorized**.
 
 Supported comic image extensions are `jpg`, `jpeg`, `jpe`, `png`, `webp`,
 `gif`, and `avif`.
@@ -29,6 +21,23 @@ the import fails and can be retried after the data is repaired.
 When an Android document provider is offline or its permission expires, the app
 keeps the configured storage location instead of switching to a new local
 directory. Restore the connection or grant access again to reuse that location.
+
+## File-based Comics and Metadata
+
+Importing a PDF, image-based EPUB, ZIP, or CBZ copies the original file into a directory named after the file without its extension. The reader loads pages from that copy.
+
+```text
+Book/
+├── Book.zip
+├── Book.zip.cover.png
+└── Book.zip.metadata.json
+```
+
+Both companion names start with the **complete file name**. The app uses an existing matching cover first, then the designated cover inside the file, then the first body image. A PDF defaults to its first page. A body image used as the default cover still counts as a readable page. A metadata file appears when you supply one or scraping succeeds. Embedded information can supply the details on its own. On Android, use directory import to include companion files when the system grants access only to the selected document.
+
+Fields supplied in the sibling JSON take precedence over embedded metadata. Image directories use their own `metadata.json`. Supported fields include title, author, tags, description, Bangumi subject ID, and one-based chapter ranges. Reopen the details after editing the metadata. A cloud library can read the same files when you place the directory under its scan root.
+
+With Bangumi connected and **Automatic metadata scraping** enabled, the app looks for matches for imported books that lack both sibling and embedded metadata. You can also retry scraping or select a subject in the details menu. Automatic matches only create new metadata files. Selecting a subject merges its information while preserving valid chapter ranges and custom fields. Linked image directories need write access to save the result in the original directory. A valid `bangumiSubjectId` uses the same automatic binding as a cloud library. An uncollected subject is added as **Wish**, and later progress updates follow the Bangumi automatic sync setting.
 
 ## Restore Local Downloads
 
@@ -45,7 +54,7 @@ the downloaded comics before running this.
 
 ## Comic Directory
 
-A directory considered as a comic directory only if it follows one of the following two types of structure:
+An image directory can hold all pages together or organize them into chapter folders.
 
 **Without Chapter**
 
@@ -84,7 +93,7 @@ Cover image is optional.
 If there is a file named `cover.[ext]` in the directory, it will be considered as the cover image.
 Otherwise, the first image will be considered as the cover image.
 
-The comic directory supplies the title. When importing chapter folders from a local directory or a CBZ, the app orders them by the volume and chapter numbers in their names. For example, `第1话`, `02`, and `Chapter 3` appear in that sequence. Explicit chapter ranges in an archive’s `metadata.json` retain their listed order.
+The directory name supplies the default title, which metadata can override. When importing chapter folders from a local directory or a CBZ, the app orders them by the volume and chapter numbers in their names. For example, `第1话`, `02`, and `Chapter 3` appear in that sequence. Explicit chapter ranges in an archive’s `metadata.json` retain their listed order.
 
 ## Archive
 
@@ -114,8 +123,7 @@ Cat's Eye.cbz
         └── 002.jpg
 ```
 
-If there is no `cover.[ext]` in the root folder, the first image from the first
-chapter is used as the cover.
+ZIP and CBZ books keep their original files. 7z and CB7 books are extracted as image directories. A collection containing separate child CBZ files imports each child as its own book.
 
 ## Comic Archive and Restore
 
@@ -136,31 +144,19 @@ Changing local storage pauses downloads. The copied library references and task 
 
 ## PDF and Image-based EPUB
 
-Open `Library` -> `Local Comics` -> top bar `Import` and select either a PDF comic file or an image-based
-EPUB file. Both formats are converted into app-managed local image comics during
-import; the original document is not streamed by the reader.
+Open **Library → Local Comics → Import** and select the appropriate file type. PDFs and image-based EPUBs use the file-based layout described above.
 
 ### PDF
 
-- Open `Library` -> `Local Comics` -> top bar `Import` -> `PDF comic files` to select one or more PDFs. Each file becomes a separate comic, and the destination favorites folder is selected once for the batch.
-- **Background Task Management**: PDF imports run sequentially in a background queue as app-managed tasks. After starting an import, you can close the progress dialog, return to previous views, or read other comics without interrupting the process. You can reopen the task status dialog from the `Library` -> `Local Comics` page (task icon button or narrow screen overflow menu); completed tasks never hijack current navigation.
-- **Cancellation & Safe Cleanup**: Cancelling stops remaining queued files (queued tasks are disposed immediately without preparation); in-progress rendering or saving finishes safely before cleaning up unfinished directory artifacts. Successfully imported comics are preserved and never rolled back by late cancellations.
-- **Session Boundary & Exit Limits**: Tasks exist only within the current application session. Keep the app alive during import; resuming tasks after application exit or process termination across restarts is not supported. On Android, files that cannot be accessed directly are prepared in temporary storage one by one and released immediately after conversion.
-- **Storage Migration & Directory Ownership Protection**:
-  - Background imports are protected by `LocalStorageGuard` during rendering and registration. Changing the local storage path (`setNewPath`) and local download recovery scans are rejected while an import is active; conversely, imports safely wait if storage migration is already underway.
-  - Import sessions synchronously allocate and claim exclusive destination directories before rendering begins, preventing conflicts with concurrent CBZ restorations, directory copies, or other imports sharing the same title. Task cancellation cleans only its own designated directory without damaging data from other operations.
-- Each PDF page is rendered to JPEG in order, and the first page is also used as the cover.
-- The result is a flat comic without chapters. Its title defaults to the PDF file name.
-- Pages are rendered at roughly three times their PDF point size with a 3000-pixel longest-edge limit to balance clarity, memory, and storage use.
-- Encrypted or password-protected PDF files are not currently supported.
-- Import creates a new image copy, so additional local storage is required.
+- Select one or more PDFs and choose the destination favorites folder once. Imports run sequentially in the background. You can close the dialog, keep reading, and reopen the PDF import task panel from the local library.
+- Cancelling releases queued selections and removes the unfinished copy of the current book. Registered comics are retained. Keep the app running until the task finishes. Android prepares and releases temporary document copies one at a time when required.
+- Import reads the page count and available bookmarks and normally renders the first page for the JPEG cover. The reader renders the requested page at its original page number. Bookmarks with distinct destinations can form chapters, and a sibling metadata file can supply chapter ranges. Password-protected PDFs are unsupported.
 
 ### Image-based EPUB
 
 - Fixed-layout EPUB files may use direct raster-image spine items or XHTML/SVG wrappers containing `img` or SVG `image` references.
-- Page order follows the EPUB spine. Title, author, and cover metadata are preserved when available.
-- Multiple valid navigation entries are preserved as chapters. Files without meaningful chapter navigation are imported as flat comics.
-- Original raster images are copied without recompression.
+- Page order follows the EPUB spine. The OPF supplies title, authors, description, and tags. A sibling metadata file can add or override these fields.
+- Multiple valid navigation entries form chapters. The reader keeps an explicitly designated cover separate from the body and loads raster images in reading order from the EPUB.
 - Text-based EPUB files, directly rendered SVG pages, external image references, and paths outside the EPUB root are rejected instead of silently dropping content.
 
 MOBI, AZW, and AZW3 are not supported. Convert them externally to an image-based

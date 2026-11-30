@@ -153,19 +153,9 @@ Future<FileSelectResult?> selectFile({
         ],
       );
       if (xFile == null) return null;
-      file = FileSelectResult(xFile.path);
+      file = FileSelectResult(xFile.path, name: xFile.name);
     }
-    final name = file.name;
-    final dot = name.lastIndexOf('.');
-    final extension = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
-    if (!allowUnknownExtension &&
-        !ext.any((allowed) => allowed.toLowerCase() == extension)) {
-      if (!App.rootContext.mounted) return null;
-      App.rootContext.showMessage(
-        message: 'Invalid file type (@extension)'.tlParams({
-          'extension': extension,
-        }),
-      );
+    if (!allowUnknownExtension && !_checkSelectedExtension(file.name, ext)) {
       return null;
     }
     return file;
@@ -174,6 +164,39 @@ Future<FileSelectResult?> selectFile({
       IO._isSelectingFiles = false;
     });
   }
+}
+
+bool _checkSelectedExtension(String name, List<String> allowed) {
+  final dot = name.lastIndexOf('.');
+  final extension = dot < 0 ? '' : name.substring(dot + 1).toLowerCase();
+  if (allowed.any((value) => value.toLowerCase() == extension)) return true;
+  if (App.rootContext.mounted) {
+    App.rootContext.showMessage(
+      message: 'Invalid file type (@extension)'.tlParams({
+        'extension': extension,
+      }),
+    );
+  }
+  return false;
+}
+
+Future<FileSelection?> selectNamedFile({required List<String> ext}) async {
+  if (!App.isAndroid) {
+    final result = await selectFile(ext: ext);
+    return result == null ? null : FileSelection._fromResult(result);
+  }
+  final files = await selectFiles(ext: ext);
+  if (files.isEmpty) return null;
+  if (files.length == 1 && _checkSelectedExtension(files.single.name, ext)) {
+    return files.single;
+  }
+  for (final file in files) {
+    await file.dispose();
+  }
+  if (files.length > 1 && App.rootContext.mounted) {
+    App.rootContext.showMessage(message: 'Select one comic file'.tl);
+  }
+  return null;
 }
 
 Future<List<FileSelection>> selectFiles({
@@ -207,7 +230,9 @@ Future<List<FileSelection>> selectFiles({
         ),
       ],
     );
-    return files.map((file) => FileSelection(file.path)).toList();
+    return files
+        .map((file) => FileSelection(file.path, name: file.name))
+        .toList();
   } finally {
     Future.delayed(const Duration(milliseconds: 100), () {
       IO._isSelectingFiles = false;
@@ -218,11 +243,14 @@ Future<List<FileSelection>> selectFiles({
 /// A selection that keeps its file alive until explicitly released.
 /// Android document URIs are copied only when the consumer needs the file.
 class FileSelection {
-  FileSelection(String path)
-    : identifier = path,
-      name = File(path).name,
+  FileSelection(String path, {String? name})
+    : this._fromResult(FileSelectResult(path, name: name));
+
+  FileSelection._fromResult(FileSelectResult file)
+    : identifier = file.path,
+      name = file.name,
       _isDocument = false,
-      _file = FileSelectResult(path);
+      _file = file;
 
   FileSelection.androidDocument({required String uri, required this.name})
     : identifier = uri,
@@ -233,6 +261,7 @@ class FileSelection {
   final String identifier;
   final String name;
   final bool _isDocument;
+  bool get canAccessAdjacentFiles => !_isDocument;
   FileSelectResult? _file;
   String? _temporaryPath;
   bool _disposed = false;
@@ -432,6 +461,7 @@ class Share {
 /// 调用方持有结果并等待文件操作时，临时文件保持可用。
 class FileSelectResult implements Finalizable {
   final String path;
+  final String name;
 
   static final _finalizer = Finalizer<String>((path) {
     if (path.startsWith(App.cachePath)) {
@@ -439,7 +469,7 @@ class FileSelectResult implements Finalizable {
     }
   });
 
-  FileSelectResult(this.path) {
+  FileSelectResult(this.path, {String? name}) : name = name ?? File(path).name {
     _finalizer.attach(this, path);
   }
 
@@ -450,6 +480,4 @@ class FileSelectResult implements Finalizable {
   Future<Uint8List> readAsBytes() {
     return File(path).readAsBytes();
   }
-
-  String get name => File(path).name;
 }

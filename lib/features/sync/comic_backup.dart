@@ -664,70 +664,84 @@ class ComicBackupManager {
             ).createTemp('comic-restore-');
             var registering = false;
             try {
-              final file = workspace.joinFile(sanitizeFileName(backup.name));
-              final directory = backup.directory;
+              validateFileNameComponent(backup.name);
+              final file = workspace.joinFile(backup.name);
+              final directory = config.remoteFilePath(
+                '',
+                directory: backup.directory,
+              );
               File? metadataSidecar;
               File? coverSidecar;
-              if (directory != null) {
-                final siblings = await operations.list(config, directory);
-                final sidecars = _archiveSidecars(
-                  siblings,
-                  backup.name,
-                ).toList();
-                final metadata = _namedEntry(
-                  sidecars,
-                  '${backup.name}$_metadataSuffix',
+              final siblings = await _listArchiveDirectory(
+                operations,
+                config,
+                directory,
+              );
+              final sidecars = _archiveSidecars(siblings, backup.name).toList()
+                ..sort((a, b) => compareComicFileNames(a.name, b.name));
+              final metadata = _namedEntry(
+                sidecars,
+                '${backup.name}$_metadataSuffix',
+              );
+              final cover = findMatchingComicCover(
+                sidecars,
+                nameOf: (entry) => entry.name,
+                prefix: backup.name,
+              );
+              if (metadata != null) {
+                if (stopped()) return ArchiveItemState.cancelled;
+                validateFileNameComponent(metadata.name);
+                metadataSidecar = workspace.joinFile(metadata.name);
+                await operations.downloadFile(
+                  config,
+                  '$directory${metadata.name}',
+                  metadataSidecar.path,
                 );
-                sidecars.sort((a, b) => compareComicFileNames(a.name, b.name));
-                final cover = findMatchingComicCover(
-                  sidecars,
-                  nameOf: (entry) => entry.name,
-                  prefix: backup.name,
+              }
+              if (cover != null) {
+                if (stopped()) return ArchiveItemState.cancelled;
+                validateFileNameComponent(cover.name);
+                coverSidecar = workspace.joinFile(cover.name);
+                await operations.downloadFile(
+                  config,
+                  '$directory${cover.name}',
+                  coverSidecar.path,
                 );
-                if (metadata != null) {
-                  if (stopped()) return ArchiveItemState.cancelled;
-                  metadataSidecar = workspace.joinFile('metadata.json');
-                  await operations.downloadFile(
-                    config,
-                    '$directory${metadata.name}',
-                    metadataSidecar.path,
-                  );
-                }
-                if (cover != null) {
-                  if (stopped()) return ArchiveItemState.cancelled;
-                  coverSidecar = workspace.joinFile(
-                    'cover.${comicFileExtension(cover.name)}',
-                  );
-                  await operations.downloadFile(
-                    config,
-                    '$directory${cover.name}',
-                    coverSidecar.path,
-                  );
-                }
               }
               if (stopped()) return ArchiveItemState.cancelled;
               await operations.downloadFile(
                 config,
-                config.remoteFilePath(backup.name, directory: directory),
+                '$directory${backup.name}',
                 file.path,
               );
               if (stopped()) return ArchiveItemState.cancelled;
-              final comic = importer != null
-                  ? await importer(file.path)
-                  : await CBZ.import(
-                      file,
-                      metadataSidecar: metadataSidecar,
-                      coverSidecar: coverSidecar,
-                    );
-              // 导入已生成本地文件，先完成入库。
-              registering = true;
-              if (register != null) {
-                await register(comic);
+
+              Future<void> registerRestored(LocalComic comic) async {
+                registering = true;
+                if (register != null) {
+                  await register(comic);
+                } else {
+                  await const ImportComic().registerComic(comic);
+                }
+              }
+
+              if (importer != null) {
+                await registerRestored(await importer(file.path));
               } else {
-                final manager = LocalManager();
-                await manager.add(comic, manager.findValidId(comic.comicType));
+                await CBZ.import(
+                  file,
+                  discoverSidecars: false,
+                  metadataSidecar: metadataSidecar,
+                  coverSidecar: coverSidecar,
+                  cancellation: DocumentImportCancellation(
+                    shouldCancel: stopped,
+                  ),
+                  registerComic: registerRestored,
+                );
               }
               return ArchiveItemState.success;
+            } on DocumentImportCancelled {
+              return ArchiveItemState.cancelled;
             } catch (error, stack) {
               if (registering) {
                 Error.throwWithStackTrace(

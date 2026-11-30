@@ -5,6 +5,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
+import 'package:venera_plus/features/local_comics/local_comic_metadata.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:zip_flutter/zip_flutter.dart';
@@ -175,28 +176,46 @@ class ComicImporter {
       localPath,
       info.directory,
     );
-    final finalDirectory = target.name;
+    final LocalComic comic;
     try {
       await copyDirectoryIsolate(sourceDir, target);
 
       // 2. 添加到数据库
-      final comic = LocalComic(
+      comic = LocalComic(
         id: info.id,
         title: info.title,
         subtitle: info.subtitle,
         tags: info.tags,
-        directory: finalDirectory,
-        chapters: ComicChapters.fromJsonOrNull(info.chapters),
+        directory: target.name,
+        chapters: info.chapters.isEmpty
+            ? null
+            : ComicChapters.fromJson(info.chapters),
         cover: info.cover,
         comicType: ComicType(info.comicType),
         downloadedChapters: info.downloadedChapters,
         createdAt: DateTime.fromMillisecondsSinceEpoch(info.createdAt),
+        originalFileName: info.originalFileName,
+        description: info.description,
+        bangumiSubjectId: info.bangumiSubjectId,
+        chapterPageCounts: info.chapterPageCounts,
       );
+      final original = comic.originalFile;
+      if (original != null && !await original.exists()) {
+        throw FileSystemException(
+          'Original comic file is unavailable',
+          original.path,
+        );
+      }
       await LocalManager().add(comic);
     } catch (e) {
       // Only this allocation belongs to the failed import.
       await target.deleteIgnoreError(recursive: true);
       rethrow;
+    }
+    try {
+      await LocalComicMetadata.refresh(comic);
+    } catch (error, stack) {
+      Log.error('Local comic metadata', error, stack);
     }
   }
 }

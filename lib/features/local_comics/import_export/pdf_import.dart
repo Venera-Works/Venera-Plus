@@ -12,28 +12,28 @@ abstract final class PdfComicImporter {
   static Future<LocalComic> import(
     File file, {
     String? title,
+    String? originalFileName,
+    bool discoverSidecars = true,
     DocumentImportProgress? onProgress,
     DocumentImportCancellation? cancellation,
     Future<void> Function(LocalComic comic)? registerComic,
-  }) async {
-    cancellation?.throwIfCancelled();
-    await pdfrxFlutterInitialize();
-    late final PdfDocument document;
+  }) => LocalComicStorageGuard.instance.runImport(() async {
     try {
-      document = await PdfDocument.openFile(file.path);
+      return await DocumentImportSession.importOriginal(
+        file,
+        title: title,
+        originalFileName: originalFileName,
+        discoverSidecars: discoverSidecars,
+        onProgress: onProgress,
+        cancellation: cancellation,
+        registerComic: registerComic,
+      );
     } on PdfPasswordException {
       throw const FormatException(
         'Password-protected PDF files are not supported',
       );
     }
-    return importDocument(
-      document,
-      title: title ?? file.basenameWithoutExt,
-      onProgress: onProgress,
-      cancellation: cancellation,
-      registerComic: registerComic,
-    );
-  }
+  });
 
   /// Takes ownership of [document] and closes it even if conversion fails.
   /// The output is committed only after [registerComic] succeeds, when supplied.
@@ -110,6 +110,7 @@ abstract final class PdfComicImporter {
         author: '',
         tags: const [],
         cover: 'cover.jpg',
+        chapterPageCounts: {'': total},
       );
       await registerComic?.call(comic);
       return comic;

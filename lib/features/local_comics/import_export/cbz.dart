@@ -6,28 +6,42 @@ import 'package:enough_convert/enough_convert.dart';
 import 'package:flutter_7zip/flutter_7zip.dart';
 import 'package:path/path.dart' as path;
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
+import 'package:venera_plus/features/local_comics/local_comic_document.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/file_type.dart';
 import 'package:venera_plus/foundation/file_system.dart';
-import 'package:venera_plus/foundation/translations.dart';
+import 'package:venera_plus/foundation/file_interaction.dart' show overrideIO;
 import 'package:zip_flutter/zip_flutter.dart';
+import 'comic_export.dart';
 import 'document_import.dart';
 
 /// Comic Book Archive. Currently supports CBZ, ZIP and 7Z formats.
 abstract class CBZ {
   static Future<FileType> checkType(File file) async {
-    var header = <int>[];
-    await for (var bytes in file.openRead()) {
-      header.addAll(bytes);
-      if (header.length >= 32) break;
+    final input = await file.open();
+    try {
+      return detectFileType(await input.read(32));
+    } finally {
+      await input.close();
     }
-    return detectFileType(header);
   }
 
   static Future<void> extractArchive(File file, Directory out) async {
-    await extractArchiveForTesting(file, out);
+    if (!file.path.startsWith('android://')) {
+      await extractArchiveForTesting(file, out);
+      return;
+    }
+    // 原生解包库只接受本地路径，目录选择可能授予的是 SAF URI。
+    final staged = await Directory(App.cachePath).createTemp('cbz_source_');
+    try {
+      final source = staged.joinFile(file.name);
+      await DocumentImportSession.copyFile(file, source);
+      await extractArchiveForTesting(source, out);
+    } finally {
+      await staged.deleteIgnoreError(recursive: true);
+    }
   }
 
   static Future<void> extractArchiveForTesting(
@@ -323,10 +337,36 @@ abstract class CBZ {
 
   static Future<LocalComic> import(
     File file, {
+    String? originalFileName,
     bool allowDuplicateTitle = false,
     File? metadataSidecar,
     File? coverSidecar,
+    bool discoverSidecars = true,
+    DocumentImportCancellation? cancellation,
+    Future<void> Function(LocalComic comic)? registerComic,
   }) async {
+    final fileName = originalFileName ?? file.name;
+    if (_retainsOriginal(await checkType(file), fileName)) {
+      return DocumentImportSession.importOriginal(
+        file,
+        originalFileName: fileName,
+        allowDuplicateTitle: allowDuplicateTitle,
+        metadataSidecar: metadataSidecar,
+        coverSidecar: coverSidecar,
+        discoverSidecars: discoverSidecars,
+        cancellation: cancellation,
+        validateOriginal: verifyZip,
+        registerComic: registerComic,
+      );
+    }
+    if (discoverSidecars) {
+      final sidecars = await DocumentImportSession.findSidecars(
+        file.parent,
+        fileName,
+      );
+      metadataSidecar ??= sidecars.metadata;
+      coverSidecar ??= sidecars.cover;
+    }
     final extractionRoot = Directory(
       App.cachePath,
     ).createTempSync('cbz_import_');
@@ -338,10 +378,12 @@ abstract class CBZ {
       );
       return await _importFromLayout(
         layout,
-        fallbackTitle: comicFileStem(file.name),
+        fallbackTitle: comicFileStem(fileName),
         allowDuplicateTitle: allowDuplicateTitle,
         metadataSidecar: metadataSidecar,
         coverSidecar: coverSidecar,
+        cancellation: cancellation,
+        registerComic: registerComic,
       );
     } finally {
       await extractionRoot.deleteIgnoreError(recursive: true);
@@ -352,7 +394,22 @@ abstract class CBZ {
     File file, {
     required Future<void> Function(LocalComic comic) registerComic,
     String? failurePrefix,
+    String? originalFileName,
+    bool discoverSidecars = true,
   }) async {
+    final fileName = originalFileName ?? file.name;
+    final retain = _retainsOriginal(await checkType(file), fileName);
+    if (retain && !await _isZipCollection(file)) {
+      await DocumentImportSession.importOriginal(
+        file,
+        originalFileName: fileName,
+        discoverSidecars: discoverSidecars,
+        validateOriginal: verifyZip,
+        registerComic: registerComic,
+      );
+      return (importedCount: 1, failures: const <String>[]);
+    }
+
     final extractionRoot = Directory(
       App.cachePath,
     ).createTempSync('cbz_import_');
@@ -364,32 +421,34 @@ abstract class CBZ {
       );
       final collectionFiles = _findCollectionCbzFiles(layout);
       if (collectionFiles.isEmpty) {
-        final comic = await _importFromLayout(
-          layout,
-          fallbackTitle: comicFileStem(file.name),
-          allowDuplicateTitle: false,
-        );
-        try {
-          await registerComic(comic);
-        } catch (_) {
-          await Directory(comic.baseDir).deleteIgnoreError(recursive: true);
-          rethrow;
+        if (retain) {
+          throw const FormatException('No images found in the archive');
         }
+        final sidecars = discoverSidecars
+            ? await DocumentImportSession.findSidecars(file.parent, fileName)
+            : null;
+        await _importFromLayout(
+          layout,
+          fallbackTitle: comicFileStem(fileName),
+          allowDuplicateTitle: false,
+          metadataSidecar: sidecars?.metadata,
+          coverSidecar: sidecars?.cover,
+          registerComic: registerComic,
+        );
         return (importedCount: 1, failures: const <String>[]);
       }
 
       var importedCount = 0;
       final failures = <String>[];
       for (final childFile in collectionFiles) {
-        LocalComic? comic;
         try {
-          comic = await import(childFile, allowDuplicateTitle: true);
-          await registerComic(comic);
+          await import(
+            childFile,
+            allowDuplicateTitle: true,
+            registerComic: registerComic,
+          );
           importedCount++;
         } catch (e, s) {
-          if (comic != null) {
-            await Directory(comic.baseDir).deleteIgnoreError(recursive: true);
-          }
           final label = failurePrefix == null
               ? childFile.name
               : '$failurePrefix/${childFile.name}';
@@ -401,6 +460,100 @@ abstract class CBZ {
     } finally {
       await extractionRoot.deleteIgnoreError(recursive: true);
     }
+  }
+
+  static bool _retainsOriginal(FileType type, String name) =>
+      type.mime == 'application/zip' &&
+      const {'zip', 'cbz'}.contains(comicFileExtension(name));
+
+  static Future<bool> _isZipCollection(File file) {
+    final filePath = file.path;
+    final root = App.cachePath;
+    return Isolate.run(
+      () => overrideIO(() {
+        final input = archive_io.InputFileStream(filePath);
+        try {
+          final entries = <List<String>>[];
+          final roots = <String, bool>{};
+          final zip = archive_io.ZipDirectory();
+          for (final header in zip.headers(
+            input,
+            verify: true,
+            files: false,
+            filenameEncoding: latin1,
+          )) {
+            final rawName = _decodeLegacyZipName(header.filename);
+            final name = resolveSafeArchiveEntryPath(root, rawName);
+            if (name == null) continue;
+            final parts = path.split(
+              path.relative(name, from: path.absolute(root)),
+            );
+            if (parts.any(isIgnoredComicStorageEntry)) continue;
+            final isDirectory =
+                rawName.endsWith('/') ||
+                rawName.endsWith(r'\') ||
+                (header.externalFileAttributes & 0x10 != 0);
+            roots[parts.first] = parts.length > 1 || isDirectory;
+            if (!isDirectory) entries.add(parts);
+          }
+          if (zip.filePosition < 0) {
+            throw const FormatException('ZIP end record was not found');
+          }
+          final depth = roots.length == 1 && roots.values.single ? 1 : 0;
+          bool isImagePage(List<String> parts) =>
+              parts.length <= depth + 2 &&
+              isComicImageFileName(parts.last) &&
+              !isComicCoverFileName(parts.last);
+          return !entries.any(isImagePage) &&
+              entries.any(
+                (parts) =>
+                    parts.length == depth + 1 &&
+                    comicFileExtension(parts.last) == 'cbz',
+              );
+        } finally {
+          input.closeSync();
+        }
+      }),
+    );
+  }
+
+  static Future<void> verifyZip(File file) {
+    final filePath = file.path;
+    final root = App.cachePath;
+    return Isolate.run(
+      () => overrideIO(() {
+        final input = archive_io.InputFileStream(filePath);
+        try {
+          final zip = archive_io.ZipDirectory();
+          final discard = archive_io.SinkOutputStream(
+            const _DiscardZipContent(),
+          );
+          for (final header in zip.headers(
+            input,
+            verify: true,
+            filenameEncoding: latin1,
+          )) {
+            resolveSafeArchiveEntryPath(
+              root,
+              _decodeLegacyZipName(header.filename),
+            );
+            final entry = header.file!
+              ..verify = true
+              ..throwOnError = true;
+            final name = _decodeLegacyZipName(entry.filename);
+            resolveSafeArchiveEntryPath(root, name);
+            if (name.endsWith('/') || name.endsWith(r'\')) continue;
+            entry.decompress(discard);
+            discard.reset();
+          }
+          if (zip.filePosition < 0) {
+            throw const FormatException('ZIP end record was not found');
+          }
+        } finally {
+          input.closeSync();
+        }
+      }),
+    );
   }
 
   static List<File> _findCollectionCbzFiles(ComicFileSystemLayout layout) {
@@ -422,6 +575,8 @@ abstract class CBZ {
     bool allowDuplicateTitle = false,
     File? metadataSidecar,
     File? coverSidecar,
+    DocumentImportCancellation? cancellation,
+    Future<void> Function(LocalComic comic)? registerComic,
   }) async {
     DocumentImportSession? session;
     try {
@@ -481,6 +636,7 @@ abstract class CBZ {
         extension: coverFile.extension,
       );
       Map<String, String>? cpMap;
+      final pageCounts = <String, int>{};
 
       if (useChapterDirectories) {
         cpMap = <String, String>{};
@@ -488,6 +644,7 @@ abstract class CBZ {
           final chapter = layout.chapters[i];
           final chapterKey = i.toString();
           cpMap[chapterKey] = chapter.title;
+          pageCounts[chapterKey] = chapter.pages.length;
           for (var j = 0; j < chapter.pages.length; j++) {
             final src = chapter.pages[j];
             await session.copyPage(
@@ -499,6 +656,7 @@ abstract class CBZ {
           }
         }
       } else if (chapterRanges.isEmpty) {
+        pageCounts[''] = files.length;
         for (var i = 0; i < files.length; i++) {
           final src = files[i];
           await session.copyPage(
@@ -513,6 +671,7 @@ abstract class CBZ {
           final chapter = chapterRanges[i];
           final chapterKey = i.toString();
           cpMap[chapterKey] = chapter.title;
+          pageCounts[chapterKey] = chapter.end - chapter.start + 1;
           for (var page = chapter.start; page <= chapter.end; page++) {
             final src = files[page - 1];
             await session.copyPage(
@@ -525,12 +684,18 @@ abstract class CBZ {
         }
       }
 
-      return session.finish(
+      cancellation?.throwIfCancelled();
+      final comic = session.finish(
         author: metaData.author,
         tags: metaData.tags,
         cover: coverName,
         chapters: cpMap,
+        description: metaData.description,
+        bangumiSubjectId: metaData.bangumiSubjectId,
+        chapterPageCounts: pageCounts,
       );
+      await registerComic?.call(comic);
+      return comic;
     } catch (_) {
       await session?.abort();
       rethrow;
@@ -561,37 +726,30 @@ abstract class CBZ {
     String outFilePath, {
     bool writeSidecars = false,
   }) async {
-    if (comic.isIncomplete) {
-      throw StateError('Retry missing images before exporting this comic.'.tl);
+    final pageGroups = await localComicExportChapters(comic);
+    final populated = pageGroups.where((chapter) => chapter.pages.isNotEmpty);
+    final images = populated.expand((chapter) => chapter.pages).toList();
+    if (images.isEmpty) {
+      throw const FormatException('No images found in the archive');
     }
+    final chapters = comic.chapters == null
+        ? null
+        : _buildChapterRanges(
+            populated.map(
+              (chapter) => MapEntry(chapter.title, chapter.pages.length),
+            ),
+          );
     final cache = await Directory(App.cachePath).createTemp('cbz_export_');
     try {
-      final comicChapters = comic.chapters;
-      final List<String> images;
-      List<ComicChapter>? chapters;
-      if (comicChapters == null) {
-        images = await LocalManager().getImages(comic.id, comic.comicType, 1);
-      } else {
-        images = [];
-        final chapterPageCounts = <MapEntry<String, int>>[];
-        for (final chapterId in comic.downloadedChapters) {
-          final chapterImages = await LocalManager().getImages(
-            comic.id,
-            comic.comicType,
-            chapterId,
-          );
-          images.addAll(chapterImages);
-          chapterPageCounts.add(
-            MapEntry(comicChapters[chapterId]!, chapterImages.length),
-          );
-        }
-        chapters = _buildChapterRanges(chapterPageCounts);
-      }
-
       for (var i = 0; i < images.length; i++) {
-        final src = File(_localFilePathFromImageUri(images[i]));
-        final name = compatiblePageFileName(i + 1, src.extension);
-        await src.copyMem(FilePath.join(cache.path, name));
+        final imageKey = images[i];
+        final name = compatiblePageFileName(
+          i + 1,
+          localComicPageExtension(imageKey),
+        );
+        await cache
+            .joinFile(name)
+            .writeAsBytes(await readLocalComicPage(imageKey));
       }
       final cover = comic.coverFile;
       final coverName = 'cover.${cover.extension}';
@@ -604,7 +762,9 @@ abstract class CBZ {
         title: comic.title,
         author: comic.subtitle,
         tags: comic.tags,
+        description: comic.description,
         chapters: chapters,
+        bangumiSubjectId: comic.bangumiSubjectId,
       );
       final metadataFile = writeSidecars
           ? File('$outFilePath.metadata.json')
@@ -685,6 +845,9 @@ abstract class CBZ {
 
     if (comicInfoTags.writer.isNotEmpty) {
       buffer.writeln('  <Writer>${_escapeXml(comicInfoTags.writer)}</Writer>');
+    }
+    if (data.description.isNotEmpty) {
+      buffer.writeln('  <Summary>${_escapeXml(data.description)}</Summary>');
     }
 
     if (comicInfoTags.genres.isNotEmpty) {
@@ -886,6 +1049,16 @@ abstract class CBZ {
   static Future<void> _compress(String src, String dst) {
     return compressDirectory(src, dst);
   }
+}
+
+class _DiscardZipContent implements Sink<List<int>> {
+  const _DiscardZipContent();
+
+  @override
+  void add(List<int> data) {}
+
+  @override
+  void close() {}
 }
 
 class _ComicInfoTags {

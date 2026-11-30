@@ -3,7 +3,7 @@ import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/local_comics/import_export/cbz.dart';
 import 'package:venera_plus/features/local_comics/import_export/document_import.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
-import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/features/local_comics/local_storage_guard.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:xml/xml.dart';
 
@@ -43,69 +43,20 @@ class EpubImportData {
 abstract final class EpubComicImporter {
   static Future<LocalComic> import(
     File file, {
+    String? originalFileName,
+    bool discoverSidecars = true,
     DocumentImportProgress? onProgress,
-  }) async {
-    final cache = Directory(
-      FilePath.join(
-        App.cachePath,
-        'epub_import_${DateTime.now().microsecondsSinceEpoch}',
-      ),
-    )..createSync(recursive: true);
-    DocumentImportSession? session;
-    try {
-      await CBZ.extractArchive(file, cache);
-      final data = inspectExtracted(
-        cache,
-        fallbackTitle: file.basenameWithoutExt,
-      );
-      session = DocumentImportSession.start(data.title);
-      final coverName = await session.copyCover(
-        data.cover.file,
-        extension: data.cover.extension,
-      );
-
-      final chapterMap = <String, String>{};
-      var importedPages = 0;
-      var flatPageIndex = 0;
-      for (
-        var chapterIndex = 0;
-        chapterIndex < data.chapters.length;
-        chapterIndex++
-      ) {
-        final chapter = data.chapters[chapterIndex];
-        final chapterId = data.preserveChapters
-            ? chapterIndex.toString()
-            : null;
-        if (chapterId != null) {
-          chapterMap[chapterId] = chapter.title;
-        }
-        for (var pageIndex = 0; pageIndex < chapter.pages.length; pageIndex++) {
-          final page = chapter.pages[pageIndex];
-          if (chapterId == null) flatPageIndex++;
-          await session.copyPage(
-            page.file,
-            pageIndex: chapterId == null ? flatPageIndex : pageIndex + 1,
-            extension: page.extension,
-            chapterId: chapterId,
-          );
-          importedPages++;
-          onProgress?.call(importedPages, data.pageCount);
-        }
-      }
-
-      return session.finish(
-        author: data.author,
-        tags: const [],
-        cover: coverName,
-        chapters: chapterMap,
-      );
-    } catch (_) {
-      await session?.abort();
-      rethrow;
-    } finally {
-      await cache.deleteIgnoreError(recursive: true);
-    }
-  }
+    Future<void> Function(LocalComic comic)? registerComic,
+  }) => LocalComicStorageGuard.instance.runImport(
+    () => DocumentImportSession.importOriginal(
+      file,
+      originalFileName: originalFileName,
+      discoverSidecars: discoverSidecars,
+      onProgress: onProgress,
+      validateOriginal: CBZ.verifyZip,
+      registerComic: registerComic,
+    ),
+  );
 
   static EpubImportData inspectExtracted(
     Directory root, {

@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart' show immutable, visibleForTesting;
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/consts.dart';
+import 'package:venera_plus/foundation/file_system.dart'
+    show File, readFileBytesChecked;
 import 'package:venera_plus/foundation/image_processing.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/network/remote_storage/remote_read_scheduler.dart';
@@ -172,7 +174,46 @@ typedef ComicImageBytesLoader =
 typedef ComicImageTransport =
     FutureOr<dynamic> Function(String url, Map<String, dynamic> configs);
 
+typedef LocalDocumentImageReader =
+    Future<Uint8List> Function(
+      String imageKey, {
+      void Function()? checkStop,
+      Future<void>? cancelSignal,
+    });
+
 abstract class ImageDownloader {
+  static const localDocumentPagePrefix = 'local-document:';
+  static LocalDocumentImageReader? _localDocumentImageReader;
+
+  static void configureLocalDocumentImageReader(LocalDocumentImageReader read) {
+    _localDocumentImageReader = read;
+  }
+
+  static bool isLocalComicImage(String key) =>
+      key.startsWith('file://') || key.startsWith(localDocumentPagePrefix);
+
+  static Future<Uint8List> readLocalComicImage(
+    String imageKey, {
+    void Function()? checkStop,
+    Future<void>? cancelSignal,
+  }) {
+    if (imageKey.startsWith(localDocumentPagePrefix)) {
+      final read =
+          _localDocumentImageReader ??
+          (throw StateError('Local comic library is unavailable'));
+      return read(imageKey, checkStop: checkStop, cancelSignal: cancelSignal);
+    }
+    final path = imageKey.startsWith('file://')
+        ? imageKey.substring(7)
+        : imageKey;
+    return readFileBytesChecked(
+      File(path),
+      requireNonEmpty: true,
+      checkStop: checkStop,
+      cancelSignal: cancelSignal,
+    );
+  }
+
   // Keep accepted bytes available while their disk write is in progress.
   static final _pendingProcessedImages =
       <String, ({Uint8List bytes, Future<void> written})>{};
@@ -724,6 +765,19 @@ abstract class ImageDownloader {
     ComicImageLoadTarget? target,
     required CancelToken cancelToken,
   }) async* {
+    if (isLocalComicImage(imageKey)) {
+      final data = await readLocalComicImage(
+        imageKey,
+        cancelSignal: cancelToken.whenCancel,
+      );
+      if (cancelToken.isCancelled) return;
+      yield ImageDownloadProgress(
+        currentBytes: data.length,
+        totalBytes: data.length,
+        imageBytes: data,
+      );
+      return;
+    }
     final cacheKey = getComicImageCacheKey(
       imageKey,
       sourceKey,

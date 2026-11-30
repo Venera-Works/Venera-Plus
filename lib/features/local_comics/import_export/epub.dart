@@ -1,12 +1,14 @@
-import 'package:venera_plus/foundation/translations.dart';
 import 'dart:isolate';
 
 import 'package:uuid/uuid.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
 import 'package:venera_plus/foundation/file_type.dart';
-import 'package:venera_plus/foundation/file_interaction.dart';
+import 'package:venera_plus/foundation/file_system.dart';
 import 'package:zip_flutter/zip_flutter.dart';
+
+import '../local_comic_document.dart';
+import 'comic_export.dart';
 
 class EpubData {
   final String title;
@@ -25,26 +27,56 @@ class EpubData {
   });
 }
 
+typedef _EpubBook = ({
+  String title,
+  String author,
+  String description,
+  List<String> tags,
+  File cover,
+  List<({String title, List<String> pages})> chapters,
+});
+
 Future<File> createEpubComic(
   EpubData data,
+  String cacheDir,
+  String outFilePath,
+) => _createEpub(
+  (
+    title: data.title,
+    author: data.author,
+    description: '',
+    tags: const <String>[],
+    cover: data.cover,
+    chapters: [
+      for (final chapter in data.chapters)
+        (
+          title: chapter.title,
+          pages: [for (final file in chapter.images) 'file://${file.path}'],
+        ),
+    ],
+  ),
+  cacheDir,
+  outFilePath,
+);
+
+Future<File> _createEpub(
+  _EpubBook data,
   String cacheDir,
   String outFilePath,
 ) async {
   final cache = await Directory(cacheDir).create(recursive: true);
   final workingDir = await cache.createTemp('epub-');
   try {
-    _writeEpubArchive(data, workingDir, outFilePath);
+    await _writeEpubArchive(data, workingDir);
+    final path = workingDir.path;
+    await Isolate.run(() => ZipFile.compressFolder(path, outFilePath));
     return File(outFilePath);
   } finally {
     await workingDir.deleteIgnoreError(recursive: true);
   }
 }
 
-void _writeEpubArchive(
-  EpubData data,
-  Directory workingDir,
-  String outFilePath,
-) {
+Future<void> _writeEpubArchive(_EpubBook data, Directory workingDir) async {
   // mimetype
   workingDir.joinFile('mimetype').writeAsStringSync('application/epub+zip');
 
@@ -68,9 +100,7 @@ void _writeEpubArchive(
   imageDir.createSync();
   final coverExt = data.cover.extension;
   final coverMime = FileType.fromExtension(coverExt).mime;
-  imageDir
-      .joinFile('cover.$coverExt')
-      .writeAsBytesSync(data.cover.readAsBytesSync());
+  await data.cover.copyMem(imageDir.joinFile('cover.$coverExt').path);
   int imgIndex = 0;
   int chapterIndex = 0;
   var manifestStrBuilder = StringBuffer();
@@ -82,11 +112,11 @@ void _writeEpubArchive(
   );
   for (final chapter in data.chapters) {
     var images = <String>[];
-    for (final image in chapter.images) {
-      final ext = image.extension;
-      imageDir
+    for (final page in chapter.pages) {
+      final ext = localComicPageExtension(page);
+      await imageDir
           .joinFile('img$imgIndex.$ext')
-          .writeAsBytesSync(image.readAsBytesSync());
+          .writeAsBytes(await readLocalComicPage(page));
       images.add('images/img$imgIndex.$ext');
       var mime = FileType.fromExtension(ext).mime;
       manifestStrBuilder.writeln(
@@ -144,6 +174,8 @@ ${images.map((e) => '        <img src="$e" alt="$e"/>').join('\n')}
     <metadata>
         <dc:title>${_escapeEpubXml(data.title)}</dc:title>
         <dc:creator>${_escapeEpubXml(data.author)}</dc:creator>
+        ${data.description.isEmpty ? '' : '<dc:description>${_escapeEpubXml(data.description)}</dc:description>'}
+        ${data.tags.map((tag) => '<dc:subject>${_escapeEpubXml(tag)}</dc:subject>').join('\n        ')}
         <dc:identifier id="book_id">urn:uuid:$uuid</dc:identifier>
         <meta name="cover" content="cover_image"/>
     </metadata>
@@ -190,8 +222,6 @@ ${navMapStrBuilder.toString()}
     </navMap>
 </ncx>
   ''');
-
-  ZipFile.compressFolder(workingDir.path, outFilePath);
 }
 
 String _escapeEpubXml(String value) {
@@ -207,51 +237,17 @@ Future<File> createEpubWithLocalComic(
   LocalComic comic,
   String outFilePath,
 ) async {
-  if (comic.isIncomplete) {
-    throw StateError('Retry missing images before exporting this comic.'.tl);
-  }
-  final chapters = <({String title, List<String> paths})>[];
-  final comicChapters = comic.chapters;
-  if (comicChapters == null) {
-    chapters.add((
+  final chapters = await localComicExportChapters(comic);
+  return _createEpub(
+    (
       title: comic.title,
-      paths: await LocalManager().getImages(comic.id, comic.comicType, 0),
-    ));
-  } else {
-    for (final chapterId in comic.downloadedChapters) {
-      chapters.add((
-        title: comicChapters[chapterId]!,
-        paths: await LocalManager().getImages(
-          comic.id,
-          comic.comicType,
-          chapterId,
-        ),
-      ));
-    }
-  }
-  // SAF files own native handles via finalizers. Transfer paths only and
-  // acquire fresh handles in the worker isolate.
-  final title = comic.title;
-  final author = comic.subtitle;
-  final coverPath = comic.coverFile.path;
-
-  final cacheDir = App.cachePath;
-
-  return Isolate.run(
-    () => overrideIO(() async {
-      final data = EpubData(
-        title: title,
-        author: author,
-        cover: File(coverPath),
-        chapters: [
-          for (final chapter in chapters)
-            (
-              title: chapter.title,
-              images: chapter.paths.map(File.new).toList(),
-            ),
-        ],
-      );
-      return createEpubComic(data, cacheDir, outFilePath);
-    }),
+      author: comic.subtitle,
+      description: comic.description,
+      tags: comic.tags,
+      cover: comic.coverFile,
+      chapters: chapters,
+    ),
+    App.cachePath,
+    outFilePath,
   );
 }

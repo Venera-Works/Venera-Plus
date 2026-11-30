@@ -1,4 +1,5 @@
 export 'archive_metadata.dart';
+export 'archive_layout.dart';
 export 'chapter_title_sort.dart';
 export 'comic_file_rules.dart';
 export 'file_system_layout.dart';

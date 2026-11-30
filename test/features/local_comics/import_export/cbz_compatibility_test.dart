@@ -666,14 +666,8 @@ void main() {
             ComicType.local,
             2,
           );
-          expect(
-            firstCh1.map((u) => File(u.substring(7)).readAsBytesSync()),
-            aCh1,
-          );
-          expect(
-            firstCh2.map((u) => File(u.substring(7)).readAsBytesSync()),
-            aCh2,
-          );
+          expect(await Future.wait(firstCh1.map(readLocalComicPage)), aCh1);
+          expect(await Future.wait(firstCh2.map(readLocalComicPage)), aCh2);
 
           expect(second.tags, ['标签乙']);
           expect(second.chapters!.titles.toList(), ['序章', '终章']);
@@ -688,14 +682,8 @@ void main() {
             ComicType.local,
             2,
           );
-          expect(
-            secondCh1.map((u) => File(u.substring(7)).readAsBytesSync()),
-            bCh1,
-          );
-          expect(
-            secondCh2.map((u) => File(u.substring(7)).readAsBytesSync()),
-            bCh2,
-          );
+          expect(await Future.wait(secondCh1.map(readLocalComicPage)), bCh1);
+          expect(await Future.wait(secondCh2.map(readLocalComicPage)), bCh2);
         },
       );
 
@@ -779,8 +767,8 @@ void main() {
             ComicType.local,
             1,
           );
-          expect(File(imgs1.single.substring(7)).readAsBytesSync(), page1);
-          expect(File(imgs2.single.substring(7)).readAsBytesSync(), page2);
+          expect(await readLocalComicPage(imgs1.single), page1);
+          expect(await readLocalComicPage(imgs2.single), page2);
         },
       );
 
@@ -809,10 +797,7 @@ void main() {
           ComicType.local,
           1,
         );
-        expect(imgs.map((u) => File(u.substring(7)).readAsBytesSync()), [
-          p1,
-          p2,
-        ]);
+        expect(await Future.wait(imgs.map(readLocalComicPage)), [p1, p2]);
       });
 
       test(

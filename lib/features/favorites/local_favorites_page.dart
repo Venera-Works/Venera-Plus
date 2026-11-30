@@ -1208,6 +1208,9 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
             hideFavoriteBadge: true,
             menuBuilder: (c) {
               final group = c as FavoriteItem;
+              final readOnTap =
+                  group.type != ComicType.local &&
+                  appdata.settings['onClickFavorite'] != 'viewDetail';
               return [
                 if (!isAllFolder)
                   MenuEntry(
@@ -1227,18 +1230,11 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                   onClick: () => unawaited(_downloadComics([group])),
                 ),
                 MenuEntry(
-                  icon: appdata.settings["onClickFavorite"] == "viewDetail"
-                      ? Icons.menu_book_outlined
-                      : Icons.info_outline,
-                  text:
-                      (appdata.settings["onClickFavorite"] == "viewDetail"
-                              ? "Read"
-                              : "View Detail")
-                          .tl,
-                  onClick: () => _openComic(
-                    group,
-                    read: appdata.settings["onClickFavorite"] == "viewDetail",
-                  ),
+                  icon: readOnTap
+                      ? Icons.info_outline
+                      : Icons.menu_book_outlined,
+                  text: (readOnTap ? 'View Detail' : 'Read').tl,
+                  onClick: () => _openComic(group, read: !readOnTap),
                 ),
                 if (manager.hasNewUpdate(group.id, group.type))
                   MenuEntry(
@@ -1255,7 +1251,9 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
               } else {
                 _openComic(
                   group,
-                  read: appdata.settings["onClickFavorite"] != "viewDetail",
+                  read:
+                      group.type != ComicType.local &&
+                      appdata.settings['onClickFavorite'] != 'viewDetail',
                   heroID: heroID,
                 );
               }

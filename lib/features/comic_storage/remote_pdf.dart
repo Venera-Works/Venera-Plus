@@ -48,11 +48,13 @@ abstract final class RemotePdfReader {
     required String sourceName,
     String? fallbackTitle,
     CancelToken? cancelToken,
+    String? localPath,
   }) => _withDocument(
     size: size,
     read: read,
     sourceName: sourceName,
     cancelToken: cancelToken,
+    localPath: localPath,
     action: (document) async {
       final count = document.pageCount;
       final outline = await document.loadOutline();
@@ -83,6 +85,7 @@ abstract final class RemotePdfReader {
     required int pageNumber,
     int? expectedPageCount,
     CancelToken? cancelToken,
+    String? localPath,
   }) {
     if (pageNumber < 1) {
       throw const FormatException('PDF page number must be positive');
@@ -92,6 +95,7 @@ abstract final class RemotePdfReader {
       read: read,
       sourceName: sourceName,
       cancelToken: cancelToken,
+      localPath: localPath,
       action: (document) async {
         if (expectedPageCount != null &&
             document.pageCount != expectedPageCount) {
@@ -112,11 +116,12 @@ abstract final class RemotePdfReader {
     required ZipRangeRead read,
     required String sourceName,
     required CancelToken? cancelToken,
+    required String? localPath,
     required Future<T> Function(RemotePdfDocument document) action,
   }) async {
     // FPDF_FILEACCESS uses unsigned long, which is 32 bits on Windows.
     final maxSize = sizeOf<UnsignedLong>() == 4 ? 0xffffffff : 0x1fffffffffffff;
-    if (size <= 0 || size > maxSize) {
+    if (size <= 0 || (_nativePath(localPath) == null && size > maxSize)) {
       throw const FormatException('Invalid PDF file size');
     }
     final operation = _PdfOperation(size, read, cancelToken);
@@ -126,12 +131,19 @@ abstract final class RemotePdfReader {
     Object? failure;
     StackTrace? failureStack;
     try {
-      document = await (debugOpenDocument ?? _NativePdfDocument.open)(
-        read: operation.readRange,
-        size: size,
-        sourceName: sourceName,
-        cancelToken: cancelToken,
-      );
+      document =
+          await (debugOpenDocument?.call(
+                read: operation.readRange,
+                size: size,
+                sourceName: sourceName,
+                cancelToken: cancelToken,
+              ) ??
+              _NativePdfDocument.open(
+                read: operation.readRange,
+                size: size,
+                cancelToken: cancelToken,
+                localPath: localPath,
+              ));
       operation.throwIfCancelled();
       if (document.isEncrypted) {
         throw const FormatException('Encrypted PDF files are not supported');
@@ -165,6 +177,9 @@ abstract final class RemotePdfReader {
     return result as T;
   }
 }
+
+String? _nativePath(String? localPath) =>
+    localPath?.startsWith('android://') == true ? null : localPath;
 
 class _PdfOperation {
   _PdfOperation(this.size, this.read, this.cancelToken)
@@ -218,15 +233,15 @@ class _NativePdfDocument implements RemotePdfDocument {
   static Future<RemotePdfDocument> open({
     required ZipRangeRead read,
     required int size,
-    required String sourceName,
+    required String? localPath,
     CancelToken? cancelToken,
   }) async {
     await pdfrxFlutterInitialize();
     _throwIfCancelled(cancelToken);
-    final id = await PdfrxEntryFunctions.instance.compute(
-      _createNativePdf,
+    final id = await PdfrxEntryFunctions.instance.compute(_createNativePdf, (
       size,
-    );
+      localPath,
+    ));
     final document = _NativePdfDocument(id, read, cancelToken);
     try {
       final info = await document._untilReady(_openNativePdf, id);
@@ -318,9 +333,9 @@ class _NativePdfDocument implements RemotePdfDocument {
 final _nativePdfs = <int, _NativePdfState>{};
 final _remotePdfium = pdfium.getPdfium(modulePath: Pdfrx.pdfiumModulePath);
 
-int _createNativePdf(int size) {
-  final state = _NativePdfState(size);
-  final id = state.availability.address;
+int _createNativePdf((int, String?) input) {
+  final state = _NativePdfState(input.$1, input.$2);
+  final id = state.access.address;
   _nativePdfs[id] = state;
   return id;
 }
@@ -343,12 +358,23 @@ _PdfStep<(int, bool)> _openNativePdf(int id) {
   final state = _nativePdfs[id]!;
   final api = state.api;
   if (state.document == nullptr) {
-    final status = api.FPDFAvail_IsDocAvail(state.availability, state.hints);
-    if (status == pdfium.PDF_DATA_ERROR) {
-      throw const FormatException('PDF document data is corrupted');
+    final path = state.nativePath;
+    if (path != null) {
+      // 让 PDFium 直接随机访问文件并修复本地交叉引用表。
+      state.document = using(
+        (arena) => api.FPDF_LoadDocument(
+          path.toNativeUtf8(allocator: arena).cast(),
+          nullptr,
+        ),
+      );
+    } else {
+      final status = api.FPDFAvail_IsDocAvail(state.availability, state.hints);
+      if (status == pdfium.PDF_DATA_ERROR) {
+        throw const FormatException('PDF document data is corrupted');
+      }
+      if (status != pdfium.PDF_DATA_AVAIL) return state.step(null);
+      state.document = api.FPDFAvail_GetDocument(state.availability, nullptr);
     }
-    if (status != pdfium.PDF_DATA_AVAIL) return state.step(null);
-    state.document = api.FPDFAvail_GetDocument(state.availability, nullptr);
     if (state.document == nullptr) {
       if (state.pending.isNotEmpty) return state.step(null);
       throw const FormatException('PDF document is unreadable or encrypted');
@@ -402,20 +428,25 @@ _PdfStep<(double, double)> _loadNativePdfPage((int, int) params) {
   final (id, number) = params;
   final state = _nativePdfs[id]!;
   final api = state.api;
-  final formStatus = api.FPDFAvail_IsFormAvail(state.availability, state.hints);
-  if (formStatus == pdfium.PDF_FORM_ERROR) {
-    throw const FormatException('PDF form data is corrupted');
+  if (state.availability != nullptr) {
+    final formStatus = api.FPDFAvail_IsFormAvail(
+      state.availability,
+      state.hints,
+    );
+    if (formStatus == pdfium.PDF_FORM_ERROR) {
+      throw const FormatException('PDF form data is corrupted');
+    }
+    if (formStatus == pdfium.PDF_FORM_NOTAVAIL) return state.step(null);
+    final pageStatus = api.FPDFAvail_IsPageAvail(
+      state.availability,
+      number - 1,
+      state.hints,
+    );
+    if (pageStatus == pdfium.PDF_DATA_ERROR) {
+      throw const FormatException('PDF page data is corrupted');
+    }
+    if (pageStatus != pdfium.PDF_DATA_AVAIL) return state.step(null);
   }
-  if (formStatus == pdfium.PDF_FORM_NOTAVAIL) return state.step(null);
-  final pageStatus = api.FPDFAvail_IsPageAvail(
-    state.availability,
-    number - 1,
-    state.hints,
-  );
-  if (pageStatus == pdfium.PDF_DATA_ERROR) {
-    throw const FormatException('PDF page data is corrupted');
-  }
-  if (pageStatus != pdfium.PDF_DATA_AVAIL) return state.step(null);
   state.formInfo ??= calloc<pdfium.FPDF_FORMFILLINFO>()..ref.version = 1;
   if (state.form == nullptr) {
     state.form = api.FPDFDOC_InitFormFillEnvironment(
@@ -490,7 +521,9 @@ _PdfStep<bool> _renderNativePdfPage(
 }
 
 class _NativePdfState {
-  _NativePdfState(this.size) {
+  _NativePdfState(this.size, this.localPath)
+    : nativePath = _nativePath(localPath) {
+    if (nativePath != null) return;
     access.ref
       ..m_FileLen = size
       ..m_GetBlock = getBlock.nativeFunction;
@@ -508,6 +541,8 @@ class _NativePdfState {
   }
 
   final int size;
+  final String? localPath;
+  final String? nativePath;
   final api = _remotePdfium;
   final access = calloc<pdfium.FPDF_FILEACCESS>();
   final fileAvail = calloc<pdfium.FX_FILEAVAIL>();
@@ -556,9 +591,11 @@ class _NativePdfState {
   }
 
   void _addSegment(Pointer<pdfium.FX_DOWNLOADHINTS> _, int offset, int length) {
-    // PDFium's damaged-xref repair requests the whole file. Preserve the cloud
-    // reader's explicit failure instead of silently downloading it in chunks.
-    if (offset == 0 && length >= size && size > _pdfWindow) {
+    // SAF 的本地原档允许 PDFium 按需读取全文以修复交叉引用表。
+    if (localPath == null &&
+        offset == 0 &&
+        length >= size &&
+        size > _pdfWindow) {
       requiresFullDownload = true;
     }
     _isDataAvail(nullptr, offset, math.min(length, size - offset));
@@ -614,9 +651,11 @@ class _NativePdfState {
     if (form != nullptr) api.FPDFDOC_ExitFormFillEnvironment(form);
     if (document != nullptr) api.FPDF_CloseDocument(document);
     if (availability != nullptr) api.FPDFAvail_Destroy(availability);
-    getBlock.close();
-    isDataAvail.close();
-    addSegment.close();
+    if (nativePath == null) {
+      getBlock.close();
+      isDataAvail.close();
+      addSegment.close();
+    }
     if (formInfo != null) calloc.free(formInfo!);
     calloc.free(access);
     calloc.free(fileAvail);

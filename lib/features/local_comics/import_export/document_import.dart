@@ -1,24 +1,40 @@
 import 'package:venera_plus/features/comic_source/comic_source.dart';
+import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
+import 'package:venera_plus/features/local_comics/local_comic_document.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
+import 'package:venera_plus/foundation/file_type.dart';
 
 typedef DocumentImportProgress = void Function(int current, int total);
 
 class DocumentImportCancellation {
+  DocumentImportCancellation({bool Function()? shouldCancel})
+    : _shouldCancel = shouldCancel;
+
+  final bool Function()? _shouldCancel;
   bool _cancelled = false;
 
-  bool get isCancelled => _cancelled;
+  bool get isCancelled => _cancelled || (_shouldCancel?.call() ?? false);
 
   void cancel() => _cancelled = true;
 
   void throwIfCancelled() {
-    if (_cancelled) throw const DocumentImportCancelled();
+    if (isCancelled) throw const DocumentImportCancelled();
   }
 }
 
 class DocumentImportCancelled implements Exception {
   const DocumentImportCancelled();
+}
+
+class DocumentImportDuplicateTitle implements Exception {
+  const DocumentImportDuplicateTitle(this.title);
+
+  final String title;
+
+  @override
+  String toString() => 'Comic with name $title already exists';
 }
 
 class DocumentImportSession {
@@ -66,20 +82,229 @@ class DocumentImportSession {
     bool allowDuplicateTitle = false,
   }) {
     final normalizedTitle = title.trim();
-    if (normalizedTitle.isEmpty) {
-      throw const FormatException('Document title is empty');
-    }
-    if (!allowDuplicateTitle &&
-        LocalManager().findByName(normalizedTitle) != null) {
-      throw Exception('Comic with name $normalizedTitle already exists');
-    }
-
+    _checkTitle(normalizedTitle, allowDuplicateTitle);
     final directory = allocateDirectory(LocalManager().path, normalizedTitle);
     return DocumentImportSession._(
       title: normalizedTitle,
       directory: directory,
     );
   }
+
+  static void _checkTitle(
+    String normalizedTitle,
+    bool allowDuplicateTitle, {
+    bool matchDirectory = true,
+  }) {
+    if (normalizedTitle.isEmpty) {
+      throw const FormatException('Document title is empty');
+    }
+    if (allowDuplicateTitle) return;
+    final manager = LocalManager();
+    final match = manager.findByName(normalizedTitle);
+    if (match != null &&
+        (matchDirectory ||
+            match.title == normalizedTitle ||
+            manager
+                .getComics(LocalSortType.name)
+                .any((comic) => comic.title == normalizedTitle))) {
+      throw DocumentImportDuplicateTitle(normalizedTitle);
+    }
+  }
+
+  static Future<LocalComic> importOriginal(
+    File source, {
+    String? originalFileName,
+    String? title,
+    File? metadataSidecar,
+    File? coverSidecar,
+    bool discoverSidecars = true,
+    bool allowDuplicateTitle = false,
+    DocumentImportProgress? onProgress,
+    DocumentImportCancellation? cancellation,
+    Future<void> Function(File original)? validateOriginal,
+    Future<void> Function(LocalComic comic)? registerComic,
+  }) async {
+    cancellation?.throwIfCancelled();
+    final fileName = originalFileName ?? source.name;
+    validateFileNameComponent(fileName);
+    if (discoverSidecars) {
+      final adjacent = await findSidecars(source.parent, fileName);
+      metadataSidecar ??= adjacent.metadata;
+      coverSidecar ??= adjacent.cover;
+    }
+    cancellation?.throwIfCancelled();
+    final directory = allocateDirectory(
+      LocalManager().path,
+      comicFileStem(fileName),
+    );
+    try {
+      final original = directory.joinFile(fileName);
+      await copyFile(
+        source,
+        original,
+        requireNonEmpty: true,
+        onProgress: onProgress,
+        cancellation: cancellation,
+      );
+      File? metadata;
+      File? cover;
+      if (metadataSidecar != null) {
+        final expected = '$fileName.metadata.json';
+        final sidecarName =
+            metadataSidecar.name.toLowerCase() == expected.toLowerCase()
+            ? metadataSidecar.name
+            : expected;
+        metadata = directory.joinFile(sidecarName);
+        await copyFile(metadataSidecar, metadata, cancellation: cancellation);
+      }
+      if (coverSidecar != null) {
+        if (!isComicImageFileName(coverSidecar.name)) {
+          throw const FormatException('Unsupported cover image type');
+        }
+        final sidecarName =
+            matchesComicCoverFileName(coverSidecar.name, prefix: fileName)
+            ? coverSidecar.name
+            : '$fileName.cover.${comicFileExtension(coverSidecar.name)}';
+        cover = directory.joinFile(sidecarName);
+        await copyFile(
+          coverSidecar,
+          cover,
+          requireNonEmpty: true,
+          cancellation: cancellation,
+        );
+      }
+      cancellation?.throwIfCancelled();
+      await validateOriginal?.call(original);
+      cancellation?.throwIfCancelled();
+      final comic = await _inspectOriginal(
+        original,
+        directory: directory.name,
+        metadataSidecar: metadata,
+        coverSidecar: cover,
+        title: title,
+        cancellation: cancellation,
+      );
+      cancellation?.throwIfCancelled();
+      _checkTitle(comic.title, allowDuplicateTitle, matchDirectory: false);
+      await registerComic?.call(comic);
+      return comic;
+    } catch (_) {
+      await directory.deleteIgnoreError(recursive: true);
+      rethrow;
+    }
+  }
+
+  static Future<LocalComic> readOriginal(
+    File original, {
+    required DateTime createdAt,
+  }) async {
+    final adjacent = await findSidecars(original.parent, original.name);
+    return _inspectOriginal(
+      original,
+      directory: original.parent.name,
+      metadataSidecar: adjacent.metadata,
+      coverSidecar: adjacent.cover,
+      createdAt: createdAt,
+    );
+  }
+
+  static Future<LocalComic> _inspectOriginal(
+    File original, {
+    required String directory,
+    File? metadataSidecar,
+    File? coverSidecar,
+    String? title,
+    DateTime? createdAt,
+    DocumentImportCancellation? cancellation,
+  }) async {
+    final document = await LocalComicDocument.inspect(
+      original,
+      metadataSidecar: metadataSidecar,
+    );
+    cancellation?.throwIfCancelled();
+    final metadata = document.metadata;
+    final String coverName;
+    if (coverSidecar != null) {
+      coverName = coverSidecar.name;
+    } else {
+      final cover = await document.readCover();
+      cancellation?.throwIfCancelled();
+      final format = detectFileType(cover.bytes);
+      final detected = format.mime == 'image/jpeg'
+          ? 'jpg'
+          : comicFileExtension('cover${format.ext}');
+      final extension = comicImageExtensions.contains(detected)
+          ? detected
+          : _normalizeExtension(cover.extension);
+      coverName = '${original.name}.cover.$extension';
+      await original.parent
+          .joinFile(coverName)
+          .writeAsBytes(cover.bytes, flush: true);
+    }
+    return LocalComic(
+      id: LocalManager().findValidId(ComicType.local),
+      title: title?.trim() ?? metadata.title.trim(),
+      subtitle: metadata.author,
+      tags: metadata.tags,
+      directory: directory,
+      chapters: ComicChapters(document.chapterTitles),
+      cover: coverName,
+      comicType: ComicType.local,
+      downloadedChapters: document.chapterTitles.keys.toList(),
+      createdAt: createdAt ?? DateTime.now(),
+      originalFileName: original.name,
+      description: metadata.description,
+      bangumiSubjectId: metadata.bangumiSubjectId,
+      chapterPageCounts: document.chapterPageCounts,
+    );
+  }
+
+  static Future<({File? metadata, File? cover})> findSidecars(
+    Directory parent,
+    String fileName,
+  ) async {
+    final List<File> siblings;
+    try {
+      siblings = await parent
+          .list(followLinks: false)
+          .where((entry) => entry is File)
+          .cast<File>()
+          .toList();
+    } on PathAccessException {
+      // 文件选择器可能只授予原文件的读取权限。
+      return (metadata: null, cover: null);
+    }
+    siblings.sort((a, b) => compareComicFileNames(a.name, b.name));
+    final metadataName = '$fileName.metadata.json';
+    return (
+      metadata:
+          siblings.where((file) => file.name == metadataName).firstOrNull ??
+          siblings
+              .where(
+                (file) => file.name.toLowerCase() == metadataName.toLowerCase(),
+              )
+              .firstOrNull,
+      cover: findMatchingComicCover(
+        siblings,
+        nameOf: (file) => file.name,
+        prefix: fileName,
+      ),
+    );
+  }
+
+  static Future<void> copyFile(
+    File source,
+    File destination, {
+    bool requireNonEmpty = false,
+    DocumentImportProgress? onProgress,
+    DocumentImportCancellation? cancellation,
+  }) => copyFileBytesChecked(
+    source,
+    destination,
+    requireNonEmpty: requireNonEmpty,
+    checkStop: cancellation?.throwIfCancelled,
+    onProgress: onProgress,
+  );
 
   String pagePath({
     required int pageIndex,
@@ -123,6 +348,9 @@ class DocumentImportSession {
     required List<String> tags,
     required String cover,
     Map<String, String>? chapters,
+    String description = '',
+    int? bangumiSubjectId,
+    Map<String, int> chapterPageCounts = const {},
   }) {
     final normalizedChapters = chapters == null || chapters.isEmpty
         ? null
@@ -140,6 +368,9 @@ class DocumentImportSession {
       comicType: ComicType.local,
       downloadedChapters: normalizedChapters?.keys.toList() ?? const [],
       createdAt: DateTime.now(),
+      description: description,
+      bangumiSubjectId: bangumiSubjectId,
+      chapterPageCounts: chapterPageCounts,
     );
   }
 

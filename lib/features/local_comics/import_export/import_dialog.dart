@@ -47,11 +47,12 @@ class _ImportComicsDialogState extends State<ImportComicsDialog> {
   @override
   Widget build(BuildContext context) {
     String info = [
-      "Select a directory which contains the comic files.".tl,
-      "Select a directory which contains the comic directories.".tl,
+      "Select a directory containing one comic, either image pages or a document with its sidecars."
+          .tl,
+      "Select a directory containing comic folders or comic documents.".tl,
       "Select an archive file (cbz, zip, 7z, cb7)".tl,
       "Select a directory which contains multiple archive files.".tl,
-      "Select PDF comic files. Pages are imported as local images.".tl,
+      "Select PDF comic files. The original files are kept.".tl,
       "Select an image-based EPUB file. Text-based EPUB files are not supported."
           .tl,
       "Select an EhViewer database and a download folder.".tl,
@@ -117,7 +118,11 @@ class _ImportComicsDialogState extends State<ImportComicsDialog> {
                       ![2, 3, 4, 5, 7].contains(type))
                     CheckboxListTile(
                       enabled: true,
-                      title: Text("Copy to app local path".tl),
+                      title: Text(
+                        type == 0 || type == 1
+                            ? "Copy image folders to app local path".tl
+                            : "Copy to app local path".tl,
+                      ),
                       value: copyToLocalFolder,
                       onChanged: (v) {
                         setState(() {
@@ -127,6 +132,11 @@ class _ImportComicsDialogState extends State<ImportComicsDialog> {
                     ).paddingHorizontal(8),
                   const SizedBox(height: 8),
                   Text(info).paddingHorizontal(24),
+                  if (App.isAndroid && [2, 4, 5].contains(type))
+                    Text(
+                      "To include matching covers and metadata on Android, import their directory."
+                          .tl,
+                    ).paddingHorizontal(24),
                 ],
               ),
             ),

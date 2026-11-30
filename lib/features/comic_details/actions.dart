@@ -20,10 +20,11 @@ import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/reader.dart';
-import 'package:venera_plus/features/search/search_shortcuts.dart';
+import 'package:venera_plus/features/search/search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
+import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/file_type.dart';
@@ -33,6 +34,7 @@ import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/network/cache.dart';
+import 'package:venera_plus/routing/comic_navigation.dart';
 import 'package:venera_plus/routing/page_jump_target.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
 
@@ -42,9 +44,12 @@ abstract mixin class ComicPageActions {
 
   Future<void> refreshDetails({bool coverOnly = false});
 
+  LocalComic? get localComic;
+
   bool get isRemoteLibraryComic =>
-      RemoteLibraryEngines.find(comic.sourceKey) != null ||
-      comic.sourceKey == RemoteLibrarySource.sourceKey;
+      localComic == null &&
+      (RemoteLibraryEngines.find(comic.sourceKey) != null ||
+          comic.sourceKey == RemoteLibrarySource.sourceKey);
 
   bool get hasRemoteCustomCover =>
       isRemoteLibraryComic &&
@@ -249,6 +254,7 @@ abstract mixin class ComicPageActions {
 
   Future<void> retryMetadataScrape() async {
     if (_isRetryingMetadataScrape) return;
+    final pageContext = context;
     if (!BangumiService().isConnected) {
       App.rootContext.showMessage(
         message: 'Connect Bangumi in Settings first'.tl,
@@ -263,17 +269,27 @@ abstract mixin class ComicPageActions {
       message: 'Rescraping metadata...'.tl,
     );
     try {
-      final engine = RemoteLibraryEngines.find(comic.sourceKey);
-      final res =
-          await (engine?.retryMetadataScrape(comic.id) ??
-              RemoteLibrarySource.retryMetadataScrape(comic.id));
-      if (!context.mounted) return;
+      final local = localComic;
+      final Res<RemoteLibraryMetadataScrapeResult> res;
+      if (local != null) {
+        res = Res(await LocalComicMetadata.rescrape(local));
+      } else {
+        final engine = RemoteLibraryEngines.find(comic.sourceKey);
+        res =
+            await (engine?.retryMetadataScrape(comic.id) ??
+                RemoteLibrarySource.retryMetadataScrape(comic.id));
+      }
+      if (!pageContext.mounted) return;
       if (res.error) {
         App.rootContext.showMessage(message: (res.errorMessage ?? 'Error').tl);
       } else {
         switch (res.data) {
           case RemoteLibraryMetadataScrapeResult.matched:
-            await refreshDetails();
+            if (local == null) {
+              await refreshDetails();
+            } else {
+              App.rootContext.showMessage(message: 'Local metadata updated'.tl);
+            }
             break;
           case RemoteLibraryMetadataScrapeResult.noMatch:
             App.rootContext.showMessage(message: 'No match found'.tl);
@@ -287,6 +303,11 @@ abstract mixin class ComicPageActions {
             break;
         }
       }
+    } catch (error, stackTrace) {
+      Log.error('Comic metadata', error, stackTrace);
+      if (pageContext.mounted) {
+        App.rootContext.showMessage(message: error.toString().tl);
+      }
     } finally {
       loadingController.close();
       _isRetryingMetadataScrape = false;
@@ -295,7 +316,8 @@ abstract mixin class ComicPageActions {
 
   ComicDetails get comic;
 
-  ComicSource get comicSource => ComicSource.find(comic.sourceKey)!;
+  ComicSource? get comicSource =>
+      localComic == null ? ComicSource.find(comic.sourceKey) : null;
 
   History? get history;
 
@@ -304,10 +326,11 @@ abstract mixin class ComicPageActions {
   bool isLiked = false;
 
   void likeOrUnlike() async {
-    if (isLiking) return;
+    final like = comicSource?.likeOrUnlikeComic;
+    if (isLiking || like == null) return;
     isLiking = true;
     update();
-    var res = await comicSource.likeOrUnlikeComic!(comic.id, isLiked);
+    var res = await like(comic.id, isLiked);
     if (res.error) {
       App.rootContext.showMessage(message: res.errorMessage!);
     } else {
@@ -324,37 +347,43 @@ abstract mixin class ComicPageActions {
   bool isFavorite = false;
 
   FavoriteItem _toFavoriteItem() {
-    var tags = <String>[];
-    for (var e in comic.tags.entries) {
-      tags.addAll(e.value.map((tag) => '${e.key}:$tag'));
-    }
     return FavoriteItem(
       id: comic.id,
       name: comic.title,
       coverPath: comic.cover,
       author: comic.subTitle ?? comic.uploader ?? '',
       type: comic.comicType,
-      tags: tags,
+      tags: comic.plainTags,
     );
   }
 
-  void openFavPanel() {
-    final updateSnapshot = ComicUpdateSnapshot.fromChapters(
+  ComicUpdateSnapshot? _favoriteUpdateSnapshot() {
+    if (localComic case final local? when local.comicType != ComicType.local) {
+      return null;
+    }
+    return ComicUpdateSnapshot.fromChapters(
       comic.chapters?.toJson(),
       updateTime: comic.findUpdateTime(),
       maxPage: comic.maxPage,
       chapterPageCounts: comic.chapterPageCounts,
     );
+  }
+
+  void openFavPanel() {
+    final pageContext = context;
+    final updateSnapshot = _favoriteUpdateSnapshot();
     showSideBar(
       App.rootContext,
       ComicFavoritePanel(
         cid: comic.id,
         type: comic.comicType,
+        allowNetwork: localComic == null,
         isFavorite: isFavorite,
         onFavorite: (local, network) {
+          if (!pageContext.mounted) return;
           if (network != null) {
             isFavorite = network;
-            if (network) {
+            if (network && updateSnapshot != null) {
               final manager = LocalFavoritesManager();
               manager.saveUpdateState(
                 comic.id,
@@ -410,6 +439,10 @@ abstract mixin class ComicPageActions {
   }
 
   void openBangumiProgress() {
+    if (localComic case final local? when local.comicType == ComicType.local) {
+      showLocalBangumiProgress(App.rootContext, local, history: history);
+      return;
+    }
     showSideBar(
       App.rootContext,
       BangumiProgressPanel(
@@ -432,12 +465,7 @@ abstract mixin class ComicPageActions {
       folder,
       _toFavoriteItem(),
       null,
-      ComicUpdateSnapshot.fromChapters(
-        comic.chapters?.toJson(),
-        updateTime: comic.findUpdateTime(),
-        maxPage: comic.maxPage,
-        chapterPageCounts: comic.chapterPageCounts,
-      ),
+      _favoriteUpdateSnapshot(),
     );
     isAddToLocalFav = true;
     update();
@@ -462,6 +490,10 @@ abstract mixin class ComicPageActions {
   ///
   /// [group] the chapter group number, start from 1
   void read([int? ep, int? page, int? group]) {
+    if (localComic case final local?) {
+      openLocalComicReader(local, chapter: ep, page: page, group: group);
+      return;
+    }
     final currentHistory =
         HistoryManager().find(comic.id, comic.comicType) ??
         History.fromModel(model: comic, ep: 0, page: 0);
@@ -509,6 +541,8 @@ abstract mixin class ComicPageActions {
   void onReadEnd();
 
   void download() async {
+    final source = comicSource;
+    if (source == null) return;
     if (LocalManager().isDownloading(comic.id, comic.comicType)) {
       App.rootContext.showMessage(message: "The comic is downloading".tl);
       return;
@@ -519,7 +553,8 @@ abstract mixin class ComicPageActions {
       return;
     }
 
-    if (comicSource.archiveDownloader != null) {
+    final archiveDownloader = source.archiveDownloader;
+    if (archiveDownloader != null) {
       bool useNormalDownload = false;
       List<ArchiveInfo>? archives;
       int selected = -1;
@@ -539,7 +574,7 @@ abstract mixin class ComicPageActions {
                 selected = -1;
                 setState(() {});
                 final value = await loadArchiveOptions(
-                  comicSource.archiveDownloader!,
+                  archiveDownloader,
                   comic.id,
                 );
                 if (value.success) {
@@ -632,7 +667,7 @@ abstract mixin class ComicPageActions {
                         );
                       } else {
                         final res = await loadArchiveDownloadLink(
-                          comicSource.archiveDownloader!,
+                          archiveDownloader,
                           comic.id,
                           archives![selected].id,
                         );
@@ -677,8 +712,20 @@ abstract mixin class ComicPageActions {
   }
 
   PageJumpTarget? searchTargetForTag(String tag, String namespace) {
-    return comicSource.handleClickTagEvent?.call(namespace, tag);
+    return localComic != null
+        ? resolveSearchShortcut(_shortcutForTag(tag, namespace))
+        : comicSource?.handleClickTagEvent?.call(namespace, tag);
   }
+
+  SearchShortcut _shortcutForTag(String tag, String namespace) =>
+      SearchShortcut(
+        kind: isAuthorNamespace(namespace)
+            ? SearchShortcutKind.author
+            : SearchShortcutKind.tag,
+        sourceKey: localComic == null ? comic.sourceKey : localSearchTargetKey,
+        namespace: namespace,
+        value: tag,
+      );
 
   void showTagMenu(
     String tag,
@@ -713,14 +760,7 @@ abstract mixin class ComicPageActions {
       ),
     ];
     if (target != null) {
-      final shortcut = SearchShortcut(
-        kind: isAuthorNamespace(namespace)
-            ? SearchShortcutKind.author
-            : SearchShortcutKind.tag,
-        sourceKey: comic.sourceKey,
-        namespace: namespace,
-        value: tag,
-      );
+      final shortcut = _shortcutForTag(tag, namespace);
       final manager = SearchShortcutManager.instance;
       final saved = manager.contains(shortcut);
       entries.add(
@@ -748,14 +788,49 @@ abstract mixin class ComicPageActions {
   }
 
   void showMoreActions() {
-    var context = App.rootContext;
-    final location = Offset(context.width - 16, context.padding.top + 52);
-    showMenuX(context, location, [
-      MenuEntry(
-        icon: Icons.swap_horiz,
-        text: 'Switch source'.tl,
-        onClick: changeSource,
-      ),
+    final pageContext = context;
+    final menuContext = App.rootContext;
+    final local = localComic;
+    final location = Offset(
+      menuContext.width - 16,
+      menuContext.padding.top + 52,
+    );
+    showMenuX(menuContext, location, [
+      if (local == null)
+        MenuEntry(
+          icon: Icons.swap_horiz,
+          text: 'Switch source'.tl,
+          onClick: changeSource,
+        ),
+      if (local != null) ...[
+        if (local.comicType == ComicType.local) ...[
+          MenuEntry(
+            icon: Icons.auto_awesome,
+            text: 'Rescrape metadata'.tl,
+            onClick: retryMetadataScrape,
+          ),
+          MenuEntry(
+            icon: Icons.sell_outlined,
+            text: 'Match Bangumi metadata'.tl,
+            onClick: () => showLocalBangumiTagMatch(pageContext, local),
+          ),
+        ],
+        MenuEntry(
+          icon: Icons.folder_open,
+          text: 'Open Folder'.tl,
+          onClick: () => openComicFolder(local),
+        ),
+        MenuEntry(
+          icon: Icons.delete_outline,
+          text: 'Delete'.tl,
+          onClick: () async {
+            final deleted = await deleteLocalComics([
+              local,
+            ], isCurrent: () => pageContext.mounted);
+            if (deleted && pageContext.mounted) pageContext.pop();
+          },
+        ),
+      ],
       if (isRemoteLibraryComic) ...[
         MenuEntry(
           icon: Icons.auto_awesome,
@@ -780,7 +855,7 @@ abstract mixin class ComicPageActions {
         text: "Copy Title".tl,
         onClick: () {
           Clipboard.setData(ClipboardData(text: comic.title));
-          context.showMessage(message: "Copied".tl);
+          menuContext.showMessage(message: "Copied".tl);
         },
       ),
       MenuEntry(
@@ -788,7 +863,7 @@ abstract mixin class ComicPageActions {
         text: "Copy ID".tl,
         onClick: () {
           Clipboard.setData(ClipboardData(text: comic.id));
-          context.showMessage(message: "Copied".tl);
+          menuContext.showMessage(message: "Copied".tl);
         },
       ),
       if (comic.url != null)
@@ -797,7 +872,7 @@ abstract mixin class ComicPageActions {
           text: "Copy URL".tl,
           onClick: () {
             Clipboard.setData(ClipboardData(text: comic.url!));
-            context.showMessage(message: "Copied".tl);
+            menuContext.showMessage(message: "Copied".tl);
           },
         ),
       if (comic.url != null)
@@ -812,14 +887,15 @@ abstract mixin class ComicPageActions {
   }
 
   void showComments() {
-    showSideBar(
-      App.rootContext,
-      CommentsPage(data: comic, source: comicSource),
-    );
+    final source = comicSource;
+    if (source == null) return;
+    showSideBar(App.rootContext, CommentsPage(data: comic, source: source));
   }
 
   void starRating() {
-    if (!comicSource.isLogged) {
+    final source = comicSource;
+    final rate = source?.starRatingFunc;
+    if (rate == null || !source!.isLogged) {
       return;
     }
     var rating = 1.0;
@@ -853,22 +929,21 @@ abstract mixin class ComicPageActions {
                           setState(() {
                             isLoading = true;
                           });
-                          comicSource.starRatingFunc!(comic.id, rating.round())
-                              .then((value) {
-                                if (value.success) {
-                                  App.rootContext.showMessage(
-                                    message: "Success".tl,
-                                  );
-                                  Navigator.of(dialogContext).pop();
-                                } else {
-                                  App.rootContext.showMessage(
-                                    message: value.errorMessage!,
-                                  );
-                                  setState(() {
-                                    isLoading = false;
-                                  });
-                                }
+                          rate(comic.id, rating.round()).then((value) {
+                            if (value.success) {
+                              App.rootContext.showMessage(
+                                message: "Success".tl,
+                              );
+                              Navigator.of(dialogContext).pop();
+                            } else {
+                              App.rootContext.showMessage(
+                                message: value.errorMessage!,
+                              );
+                              setState(() {
+                                isLoading = false;
                               });
+                            }
+                          });
                         },
                         child: Text("Submit".tl),
                       ),

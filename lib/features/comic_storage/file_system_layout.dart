@@ -92,7 +92,9 @@ class ComicFileSystemLayout {
     Map<String, List<FileSystemEntity>> chapterEntriesByPath,
   ) {
     final rootImages = sortedComicImageEntries(
-      entries.whereType<File>(),
+      entries.whereType<File>().where(
+        (file) => !isSidecarComicCover(file.name),
+      ),
       nameOf: (file) => file.name,
     );
     final cover = findNamedComicCover(rootImages, nameOf: (file) => file.name);
@@ -111,7 +113,9 @@ class ComicFileSystemLayout {
       final chapterEntries = chapterEntriesByPath[chapterDirectory.path] ?? [];
       nestedDirectories.addAll(chapterEntries.whereType<Directory>());
       final chapterImages = sortedComicImageEntries(
-        chapterEntries.whereType<File>(),
+        chapterEntries.whereType<File>().where(
+          (file) => !isSidecarComicCover(file.name),
+        ),
         nameOf: (file) => file.name,
       );
       final chapterCover = findNamedComicCover(

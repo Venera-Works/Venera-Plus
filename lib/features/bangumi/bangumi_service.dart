@@ -78,6 +78,7 @@ class _BangumiOperationSnapshot {
     required this.scopeId,
     required this.comicId,
     required this.binding,
+    this.isComicCurrent,
   });
 
   final _BangumiCredentials credentials;
@@ -85,6 +86,7 @@ class _BangumiOperationSnapshot {
   final String sourceKey;
   final String comicId;
   final BangumiBinding? binding;
+  final bool Function()? isComicCurrent;
 }
 
 class BangumiService {
@@ -172,6 +174,12 @@ class BangumiService {
       _settingString('bangumiAccessToken').isNotEmpty &&
       _settingString('bangumiUsername').isNotEmpty;
 
+  /// 用于在异步操作结束时确认仍是同一个已连接账户。
+  bool Function() captureConnection() {
+    final credentials = _credentials;
+    return () => !_disposed && isConnected && _credentials == credentials;
+  }
+
   bool get isAuthenticationPaused {
     _refreshAuthenticationPause();
     return _authenticationPaused;
@@ -249,7 +257,23 @@ class BangumiService {
     String? directoryTitle,
     Iterable<String> fileNames = const [],
     Iterable<String> authors = const [],
+    bool Function()? isCurrent,
   }) async {
+    final connectionIsCurrent = captureConnection();
+    Future<T> request<T>(Future<T> Function(BangumiGateway gateway) action) =>
+        _runConnection(() async {
+          void ensureCurrent() {
+            if (!connectionIsCurrent() || isCurrent?.call() == false) {
+              throw const _BangumiStaleOperationException();
+            }
+          }
+
+          ensureCurrent();
+          final result = await action(_gateway());
+          ensureCurrent();
+          return result;
+        }, priority: _BangumiRequestPriority.metadata);
+
     await OpenCC.init();
     final hints = BangumiMetadataHints.parse(
       title,
@@ -260,12 +284,9 @@ class BangumiService {
     if (hints.keywords.isEmpty) return null;
     final results = <int, BangumiSubject>{};
     for (final keyword in hints.keywords) {
-      final searched = await _runConnection(
-        () => _gateway().searchSubjects(
-          keyword,
-          includeMagazines: hints.isMagazine,
-        ),
-        priority: _BangumiRequestPriority.metadata,
+      final searched = await request(
+        (gateway) =>
+            gateway.searchSubjects(keyword, includeMagazines: hints.isMagazine),
       );
       for (final subject in searched) {
         if (subject.id > 0) results.putIfAbsent(subject.id, () => subject);
@@ -290,9 +311,8 @@ class BangumiService {
           }
           var persons = people[subject.id];
           if (persons == null) {
-            persons = await _runConnection<List<BangumiSubjectPerson>>(
-              () => _gateway().getSubjectPersons(subject.id),
-              priority: _BangumiRequestPriority.metadata,
+            persons = await request<List<BangumiSubjectPerson>>(
+              (gateway) => gateway.getSubjectPersons(subject.id),
             );
             people[subject.id] = persons;
           }
@@ -353,9 +373,8 @@ class BangumiService {
       }
       BangumiSubject? matched;
       for (final candidate in candidates) {
-        final detailed = await _runConnection(
-          () => _gateway().getSubject(candidate.id),
-          priority: _BangumiRequestPriority.metadata,
+        final detailed = await request(
+          (gateway) => gateway.getSubject(candidate.id),
         );
         details[candidate.id] = detailed;
         if (!await validSubject(detailed)) continue;
@@ -485,13 +504,18 @@ class BangumiService {
     required String sourceKey,
     required String comicId,
     required int subjectId,
+    bool Function()? isComicCurrent,
   }) async {
     if (!isConnected ||
         subjectId <= 0 ||
         bindingFor(sourceKey, comicId) != null) {
       return;
     }
-    final expected = _operationSnapshotFor(sourceKey, comicId);
+    final expected = _operationSnapshotFor(
+      sourceKey,
+      comicId,
+      isComicCurrent: isComicCurrent,
+    );
     if (expected.scopeId != scopeId) return;
     await _runBinding(sourceKey, comicId, () async {
       if (bindingFor(sourceKey, comicId) != null) return;
@@ -509,6 +533,7 @@ class BangumiService {
           comicId: comicId,
           subject: subject,
           mode: BangumiProgressMode.auto,
+          expected: expected,
         );
       }, priority: _BangumiRequestPriority.metadata);
     });
@@ -520,6 +545,7 @@ class BangumiService {
     required BangumiSubject subject,
     required BangumiProgressMode mode,
     BangumiProgress? reliableLocalProgress,
+    bool Function()? isComicCurrent,
   }) => _runBinding(sourceKey, comicId, () async {
     final binding = await _runConnection(
       () => _bind(
@@ -528,6 +554,11 @@ class BangumiService {
         subject: subject,
         mode: mode,
         reliableLocalProgress: reliableLocalProgress,
+        expected: _operationSnapshotFor(
+          sourceKey,
+          comicId,
+          isComicCurrent: isComicCurrent,
+        ),
       ),
     );
     _scheduleBindingMetadataWrite(
@@ -566,6 +597,7 @@ class BangumiService {
     required String comicId,
     required BangumiSubject subject,
     required BangumiProgressMode mode,
+    required _BangumiOperationSnapshot expected,
     BangumiProgress? reliableLocalProgress,
   }) async {
     if (subject.id <= 0) {
@@ -582,10 +614,10 @@ class BangumiService {
         'Subject totals must be non-negative',
       );
     }
-    final snapshot = _operationSnapshotFor(sourceKey, comicId);
+    _ensureOperationCurrent(expected);
     final gateway = _gateway();
     final collection = await gateway.getCollection(_username(), subject.id);
-    _ensureOperationCurrent(snapshot);
+    _ensureOperationCurrent(expected);
     final localProgress = _reliableProgress(mode, reliableLocalProgress);
     BangumiCollection finalCollection;
     var remoteSucceeded = false;
@@ -596,7 +628,7 @@ class BangumiService {
         fields[localProgress.apiField] = localProgress.value;
       }
       await gateway.createCollection(subject.id, fields);
-      _ensureOperationCurrent(snapshot);
+      _ensureOperationCurrent(expected);
       remoteSucceeded = true;
       finalCollection = BangumiCollection(
         type: fields['type'] as int,
@@ -617,7 +649,7 @@ class BangumiService {
         await gateway.patchCollection(subject.id, {
           localProgress.apiField: localProgress.value,
         });
-        _ensureOperationCurrent(snapshot);
+        _ensureOperationCurrent(expected);
         remoteSucceeded = true;
         finalCollection = _withProgress(
           collection,
@@ -647,7 +679,7 @@ class BangumiService {
       await _saveBinding(
         binding,
         remoteSucceeded: remoteSucceeded,
-        expected: snapshot,
+        expected: expected,
       );
     } on BangumiLocalPersistenceException {
       _removePending(_bindingKey(sourceKey, comicId));
@@ -1418,19 +1450,22 @@ class BangumiService {
 
   _BangumiOperationSnapshot _operationSnapshotFor(
     String sourceKey,
-    String comicId,
-  ) => _BangumiOperationSnapshot(
+    String comicId, {
+    bool Function()? isComicCurrent,
+  }) => _BangumiOperationSnapshot(
     credentials: _credentials,
     scopeId: _scopeIdFor(sourceKey),
     sourceKey: sourceKey,
     comicId: comicId,
     binding: bindingFor(sourceKey, comicId),
+    isComicCurrent: isComicCurrent,
   );
 
   void _ensureOperationCurrent(_BangumiOperationSnapshot snapshot) {
     if (_credentials != snapshot.credentials ||
         _scopeIdFor(snapshot.sourceKey) != snapshot.scopeId ||
-        bindingFor(snapshot.sourceKey, snapshot.comicId) != snapshot.binding) {
+        bindingFor(snapshot.sourceKey, snapshot.comicId) != snapshot.binding ||
+        snapshot.isComicCurrent?.call() == false) {
       throw const _BangumiStaleOperationException();
     }
   }

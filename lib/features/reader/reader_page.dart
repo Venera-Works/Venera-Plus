@@ -18,6 +18,8 @@ import 'package:venera_plus/components/window_frame.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
+import 'package:venera_plus/features/local_comics/local_comics.dart'
+    show isLocalComicPageKey, readLocalComicPage;
 import 'package:venera_plus/features/reader/chapter_completion.dart';
 import 'package:venera_plus/features/reader/comic_image.dart';
 import 'package:venera_plus/features/reader/gallery_page_plan.dart';
@@ -2128,12 +2130,8 @@ Future<Uint8List> loadReaderOriginalImageBytes(
     }
     return await ref.file!.readAsBytes();
   }
-  if (ref.imageKey.startsWith("file://")) {
-    final file = File(ref.imageKey.substring(7));
-    if (!await file.exists()) {
-      throw FileSystemException("File not found", file.path);
-    }
-    return await file.readAsBytes();
+  if (isLocalComicPageKey(ref.imageKey)) {
+    return readLocalComicPage(ref.imageKey);
   }
   return await loader(
     ref.imageKey,

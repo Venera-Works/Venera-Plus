@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:venera_plus/features/local_comics/local_comics.dart'
+    show isLocalComicPageKey, readLocalComicPage;
 import 'package:venera_plus/foundation/comic_layout.dart';
-import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/network/images.dart';
 
 /// Reads encoded image dimensions without decoding full comic bitmaps.
@@ -77,12 +79,9 @@ class ComicLayoutProbe {
     ui.ImageDescriptor? descriptor;
     try {
       Uint8List? bytes;
-      if (image.startsWith('file://')) {
-        // LocalManager and downloads prefix raw paths, without URI encoding.
-        // Match the reader: preserve literal # and % sequences in filenames.
-        bytes = await readFileBytesChecked(
-          File(image.substring(7)),
-          requireNonEmpty: true,
+      if (isLocalComicPageKey(image)) {
+        bytes = await readLocalComicPage(
+          image,
           checkStop: () {
             if (_cancelled) throw StateError('Layout detection canceled');
           },

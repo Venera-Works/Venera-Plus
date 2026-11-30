@@ -72,25 +72,12 @@ class RemoteArchiveComic {
     if ((zip == null && !isPdf) || metadata?.chapters?.isNotEmpty == true) {
       return chapters;
     }
-    final root = _isEpub || isPdf ? '' : _archiveLayout(zip!).root;
-    final rootName = root.isEmpty
-        ? ''
-        : root.substring(0, root.length - 1).trim();
-    final prefix = _wholeChapterTitle.hasMatch(rootName) ? rootName : null;
-    final fullBook =
-        prefix ??
-        _chapterTitleToken.firstMatch(comicFileStem(path))?.group(0)?.trim() ??
-        'Full book';
-    return {
-      for (final chapter in chapters.entries)
-        chapter.key: chapter.key == '__root__'
-            ? chapters.length == 1
-                  ? fullBook
-                  : chapter.value
-            : prefix == null
-            ? chapter.value
-            : '$prefix/${chapter.value}',
-    };
+    return comicArchiveChapterTitles(
+      path,
+      chapters,
+      metadata: metadata,
+      root: _isEpub || isPdf ? '' : ComicZipLayout.fromIndex(zip!).root,
+    );
   }
 
   /// Image counts use the existing chapter IDs and exclude named covers.
@@ -104,14 +91,7 @@ class RemoteArchiveComic {
       ? pdfPageCount
       : _isEpub
       ? epubPages?.length
-      : index?.entries
-            .where(
-              (entry) =>
-                  _isVisibleEntry(entry) &&
-                  isComicImageFileName(entry.name) &&
-                  !isNamedComicCover(entry.name),
-            )
-            .length;
+      : index?.entries.where(ComicZipLayout.isPage).length;
 
   String get title => metadata?.title.trim().isNotEmpty == true
       ? metadata!.title
@@ -198,7 +178,12 @@ class RemoteArchiveComic {
         cover: coverEntry!,
       );
     }
-    return _withLayout(zip, _archiveLayout(zip), effective, embeddedMetadata);
+    return _withLayout(
+      zip,
+      ComicZipLayout.fromIndex(zip),
+      effective,
+      embeddedMetadata,
+    );
   }
 
   Future<RemoteArchiveComic> inspect(
@@ -235,77 +220,18 @@ class RemoteArchiveComic {
         cover: epub.coverEntry,
       );
     }
-    final layout = _archiveLayout(zip);
-    ComicMetaData? embedded;
-    final metadataEntries = layout.visible.where(
-      (entry) =>
-          entry.name.substring(layout.root.length).toLowerCase() ==
-          'metadata.json',
-    );
-    if (metadataEntries.isNotEmpty) {
-      try {
-        embedded = ComicMetaData.fromJson(
-          Map<String, dynamic>.from(
-            jsonDecode(
-                  utf8.decode(await zip.readEntry(metadataEntries.first, read)),
-                )
-                as Map,
-          ),
-        );
-        embedded.validateChapterRanges(pageCount: layout.pages.length);
-      } on FormatException {
-        embedded = null;
-      } on TypeError {
-        embedded = null;
-      }
-    }
+    final layout = ComicZipLayout.fromIndex(zip);
+    final embedded = await layout.readMetadata(zip, read);
     return _withLayout(zip, layout, metadata ?? embedded, embedded);
   }
 
   RemoteArchiveComic _withLayout(
     RemoteZipIndex zip,
-    _ArchiveLayout layout,
+    ComicZipLayout layout,
     ComicMetaData? effective,
     ComicMetaData? embedded,
   ) {
-    final images = layout.images;
-    final pages = layout.pages;
-    String relative(RemoteZipEntry entry) =>
-        entry.name.substring(layout.root.length);
-    effective?.validateChapterRanges(pageCount: pages.length);
-    final names = <String, String>{};
-    final groups = <String, List<String>>{};
-    if (effective?.chapters?.isNotEmpty == true) {
-      for (var i = 0; i < effective!.chapters!.length; i++) {
-        final chapter = effective.chapters![i];
-        final id = '__cbz_range_$i';
-        names[id] = chapter.title;
-        groups[id] = pages
-            .sublist(chapter.start - 1, chapter.end)
-            .map((entry) => entry.name)
-            .toList();
-      }
-    } else {
-      for (final entry in pages) {
-        final name = relative(entry);
-        final slash = name.lastIndexOf('/');
-        final directory = slash < 0 ? '' : name.substring(0, slash);
-        final id = directory.isEmpty ? '__root__' : 'dir:$directory';
-        names[id] = directory.isEmpty ? 'Images' : directory;
-        (groups[id] ??= []).add(entry.name);
-      }
-    }
-    final rootCovers = images.where(
-      (entry) =>
-          !relative(entry).contains('/') && isNamedComicCover(entry.name),
-    );
-    final rootPages = pages.where((entry) => !relative(entry).contains('/'));
-    final covers = images.where((entry) => isNamedComicCover(entry.name));
-    final cover =
-        rootCovers.firstOrNull ??
-        rootPages.firstOrNull ??
-        covers.firstOrNull ??
-        pages.first;
+    final chapters = layout.chapters(effective);
     return RemoteArchiveComic(
       path: path,
       size: size,
@@ -314,9 +240,9 @@ class RemoteArchiveComic {
       index: zip,
       metadata: effective,
       embeddedMetadata: embedded,
-      chapters: names,
-      chapterImages: groups,
-      coverEntry: cover.name,
+      chapters: chapters.titles,
+      chapterImages: _chapterImages(chapters, (i) => layout.pages[i].name),
+      coverEntry: layout.cover.name,
     );
   }
 
@@ -327,20 +253,11 @@ class RemoteArchiveComic {
     ComicMetaData? embedded, {
     required String cover,
   }) {
-    effective?.validateChapterRanges(pageCount: pages.length);
-    final names = <String, String>{};
-    final groups = <String, List<String>>{};
-    if (effective?.chapters?.isNotEmpty == true) {
-      for (var i = 0; i < effective!.chapters!.length; i++) {
-        final chapter = effective.chapters![i];
-        final id = '__epub_range_$i';
-        names[id] = chapter.title;
-        groups[id] = pages.sublist(chapter.start - 1, chapter.end);
-      }
-    } else {
-      names['__root__'] = 'Images';
-      groups['__root__'] = List<String>.from(pages);
-    }
+    final chapters = ComicChapterLayout.flat(
+      pageCount: pages.length,
+      rangePrefix: '__epub_range_',
+      metadata: effective,
+    );
     return RemoteArchiveComic(
       path: path,
       size: size,
@@ -350,8 +267,8 @@ class RemoteArchiveComic {
       epubPages: List<String>.unmodifiable(pages),
       metadata: effective,
       embeddedMetadata: embedded,
-      chapters: names,
-      chapterImages: groups,
+      chapters: chapters.titles,
+      chapterImages: _chapterImages(chapters, (i) => pages[i]),
       coverEntry: cover,
     );
   }
@@ -362,23 +279,11 @@ class RemoteArchiveComic {
     ComicMetaData? embedded,
   ) {
     if (count <= 0) throw const FormatException('PDF contains no pages');
-    effective?.validateChapterRanges(pageCount: count);
-    final names = <String, String>{};
-    final groups = <String, List<String>>{};
-    List<String> pages(int start, int end) => [
-      for (var page = start; page <= end; page++) 'pdf:$page',
-    ];
-    if (effective?.chapters?.isNotEmpty == true) {
-      for (var i = 0; i < effective!.chapters!.length; i++) {
-        final chapter = effective.chapters![i];
-        final id = '__pdf_range_$i';
-        names[id] = chapter.title;
-        groups[id] = pages(chapter.start, chapter.end);
-      }
-    } else {
-      names['__root__'] = 'Images';
-      groups['__root__'] = pages(1, count);
-    }
+    final chapters = ComicChapterLayout.flat(
+      pageCount: count,
+      rangePrefix: '__pdf_range_',
+      metadata: effective,
+    );
     return RemoteArchiveComic(
       path: path,
       size: size,
@@ -388,11 +293,19 @@ class RemoteArchiveComic {
       pdfReadId: pdfReadId,
       metadata: effective,
       embeddedMetadata: embedded,
-      chapters: names,
-      chapterImages: groups,
+      chapters: chapters.titles,
+      chapterImages: _chapterImages(chapters, (i) => 'pdf:${i + 1}'),
       coverEntry: 'pdf:1',
     );
   }
+
+  static Map<String, List<String>> _chapterImages(
+    ComicChapterLayout chapters,
+    String Function(int index) imageAt,
+  ) => {
+    for (final chapter in chapters.positions.entries)
+      chapter.key: chapter.value.map(imageAt).toList(),
+  };
 
   Map<String, dynamic> toJson() => {
     'path': path,
@@ -446,61 +359,4 @@ class RemoteArchiveComic {
       coverEntry: json['coverEntry'] as String?,
     );
   }
-}
-
-const _chapterNumber = r'[0-9０-９零〇一二三四五六七八九十百千两]+(?:[.．][0-9０-９]+)?';
-const _chapterTitlePattern =
-    '(?:(?:第|全)?\\s*$_chapterNumber\\s*[卷巻话話回章册冊]|'
-    '(?<![a-z0-9])(?:vol(?:ume)?|chapter|ch)\\.?\\s*$_chapterNumber(?![a-z0-9])|'
-    '番外(?:篇)?|特典|特别篇|特別篇|序章|终章|終章)';
-final _chapterTitleToken = RegExp(_chapterTitlePattern, caseSensitive: false);
-final _wholeChapterTitle = RegExp(
-  '^(?:$_chapterTitlePattern)\$',
-  caseSensitive: false,
-);
-
-typedef _ArchiveLayout = ({
-  List<RemoteZipEntry> visible,
-  List<RemoteZipEntry> images,
-  List<RemoteZipEntry> pages,
-  String root,
-});
-
-bool _isVisibleEntry(RemoteZipEntry entry) =>
-    !entry.isDirectory &&
-    !entry.name.split('/').any(isIgnoredComicStorageEntry);
-
-_ArchiveLayout _archiveLayout(RemoteZipIndex zip) {
-  final visible = zip.entries.where(_isVisibleEntry).toList();
-  final paths = visible.map((entry) => entry.name).toList();
-  final firstSlash = paths.isEmpty ? -1 : paths.first.indexOf('/');
-  final prefix = firstSlash < 0 ? '' : paths.first.substring(0, firstSlash + 1);
-  final root =
-      prefix.isNotEmpty && paths.every((name) => name.startsWith(prefix))
-      ? prefix
-      : '';
-  final images =
-      visible.where((entry) => isComicImageFileName(entry.name)).toList()..sort(
-        (a, b) => _comparePaths(
-          a.name.substring(root.length),
-          b.name.substring(root.length),
-        ),
-      );
-  final pages = images
-      .where((entry) => !isNamedComicCover(entry.name))
-      .toList();
-  if (pages.isEmpty) {
-    throw const FormatException('No images found in the ZIP/CBZ comic');
-  }
-  return (visible: visible, images: images, pages: pages, root: root);
-}
-
-int _comparePaths(String left, String right) {
-  final a = left.split('/');
-  final b = right.split('/');
-  for (var i = 0; i < a.length && i < b.length; i++) {
-    final order = compareComicFileNames(a[i], b[i]);
-    if (order != 0) return order;
-  }
-  return a.length.compareTo(b.length);
 }

@@ -190,15 +190,6 @@ Future<void> refreshRuntimeAfterSettingsImport({
   checkForAutomaticSync();
 }
 
-ComicMetaData _metadataFromBangumiSubject(BangumiSubject subject) =>
-    ComicMetaData(
-      title: subject.metadataTitle,
-      author: subject.authors.join(', '),
-      description: subject.summary,
-      tags: subject.tags,
-      bangumiSubjectId: subject.id,
-    );
-
 @visibleForTesting
 Future<ComicMetaData?> scrapeBangumiMetadataForRemoteLibrary(
   RemoteLibraryMetadataInput input, {
@@ -214,7 +205,7 @@ Future<ComicMetaData?> scrapeBangumiMetadataForRemoteLibrary(
     fileNames: input.fileNames,
     authors: input.authors,
   );
-  return subject == null ? null : _metadataFromBangumiSubject(subject);
+  return subject == null ? null : comicMetadataFromBangumiSubject(subject);
 }
 
 Future<void> prepareReadingDataForExit() async {
@@ -302,7 +293,10 @@ Future<void> init({bool deferBackgroundTasks = false}) async {
     }
     final source = _remoteComicLibrarySources[sourceKey];
     if (source == null || source.libraryId != scopeId) return;
-    await source.writeMetadata(comicId, _metadataFromBangumiSubject(detailed));
+    await source.writeMetadata(
+      comicId,
+      comicMetadataFromBangumiSubject(detailed),
+    );
   });
   configureReaderChapterCompletedHandler((event) async {
     final snapshot = event.updateSnapshot;

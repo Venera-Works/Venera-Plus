@@ -102,6 +102,11 @@ class ImageFavoritesProvider
     if (localComic == null) {
       return null;
     }
+    if (localComic.originalFileName != null &&
+        isLocalDocumentPageKey(imageFavorite.imageKey)) {
+      // 用原档页位置显示已收藏的图片，章节重分后仍定位到同一页。
+      return readLocalComicPage(imageFavorite.imageKey);
+    }
     if (localComic.hasChapters && !localComic.chapters!.ids.contains(eid)) {
       return null;
     }
@@ -117,7 +122,8 @@ class ImageFavoritesProvider
         localComic.hasChapters ? eid : 1,
       );
       if (page < 1 || page > images.length) return null;
-      return await File(images[page - 1].substring(7)).readAsBytes();
+      final key = images[page - 1];
+      return isLocalComicPageKey(key) ? await readLocalComicPage(key) : null;
     } on FileSystemException {
       if (type == ComicType.local) rethrow;
       return null;
@@ -170,7 +176,8 @@ class ImageFavoritesProvider
   }
 
   @override
-  String get key => sourceKey == 'local'
+  String get key =>
+      sourceKey == 'local' && !isLocalDocumentPageKey(imageFavorite.imageKey)
       ? "ImageFavorites local@$cid@$eid@$page"
       : "ImageFavorites ${imageFavorite.imageKey}@$sourceKey@$cid@$eid";
 }

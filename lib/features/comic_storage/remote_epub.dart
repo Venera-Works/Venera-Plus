@@ -10,12 +10,23 @@ import 'remote_zip.dart';
 
 /// Image-only EPUB reading order. Image contents are never read while indexing.
 class RemoteEpubIndex {
-  RemoteEpubIndex._(this.metadata, List<String> pages, this.coverEntry)
-    : pages = List.unmodifiable(pages);
+  RemoteEpubIndex._(
+    this.metadata,
+    List<String> pages,
+    this.coverEntry,
+    this.hasEmbeddedMetadata,
+    this._mediaTypes,
+  ) : pages = List.unmodifiable(pages);
 
   final ComicMetaData metadata;
   final List<String> pages;
   final String coverEntry;
+  final bool hasEmbeddedMetadata;
+  final Map<String, String> _mediaTypes;
+
+  String imageExtension(String name) => isComicImageFileName(name)
+      ? comicFileExtension(name)
+      : _rasterMediaExtensions[_mediaTypes[name]] ?? '';
 
   static Future<RemoteEpubIndex> read({
     required RemoteZipIndex zip,
@@ -162,7 +173,17 @@ class RemoteEpubIndex {
       chapters: chapters.isEmpty ? null : chapters,
     );
     result.validateChapterRanges(pageCount: pages.length);
-    return RemoteEpubIndex._(result, pages, cover ?? pages.first);
+    return RemoteEpubIndex._(
+      result,
+      pages,
+      cover ?? pages.first,
+      opfTitle?.isNotEmpty == true ||
+          result.author.isNotEmpty ||
+          result.tags.isNotEmpty ||
+          result.description.isNotEmpty ||
+          chapters.isNotEmpty,
+      mediaTypes,
+    );
   }
 }
 
@@ -363,17 +384,19 @@ const _documentMediaTypes = {
   'image/svg+xml',
 };
 
+const _rasterMediaExtensions = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+};
+
 bool _isRaster(String name, String mediaType) =>
     mediaType != 'image/svg+xml' &&
     comicFileExtension(name) != 'svg' &&
     (isComicImageFileName(name) ||
-        const {
-          'image/jpeg',
-          'image/png',
-          'image/webp',
-          'image/gif',
-          'image/avif',
-        }.contains(mediaType));
+        _rasterMediaExtensions.containsKey(mediaType));
 
 Future<List<String>> _itemPages(
   _EpubReader reader,

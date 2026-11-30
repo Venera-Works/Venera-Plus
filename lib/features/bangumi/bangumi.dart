@@ -1,4 +1,5 @@
 export 'bangumi_models.dart';
+export 'bangumi_metadata.dart' show comicMetadataFromBangumiSubject;
 export 'bangumi_api.dart';
 export 'bangumi_server.dart';
 export 'bangumi_service.dart';

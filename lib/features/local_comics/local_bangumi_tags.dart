@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
+import 'package:venera_plus/components/side_bar.dart';
 import 'package:venera_plus/features/bangumi/bangumi.dart';
+import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 import 'local.dart';
+import 'local_comic_metadata.dart';
 
 Future<void> showLocalBangumiTagMatch(
   BuildContext context,
   LocalComic comic,
 ) async {
+  final connectionIsCurrent = BangumiService().captureConnection();
   final subject = await showPopUpWidget<BangumiSubject?>(
     context,
     BangumiProgressPanel(
@@ -22,18 +26,45 @@ Future<void> showLocalBangumiTagMatch(
     ),
   );
   if (subject == null || !context.mounted) return;
-  final manager = LocalManager();
-  final current = manager.find(comic.id, comic.comicType);
-  if (current == null ||
-      current.directory != comic.directory ||
-      current.createdAt != comic.createdAt) {
-    context.showMessage(message: 'This local comic has changed'.tl);
-    return;
+  try {
+    if (!connectionIsCurrent()) {
+      throw StateError('Bangumi account has changed'.tl);
+    }
+    await LocalComicMetadata.applySubject(comic, subject);
+    if (context.mounted) {
+      context.showMessage(message: 'Local metadata updated'.tl);
+    }
+  } catch (error) {
+    if (context.mounted) context.showMessage(message: '$error');
   }
-  manager.updateImportedMetadata(
-    comic.id,
-    tags: subject.tags,
-    author: subject.authors.join(', '),
+}
+
+Future<void> showLocalBangumiProgress(
+  BuildContext context,
+  LocalComic comic, {
+  History? history,
+}) {
+  final connectionIsCurrent = BangumiService().captureConnection();
+  return showSideBar(
+    context,
+    BangumiProgressPanel(
+      sourceKey: comic.sourceKey,
+      comicId: comic.id,
+      comicTitle: comic.title,
+      chapters: comic.chapters,
+      history: history,
+      initialSubjectId: comic.bangumiSubjectId,
+      bindSubject: (subject, mode, reliableLocalProgress) {
+        if (!connectionIsCurrent()) {
+          throw StateError('Bangumi account has changed'.tl);
+        }
+        return LocalComicMetadata.bindSubject(
+          comic,
+          subject,
+          mode,
+          reliableLocalProgress,
+        );
+      },
+    ),
   );
-  context.showMessage(message: 'Local metadata updated'.tl);
 }

@@ -4,6 +4,15 @@ import 'package:venera_plus/features/remote_library/remote_library.dart'
     show RemoteComicVolumeName;
 import 'package:venera_plus/foundation/opencc.dart';
 
+ComicMetaData comicMetadataFromBangumiSubject(BangumiSubject subject) =>
+    ComicMetaData(
+      title: subject.metadataTitle,
+      author: subject.authors.join(', '),
+      description: subject.summary,
+      tags: subject.tags,
+      bangumiSubjectId: subject.id,
+    );
+
 class BangumiMetadataName {
   BangumiMetadataName(
     this.title, {

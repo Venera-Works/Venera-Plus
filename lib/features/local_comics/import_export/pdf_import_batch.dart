@@ -38,6 +38,8 @@ class PdfImportBatchProgress {
     required this.fileName,
     this.currentPage = 0,
     this.pageCount,
+    this.copiedBytes,
+    this.totalBytes,
   });
 
   final int fileIndex;
@@ -45,6 +47,8 @@ class PdfImportBatchProgress {
   final String fileName;
   final int currentPage;
   final int? pageCount;
+  final int? copiedBytes;
+  final int? totalBytes;
 }
 
 typedef PdfImportOperation =
@@ -55,11 +59,30 @@ typedef PdfImportOperation =
       DocumentImportCancellation cancellation,
     );
 
-class PdfImportBatch {
-  const PdfImportBatch({required this.importFile, required this.containsTitle});
+typedef PdfSelectionImportOperation =
+    Future<void> Function(
+      FileSelection selection,
+      File file,
+      DocumentImportProgress onProgress,
+      DocumentImportCancellation cancellation,
+    );
 
-  final PdfImportOperation importFile;
-  final bool Function(String title) containsTitle;
+class PdfImportBatch {
+  const PdfImportBatch({
+    required PdfImportOperation importFile,
+    required bool Function(String title) containsTitle,
+  }) : _importFile = importFile,
+       _containsTitle = containsTitle,
+       _importSelection = null;
+
+  const PdfImportBatch.documents(PdfSelectionImportOperation importSelection)
+    : _importSelection = importSelection,
+      _importFile = null,
+      _containsTitle = null;
+
+  final PdfImportOperation? _importFile;
+  final bool Function(String title)? _containsTitle;
+  final PdfSelectionImportOperation? _importSelection;
 
   Future<PdfImportBatchResult> run(
     List<FileSelection> files, {
@@ -86,7 +109,8 @@ class PdfImportBatch {
           skipReason = PdfImportSkipReason.unsupportedFileType;
         } else if (!seenFiles.add(selection.identifier)) {
           skipReason = PdfImportSkipReason.duplicateFile;
-        } else if (importedTitles.contains(title) || containsTitle(title)) {
+        } else if (_containsTitle != null &&
+            (importedTitles.contains(title) || _containsTitle(title))) {
           skipReason = PdfImportSkipReason.duplicateTitle;
         } else {
           skipReason = null;
@@ -103,24 +127,42 @@ class PdfImportBatch {
         }
         final file = await selection.prepare();
         cancellation.throwIfCancelled();
-        await importFile(file, title, (current, total) {
+        void reportProgress(int current, int total) {
+          final isCopy = _importSelection != null;
           onProgress?.call(
             PdfImportBatchProgress(
               fileIndex: index,
               fileCount: files.length,
               fileName: selection.name,
-              currentPage: current,
-              pageCount: total,
+              currentPage: isCopy ? 0 : current,
+              pageCount: isCopy ? null : total,
+              copiedBytes: isCopy ? current : null,
+              totalBytes: isCopy ? total : null,
             ),
           );
-        }, cancellation);
-        // Registration is part of importFile; a late cancellation must not
-        // relabel a comic that has already been saved.
-        importedTitles.add(title);
+        }
+
+        if (_importSelection case final import) {
+          if (import != null) {
+            await import(selection, file, reportProgress, cancellation);
+          } else {
+            await _importFile!(file, title, reportProgress, cancellation);
+            importedTitles.add(title);
+          }
+        }
+        // 入库已经完成时，随后收到的取消只影响后续文件。
         results.add(
           PdfImportResult(
             name: selection.name,
             status: PdfImportStatus.imported,
+          ),
+        );
+      } on DocumentImportDuplicateTitle {
+        results.add(
+          PdfImportResult(
+            name: selection.name,
+            status: PdfImportStatus.skipped,
+            skipReason: PdfImportSkipReason.duplicateTitle,
           ),
         );
       } on DocumentImportCancelled {

@@ -43,6 +43,113 @@ Future<Uint8List> readFileBytesChecked(
   }
 }
 
+/// 分块复制导入文件。SAF 的长度可能未知，读取以实际 EOF 为准。
+Future<void> copyFileBytesChecked(
+  File source,
+  File destination, {
+  bool requireNonEmpty = false,
+  bool synchronousIO = false,
+  void Function()? checkStop,
+  void Function(int copied, int total)? onProgress,
+}) async {
+  final expected = synchronousIO ? source.lengthSync() : await source.length();
+  const chunkSize = 1024 * 1024;
+  final buffer = Uint8List(
+    expected > 0 && expected < chunkSize ? expected : chunkSize,
+  );
+  Future<int> read(RandomAccessFile input) async =>
+      synchronousIO ? input.readIntoSync(buffer) : input.readInto(buffer);
+  Future<void> close(RandomAccessFile file) async {
+    if (synchronousIO) {
+      file.closeSync();
+    } else {
+      await file.close();
+    }
+  }
+
+  for (var attempt = 0; ; attempt++) {
+    checkStop?.call();
+    onProgress?.call(0, expected);
+    try {
+      final input = synchronousIO ? source.openSync() : await source.open();
+      var copied = 0;
+      try {
+        var count = await read(input);
+        if (count == 0 && (requireNonEmpty || expected > 0)) {
+          throw FileSystemException('Empty file read', source.path);
+        }
+        // SAF 要求先建立目标文件，再取得写入句柄。
+        if (synchronousIO) {
+          destination.createSync();
+        } else {
+          await destination.create();
+        }
+        final output = synchronousIO
+            ? destination.openSync(mode: FileMode.write)
+            : await destination.open(mode: FileMode.write);
+        try {
+          while (count > 0) {
+            checkStop?.call();
+            if (synchronousIO) {
+              output.writeFromSync(buffer, 0, count);
+            } else {
+              await output.writeFrom(buffer, 0, count);
+            }
+            copied += count;
+            onProgress?.call(copied, expected);
+            count = await read(input);
+          }
+          if (expected > 0 && expected != copied) {
+            throw FileSystemException(
+              'Incomplete file read: expected $expected bytes, got $copied',
+              source.path,
+            );
+          }
+          if (synchronousIO) {
+            output.flushSync();
+          } else {
+            await output.flush();
+          }
+        } finally {
+          await close(output);
+        }
+      } finally {
+        await close(input);
+      }
+      checkStop?.call();
+      var written = synchronousIO
+          ? destination.lengthSync()
+          : await destination.length();
+      if (written < 0 || (written == 0 && copied > 0)) {
+        final verify = synchronousIO
+            ? destination.openSync()
+            : await destination.open();
+        try {
+          written = 0;
+          for (
+            var count = await read(verify);
+            count > 0;
+            count = await read(verify)
+          ) {
+            checkStop?.call();
+            written += count;
+          }
+        } finally {
+          await close(verify);
+        }
+      }
+      if (written != copied) {
+        throw FileSystemException('Incomplete file copy', destination.path);
+      }
+      if (expected <= 0 && copied > 0) onProgress?.call(copied, copied);
+      return;
+    } on FileSystemException {
+      if (attempt >= 2) rethrow;
+      await Future<void>.delayed(Duration(milliseconds: 150 * (attempt + 1)));
+    }
+  }
+}
+
 class FilePath {
   const FilePath._();
 
@@ -175,6 +282,19 @@ String _replaceLast(String value, String from, String to) {
 
 /// Soft upper bound for the sanitized title portion of a filename, in characters.
 const maxSanitizedFileNameLength = 80;
+
+/// 原件和同名旁车以单个文件名定位，不能包含上级目录或路径前缀。
+void validateFileNameComponent(String name) {
+  if (name.trim().isEmpty ||
+      name == '.' ||
+      name == '..' ||
+      name.contains('/') ||
+      name.contains('\\') ||
+      name.contains('\u0000') ||
+      (Platform.isWindows && name.contains(':'))) {
+    throw FormatException('Invalid file name', name);
+  }
+}
 
 /// Hard upper bound for an exported filename, in UTF-8 bytes.
 ///
@@ -322,17 +442,26 @@ Future<void> copyDirectory(
     String newPath = FilePath.join(destination.path, content.name);
 
     if (content is File) {
-      var resultFile = File(newPath);
-      final data = await readFileBytesChecked(
-        File(content.path),
-        requireNonEmpty: requireNonEmpty?.call(content) ?? false,
-        // Import runs in an isolate without the SAF async worker. The native
-        // sync API is safe here and was also used by the original copier.
-        synchronousIO: true,
-      );
-      resultFile.writeAsBytesSync(data, flush: true);
-      if (resultFile.lengthSync() != data.length) {
-        throw FileSystemException('Incomplete file copy', newPath);
+      final target = File(newPath);
+      final nonEmpty = requireNonEmpty?.call(content) ?? false;
+      // 迁库和恢复复制到各自新建的目录。覆盖已有文件时先完成读取。
+      if (target.existsSync()) {
+        final data = await readFileBytesChecked(
+          content,
+          requireNonEmpty: nonEmpty,
+          synchronousIO: true,
+        );
+        target.writeAsBytesSync(data, flush: true);
+        if (target.lengthSync() != data.length) {
+          throw FileSystemException('Incomplete file copy', newPath);
+        }
+      } else {
+        await copyFileBytesChecked(
+          content,
+          target,
+          requireNonEmpty: nonEmpty,
+          synchronousIO: true,
+        );
       }
     } else if (content is Directory) {
       Directory newDirectory = Directory(newPath);

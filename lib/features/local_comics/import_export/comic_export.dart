@@ -1,11 +1,39 @@
-import 'package:venera_plus/foundation/translations.dart';
 import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
+import 'package:venera_plus/foundation/translations.dart';
 import 'package:zip_flutter/zip_flutter.dart';
+
+/// 各导出格式使用阅读器的章节顺序和正文页标识。
+Future<List<({String title, List<String> pages})>> localComicExportChapters(
+  LocalComic comic,
+) async {
+  if (comic.isIncomplete) {
+    throw StateError('Retry missing images before exporting this comic.'.tl);
+  }
+  final manager = LocalManager();
+  final chapters = comic.chapters;
+  if (chapters == null) {
+    final pages = await manager.getImages(comic.id, comic.comicType, 1);
+    return [(title: comic.title, pages: pages)];
+  }
+  final downloaded = comic.downloadedChapters.toSet();
+  return [
+    for (final chapter in chapters.allChapters.entries)
+      if (downloaded.contains(chapter.key))
+        (
+          title: chapter.value,
+          pages: await manager.getImages(
+            comic.id,
+            comic.comicType,
+            chapter.key,
+          ),
+        ),
+  ];
+}
 
 /// 漫画导出元信息
 class ComicExportInfo {
@@ -23,6 +51,10 @@ class ComicExportInfo {
   final List<String> downloadedChapters;
   final int createdAt;
   final String sourceDirectory;
+  final String? originalFileName;
+  final String description;
+  final int? bangumiSubjectId;
+  final Map<String, int> chapterPageCounts;
 
   ComicExportInfo({
     required this.id,
@@ -36,6 +68,10 @@ class ComicExportInfo {
     required this.downloadedChapters,
     required this.createdAt,
     required this.sourceDirectory,
+    this.originalFileName,
+    this.description = '',
+    this.bangumiSubjectId,
+    this.chapterPageCounts = const {},
   });
 
   Map<String, dynamic> toJson() {
@@ -51,6 +87,10 @@ class ComicExportInfo {
       'downloadedChapters': downloadedChapters,
       'createdAt': createdAt,
       'sourceDirectory': sourceDirectory,
+      if (originalFileName != null) 'originalFileName': originalFileName,
+      if (description.isNotEmpty) 'description': description,
+      if (bangumiSubjectId != null) 'bangumiSubjectId': bangumiSubjectId,
+      if (chapterPageCounts.isNotEmpty) 'chapterPageCounts': chapterPageCounts,
     };
   }
 
@@ -100,6 +140,20 @@ class ComicExportInfo {
       );
     }
 
+    final fileName = json['originalFileName'] == null
+        ? null
+        : asString(json['originalFileName'], 'originalFileName');
+    if (fileName != null) validateFileNameComponent(fileName);
+    final counts = json['chapterPageCounts'];
+    if (counts != null &&
+        (counts is! Map<String, dynamic> ||
+            counts.values.any((value) => value is! int || value < 0))) {
+      throw const FormatException('Invalid metadata: chapterPageCounts');
+    }
+    final subjectId = json['bangumiSubjectId'];
+    if (subjectId != null && (subjectId is! int || subjectId <= 0)) {
+      throw const FormatException('Invalid metadata: bangumiSubjectId');
+    }
     return ComicExportInfo(
       id: asString(json['id'], 'id'),
       title: asString(json['title'], 'title'),
@@ -115,6 +169,12 @@ class ComicExportInfo {
       ),
       createdAt: asInt(json['createdAt'], 'createdAt'),
       sourceDirectory: asString(json['sourceDirectory'], 'sourceDirectory'),
+      originalFileName: fileName,
+      description: asString(json['description'] ?? '', 'description'),
+      bangumiSubjectId: subjectId as int?,
+      chapterPageCounts: counts == null
+          ? const {}
+          : Map<String, int>.from(counts as Map),
     );
   }
 
@@ -136,6 +196,10 @@ class ComicExportInfo {
       downloadedChapters: comic.downloadedChapters,
       createdAt: comic.createdAt.millisecondsSinceEpoch,
       sourceDirectory: sourceDirectory,
+      originalFileName: comic.originalFileName,
+      description: comic.description,
+      bangumiSubjectId: comic.bangumiSubjectId,
+      chapterPageCounts: comic.chapterPageCounts,
     );
   }
 }
@@ -206,9 +270,7 @@ class ComicExporter {
         if (isCancelled?.call() == true) return;
 
         final comic = comics[i];
-        final sourceDir = Directory(
-          FilePath.join(LocalManager().path, comic.directory),
-        );
+        final sourceDir = Directory(comic.baseDir);
         final targetDir = Directory(
           FilePath.join(tempDirPath, exportInfos[i].sourceDirectory),
         );

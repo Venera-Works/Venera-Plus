@@ -389,12 +389,16 @@ void main() {
         final imported = manager.findByName('云端书名')!;
         expect(imported.subtitle, '云端作者');
         expect(imported.tags, ['标签']);
-        expect(imported.chapters!.allChapters, {'0': '序章', '1': '终章'});
-        expect(await File('${imported.baseDir}/cover.jpg').readAsBytes(), [
-          7,
-          8,
-          9,
-        ]);
+        expect(imported.chapters!.allChapters, {
+          '__cbz_range_0': '序章',
+          '__cbz_range_1': '终章',
+        });
+        expect(
+          await File(
+            '${imported.baseDir}/${item.name}.cover.jpg',
+          ).readAsBytes(),
+          [7, 8, 9],
+        );
 
         final deleted = await ComicBackupManager.deleteBackup(item);
         expect(deleted.success, isTrue);

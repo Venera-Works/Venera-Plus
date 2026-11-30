@@ -23,6 +23,7 @@ class BangumiProgressPanel extends StatefulWidget {
     required this.history,
     this.initialSubjectId,
     this.selectMetadataOnly = false,
+    this.bindSubject,
   });
 
   final BangumiService? service;
@@ -33,6 +34,12 @@ class BangumiProgressPanel extends StatefulWidget {
   final History? history;
   final int? initialSubjectId;
   final bool selectMetadataOnly;
+  final Future<void> Function(
+    BangumiSubject subject,
+    BangumiProgressMode mode,
+    BangumiProgress? reliableLocalProgress,
+  )?
+  bindSubject;
 
   @override
   State<BangumiProgressPanel> createState() => _BangumiProgressPanelState();
@@ -108,7 +115,7 @@ class _BangumiProgressPanelState extends State<BangumiProgressPanel> {
 
   @override
   Widget build(BuildContext context) => PopUpWidgetScaffold(
-    title: widget.selectMetadataOnly ? 'Match Bangumi tags'.tl : 'Bangumi',
+    title: widget.selectMetadataOnly ? 'Match Bangumi metadata'.tl : 'Bangumi',
     body: !_service.isConnected
         ? Center(child: Text('Connect Bangumi in Settings first'.tl))
         : SingleChildScrollView(
@@ -487,20 +494,32 @@ class _BangumiProgressPanelState extends State<BangumiProgressPanel> {
         }
         return;
       }
-      await _service.bind(
-        sourceKey: widget.sourceKey,
-        comicId: widget.comicId,
-        subject: subject,
-        mode: _mode,
-        reliableLocalProgress: _reliableLocalProgress(),
-      );
+      final reliableProgress = _reliableLocalProgress();
+      final bindSubject = widget.bindSubject;
+      if (bindSubject != null) {
+        await bindSubject(subject, _mode, reliableProgress);
+      } else {
+        await _service.bind(
+          sourceKey: widget.sourceKey,
+          comicId: widget.comicId,
+          subject: subject,
+          mode: _mode,
+          reliableLocalProgress: reliableProgress,
+        );
+      }
       if (mounted) {
         _rebinding = false;
         _loadBinding();
         setState(() {});
       }
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (mounted) {
+        if (widget.bindSubject != null && _binding?.subjectId == subject.id) {
+          _rebinding = false;
+          _loadBinding();
+        }
+        setState(() => _error = '$error');
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
