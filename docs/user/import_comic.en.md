@@ -193,6 +193,8 @@ The library first displays cached or newly discovered works. Covers and metadata
 
 Online reading supports remote image directories, single-comic ZIP/CBZ files, image-based EPUB files, and PDF files. Directory comics list folders and load images on demand; ZIP/CBZ and image-based EPUB files supply images directly without extraction on the server, while PDF files render the requested original pages. A single-comic CBZ exported by VeneraPlus (or legacy VeneraNext) can retain its title, author, tags, and chapters, while EPUB uses OPF book metadata and navigation. See [Multi-cloud storage](multi_cloud.en.md) for account and directory setup.
 
+Download cloud comics from comic details or the reader's chapter list for offline reading. See [Downloads and missing-page repair](downloads.en.md) for formats, volume selection, and what is readable after an interruption.
+
 The reader loads and decodes upcoming pages according to the effective **Number of images preloaded** setting. It also prepares the previous page, prioritizing pages closest to the current page. This applies to paged, continuous, and waterfall reading, including device and per-comic setting overrides. Cloud PDF reading can fetch missing file ranges concurrently while retaining the account's shared request limits.
 
 Comic-library configuration is included when settings are saved to or restored from `.venera` app-data snapshots. Saved cloud accounts and their credentials are synchronized as well. Use app-data sync only with a trusted storage service, and check the account information included before sharing a backup. See [App Data Synchronization](data_sync.en.md#sync-boundaries) for the synchronization scope.

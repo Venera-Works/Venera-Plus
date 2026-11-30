@@ -543,6 +543,12 @@ abstract mixin class ComicPageActions {
   void download() async {
     final source = comicSource;
     if (source == null) return;
+    final pageContext = context;
+    if (isRemoteLibraryComic) {
+      await downloadComicChapters(App.rootContext, comic);
+      if (pageContext.mounted) update();
+      return;
+    }
     if (LocalManager().isDownloading(comic.id, comic.comicType)) {
       App.rootContext.showMessage(message: "The comic is downloading".tl);
       return;
@@ -704,7 +710,7 @@ abstract mixin class ComicPageActions {
     }
 
     await downloadComicChapters(App.rootContext, comic);
-    update();
+    if (pageContext.mounted) update();
   }
 
   void onTapTag(String tag, String namespace) {

@@ -43,7 +43,36 @@ class DocumentImportSession {
   final String title;
   final Directory directory;
 
-  static String findUniqueDirectoryName(String localPath, String baseName) {
+  static String findUniqueDirectoryName(
+    String localPath,
+    String baseName, {
+    bool preserveOriginalName = false,
+  }) {
+    bool isTaken(String name) {
+      final path = FilePath.join(localPath, name);
+      return Directory(path).existsSync() ||
+          File(path).existsSync() ||
+          (preserveOriginalName &&
+              !path.startsWith('android://') &&
+              FileSystemEntity.isLinkSync(path));
+    }
+
+    if (preserveOriginalName) {
+      validateFileNameComponent(baseName);
+      if (Platform.isWindows &&
+          (RegExp(r'[<>:"|?*\x00-\x1f]|[. ]$').hasMatch(baseName) ||
+              RegExp(
+                r'^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)',
+                caseSensitive: false,
+              ).hasMatch(baseName))) {
+        throw FormatException('Invalid file name', baseName);
+      }
+      var candidate = baseName;
+      for (var i = 1; isTaken(candidate); i++) {
+        candidate = '$baseName($i)';
+      }
+      return candidate;
+    }
     String sanitizedBase;
     try {
       sanitizedBase = sanitizeFileName(
@@ -55,10 +84,6 @@ class DocumentImportSession {
     }
     var candidate = sanitizedBase;
     var i = 1;
-    bool isTaken(String name) =>
-        Directory(FilePath.join(localPath, name)).existsSync() ||
-        File(FilePath.join(localPath, name)).existsSync();
-
     while (isTaken(candidate)) {
       final suffix = '($i)';
       final stemLength = maxSanitizedFileNameLength - suffix.length;
@@ -71,8 +96,16 @@ class DocumentImportSession {
 
   /// Create synchronously on the caller isolate before any asynchronous copy.
   /// Even an empty directory belongs to its writer and must never be reused.
-  static Directory allocateDirectory(String localPath, String baseName) {
-    final name = findUniqueDirectoryName(localPath, baseName);
+  static Directory allocateDirectory(
+    String localPath,
+    String baseName, {
+    bool preserveOriginalName = false,
+  }) {
+    final name = findUniqueDirectoryName(
+      localPath,
+      baseName,
+      preserveOriginalName: preserveOriginalName,
+    );
     return Directory(FilePath.join(localPath, name))
       ..createSync(recursive: true);
   }

@@ -26,7 +26,7 @@ Future<void> openComic(
     if (comic is LocalComic || source == null) {
       final local = LocalManager().find(comic.id, type);
       if (local != null) {
-        if (source == null) {
+        if (source == null || local.cloudOriginal != null) {
           await openLocalComicReader(local);
         } else {
           local.read();
@@ -70,18 +70,14 @@ Future<void> openLocalComicReader(
     }
 
     // 离线时优先续读已有的章节。若上次读到未下载的章节，从可读章开始。
-    final available = {
-      ...comic.downloadedChapters,
-      ...comic.incompleteChapters.keys,
-    };
     final resumeIndex = catalog.indexOf(resume);
     if (resumeIndex != null &&
-        available.contains(catalog.chapters[resumeIndex].id)) {
+        comic.hasReadableChapter(catalog.chapters[resumeIndex].id)) {
       comic.read();
       return;
     }
     final first = catalog.chapters
-        .where((entry) => available.contains(entry.id))
+        .where((entry) => comic.hasReadableChapter(entry.id))
         .firstOrNull;
     if (first == null) {
       comic.read();
@@ -95,6 +91,7 @@ Future<void> openLocalComicReader(
   await App.rootContext.to<void>(
     () => Reader(
       type: comic.comicType,
+      sourceKey: comic.cloudOriginal?.sourceKey,
       cid: comic.id,
       name: comic.title,
       chapters: comic.chapters,

@@ -977,6 +977,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
               ? {
                   ...downloaded.downloadedChapters,
                   ...downloaded.incompleteChapters.keys,
+                  ...?downloaded.cloudOriginal?.chapters.keys,
                 }
               : null,
           readChapter: widget.selectSource

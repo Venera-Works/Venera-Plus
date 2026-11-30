@@ -490,7 +490,24 @@ ComicType _comicTypeOf(Comic comic) {
 }
 
 ImageProvider? _resolveComicTileImageProvider(Comic comic) {
-  if (comic.cover.trim().isEmpty) return null;
+  if (comic is LocalComic && comic.cloudOriginal != null) {
+    return LocalComicImageProvider(comic);
+  }
+  if (comic is History) {
+    final local = LocalManager().find(comic.id, comic.type);
+    if (local != null && local.cloudOriginal != null) {
+      return LocalComicImageProvider(local);
+    }
+  }
+  if (comic.cover.trim().isEmpty) {
+    if (comic is FavoriteItem) {
+      final local = LocalManager().find(comic.id, comic.type);
+      if (local != null && local.cloudOriginal != null) {
+        return LocalComicImageProvider(local);
+      }
+    }
+    return null;
+  }
   if (comic is LocalComic) return LocalComicImageProvider(comic);
   if (comic is History) return HistoryImageProvider(comic);
   if (comic.sourceKey == 'local') {
@@ -510,6 +527,9 @@ ImageProvider? _resolveComicTileImageProvider(Comic comic) {
 Future<Uint8List?> _loadLocalCoverFallback(String sourceKey, String id) async {
   final localComic = LocalManager().find(id, ComicType.fromKey(sourceKey));
   if (localComic == null) return null;
+  if (localComic.cloudOriginal != null) {
+    return (await readLocalComicCover(localComic)).bytes;
+  }
   final file = localComic.coverFile;
   if (!await file.exists()) return null;
   final data = await file.readAsBytes();

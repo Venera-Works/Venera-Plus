@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HttpDate;
+import 'dart:math' as math;
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:crypto/crypto.dart';
 
@@ -11,6 +13,8 @@ import 'package:venera_plus/features/remote_library/remote_library_repository.da
 import 'package:venera_plus/features/search/library_search_query.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/extensions.dart';
+import 'package:venera_plus/foundation/file_system.dart'
+    show validateFileNameComponent;
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -22,10 +26,13 @@ import 'remote_archive_comic.dart';
 import 'remote_comic_work.dart';
 import 'package:webdav_client/webdav_client.dart' hide File;
 
+export 'remote_archive_comic.dart' show RemoteArchiveComic;
+
 part 'remote_library_models.dart';
 part 'remote_library_scanner.dart';
 part 'remote_library_metadata.dart';
 part 'remote_library_source.dart';
+part 'remote_original_download.dart';
 
 const _metadataFileName = 'metadata.json';
 const _metadataChapterPrefix = '__cbz_range_';
@@ -45,6 +52,7 @@ class _RemoteLibraryEngineState {
   final snapshotContexts = <String, RemoteReadContext>{};
   final archiveReaders = <String, RemoteRangeReader>{};
   final archiveTokens = <CancelToken>{};
+  final originalReaders = Expando<RemoteRangeReader>();
   final missingCovers = <String, DateTime>{};
   final workVolumeLoads =
       <
@@ -139,6 +147,40 @@ class RemoteLibraryEngine {
   List<RemoteLibraryMetadataPendingStatus> get metadataPendingStatuses =>
       _metadata.metadataPendingStatuses;
   Map<String, String> get failedRoots => Map.unmodifiable(_state.failedRoots);
+
+  Future<RemoteOriginalDownloadPlan> loadOriginalDownloadPlan(
+    String comicId, {
+    List<String>? chapters,
+    CancelToken? cancelToken,
+  }) => _loadRemoteOriginalDownloadPlan(this, comicId, chapters, cancelToken);
+
+  Future<Uint8List> readOriginalDownloadRange(
+    RemoteOriginalDownloadPlan plan,
+    RemoteOriginalDownloadFile file,
+    int offset,
+    int length, {
+    CancelToken? cancelToken,
+  }) => _readRemoteOriginalDownloadRange(
+    this,
+    plan,
+    file,
+    offset,
+    length,
+    cancelToken,
+  );
+
+  Future<void> validateOriginalDownloadFile(
+    RemoteOriginalDownloadPlan plan,
+    RemoteOriginalDownloadFile file, {
+    CancelToken? cancelToken,
+  }) => _validateRemoteOriginalDownloadFile(this, plan, file, cancelToken);
+
+  Future<void> streamOriginalDownloadFile(
+    RemoteOriginalDownloadPlan plan,
+    RemoteOriginalDownloadFile file,
+    Future<void> Function(Uint8List) write, {
+    CancelToken? cancelToken,
+  }) => _streamRemoteOriginalDownloadFile(this, plan, file, write, cancelToken);
 
   String get _sortKey => 'remote_library_sort_${library.id}';
 
@@ -274,14 +316,16 @@ class RemoteLibraryEngine {
     bool useStaleCache = false,
     Map<String, List<RemoteLibraryEntry>>? previousRootEntries,
     VoidCallback? onCacheHit,
+    CancelToken? cancelToken,
   }) async {
     final cachePath = normalizeRemoteDirectory(path);
     final generation = _state.syncGeneration;
     final writeVersion = _state.directoryWriteVersions[cachePath];
-    final cancelToken =
-        RemoteReadContext.current.priority == RemoteReadPriority.background
-        ? _state.scanToken
-        : _state.lifetimeToken;
+    final token =
+        cancelToken ??
+        (RemoteReadContext.current.priority == RemoteReadPriority.background
+            ? _state.scanToken
+            : _state.lifetimeToken);
     if (useStaleCache || useCache && !refresh) {
       final cached = await _readCachedDirectories(config, [
         cachePath,
@@ -296,7 +340,7 @@ class RemoteLibraryEngine {
     final entries = await _archiveAccount(config).scheduler.run(() {
       _ensureActive();
       return _activeOps.readDir(config, path, refresh: refresh);
-    }, cancelToken: cancelToken);
+    }, cancelToken: token);
     if (!_state.disposed &&
         generation == _state.syncGeneration &&
         config.directories.contains(cachePath)) {
@@ -1313,13 +1357,14 @@ class RemoteLibraryEngine {
           'cover': snapshot.cover,
           'description': snapshot.description,
           'tags': snapshot.detailTags,
-          'chapters':
-              snapshot.work?.chapters ??
-              archiveDisplay?.titles ??
-              (snapshot.chapters.length == 1 &&
-                      snapshot.chapters.containsKey(rootChapterId)
-                  ? null
-                  : snapshot.chapters),
+          'chapters': snapshot.archive?.requiresFullDownload == true
+              ? null
+              : snapshot.work?.chapters ??
+                    archiveDisplay?.titles ??
+                    (snapshot.chapters.length == 1 &&
+                            snapshot.chapters.containsKey(rootChapterId)
+                        ? null
+                        : snapshot.chapters),
           'chapterGroups': archiveDisplay?.groups,
           'chapterPageCounts':
               snapshot.work?.pageCounts ?? snapshot.archive?.chapterPageCounts,
@@ -1412,6 +1457,9 @@ class RemoteLibraryEngine {
       if (_isArchiveId(id)) {
         final snapshot = await _loadSnapshot(config, id);
         final archive = snapshot.archive!;
+        if (archive.requiresFullDownload) {
+          throw const RemotePdfFullDownloadRequired();
+        }
         final chapter =
             ep ??
             (archive.chapters.length == 1
@@ -1754,22 +1802,43 @@ class RemoteLibraryEngine {
     final account = _archiveAccount(config);
     return _state.archiveReaders.putIfAbsent(
       key,
-      () => RemoteRangeReader(
+      () => _fileRangeReader(
+        config,
+        archive.path,
         size: archive.size,
-        scheduler: account.scheduler,
         cache: account.cache,
         cacheKey: jsonEncode([archive.path, archive.version]),
-        link: () async => config.remoteStore != null
-            ? config.remoteStore!.link(archive.path)
-            : RemoteLink(
-                url: config.fileUrl(archive.path),
-                headers: config.authHeaders,
-              ),
-        refreshLink: config.remoteStore == null
-            ? null
-            : () => config.remoteStore!.link(archive.path, refresh: true),
-        dio: RemoteLibrarySource.archiveDioFactory?.call(),
       ),
+    );
+  }
+
+  RemoteRangeReader _fileRangeReader(
+    RemoteLibraryConfig config,
+    String path, {
+    required int? size,
+    RemoteRangeCache? cache,
+    String? cacheKey,
+    String? expectedETag,
+    int? expectedModifiedAt,
+    bool originalDownload = false,
+    bool refreshOnFirstLink = false,
+  }) {
+    final store = config.remoteStore;
+    return RemoteRangeReader(
+      size: size,
+      scheduler: _archiveAccount(config).scheduler,
+      cache: cache,
+      cacheKey: cacheKey,
+      expectedETag: expectedETag,
+      expectedModifiedAt: expectedModifiedAt,
+      link: () async => store != null
+          ? store.link(path, refresh: refreshOnFirstLink)
+          : RemoteLink(url: config.fileUrl(path), headers: config.authHeaders),
+      refreshLink: store == null ? null : () => store.link(path, refresh: true),
+      dio: originalDownload
+          ? (_imageDio ??=
+                RemoteLibrarySource.archiveDioFactory?.call() ?? AppDio())
+          : RemoteLibrarySource.archiveDioFactory?.call(),
     );
   }
 
@@ -1812,6 +1881,7 @@ class RemoteLibraryEngine {
     String id, {
     List<RemoteLibraryEntry>? rootEntries,
     bool refresh = false,
+    Future<List<RemoteLibraryEntry>> Function(String path)? readDirectory,
   }) async {
     final location = RemoteComicWork.location(id);
     final directory = config.childDirectoryPath(location.directory);
@@ -1853,11 +1923,9 @@ class RemoteLibraryEngine {
         directory,
         child.name,
       );
-      final childEntries = await _readDirectory(
-        config,
-        childDirectory,
-        refresh: refresh,
-      );
+      final childEntries =
+          await (readDirectory?.call(childDirectory) ??
+              _readDirectory(config, childDirectory, refresh: refresh));
       for (final file in _archiveFiles(childEntries)) {
         volumes.add(
           _archiveVolume(config, file, childDirectory, edition: child.name),
@@ -2162,7 +2230,7 @@ class RemoteLibraryEngine {
             modifiedAt: file?.modifiedAt,
           );
     archive = archive.withMetadata(null);
-    if (!summaryOnly && !archive.isInspected) {
+    if (!summaryOnly && !archive.isInspected && !archive.requiresFullDownload) {
       if (size <= 0) {
         throw const FormatException('Remote archive file size is unavailable');
       }
@@ -2179,6 +2247,15 @@ class RemoteLibraryEngine {
           cancelToken: token,
         );
         if (token.isCancelled) throw token.cancelError!;
+      } on RemotePdfFullDownloadRequired {
+        archive = RemoteArchiveComic(
+          path: archive.path,
+          size: archive.size,
+          eTag: archive.eTag,
+          modifiedAt: archive.modifiedAt,
+          pdfReadId: archive.pdfReadId,
+          requiresFullDownload: true,
+        );
       } finally {
         state.archiveTokens.remove(token);
       }
@@ -2219,6 +2296,7 @@ class RemoteLibraryEngine {
     if (scrapeMetadata &&
         forceMetadataScrape &&
         !summaryOnly &&
+        !archive.requiresFullDownload &&
         _metadata._shouldAttemptMetadataScrape(
           previousSnapshot:
               previousSnapshot?.metadataFilePresent == true && !metadataPresent
@@ -2285,9 +2363,9 @@ class RemoteLibraryEngine {
       author: meta?.author ?? '',
       description: meta?.description ?? '',
       tags: meta?.tags ?? const [],
-      cover: cover ?? archive.imageKey(),
+      cover: cover ?? (archive.requiresFullDownload ? '' : archive.imageKey()),
       chapters: archive.chapters,
-      chaptersInspected: archive.isInspected,
+      chaptersInspected: archive.isInspected || archive.requiresFullDownload,
       chapterImages: archive.chapterImages,
       metadataChapters: const {},
       rootImages: const [],
@@ -2351,6 +2429,9 @@ class RemoteLibraryEngine {
       archive = indexed;
     }
     if (token.isCancelled) throw token.cancelError!;
+    if (archive.requiresFullDownload) {
+      throw const RemotePdfFullDownloadRequired();
+    }
     if (!archive.isInspected ||
         (key.entry != null && key.version != archive.version)) {
       throw const FormatException(

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
@@ -34,7 +35,8 @@ Future<List<({String title, List<String> pages})>> localComicExportChapters(
       : chapters.allChapters;
   return [
     for (final chapter in titles.entries)
-      if (comic.isVolumeWork || downloaded.contains(chapter.key))
+      if ((comic.isVolumeWork && comic.cloudOriginal == null) ||
+          downloaded.contains(chapter.key))
         (
           title: chapter.value,
           pages: await manager.getImages(
@@ -67,6 +69,8 @@ class ComicExportInfo {
   final String description;
   final int? bangumiSubjectId;
   final Map<String, int> chapterPageCounts;
+  final CloudOriginalLocalState? cloudOriginal;
+  final Map<String, List<String>> cloudPageOrder;
 
   ComicExportInfo({
     required this.id,
@@ -85,6 +89,8 @@ class ComicExportInfo {
     this.description = '',
     this.bangumiSubjectId,
     this.chapterPageCounts = const {},
+    this.cloudOriginal,
+    this.cloudPageOrder = const {},
   });
 
   Map<String, dynamic> toJson() {
@@ -105,6 +111,8 @@ class ComicExportInfo {
       if (description.isNotEmpty) 'description': description,
       if (bangumiSubjectId != null) 'bangumiSubjectId': bangumiSubjectId,
       if (chapterPageCounts.isNotEmpty) 'chapterPageCounts': chapterPageCounts,
+      if (cloudOriginal != null) 'cloudOriginal': cloudOriginal!.toJson(),
+      if (cloudPageOrder.isNotEmpty) 'cloudPageOrder': cloudPageOrder,
     };
   }
 
@@ -159,11 +167,48 @@ class ComicExportInfo {
         : asString(json['originalFileName'], 'originalFileName');
     if (fileName != null) validateFileNameComponent(fileName);
     final comicType = asInt(json['comicType'], 'comicType');
+    final chapters = asStringMap(json['chapters'], 'chapters');
+    final cloudJson = json['cloudOriginal'];
+    final cloud = cloudJson == null
+        ? null
+        : CloudOriginalLocalState.fromJson(cloudJson as Map<String, dynamic>);
+    final cloudPages = {
+      for (final entry
+          in (json['cloudPageOrder'] as Map<String, dynamic>? ?? {}).entries)
+        entry.key: asStringList(entry.value, 'cloudPageOrder'),
+    };
     final isVolumeWork = json['isVolumeWork'] ?? false;
     if (isVolumeWork is! bool ||
         isVolumeWork &&
-            (fileName != null || comicType != ComicType.local.value)) {
+            (fileName != null ||
+                (cloud == null && comicType != ComicType.local.value))) {
       throw const FormatException('Invalid metadata: isVolumeWork');
+    }
+    if (cloud != null) {
+      final sourceKey = cloud.sourceKey;
+      final ids = chapters.isEmpty
+          ? const {''}
+          : ComicChapters.fromJson(chapters).ids.toSet();
+      if (cloud.chapters.isEmpty ||
+          cloud.chapters.keys.any((id) => !ids.contains(id)) ||
+          (sourceKey != null &&
+              ComicType.fromKey(sourceKey).value != comicType)) {
+        throw const FormatException('Invalid metadata: cloudOriginal');
+      }
+      for (final entry in cloud.chapters.entries) {
+        final chapter = entry.value;
+        final pages = cloudPages[entry.key];
+        if (!chapter.complete ||
+            chapter.indexPath != null ||
+            chapter.pageCount <= 0 ||
+            (chapter.originalPath == null && (isVolumeWork || pages == null)) ||
+            (pages != null && pages.length != chapter.pageCount)) {
+          throw const FormatException('Invalid metadata: cloudOriginal');
+        }
+      }
+    }
+    if (cloudPages.keys.any((id) => cloud?.chapters[id] == null)) {
+      throw const FormatException('Invalid metadata: cloudPageOrder');
     }
     final counts = json['chapterPageCounts'];
     if (counts != null &&
@@ -175,13 +220,18 @@ class ComicExportInfo {
     if (subjectId != null && (subjectId is! int || subjectId <= 0)) {
       throw const FormatException('Invalid metadata: bangumiSubjectId');
     }
+    final sourceDirectory = asString(
+      json['sourceDirectory'],
+      'sourceDirectory',
+    );
+    validateFileNameComponent(sourceDirectory);
     return ComicExportInfo(
       id: asString(json['id'], 'id'),
       title: asString(json['title'], 'title'),
       subtitle: asString(json['subtitle'], 'subtitle'),
       tags: asStringList(json['tags'], 'tags'),
       directory: asString(json['directory'], 'directory'),
-      chapters: asStringMap(json['chapters'], 'chapters'),
+      chapters: chapters,
       cover: asString(json['cover'], 'cover'),
       comicType: comicType,
       downloadedChapters: asStringList(
@@ -189,7 +239,7 @@ class ComicExportInfo {
         'downloadedChapters',
       ),
       createdAt: asInt(json['createdAt'], 'createdAt'),
-      sourceDirectory: asString(json['sourceDirectory'], 'sourceDirectory'),
+      sourceDirectory: sourceDirectory,
       originalFileName: fileName,
       isVolumeWork: isVolumeWork,
       description: asString(json['description'] ?? '', 'description'),
@@ -197,14 +247,22 @@ class ComicExportInfo {
       chapterPageCounts: counts == null
           ? const {}
           : Map<String, int>.from(counts as Map),
+      cloudOriginal: cloud,
+      cloudPageOrder: cloudPages,
     );
   }
 
-  factory ComicExportInfo.fromLocalComic(LocalComic comic) {
+  factory ComicExportInfo.fromLocalComic(
+    LocalComic comic, {
+    Map<String, List<String>> cloudPageOrder = const {},
+  }) {
     if (comic.isIncomplete) {
       throw StateError('Retry missing images before exporting this comic.'.tl);
     }
-    final sourceDirectory = '${comic.id}_${comic.comicType.value}';
+    final cloud = comic.cloudOriginal;
+    final sourceDirectory = cloud == null
+        ? '${comic.id}_${comic.comicType.value}'
+        : 'cloud-${sha256.convert(utf8.encode(jsonEncode([comic.id, comic.comicType.value])))}';
     final chapters = comic.chapters?.toJson() ?? <String, dynamic>{};
     return ComicExportInfo(
       id: comic.id,
@@ -223,8 +281,75 @@ class ComicExportInfo {
       description: comic.description,
       bangumiSubjectId: comic.bangumiSubjectId,
       chapterPageCounts: comic.chapterPageCounts,
+      cloudOriginal: cloud == null
+          ? null
+          : CloudOriginalLocalState({
+              for (final entry in cloud.chapters.entries)
+                entry.key: CloudOriginalLocalChapter(
+                  pageCount: entry.value.pageCount,
+                  originalPath: entry.value.originalPath,
+                  complete: true,
+                ),
+            }, sourceKey: comic.sourceKey),
+      cloudPageOrder: cloudPageOrder,
     );
   }
+
+  Future<void> verifyRequiredFiles(
+    Directory root,
+    ComicChapters? catalog,
+  ) async {
+    final cloud = cloudOriginal;
+    if (cloud == null && isVolumeWork) {
+      await verifyVolumeWorkFiles(root, catalog);
+      return;
+    }
+    final paths = {
+      if (cloud == null) ?originalFileName,
+      if (cloud != null)
+        for (final chapter in cloud.chapters.values) ?chapter.originalPath,
+      for (final entry in cloudPageOrder.entries)
+        if (cloud!.chapters[entry.key]!.originalPath == null) ...entry.value,
+    };
+    for (final path in paths) {
+      final file = localComicVolumeFile(root, path);
+      if (!await file.exists()) {
+        throw FileSystemException(
+          'Original comic file is unavailable',
+          file.path,
+        );
+      }
+    }
+  }
+}
+
+Future<Map<String, List<String>>> _cloudPageOrder(LocalComic comic) async {
+  final cloud = comic.cloudOriginal;
+  if (cloud == null || cloud.isIncomplete) return const {};
+  final pages = <String, List<String>>{};
+  for (final entry in cloud.chapters.entries) {
+    final chapter = entry.value;
+    final indexPath = chapter.indexPath;
+    if (indexPath == null) {
+      if (chapter.originalPath != null) continue;
+      throw FileSystemException(
+        'Original comic index is unavailable',
+        comic.baseDir,
+      );
+    }
+    final index = await CloudOriginalLocalIndex.load(indexPath);
+    final paths = index.pages[entry.key];
+    if (paths == null ||
+        paths.length != chapter.pageCount ||
+        !index.availablePages.containsAll(paths)) {
+      throw FileSystemException(
+        'Original comic chapter is unavailable',
+        comic.baseDir,
+      );
+    }
+    pages[entry.key] = paths;
+  }
+  return pages;
 }
 
 /// 确认备份的每个分卷成员都有原件，按保存的相对路径恢复。
@@ -296,9 +421,13 @@ class ComicExporter {
 
     try {
       // 2. 生成元数据
-      final exportInfos = comics
-          .map((e) => ComicExportInfo.fromLocalComic(e))
-          .toList();
+      final exportInfos = [
+        for (final comic in comics)
+          ComicExportInfo.fromLocalComic(
+            comic,
+            cloudPageOrder: await _cloudPageOrder(comic),
+          ),
+      ];
       final metadata = ComicExportMetadata(
         version: 1,
         exportTime: DateTime.now().toIso8601String(),
@@ -327,9 +456,7 @@ class ComicExporter {
           );
         }
         await copyDirectoryIsolate(sourceDir, targetDir);
-        if (comic.isVolumeWork) {
-          await verifyVolumeWorkFiles(targetDir, comic.chapters);
-        }
+        await exportInfos[i].verifyRequiredFiles(targetDir, comic.chapters);
 
         onProgress?.call(i + 1, comics.length);
       }

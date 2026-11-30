@@ -23,9 +23,11 @@ class HistoryImageProvider
     if (!url.contains('/') &&
         !url.startsWith('remote-zip:') &&
         !url.startsWith('remote-work-image:')) {
-      var localComic = LocalManager().find(history.id, history.type);
-      if (localComic != null) {
-        return localComic.coverFile.readAsBytes();
+      final local = LocalManager().find(history.id, history.type);
+      if (local != null) {
+        return local.cloudOriginal == null
+            ? local.coverFile.readAsBytes()
+            : (await readLocalComicCover(local, checkStop: checkStop)).bytes;
       }
       var comicSource =
           history.type.comicSource ?? (throw "Comic source not found.");

@@ -20,6 +20,7 @@ Future<File> createPdfFromComicIsolate(
   final pages = [for (final chapter in chapters) ...chapter.pages];
   final cover = 'file://${comic.coverFile.path}';
   if (!comic.isVolumeWork &&
+      comic.cloudOriginal == null &&
       comic.originalFileName == null &&
       comic.cover.isNotEmpty &&
       !pages.contains(cover)) {

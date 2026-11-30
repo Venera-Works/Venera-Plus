@@ -32,7 +32,7 @@ typedef _EpubBook = ({
   String author,
   String description,
   List<String> tags,
-  File cover,
+  Future<({Uint8List bytes, String extension})> Function() readCover,
   List<({String title, List<String> pages})> chapters,
 });
 
@@ -46,7 +46,10 @@ Future<File> createEpubComic(
     author: data.author,
     description: '',
     tags: const <String>[],
-    cover: data.cover,
+    readCover: () async => (
+      bytes: await data.cover.readAsBytes(),
+      extension: data.cover.extension,
+    ),
     chapters: [
       for (final chapter in data.chapters)
         (
@@ -98,9 +101,10 @@ Future<void> _writeEpubArchive(_EpubBook data, Directory workingDir) async {
   // copy images, create html files
   final imageDir = Directory(FilePath.join(workingDir.path, 'OEBPS', 'images'));
   imageDir.createSync();
-  final coverExt = data.cover.extension;
+  final cover = await data.readCover();
+  final coverExt = cover.extension;
   final coverMime = FileType.fromExtension(coverExt).mime;
-  await data.cover.copyMem(imageDir.joinFile('cover.$coverExt').path);
+  await imageDir.joinFile('cover.$coverExt').writeAsBytes(cover.bytes);
   int imgIndex = 0;
   int chapterIndex = 0;
   var manifestStrBuilder = StringBuffer();
@@ -244,7 +248,7 @@ Future<File> createEpubWithLocalComic(
       author: comic.subtitle,
       description: comic.description,
       tags: comic.tags,
-      cover: comic.coverFile,
+      readCover: () => readLocalComicCover(comic),
       chapters: chapters,
     ),
     App.cachePath,

@@ -39,12 +39,7 @@ Future<List<String>> loadReaderChapterImages({
   final source = type == ComicType.local
       ? null
       : ComicSource.fromIntKey(type.value);
-  final downloaded =
-      local != null &&
-      (chapters == null
-          ? local.chapters == null
-          : local.downloadedChapters.contains(chapterId) ||
-                local.incompleteChapters.containsKey(chapterId));
+  final downloaded = local?.hasReadableChapter(chapterId) == true;
   var missingLocalFiles = false;
   if (type == ComicType.local || downloaded) {
     try {
@@ -69,7 +64,7 @@ Future<List<String>> loadReaderChapterImages({
         'comicDirectory': local?.baseDir,
         'error': error.toString(),
       }, stack);
-      if (source?.loadComicPages == null) {
+      if (local?.cloudOriginal != null || source?.loadComicPages == null) {
         throw LocalComicFilesUnavailable(error.path ?? local?.baseDir ?? '');
       }
       missingLocalFiles = true;

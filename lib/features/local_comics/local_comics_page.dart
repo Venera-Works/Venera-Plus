@@ -8,6 +8,7 @@ import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
@@ -610,12 +611,17 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
             else
               SliverGridComics(
                 showHiddenCount: true,
-                badgeBuilder: (comic) =>
-                    comic is LocalComic && comic.isIncomplete
-                    ? 'Incomplete: @a missing pages'.tlParams({
-                        'a': comic.missingImageCount,
-                      })
-                    : null,
+                badgeBuilder: (comic) {
+                  if (comic is! LocalComic) return null;
+                  if (comic.cloudOriginal?.isIncomplete == true) {
+                    return 'Incomplete download'.tl;
+                  }
+                  return comic.incompleteChapters.isEmpty
+                      ? null
+                      : 'Incomplete: @a missing pages'.tlParams({
+                          'a': comic.missingImageCount,
+                        });
+                },
                 comics: comics,
                 selections: selectedComics,
                 onLongPressed: (c, heroID) {
@@ -637,13 +643,66 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                       }
                     });
                   } else {
-                    openComic(context, c, read: false, heroID: heroID);
+                    openComic(
+                      context,
+                      c,
+                      read:
+                          (c as LocalComic).cloudOriginal?.isIncomplete == true,
+                      heroID: heroID,
+                    );
                   }
                 },
                 menuBuilder: (comic) {
                   final c = comic as LocalComic;
+                  final cloud = c.cloudOriginal;
                   return [
-                    if (c.isIncomplete)
+                    if (cloud?.isIncomplete == true)
+                      MenuEntry(
+                        icon: Icons.download_outlined,
+                        text: 'Resume download'.tl,
+                        onClick: () {
+                          final manager = LocalManager();
+                          final current = manager.find(c.id, c.comicType);
+                          final state = current?.cloudOriginal;
+                          if (current == null || state?.isIncomplete != true) {
+                            return;
+                          }
+                          final task = manager.downloadingTasks
+                              .where(
+                                (task) =>
+                                    task.id == c.id &&
+                                    task.comicType == c.comicType,
+                              )
+                              .firstOrNull;
+                          if (task != null) {
+                            manager.resumeTask(task);
+                            return;
+                          }
+                          final source = ComicSource.find(current.sourceKey);
+                          if (source == null) {
+                            context.showMessage(
+                              message: 'Comic source is unavailable'.tl,
+                            );
+                            return;
+                          }
+                          manager.addTask(
+                            createComicDownloadTask(
+                              source: source,
+                              comicId: current.id,
+                              comicTitle: current.title,
+                              chapters: current.chapters == null
+                                  ? null
+                                  : [
+                                      for (final chapter
+                                          in state!.chapters.entries)
+                                        if (!chapter.value.complete)
+                                          chapter.key,
+                                    ],
+                            ),
+                          );
+                        },
+                      ),
+                    if (c.incompleteChapters.isNotEmpty)
                       MenuEntry(
                         icon: Icons.download_outlined,
                         text: 'Retry missing images'.tl,
@@ -672,6 +731,12 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                       text: "Read".tl,
                       onClick: () => openComic(context, c, read: true),
                     ),
+                    if (cloud?.isIncomplete == true)
+                      MenuEntry(
+                        icon: Icons.chrome_reader_mode_outlined,
+                        text: 'View Detail'.tl,
+                        onClick: () => openComic(context, c, read: false),
+                      ),
                     MenuEntry(
                       icon: Icons.folder_open,
                       text: "Open Folder".tl,
@@ -926,6 +991,16 @@ Future<bool> deleteLocalComics(
   if (action == null || !rootContext.mounted) return false;
   final current = currentComics();
   if (current == null || current.isEmpty) return false;
+  if (current.any(
+    (comic) =>
+        comic.cloudOriginal != null &&
+        manager.downloadsWithUnfinishedOutput.any(
+          (task) => task.id == comic.id && task.comicType == comic.comicType,
+        ),
+  )) {
+    rootContext.showMessage(message: 'The comic is downloading'.tl);
+    return false;
+  }
   if (action == _LocalDeleteAction.chapters) {
     showDeleteChaptersPopWindow(rootContext, current.single);
     return false;
@@ -941,6 +1016,7 @@ enum _LocalDeleteAction { chapters, work }
 Set<String> _deletableChapterIds(LocalComic comic) {
   if (comic.isVolumeWork ||
       comic.originalFileName != null ||
+      comic.cloudOriginal != null ||
       !comic.hasChapters) {
     return {};
   }

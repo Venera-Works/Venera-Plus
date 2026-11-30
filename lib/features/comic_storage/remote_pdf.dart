@@ -38,6 +38,11 @@ class RemotePdfIndex {
   final ComicMetaData? metadata;
 }
 
+class RemotePdfFullDownloadRequired extends FormatException {
+  const RemotePdfFullDownloadRequired()
+    : super('PDF requires a full download to repair its index');
+}
+
 abstract final class RemotePdfReader {
   @visibleForTesting
   static RemotePdfDocumentOpener? debugOpenDocument;
@@ -217,7 +222,11 @@ const _pdfWindow = 256 * 1024;
 const _pdfMaxRead = 2 * 1024 * 1024;
 const _pdfMaxConcurrentReads = 4;
 typedef _PdfRange = (int offset, int length);
-typedef _PdfStep<T> = ({T? value, List<_PdfRange> missing});
+typedef _PdfStep<T> = ({
+  T? value,
+  List<_PdfRange> missing,
+  bool requiresFullDownload,
+});
 
 class _NativePdfDocument implements RemotePdfDocument {
   _NativePdfDocument(this.id, this.read, this.cancelToken);
@@ -262,6 +271,9 @@ class _NativePdfDocument implements RemotePdfDocument {
       _throwIfCancelled(cancelToken);
       final step = await PdfrxEntryFunctions.instance.compute(action, params);
       _throwIfCancelled(cancelToken);
+      if (step.requiresFullDownload) {
+        throw const RemotePdfFullDownloadRequired();
+      }
       if (step.value != null) return step.value as T;
       if (step.missing.isEmpty) {
         throw const FormatException('PDF data is incomplete or corrupted');
@@ -369,6 +381,7 @@ _PdfStep<(int, bool)> _openNativePdf(int id) {
       );
     } else {
       final status = api.FPDFAvail_IsDocAvail(state.availability, state.hints);
+      if (state.requiresFullDownload) return state.step(null);
       if (status == pdfium.PDF_DATA_ERROR) {
         throw const FormatException('PDF document data is corrupted');
       }
@@ -433,6 +446,7 @@ _PdfStep<(double, double)> _loadNativePdfPage((int, int) params) {
       state.availability,
       state.hints,
     );
+    if (state.requiresFullDownload) return state.step(null);
     if (formStatus == pdfium.PDF_FORM_ERROR) {
       throw const FormatException('PDF form data is corrupted');
     }
@@ -442,6 +456,7 @@ _PdfStep<(double, double)> _loadNativePdfPage((int, int) params) {
       number - 1,
       state.hints,
     );
+    if (state.requiresFullDownload) return state.step(null);
     if (pageStatus == pdfium.PDF_DATA_ERROR) {
       throw const FormatException('PDF page data is corrupted');
     }
@@ -591,12 +606,13 @@ class _NativePdfState {
   }
 
   void _addSegment(Pointer<pdfium.FX_DOWNLOADHINTS> _, int offset, int length) {
-    // SAF 的本地原档允许 PDFium 按需读取全文以修复交叉引用表。
+    // 本地文件允许 PDFium 按需读取全文以修复交叉引用表。
     if (localPath == null &&
         offset == 0 &&
         length >= size &&
         size > _pdfWindow) {
       requiresFullDownload = true;
+      return;
     }
     _isDataAvail(nullptr, offset, math.min(length, size - offset));
   }
@@ -623,9 +639,8 @@ class _NativePdfState {
 
   _PdfStep<T> step<T>(T? value) {
     if (requiresFullDownload) {
-      throw const FormatException(
-        'PDF requires a full download to repair its index',
-      );
+      // 通过计算结果传递给调用 isolate，避免丢失完成信号。
+      return (value: null, missing: const [], requiresFullDownload: true);
     }
     final sorted = pending.toList()..sort();
     pending.clear();
@@ -643,7 +658,11 @@ class _NativePdfState {
         missing.add((start, end - start));
       }
     }
-    return (value: missing.isEmpty ? value : null, missing: missing);
+    return (
+      value: missing.isEmpty ? value : null,
+      missing: missing,
+      requiresFullDownload: false,
+    );
   }
 
   void dispose() {

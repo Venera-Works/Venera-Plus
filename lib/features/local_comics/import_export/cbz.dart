@@ -751,13 +751,12 @@ abstract class CBZ {
             .joinFile(name)
             .writeAsBytes(await readLocalComicPage(imageKey));
       }
-      final cover = comic.coverFile;
+      final cover = await readLocalComicCover(comic);
       final coverName = 'cover.${cover.extension}';
-      await cover.copyMem(
-        writeSidecars
-            ? '$outFilePath.$coverName'
-            : cache.joinFile(coverName).path,
-      );
+      final coverFile = writeSidecars
+          ? File('$outFilePath.$coverName')
+          : cache.joinFile(coverName);
+      await coverFile.writeAsBytes(cover.bytes, flush: true);
       final metaData = ComicMetaData(
         title: comic.title,
         author: comic.subtitle,

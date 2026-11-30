@@ -67,6 +67,7 @@ class Reader extends StatefulWidget {
   const Reader({
     super.key,
     required this.type,
+    this.sourceKey,
     required this.cid,
     required this.name,
     required this.chapters,
@@ -82,6 +83,7 @@ class Reader extends StatefulWidget {
   });
 
   final ComicType type;
+  final String? sourceKey;
 
   final String author;
 
@@ -306,6 +308,8 @@ class ReaderState extends State<Reader>
 
   @override
   String get cid => widget.cid;
+
+  String get sourceKey => widget.sourceKey ?? type.sourceKey;
 
   String get eid => readingChapter?.id ?? '0';
   ReadingChapter? get readingChapter =>
@@ -645,9 +649,7 @@ class ReaderState extends State<Reader>
   int _bookmarkNavigationGeneration = 0;
 
   bool goToBookmark(ImageFavorite bookmark) {
-    if (isLoading ||
-        bookmark.id != cid ||
-        bookmark.sourceKey != type.sourceKey) {
+    if (isLoading || bookmark.id != cid || bookmark.sourceKey != sourceKey) {
       return false;
     }
     final ids = widget.chapters?.ids.toList();

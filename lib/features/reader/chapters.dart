@@ -74,7 +74,7 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
   void _readBookmarks() {
     _bookmarks =
         ImageFavoriteManager()
-            .find(widget.reader.cid, widget.reader.type.sourceKey)
+            .find(widget.reader.cid, widget.reader.sourceKey)
             ?.bookmarks
             .toList() ??
         [];
@@ -88,8 +88,12 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
 
   Future<void> _download() async {
     final reader = widget.reader;
-    final source = ComicSource.find(reader.type.sourceKey);
+    final source = ComicSource.find(reader.sourceKey);
     if (source == null || _openingDownload) return;
+    if (LocalManager().isDownloading(reader.cid, reader.type)) {
+      context.showMessage(message: 'The comic is downloading'.tl);
+      return;
+    }
     setState(() => _openingDownload = true);
     try {
       final result = await source.loadComicInfoForReading(reader.cid);
@@ -114,7 +118,7 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
   Widget build(BuildContext context) {
     const tabLabelStyle = TextStyle(fontSize: 16, fontWeight: FontWeight.w500);
     final canDownload =
-        ComicSource.find(widget.reader.type.sourceKey)?.loadComicPages != null;
+        ComicSource.find(widget.reader.sourceKey)?.loadComicPages != null;
     return Scaffold(
       appBar: Appbar(
         style: AppbarStyle.shadow,

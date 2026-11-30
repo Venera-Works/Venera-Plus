@@ -11,36 +11,88 @@ import 'remote_read_scheduler.dart';
 /// Reads exact, bounded byte ranges from a remote file.
 class RemoteRangeReader {
   RemoteRangeReader({
-    required this.size,
+    required int? size,
     required Future<RemoteLink> Function() link,
     Future<RemoteLink> Function()? refreshLink,
     Dio? dio,
     RemoteReadScheduler? scheduler,
     RemoteRangeCache? cache,
     String? cacheKey,
-  }) : _link = link,
+    String? expectedETag,
+    int? expectedModifiedAt,
+  }) : _size = size,
+       _link = link,
        _refreshLink = refreshLink,
        _dio = dio ?? AppDio(),
        _scheduler = scheduler ?? RemoteReadScheduler(),
        _cache = cache,
-       _cacheKey = cacheKey {
-    if (size < 0) throw RangeError.value(size, 'size');
+       _cacheKey = cacheKey,
+       _expectedETag = expectedETag,
+       _expectedModifiedAt = expectedModifiedAt,
+       _eTag = expectedETag,
+       _modifiedAt = expectedModifiedAt {
+    if (size != null && size < 0) throw RangeError.value(size, 'size');
+    if (expectedETag != null && _strongETag(expectedETag) != expectedETag) {
+      throw const FormatException('Invalid strong ETag');
+    }
     assert(cache == null || cacheKey != null);
   }
 
-  final int size;
+  int? _size;
+  int get size => _size ?? (throw StateError('Remote file size is unknown'));
   final Future<RemoteLink> Function() _link;
   final Future<RemoteLink> Function()? _refreshLink;
   final Dio _dio;
   final RemoteReadScheduler _scheduler;
   final RemoteRangeCache? _cache;
   final String? _cacheKey;
+  final String? _expectedETag;
+  final int? _expectedModifiedAt;
   Future<RemoteLink>? _linkFuture;
   bool _forceLinkRefresh = false;
   // Download validators can differ from directory metadata.
   String? _eTag;
   int? _modifiedAt;
   bool _changed = false;
+  bool _supportsRanges = true;
+
+  /// 以实际 Range 响应确认长度及可用于 If-Match 的下载 ETag。
+  Future<({int size, String? eTag, int? modifiedAt, bool supportsRanges})>
+  probe({bool allowWholeFile = false, CancelToken? cancelToken}) async {
+    await _readNetwork(
+      0,
+      1,
+      cancelToken,
+      RemoteReadContext.current,
+      (chunks) => chunks.drain<void>(),
+      probe: true,
+      allowWholeFile: allowWholeFile,
+    );
+    return (
+      size: size,
+      eTag: _eTag,
+      modifiedAt: _modifiedAt,
+      supportsRanges: _supportsRanges,
+    );
+  }
+
+  /// 在同一个响应中读取原件，等待消费者处理完一段再继续读取。
+  Future<void> readWholeFile(
+    Future<void> Function(Uint8List) consume, {
+    bool allowWholeFile = false,
+    CancelToken? cancelToken,
+  }) async {
+    _checkCancelled(cancelToken);
+    if (_changed) _fileChanged();
+    if (size == 0) return;
+    await _readNetwork(0, size, cancelToken, RemoteReadContext.current, (
+      chunks,
+    ) async {
+      await for (final chunk in chunks) {
+        await consume(chunk);
+      }
+    }, allowWholeFile: allowWholeFile);
+  }
 
   Future<Uint8List> read(
     int offset,
@@ -57,6 +109,17 @@ class RemoteRangeReader {
     if (_changed) _fileChanged();
     if (length == 0) return Uint8List(0);
     final context = RemoteReadContext.current;
+    Future<Uint8List> load(CancelToken? token, RemoteReadContext priority) =>
+        _readNetwork(offset, length, token, priority, (chunks) async {
+          final bytes = Uint8List(length);
+          var received = 0;
+          await for (final chunk in chunks) {
+            bytes.setRange(received, received + chunk.length, chunk);
+            received += chunk.length;
+          }
+          return bytes;
+        });
+
     try {
       if (_cache != null) {
         return await _cache.read(
@@ -65,11 +128,10 @@ class RemoteRangeReader {
           length,
           cancelToken: cancelToken,
           context: context,
-          load: (token, priority) =>
-              _readNetwork(offset, length, token, priority),
+          load: load,
         );
       }
-      return await _readNetwork(offset, length, cancelToken, context);
+      return await load(cancelToken, context);
     } on RemoteStorageException catch (error) {
       if (error.code == 'remote_file_changed') {
         _changed = true;
@@ -79,19 +141,30 @@ class RemoteRangeReader {
     }
   }
 
-  Future<Uint8List> _readNetwork(
+  Future<T> _readNetwork<T>(
     int offset,
     int length,
     CancelToken? cancelToken,
     RemoteReadContext context,
-  ) async {
+    Future<T> Function(Stream<Uint8List>) consume, {
+    bool probe = false,
+    bool allowWholeFile = false,
+  }) async {
     var refreshed = false;
     var rateLimitRetries = 0;
     while (true) {
       _checkCancelled(cancelToken);
       try {
         return await _scheduler.run(
-          () => _readAttempt(offset, length, cancelToken, rateLimitRetries),
+          () => _readAttempt(
+            offset,
+            length,
+            cancelToken,
+            rateLimitRetries,
+            consume,
+            probe: probe,
+            allowWholeFile: allowWholeFile,
+          ),
           cancelToken: cancelToken,
           context: context,
         );
@@ -135,12 +208,15 @@ class RemoteRangeReader {
     }
   }
 
-  Future<Uint8List> _readAttempt(
+  Future<T> _readAttempt<T>(
     int offset,
     int length,
     CancelToken? cancelToken,
     int rateLimitAttempt,
-  ) async {
+    Future<T> Function(Stream<Uint8List>) consume, {
+    required bool probe,
+    required bool allowWholeFile,
+  }) async {
     final currentLink = await _resolveLink(cancelToken);
     _checkCancelled(cancelToken);
     if (_changed) _fileChanged();
@@ -182,7 +258,10 @@ class RemoteRangeReader {
           headers: headers,
           responseType: ResponseType.stream,
           // Reject full responses before consuming their body.
-          validateStatus: (status) => status == 206,
+          validateStatus: (status) =>
+              status == 206 ||
+              probe && status == 416 ||
+              allowWholeFile && status == 200,
           receiveDataWhenStatusError: false,
         ),
       );
@@ -193,29 +272,39 @@ class RemoteRangeReader {
         );
       }
       body = StreamIterator(response.data!.stream);
-      _validateResponse(response.headers, offset, length);
-      final result = Uint8List(length);
-      var received = 0;
-      while (await body.moveNext()) {
-        _checkCancelled(cancelToken);
-        final chunk = body.current;
-        if (chunk.length > length - received) {
-          throw const RemoteStorageException(
-            'The range response exceeds the requested length',
-            code: 'invalid_range_response',
-          );
+      if (response.statusCode == 416) {
+        final range = _header(response.headers, 'content-range');
+        if (range?.toLowerCase() != 'bytes */0' ||
+            (_size != null && _size != 0)) {
+          _fileChanged();
         }
-        result.setRange(received, received + chunk.length, chunk);
-        received += chunk.length;
+        _checkCancelled(cancelToken);
+        _size = 0;
+        return await consume(const Stream.empty());
       }
+      if (response.statusCode == 200) {
+        final contentLength = _validateContentHeaders(
+          response.headers,
+          expectedLength: probe ? _size : length,
+        );
+        if (probe) {
+          final knownSize = contentLength ?? _size;
+          _size = knownSize ?? await _countBody(body, cancelToken);
+          _supportsRanges = false;
+          _checkCancelled(cancelToken);
+          return await consume(const Stream.empty());
+        }
+        final result = await consume(_checkedBody(body, length, cancelToken));
+        active = false;
+        _checkCancelled(cancelToken);
+        return result;
+      }
+      final total = _validateRange(response.headers, offset, length);
+      _validateContentHeaders(response.headers, expectedLength: length);
+      final result = await consume(_checkedBody(body, length, cancelToken));
       active = false;
       _checkCancelled(cancelToken);
-      if (received != length) {
-        throw const RemoteStorageException(
-          'The range response is truncated',
-          code: 'invalid_range_response',
-        );
-      }
+      if (probe) _size = total;
       return result;
     } on DioException catch (error) {
       if (error.response?.statusCode == 429) {
@@ -238,6 +327,44 @@ class RemoteRangeReader {
     }
   }
 
+  Future<int> _countBody(
+    StreamIterator<Uint8List> body,
+    CancelToken? cancelToken,
+  ) async {
+    var size = 0;
+    while (await body.moveNext()) {
+      _checkCancelled(cancelToken);
+      size += body.current.length;
+    }
+    return size;
+  }
+
+  Stream<Uint8List> _checkedBody(
+    StreamIterator<Uint8List> body,
+    int length,
+    CancelToken? cancelToken,
+  ) async* {
+    var received = 0;
+    while (await body.moveNext()) {
+      _checkCancelled(cancelToken);
+      final chunk = body.current;
+      if (chunk.length > length - received) {
+        throw const RemoteStorageException(
+          'The range response exceeds the requested length',
+          code: 'invalid_range_response',
+        );
+      }
+      received += chunk.length;
+      yield chunk;
+    }
+    if (received != length) {
+      throw const RemoteStorageException(
+        'The range response is truncated',
+        code: 'invalid_range_response',
+      );
+    }
+  }
+
   Future<RemoteLink> _resolveLink(CancelToken? cancelToken) async {
     final pending = _linkFuture ??= (_forceLinkRefresh
         ? _refreshLink ?? _link
@@ -256,7 +383,7 @@ class RemoteRangeReader {
     }
   }
 
-  void _validateResponse(Headers headers, int offset, int length) {
+  int _validateRange(Headers headers, int offset, int length) {
     final range = _header(headers, 'content-range');
     final match = range == null
         ? null
@@ -272,11 +399,29 @@ class RemoteRangeReader {
         code: 'invalid_range_response',
       );
     }
-    if (int.tryParse(match[3]!) != size) {
+    final total = int.tryParse(match[3]!);
+    if (_size != null && total != _size) {
       _fileChanged();
     }
-    final contentLength = _header(headers, 'content-length');
-    if (contentLength != null && int.tryParse(contentLength) != length) {
+    if (total == null || total < offset + length) {
+      throw const RemoteStorageException(
+        'The server returned an invalid Content-Range',
+        code: 'invalid_range_response',
+      );
+    }
+    return total;
+  }
+
+  int? _validateContentHeaders(
+    Headers headers, {
+    required int? expectedLength,
+  }) {
+    final length = _header(headers, 'content-length');
+    final contentLength = length == null ? null : int.tryParse(length);
+    if (length != null &&
+        (contentLength == null ||
+            contentLength < 0 ||
+            (expectedLength != null && contentLength != expectedLength))) {
       throw const RemoteStorageException(
         'The range Content-Length does not match the request',
         code: 'invalid_range_response',
@@ -290,9 +435,10 @@ class RemoteRangeReader {
       );
     }
     final responseETag = _strongETag(_header(headers, 'etag'));
+    if (_expectedETag != null && responseETag != _expectedETag) _fileChanged();
     if (_eTag != null && responseETag != null) {
       if (responseETag != _eTag) _fileChanged();
-      return;
+      return contentLength;
     }
     final modified = _header(headers, 'last-modified');
     int? responseModifiedAt;
@@ -307,13 +453,18 @@ class RemoteRangeReader {
         );
       }
     }
+    if (_expectedModifiedAt != null &&
+        responseModifiedAt != _expectedModifiedAt) {
+      _fileChanged();
+    }
     if (_modifiedAt != null &&
         responseModifiedAt != null &&
         _modifiedAt != responseModifiedAt) {
       _fileChanged();
     }
-    _eTag ??= responseETag;
+    if (_expectedModifiedAt == null) _eTag ??= responseETag;
     _modifiedAt ??= responseModifiedAt;
+    return contentLength;
   }
 
   static String? _header(Headers headers, String name) {

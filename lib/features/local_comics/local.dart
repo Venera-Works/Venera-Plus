@@ -7,6 +7,7 @@ import 'package:flutter_saf/flutter_saf.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:uuid/uuid.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
@@ -24,6 +25,7 @@ import 'package:venera_plus/foundation/translations.dart';
 import 'local_storage_guard.dart';
 import 'local_storage_migration.dart';
 import 'incomplete_chapter.dart';
+import 'cloud_original_local.dart';
 import 'local_comic_document.dart';
 import 'local_comic_metadata_rules.dart';
 import 'local_comic_volume_work.dart';
@@ -35,6 +37,7 @@ import 'package:venera_plus/features/history/history.dart';
 
 export 'local_comic_image.dart';
 export 'incomplete_chapter.dart';
+export 'cloud_original_local.dart';
 
 class LocalComic with HistoryMixin implements Comic {
   @override
@@ -55,8 +58,9 @@ class LocalComic with HistoryMixin implements Comic {
   /// 作品目录内保留的原始 ZIP、CBZ、EPUB 或 PDF 文件名。
   final String? originalFileName;
 
-  /// 章节键是相对于作品目录的原件路径，每个原件对应一卷。
+  /// 每个原件对应一卷。云端卷以来源 ID 关联相对路径。
   final bool isVolumeWork;
+  final CloudOriginalLocalState? cloudOriginal;
 
   @override
   final String description;
@@ -78,7 +82,8 @@ class LocalComic with HistoryMixin implements Comic {
   final List<String> downloadedChapters;
 
   final Map<String, IncompleteChapter> incompleteChapters;
-  bool get isIncomplete => incompleteChapters.isNotEmpty;
+  bool get isIncomplete =>
+      incompleteChapters.isNotEmpty || cloudOriginal?.isIncomplete == true;
   int get missingImageCount => incompleteChapters.values.fold(
     0,
     (count, chapter) => count + chapter.missing.length,
@@ -100,6 +105,7 @@ class LocalComic with HistoryMixin implements Comic {
     this.incompleteChapters = const {},
     this.originalFileName,
     this.isVolumeWork = false,
+    this.cloudOriginal,
     this.description = '',
     this.bangumiSubjectId,
     this.chapterPageCounts = const {},
@@ -118,6 +124,12 @@ class LocalComic with HistoryMixin implements Comic {
       createdAt = DateTime.fromMillisecondsSinceEpoch(row[9] as int),
       originalFileName = row['original_file_name'] as String?,
       isVolumeWork = row['is_volume_work'] == 1,
+      cloudOriginal = row['cloud_original'] == null
+          ? null
+          : CloudOriginalLocalState.fromJson(
+              jsonDecode(row['cloud_original'] as String)
+                  as Map<String, dynamic>,
+            ),
       description = row['description'] as String? ?? '',
       bangumiSubjectId = row['bangumi_subject_id'] as int?,
       chapterPageCounts = Map<String, int>.from(
@@ -135,15 +147,28 @@ class LocalComic with HistoryMixin implements Comic {
 
   File get coverFile => File(FilePath.join(baseDir, cover));
 
+  String? get originalRelativePath => cloudOriginal == null || isVolumeWork
+      ? originalFileName
+      : cloudOriginal!.chapters.values.firstOrNull?.originalPath;
+
   File? get originalFile {
-    final name = originalFileName;
+    final name = originalRelativePath;
     if (name == null) return null;
+    if (cloudOriginal != null) {
+      return localComicVolumeFile(Directory(baseDir), name);
+    }
     validateFileNameComponent(name);
     return File(FilePath.join(baseDir, name));
   }
 
   File? volumeFile(String member) {
     if (!isVolumeWork || chapters?[member] == null) return null;
+    if (cloudOriginal case final state?) {
+      final relativePath = state.chapters[member]?.originalPath;
+      return relativePath == null
+          ? null
+          : localComicVolumeFile(Directory(baseDir), relativePath);
+    }
     return localComicVolumeFile(Directory(baseDir), member);
   }
 
@@ -152,8 +177,17 @@ class LocalComic with HistoryMixin implements Comic {
       : FilePath.join(LocalManager().path, directory);
 
   @override
-  String get sourceKey =>
-      comicType == ComicType.local ? "local" : comicType.sourceKey;
+  String get sourceKey => cloudOriginal?.sourceKey ?? comicType.sourceKey;
+
+  bool hasReadableChapter(String? chapterId) {
+    if (cloudOriginal case final state?) {
+      return state.chapters.containsKey(chapterId ?? '');
+    }
+    return chapterId == null
+        ? chapters == null
+        : downloadedChapters.contains(chapterId) ||
+              incompleteChapters.containsKey(chapterId);
+  }
 
   @override
   Map<String, dynamic> toJson() {
@@ -184,9 +218,11 @@ class LocalComic with HistoryMixin implements Comic {
       final availableChapters = {
         ...downloadedChapters,
         ...incompleteChapters.keys,
+        ...?cloudOriginal?.chapters.keys,
       };
       if (isVolumeWork || availableChapters.isNotEmpty) {
         bool isReadable(ReadingChapter chapter) {
+          if (cloudOriginal != null) return hasReadableChapter(chapter.id);
           if (!isVolumeWork) return availableChapters.contains(chapter.id);
           try {
             return volumeFile(chapter.id)!.existsSync();
@@ -205,6 +241,7 @@ class LocalComic with HistoryMixin implements Comic {
     App.rootContext.to(
       () => Reader(
         type: comicType,
+        sourceKey: cloudOriginal?.sourceKey,
         cid: id,
         name: title,
         chapters: chapters,
@@ -454,6 +491,7 @@ class LocalManager with ChangeNotifier {
       'description': "TEXT NOT NULL DEFAULT ''",
       'bangumi_subject_id': 'INTEGER',
       'chapter_page_counts': "TEXT NOT NULL DEFAULT '{}'",
+      'cloud_original': 'TEXT',
     };
     for (final column in detailColumns.entries) {
       if (!columns.contains(column.key)) {
@@ -544,8 +582,52 @@ class LocalManager with ChangeNotifier {
     notifyListeners();
   }
 
-  void _writeComic(LocalComic comic, String? id) {
-    var old = find(id ?? comic.id, comic.comicType);
+  Future<void> replaceCloudOriginalChapters(
+    LocalComic comic,
+    String originalPath,
+  ) async {
+    _writeComic(comic, null, replacingOriginalPath: originalPath);
+    notifyListeners();
+  }
+
+  void _writeComic(
+    LocalComic comic,
+    String? id, {
+    String? replacingOriginalPath,
+  }) {
+    final old = find(id ?? comic.id, comic.comicType);
+    final cloud = comic.cloudOriginal;
+    final previousCloud = old?.cloudOriginal;
+    if (old != null &&
+        ((cloud == null) != (previousCloud == null) ||
+            cloud != null &&
+                (old.directory != comic.directory ||
+                    old.isVolumeWork != comic.isVolumeWork ||
+                    old.originalFileName != comic.originalFileName))) {
+      throw StateError('Local comic storage format has changed');
+    }
+    final removedChapters = {
+      if (replacingOriginalPath != null &&
+          cloud != null &&
+          previousCloud != null)
+        for (final chapter in previousCloud.chapters.entries)
+          if (chapter.value.originalPath == replacingOriginalPath &&
+              !cloud.chapters.containsKey(chapter.key))
+            chapter.key,
+    };
+    final mergedCloud = cloud == null
+        ? null
+        : CloudOriginalLocalState({
+            for (final chapter
+                in previousCloud?.chapters.entries ??
+                    const <MapEntry<String, CloudOriginalLocalChapter>>[])
+              if (!removedChapters.contains(chapter.key))
+                chapter.key: chapter.value,
+            ...cloud.chapters,
+          }, sourceKey: cloud.sourceKey ?? previousCloud?.sourceKey);
+    final catalog = mergedCloud == null
+        ? comic.chapters
+        : _mergeCloudCatalog(old?.chapters, comic.chapters, mergedCloud);
     if (old == null) {
       // Newly imported books already use natural ordering.
       _db.execute(
@@ -553,13 +635,16 @@ class LocalManager with ChangeNotifier {
         [id ?? comic.id, comic.comicType.value],
       );
     }
-    final downloaded = {
-      ...?old?.downloadedChapters,
-      ...comic.downloadedChapters,
-    }.toList();
+    final downloaded = mergedCloud == null
+        ? {...?old?.downloadedChapters, ...comic.downloadedChapters}.toList()
+        : [
+            for (final chapter in mergedCloud.chapters.entries)
+              if (chapter.value.complete) chapter.key,
+          ];
     final incomplete = {...?old?.incompleteChapters}
       ..removeWhere(
         (chapter, _) =>
+            removedChapters.contains(chapter) ||
             comic.chapters == null ||
             comic.downloadedChapters.contains(chapter),
       )
@@ -570,8 +655,9 @@ class LocalManager with ChangeNotifier {
       INSERT INTO comics (
         id, title, subtitle, tags, directory, chapters, cover, comic_type,
         downloadedChapters, created_at, incomplete_pages, original_file_name,
-        description, bangumi_subject_id, chapter_page_counts, is_volume_work
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        description, bangumi_subject_id, chapter_page_counts, is_volume_work,
+        cloud_original
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id, comic_type) DO UPDATE SET
         title = excluded.title, subtitle = excluded.subtitle, tags = excluded.tags,
         directory = excluded.directory, chapters = excluded.chapters,
@@ -580,7 +666,8 @@ class LocalManager with ChangeNotifier {
         original_file_name = excluded.original_file_name,
         description = excluded.description, bangumi_subject_id = excluded.bangumi_subject_id,
         chapter_page_counts = excluded.chapter_page_counts,
-        is_volume_work = excluded.is_volume_work;
+        is_volume_work = excluded.is_volume_work,
+        cloud_original = excluded.cloud_original;
       ''',
       [
         id ?? comic.id,
@@ -588,11 +675,12 @@ class LocalManager with ChangeNotifier {
         comic.subtitle,
         jsonEncode(comic.tags),
         comic.directory,
-        jsonEncode(comic.chapters),
-        comic.cover,
+        jsonEncode(catalog),
+        cloud != null && comic.cover.isEmpty ? old?.cover ?? '' : comic.cover,
         comic.comicType.value,
         jsonEncode(downloaded),
-        comic.createdAt.millisecondsSinceEpoch,
+        (cloud == null ? comic.createdAt : old?.createdAt ?? comic.createdAt)
+            .millisecondsSinceEpoch,
         jsonEncode({
           for (final entry in incomplete.entries)
             entry.key: entry.value.toJson(),
@@ -600,10 +688,50 @@ class LocalManager with ChangeNotifier {
         comic.originalFileName,
         comic.description,
         comic.bangumiSubjectId,
-        jsonEncode(comic.chapterPageCounts),
+        jsonEncode(
+          ({
+            if (mergedCloud != null) ...?old?.chapterPageCounts,
+            ...comic.chapterPageCounts,
+            if (mergedCloud != null)
+              for (final chapter in mergedCloud.chapters.entries)
+                chapter.key: chapter.value.pageCount,
+          })..removeWhere((chapter, _) => removedChapters.contains(chapter)),
+        ),
         comic.isVolumeWork ? 1 : 0,
+        mergedCloud == null ? null : jsonEncode(mergedCloud),
       ],
     );
+  }
+
+  ComicChapters? _mergeCloudCatalog(
+    ComicChapters? old,
+    ComicChapters? incoming,
+    CloudOriginalLocalState state,
+  ) {
+    if (old == null || incoming == null) return incoming ?? old;
+    final missing = state.chapters.keys
+        .where((id) => old[id] != null && incoming[id] == null)
+        .toSet();
+    if (missing.isEmpty) return incoming;
+    if (incoming.ids.every((id) => old[id] != null)) return old;
+    if (!old.isGrouped && !incoming.isGrouped) {
+      return ComicChapters({...old.allChapters, ...incoming.allChapters});
+    }
+    final groups = <String, Map<String, String>>{};
+    for (final group in incoming.isGrouped ? incoming.groups : const ['']) {
+      groups[group] = Map.of(
+        incoming.isGrouped ? incoming.getGroup(group) : incoming.allChapters,
+      );
+    }
+    for (final group in old.isGrouped ? old.groups : const ['']) {
+      final chapters = old.isGrouped ? old.getGroup(group) : old.allChapters;
+      for (final chapter in chapters.entries) {
+        if (missing.contains(chapter.key)) {
+          (groups[group] ??= {})[chapter.key] = chapter.value;
+        }
+      }
+    }
+    return ComicChapters.grouped(groups);
   }
 
   void remove(String id, ComicType comicType, {bool notify = true}) {
@@ -920,6 +1048,9 @@ class LocalManager with ChangeNotifier {
         : ep is int
         ? comic.chapters!.ids.elementAt(ep - 1)
         : ep as String;
+    if (comic.cloudOriginal != null) {
+      return LocalComicDocument.cloudImageKeys(comic, chapterId);
+    }
     if (comic.isVolumeWork) {
       return _getVolumeImages(comic, chapterId);
     }
@@ -1035,6 +1166,7 @@ class LocalManager with ChangeNotifier {
     final comic = find(history.id, history.type);
     if (loadedImages?.any(isLocalDocumentPageKey) == true ||
         comic?.originalFileName != null ||
+        comic?.cloudOriginal != null ||
         comic?.isVolumeWork == true) {
       return;
     }
@@ -1063,8 +1195,9 @@ class LocalManager with ChangeNotifier {
         }
         if (images != null) {
           final legacy = images.toList()..sort(compareLegacyComicFileNames);
-          if (page <= legacy.length)
+          if (page <= legacy.length) {
             page = images.indexOf(legacy[page - 1]) + 1;
+          }
         }
       }
       _db.execute('INSERT INTO natural_sort_migration VALUES (?, ?, ?, ?, ?)', [
@@ -1095,6 +1228,23 @@ class LocalManager with ChangeNotifier {
   ]) {
     var comic = find(id, type);
     if (comic == null) return false;
+    if (comic.cloudOriginal case final state?) {
+      bool isComplete(String id) {
+        final chapter = state.chapters[id];
+        if (chapter?.complete != true) return false;
+        final path = chapter!.originalPath;
+        return path == null ||
+            localComicVolumeFile(Directory(comic.baseDir), path).existsSync();
+      }
+
+      final catalog = chapters ?? comic.chapters;
+      if (catalog == null) return isComplete('');
+      if (ep == null) {
+        return catalog.ids.isNotEmpty && catalog.ids.every(isComplete);
+      }
+      final chapterId = ep > 0 ? catalog.ids.elementAtOrNull(ep - 1) : null;
+      return chapterId != null && isComplete(chapterId);
+    }
     if (comic.isVolumeWork) {
       return ep == null ||
           (ep > 0 && comic.chapters?.ids.elementAtOrNull(ep - 1) != null);
@@ -1199,17 +1349,22 @@ class LocalManager with ChangeNotifier {
   ({Directory directory, LocalComic? local}) findValidDirectory(
     String id,
     ComicType type,
-    String name,
-  ) {
+    String name, {
+    bool preserveOriginalName = false,
+  }) {
     final comic = find(id, type);
     if (comic != null) {
       return (directory: Directory(comic.baseDir), local: comic);
     }
     const comicDirectoryMaxLength = 80;
-    if (name.length > comicDirectoryMaxLength) {
+    if (!preserveOriginalName && name.length > comicDirectoryMaxLength) {
       name = name.substring(0, comicDirectoryMaxLength);
     }
-    final directory = DocumentImportSession.allocateDirectory(path, name);
+    final directory = DocumentImportSession.allocateDirectory(
+      path,
+      name,
+      preserveOriginalName: preserveOriginalName,
+    );
     _cancelledDownloadOutputs.removeWhere(
       (output) => p.equals(output, directory.path),
     );
@@ -1393,6 +1548,7 @@ class LocalManager with ChangeNotifier {
     final current = find(comic.id, comic.comicType);
     if (current == null ||
         current.originalFileName != null ||
+        current.cloudOriginal != null ||
         current.isVolumeWork) {
       return;
     }
@@ -1480,6 +1636,33 @@ class LocalManager with ChangeNotifier {
     }
     _db.execute('COMMIT;');
 
+    for (final comic in comics) {
+      if (comic.cloudOriginal == null) continue;
+      try {
+        final staging = cloudOriginalDownloadDirectory(
+          comic.sourceKey,
+          comic.id,
+        );
+        final relative = p
+            .split(p.relative(staging.path, from: App.dataPath))
+            .join('/');
+        final directory = Directory(cloudOriginalDataFile(relative).path);
+        if (directory.existsSync()) {
+          // 固定管理路径须先腾出，后台清理期间同一作品可以重新下载。
+          final retired = directory.renameSync(
+            '${directory.path}.delete-${const Uuid().v4()}',
+          );
+          shouldRemovedDirs.add(retired.path);
+        }
+      } catch (error, stack) {
+        Log.error(
+          'LocalManager',
+          'Failed to detach original download data: $error',
+          stack,
+        );
+      }
+    }
+
     var comicIDs = comics.map((e) => ComicID(e.comicType, e.id)).toList();
 
     if (removeFavoriteAndHistory) {
@@ -1489,9 +1672,7 @@ class LocalManager with ChangeNotifier {
 
     notifyListeners();
 
-    if (removeFileOnDisk) {
-      _deleteDirectories(shouldRemovedDirs);
-    }
+    _deleteDirectories(shouldRemovedDirs);
   }
 
   static bool _isSafChildPath(String root, String target) {

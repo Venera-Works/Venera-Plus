@@ -255,29 +255,27 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                                   .tl,
                           onClick: _cancelTask,
                         ),
-                        MenuEntry(
-                          icon: Icons.vertical_align_top,
-                          text:
-                              (task.isAwaitingMissingPages
-                                      ? 'Retry missing images'
-                                      : 'Move To First')
-                                  .tl,
-                          onClick: () {
-                            if (task.isAwaitingMissingPages) {
-                              LocalManager().resumeTask(task);
-                            } else {
-                              LocalManager().moveToFirst(task);
-                            }
-                          },
-                        ),
+                        if (task.isAwaitingMissingPages)
+                          MenuEntry(
+                            icon: Icons.refresh,
+                            text: 'Retry missing images'.tl,
+                            onClick: () => LocalManager().resumeTask(task),
+                          )
+                        else if (task != LocalManager().currentDownloadTask)
+                          MenuEntry(
+                            icon: Icons.vertical_align_top,
+                            text: 'Move To First'.tl,
+                            onClick: () => LocalManager().moveToFirst(task),
+                          ),
                       ],
                     ),
                   ],
                 ),
                 const SizedBox(height: 8),
-                if (!widget.task.isPaused ||
-                    widget.task.isError ||
-                    widget.task.isAwaitingMissingPages)
+                if (task is CloudOriginalDownloadTask ||
+                    !task.isPaused ||
+                    task.isError ||
+                    task.isAwaitingMissingPages)
                   InkWell(
                     onTap: () => showDialog<void>(
                       context: context,

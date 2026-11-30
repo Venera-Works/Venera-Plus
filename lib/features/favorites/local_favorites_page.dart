@@ -655,28 +655,68 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     });
   }
 
-  bool downloadComic(FavoriteItem comic) {
-    final source = comic.type.comicSource;
-    final manager = LocalManager();
-    if (source == null ||
-        manager.isDownloading(comic.id, comic.type) ||
-        manager.isDownloaded(comic.id, comic.type)) {
-      return false;
-    }
-    manager.addTask(
-      ImagesDownloadTask(
-        source: source,
-        comicId: comic.id,
-        comicTitle: comic.title,
-      ),
-    );
-    return true;
-  }
-
   Future<void> _downloadComics(List<FavoriteItem> groups) async {
+    final manager = LocalManager();
+    bool canDownload(FavoriteItem comic) =>
+        !manager.isDownloading(comic.id, comic.type) &&
+        !manager.isDownloaded(comic.id, comic.type);
+
+    final targets = [
+      for (final comic in groups)
+        if (comic.type.comicSource case final source? when canDownload(comic))
+          (comic, source),
+    ];
+    final cloudCount = targets
+        .where((target) => isCloudDownloadSource(target.$2))
+        .length;
+    var asImages = false;
+    if (cloudCount > 0) {
+      final selectedFormat = await showDialog<bool>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+          builder: (context, setState) => ContentDialog(
+            title: "Download".tl,
+            content: CheckboxListTile(
+              title: Text("Download as images".tl),
+              subtitle: cloudCount == targets.length
+                  ? null
+                  : Text(
+                      "This setting only applies to cloud library comics.".tl,
+                    ),
+              value: asImages,
+              onChanged: (checked) {
+                setState(() => asImages = checked == true);
+              },
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text("Cancel".tl),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, asImages),
+                child: Text("Download".tl),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (selectedFormat == null || !mounted) return;
+      asImages = selectedFormat;
+    }
+
     int count = 0;
-    for (final group in groups) {
-      if (downloadComic(group)) count++;
+    for (final (comic, source) in targets) {
+      if (!canDownload(comic)) continue;
+      manager.addTask(
+        createComicDownloadTask(
+          source: source,
+          comicId: comic.id,
+          comicTitle: comic.title,
+          asImages: asImages,
+        ),
+      );
+      count++;
     }
     if (mounted && count > 0) {
       context.showMessage(

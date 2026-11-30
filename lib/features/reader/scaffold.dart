@@ -29,6 +29,7 @@ import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/file_type.dart';
 import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/foundation/missing_download_page.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/routing/settings.dart';
@@ -389,7 +390,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   void _reloadImageFavorites() {
     final comic = ImageFavoriteManager().find(
       context.reader.cid,
-      context.reader.type.sourceKey,
+      context.reader.sourceKey,
     );
     // Page changes only read memory, even while the toolbar is hidden.
     _imageFavorites.clear();
@@ -419,7 +420,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         chapter != reader.chapter) {
       return null;
     }
-    final sourceKey = reader.type.sourceKey;
+    final sourceKey = reader.sourceKey;
     final chapterTitle = reader.chapterTitle ?? 'Full comic'.tl;
     final coordinates = (selection.eid, chapter, page);
     bool save(String imageKey, String? firstImageKey) {
@@ -479,6 +480,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
 
     try {
       final key = selection.imageKey;
+      if (key.startsWith(missingDownloadPagePrefix)) return null;
       if (!isLocalPdfVolumePageKey(key)) return save(key, images.first);
       if (canUncollectImageFavorite(_imageFavorites[coordinates])) {
         return save(key, null);

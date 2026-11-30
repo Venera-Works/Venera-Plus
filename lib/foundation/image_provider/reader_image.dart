@@ -238,8 +238,11 @@ class ReaderImageProvider
   Future<Uint8List> load(chunkEvents, checkStop) async {
     if (imageKey.startsWith(missingDownloadPagePrefix)) {
       throw MissingDownloadPage(
-        'This page has not been downloaded. Retry missing images from Downloads.'
-            .tl,
+        imageKey.startsWith(missingCloudOriginalPagePrefix)
+            ? 'This page has not been downloaded. Resume the download from Downloads.'
+                  .tl
+            : 'This page has not been downloaded. Retry missing images from Downloads.'
+                  .tl,
       );
     }
     _pendingCacheBytes[this] = null;

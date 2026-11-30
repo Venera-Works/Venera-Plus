@@ -1,9 +1,16 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show CancelToken;
+
 import 'download_page_scan.dart';
 import 'download_retry.dart';
 import 'import_export/cbz.dart';
 import 'local_storage_guard.dart';
 import 'package:path/path.dart' as p;
-import 'dart:async';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/widgets.dart' show ChangeNotifier;
@@ -13,15 +20,55 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/features/history/history.dart'
+    show HistoryManager, ReadingPosition;
 import 'package:venera_plus/features/local_comics/local.dart';
+import 'package:venera_plus/features/reader/reader.dart'
+    show readingCatalogFromComicChapters;
+import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/file_downloader.dart';
 import 'package:venera_plus/network/images.dart';
+import 'package:venera_plus/network/remote_storage/remote_storage.dart'
+    show RemoteStorageException;
 import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/file_type.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
+
+part 'cloud_original_download.dart';
+part 'cloud_original_transfer.dart';
+
+DownloadTask createComicDownloadTask({
+  required ComicSource source,
+  required String comicId,
+  ComicDetails? comic,
+  String? comicTitle,
+  List<String>? chapters,
+  bool asImages = false,
+}) {
+  if (!asImages && _supportsOriginalDownload(source.key)) {
+    return CloudOriginalDownloadTask(
+      sourceKey: source.key,
+      comicId: comicId,
+      comic: comic,
+      comicTitle: comicTitle,
+      chapters: chapters,
+    );
+  }
+  return ImagesDownloadTask(
+    source: source,
+    comicId: comicId,
+    comic: comic,
+    comicTitle: comicTitle,
+    chapters: chapters,
+  );
+}
+
+bool _supportsOriginalDownload(String sourceKey) =>
+    RemoteLibraryEngines.find(sourceKey) != null ||
+    sourceKey == RemoteLibrarySource.sourceKey;
 
 abstract class DownloadTask with ChangeNotifier {
   bool get isAwaitingMissingPages => false;
@@ -248,6 +295,8 @@ abstract class DownloadTask with ChangeNotifier {
         return ImagesDownloadTask.fromJson(json);
       case "ArchiveDownloadTask":
         return ArchiveDownloadTask.fromJson(json);
+      case "CloudOriginalDownloadTask":
+        return CloudOriginalDownloadTask.fromJson(json);
       default:
         return null;
     }
@@ -674,6 +723,11 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     }
 
     if (!_isCurrentRun(generation)) return;
+    if (_supportsOriginalDownload(source.key) &&
+        LocalManager().find(id, comicType)?.cloudOriginal != null) {
+      _setError(_downloadFormatConflict.tl);
+      return;
+    }
     if (path == null) {
       final local = _allocateOutput(comic!.title);
       if (local != null &&

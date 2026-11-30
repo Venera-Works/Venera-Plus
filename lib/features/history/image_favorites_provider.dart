@@ -102,13 +102,15 @@ class ImageFavoritesProvider
     if (localComic == null) {
       return null;
     }
-    if (localComic.isVolumeWork) {
+    if (localComic.isVolumeWork &&
+        (localComic.cloudOriginal == null ||
+            isLocalDocumentPageKey(imageFavorite.imageKey))) {
       return readLocalComicPage(
         imageFavorite.imageKey,
         expectedVolumePage: (comic: localComic, member: eid, page: page),
       );
     }
-    if (localComic.originalFileName != null &&
+    if (localComic.originalFile != null &&
         isLocalDocumentPageKey(imageFavorite.imageKey)) {
       // 用原档页位置显示已收藏的图片，章节重分后仍定位到同一页。
       return readLocalComicPage(imageFavorite.imageKey);
@@ -118,7 +120,9 @@ class ImageFavoritesProvider
     }
     if (type != ComicType.local &&
         localComic.hasChapters &&
-        !localComic.downloadedChapters.contains(eid)) {
+        !(localComic.cloudOriginal == null
+            ? localComic.downloadedChapters.contains(eid)
+            : localComic.hasReadableChapter(eid))) {
       return null;
     }
     try {

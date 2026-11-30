@@ -18,6 +18,7 @@ class RemoteArchiveComic {
     this.index,
     this.epubPages,
     this.pdfPageCount,
+    this.requiresFullDownload = false,
     String? pdfReadId,
     this.metadata,
     this.embeddedMetadata,
@@ -44,6 +45,9 @@ class RemoteArchiveComic {
   final List<String>? epubPages;
 
   final int? pdfPageCount;
+
+  /// PDF 必须在文件完整后修复索引，在线详情仍可显示现有资料。
+  final bool requiresFullDownload;
 
   /// An unvalidated PDF has no ZIP directory fingerprint; refreshes must not
   /// reuse bytes from a previous same-size file. Clones keep this identity.
@@ -160,6 +164,7 @@ class RemoteArchiveComic {
         index: zip,
         epubPages: epubPages,
         pdfPageCount: pdfPageCount,
+        requiresFullDownload: requiresFullDownload,
         pdfReadId: pdfReadId,
         metadata: effective,
         embeddedMetadata: embeddedMetadata,
@@ -314,6 +319,7 @@ class RemoteArchiveComic {
     if (index != null) 'index': index!.toJson(),
     if (epubPages != null) 'epubPages': epubPages,
     if (pdfPageCount != null) 'pdfPageCount': pdfPageCount,
+    if (requiresFullDownload) 'requiresFullDownload': true,
     if (pdfReadId != null) 'pdfReadId': pdfReadId,
     if (metadata != null) 'metadata': metadata!.toJson(),
     'embeddedMetadata': embeddedMetadata?.toJson(),
@@ -345,6 +351,7 @@ class RemoteArchiveComic {
           ? List<String>.from(json['epubPages'] as List)
           : null,
       pdfPageCount: json['pdfPageCount'] as int?,
+      requiresFullDownload: json['requiresFullDownload'] == true,
       pdfReadId: json['pdfReadId'] as String?,
       metadata: metadata,
       embeddedMetadata: embedded is Map

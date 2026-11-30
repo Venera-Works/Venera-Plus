@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:isolate';
 
+import 'package:path/path.dart' as p;
+import 'package:uuid/uuid.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/features/local_comics/download.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
 import 'package:venera_plus/features/local_comics/local_comic_metadata.dart';
 import 'package:venera_plus/foundation/log.dart';
@@ -82,7 +85,8 @@ class ComicImporter {
       for (var info in comicsInfo) {
         if (_isComicExists(info.id, info.comicType)) {
           skippedCount++;
-        } else if (!_isComicSourceAvailable(info.comicType)) {
+        } else if (info.cloudOriginal == null &&
+            !_isComicSourceAvailable(info.comicType)) {
           sourceErrors.add(
             '"${info.title}": Comic source not available on this device',
           );
@@ -175,10 +179,48 @@ class ComicImporter {
     final target = DocumentImportSession.allocateDirectory(
       localPath,
       info.directory,
+      preserveOriginalName: info.cloudOriginal != null,
     );
     final LocalComic comic;
+    File? indexFile;
     try {
       await copyDirectoryIsolate(sourceDir, target);
+      final chapters = info.chapters.isEmpty
+          ? null
+          : ComicChapters.fromJson(info.chapters);
+      await info.verifyRequiredFiles(target, chapters);
+      final type = ComicType(info.comicType);
+      var cloud = info.cloudOriginal;
+      if (info.cloudPageOrder.isNotEmpty) {
+        final directory = cloudOriginalDownloadDirectory(
+          cloud!.sourceKey ?? type.sourceKey,
+          info.id,
+        );
+        final indexPath = [
+          ...p.split(p.relative(directory.path, from: App.dataPath)),
+          'import-${const Uuid().v4()}.json',
+        ].join('/');
+        indexFile = cloudOriginalDataFile(indexPath);
+        await indexFile.parent.create(recursive: true);
+        final index = CloudOriginalLocalIndex(
+          pages: info.cloudPageOrder,
+          availablePages: info.cloudPageOrder.values
+              .expand((pages) => pages)
+              .toSet(),
+        );
+        await indexFile.writeAsString(jsonEncode(index), flush: true);
+        cloud = CloudOriginalLocalState({
+          for (final entry in cloud.chapters.entries)
+            entry.key: !info.cloudPageOrder.containsKey(entry.key)
+                ? entry.value
+                : CloudOriginalLocalChapter(
+                    pageCount: entry.value.pageCount,
+                    originalPath: entry.value.originalPath,
+                    indexPath: indexPath,
+                    complete: true,
+                  ),
+        }, sourceKey: cloud.sourceKey);
+      }
 
       // 2. 添加到数据库
       comic = LocalComic(
@@ -187,11 +229,9 @@ class ComicImporter {
         subtitle: info.subtitle,
         tags: info.tags,
         directory: target.name,
-        chapters: info.chapters.isEmpty
-            ? null
-            : ComicChapters.fromJson(info.chapters),
+        chapters: chapters,
         cover: info.cover,
-        comicType: ComicType(info.comicType),
+        comicType: type,
         downloadedChapters: info.downloadedChapters,
         createdAt: DateTime.fromMillisecondsSinceEpoch(info.createdAt),
         originalFileName: info.originalFileName,
@@ -199,20 +239,12 @@ class ComicImporter {
         description: info.description,
         bangumiSubjectId: info.bangumiSubjectId,
         chapterPageCounts: info.chapterPageCounts,
+        cloudOriginal: cloud,
       );
-      if (comic.isVolumeWork) {
-        await verifyVolumeWorkFiles(target, comic.chapters);
-      }
-      final original = comic.originalFile;
-      if (original != null && !await original.exists()) {
-        throw FileSystemException(
-          'Original comic file is unavailable',
-          original.path,
-        );
-      }
       await LocalManager().add(comic);
     } catch (e) {
       // Only this allocation belongs to the failed import.
+      await indexFile?.deleteIgnoreError();
       await target.deleteIgnoreError(recursive: true);
       rethrow;
     }
