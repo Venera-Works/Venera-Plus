@@ -32,8 +32,8 @@ Future<Uint8List> readFileBytesChecked(
         );
       }
       return data;
-    } on FileSystemException {
-      if (attempt >= 2) rethrow;
+    } on FileSystemException catch (error) {
+      if (error is PathNotFoundException || attempt >= 2) rethrow;
       final delay = Future<void>.delayed(
         Duration(milliseconds: 150 * (attempt + 1)),
       );
