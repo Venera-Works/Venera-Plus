@@ -281,15 +281,13 @@ class AppRefreshIndicator extends StatefulWidget {
 }
 
 class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
-  static const _wheelPullDistance = 56.0;
+  static const _trackpadPullDistance = 56.0;
   static const _mouseDragDistance = 72.0;
-  static const _wheelIdleTimeout = Duration(milliseconds: 400);
 
   final _refreshIndicatorKey = GlobalKey<RefreshIndicatorState>();
 
   ScrollMetrics? _metrics;
   Future<void>? _activeRefresh;
-  Timer? _wheelIdleTimer;
   double _pendingPullDistance = 0;
   bool _pullLatched = false;
   _MouseRefreshDrag? _mouseDrag;
@@ -354,72 +352,6 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
     }
   }
 
-  void _handlePointerSignal(PointerSignalEvent event) {
-    if (event is! PointerScrollEvent) return;
-    final delta = event.scrollDelta;
-    if (HardwareKeyboard.instance.isShiftPressed ||
-        delta.dy == 0 ||
-        delta.dx.abs() >= delta.dy.abs()) {
-      return;
-    }
-
-    if (!_isAtTop) {
-      _pendingPullDistance = 0;
-      _pullLatched = false;
-      return;
-    }
-
-    final notificationRevision = _scrollNotificationRevision;
-    var resolvedHere = false;
-    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
-      resolvedHere = true;
-      _handleWheelDelta(delta.dy);
-    });
-
-    // Scrollables below this listener normally register first with the
-    // resolver. Their scroll notifications distinguish nested scrolling from
-    // an unconsumed pull at the outer list's leading edge.
-    scheduleMicrotask(() {
-      if (!mounted ||
-          resolvedHere ||
-          (_scrollNotificationRevision > notificationRevision &&
-              _lastScrollNotificationDepth > 0)) {
-        return;
-      }
-      _handleWheelDelta(delta.dy);
-    });
-  }
-
-  void _handleWheelDelta(double deltaY) {
-    if (!_isAtTop) {
-      _pendingPullDistance = 0;
-      _pullLatched = false;
-    } else if (deltaY > 0) {
-      _pendingPullDistance = 0;
-      _pullLatched = false;
-    } else if (_activeRefresh != null) {
-      // Don't retrigger after this continuous wheel burst completes.
-      _pullLatched = true;
-    } else {
-      _accumulatePull(-deltaY);
-    }
-    _scheduleWheelIdleReset();
-  }
-
-  void _scheduleWheelIdleReset() {
-    _wheelIdleTimer?.cancel();
-    _wheelIdleTimer = Timer(_wheelIdleTimeout, () {
-      _wheelIdleTimer = null;
-      _pendingPullDistance = 0;
-      _pullLatched = false;
-    });
-  }
-
-  void _cancelWheelIdleReset() {
-    _wheelIdleTimer?.cancel();
-    _wheelIdleTimer = null;
-  }
-
   void _handlePointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
     final delta = event.panDelta;
     if (delta.dy == 0 || delta.dx.abs() >= delta.dy.abs()) return;
@@ -448,7 +380,6 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
   }
 
   void _handlePointerDown(PointerDownEvent event) {
-    _cancelWheelIdleReset();
     _pendingPullDistance = 0;
     _pullLatched = false;
     if (event.kind == PointerDeviceKind.mouse &&
@@ -488,7 +419,7 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
   void _accumulatePull(double distance) {
     if (_pullLatched) return;
     _pendingPullDistance += distance;
-    if (_pendingPullDistance < _wheelPullDistance) return;
+    if (_pendingPullDistance < _trackpadPullDistance) return;
 
     _pendingPullDistance = 0;
     _pullLatched = true;
@@ -500,12 +431,10 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
       _mouseDrag = null;
       _pendingPullDistance = 0;
       _pullLatched = false;
-      _cancelWheelIdleReset();
     }
   }
 
   void _handlePanZoomStart(PointerPanZoomStartEvent event) {
-    _cancelWheelIdleReset();
     _pendingPullDistance = 0;
     _pullLatched = false;
     _mouseDrag = null;
@@ -514,7 +443,6 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
   void _handlePanZoomEnd(PointerPanZoomEndEvent event) {
     _pendingPullDistance = 0;
     _pullLatched = false;
-    _cancelWheelIdleReset();
   }
 
   void _showRefresh() {
@@ -541,15 +469,8 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
   }
 
   @override
-  void dispose() {
-    _cancelWheelIdleReset();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     return Listener(
-      onPointerSignal: _handlePointerSignal,
       onPointerDown: _handlePointerDown,
       onPointerMove: _handlePointerMove,
       onPointerUp: _handlePointerEnd,

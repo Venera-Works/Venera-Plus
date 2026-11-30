@@ -53,19 +53,13 @@ void _sendVerticalWheel(
 }
 
 void main() {
-  testWidgets('wheel pulls refresh once per idle-separated burst', (
-    tester,
-  ) async {
-    final refreshes = <Completer<void>>[];
+  testWidgets('wheel input only scrolls the list', (tester) async {
     var refreshCount = 0;
 
     await tester.pumpWidget(
       _refreshTestApp(
-        onRefresh: () {
+        onRefresh: () async {
           refreshCount++;
-          final refresh = Completer<void>();
-          refreshes.add(refresh);
-          return refresh.future;
         },
       ),
     );
@@ -73,41 +67,18 @@ void main() {
 
     final position = tester.getCenter(find.byKey(_listKey));
     _sendVerticalWheel(tester, position, deltaY: -24);
-    await tester.pump();
-    expect(refreshCount, 0);
-    expect(find.byType(RefreshProgressIndicator), findsNothing);
-
     _sendVerticalWheel(tester, position, deltaY: -40);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-
-    expect(refreshCount, 1);
-    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
-
     _sendVerticalWheel(tester, position, deltaY: -100);
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(refreshCount, 1);
-    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
-
-    refreshes.first.complete();
-    await tester.pump(const Duration(milliseconds: 200));
-
-    // A continuing burst stays latched after refresh completion.
-    _sendVerticalWheel(tester, position, deltaY: -100);
-    await tester.pump();
-    expect(refreshCount, 1);
-
-    // An idle gap ends the burst and permits a genuinely new refresh.
-    await tester.pump(const Duration(milliseconds: 401));
-    _sendVerticalWheel(tester, position, deltaY: -80);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(refreshCount, 2);
-    expect(find.byType(RefreshProgressIndicator), findsOneWidget);
-
-    refreshes.last.complete();
     await tester.pumpAndSettle();
-    await tester.pumpWidget(const SizedBox.shrink());
+    expect(refreshCount, 0);
+
+    final scrollPosition = tester
+        .state<ScrollableState>(find.byType(Scrollable))
+        .position;
+    final offsetBeforeScroll = scrollPosition.pixels;
+    _sendVerticalWheel(tester, position, deltaY: 120);
+    await tester.pumpAndSettle();
+    expect(scrollPosition.pixels, greaterThan(offsetBeforeScroll));
   });
 
   testWidgets('upward wheel away from the top only scrolls the list', (
