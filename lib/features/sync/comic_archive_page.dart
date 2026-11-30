@@ -169,7 +169,7 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
       builder: (context) => ContentDialog(
         title: "Delete".tl,
         content: Text(
-          "Delete selected archive files?".tl,
+          "Delete the selected archives and their metadata and covers?".tl,
         ).paddingHorizontal(16),
         actions: [
           TextButton(

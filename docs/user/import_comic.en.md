@@ -121,7 +121,16 @@ chapter is used as the cover.
 
 Archive uploads from the local comic menu and downloads/imports from the archive page show individual results, remote filenames and failure details. Retry one item, retry all failures, or continue unstarted items without repeating successes. Cancellation waits for the current operation to finish safely. Closing the result dialog clears this batch's results and retry records.
 
-WebDAV uploads use conditional requests to avoid overwriting same-name files. An existing name is initially marked “Skipped (not verified)”. Retrying an uncertain upload downloads the remote file and compares it with the uploaded content, using additional bandwidth and temporary space; differing contents remain a conflict. Other cloud providers retain their service's write capabilities. If registration may already have committed, direct retry is disabled until the local library can be checked.
+Each new backup has its own subdirectory in the selected backup location. The CBZ contains only the comic pages. A sibling `.cbz.metadata.json` holds the title, author, tags, and chapter ranges, and `.cbz.cover.<ext>` holds the cover. You can add the backup location to an online comic library to browse archives supported for remote reading. Restore uses the current sibling files. Older standalone CBZ backups remain available in the archive list for restore or deletion.
+
+```text
+/venera_backup/Example_2026-11-30_a1b2c3d4e5f60718/
+├── Example_2026-11-30_a1b2c3d4e5f60718.cbz
+├── Example_2026-11-30_a1b2c3d4e5f60718.cbz.metadata.json
+└── Example_2026-11-30_a1b2c3d4e5f60718.cbz.cover.jpg
+```
+
+Upload writes the metadata and cover first, then the CBZ. A completed backup with the same name is marked “Already archived”. A retry verifies files already present and uploads missing files, preserving remote files if contents differ. WebDAV uses conditional creation requests. Other providers use the corresponding service's write capabilities. If registration may already have committed, check the local library before trying the import again.
 
 Changing local storage pauses downloads. The copied library references and task paths are saved before the old directory is cleared. A committed move survives interrupted cleanup and is recovered on the next startup.
 

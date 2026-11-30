@@ -6,6 +6,7 @@ import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 LocalComic _comic(String title) => LocalComic(
   id: title,
@@ -21,25 +22,43 @@ LocalComic _comic(String title) => LocalComic(
 );
 
 class _Ops implements ComicBackupWebDavOps {
+  final directories = <String>{};
   final remote = <String, List<int>>{};
   int uploads = 0, downloads = 0;
-  bool loseAcknowledgement = true;
+  String? loseAcknowledgementFor = '.metadata.json';
   @override
   Future<void> test(BackupConfig config) async {}
   @override
-  Future<List<BackupFile>> list(BackupConfig config) async => [
-    for (final path in remote.keys)
-      BackupFile(
-        name: path.split('/').last,
-        size: remote[path]!.length,
-        modified: DateTime(2026),
-      ),
-  ];
+  Future<List<RemoteEntry>> list(BackupConfig config, String directory) async {
+    bool isChild(String path) =>
+        path.startsWith(directory) &&
+        path.length > directory.length &&
+        !path.substring(directory.length).contains('/');
+    return [
+      for (final path in directories)
+        if (isChild(path.substring(0, path.length - 1)))
+          RemoteEntry(
+            name: path.split('/').reversed.skip(1).first,
+            path: path,
+            isDirectory: true,
+          ),
+      for (final path in remote.keys)
+        if (isChild(path))
+          RemoteEntry(
+            name: path.split('/').last,
+            path: path,
+            isDirectory: false,
+            size: remote[path]!.length,
+            modifiedAt: DateTime(2026).millisecondsSinceEpoch,
+          ),
+    ];
+  }
+
   @override
-  Future<bool> exists(BackupConfig config, String path) async =>
-      remote.containsKey(path);
-  @override
-  Future<void> ensureDirectory(BackupConfig config) async {}
+  Future<void> ensureDirectory(BackupConfig config, String directory) async {
+    directories.add(directory);
+  }
+
   @override
   Future<void> uploadFile(
     BackupConfig config,
@@ -48,8 +67,9 @@ class _Ops implements ComicBackupWebDavOps {
   ) async {
     uploads++;
     remote[path] = await File(local).readAsBytes();
-    if (loseAcknowledgement) {
-      loseAcknowledgement = false;
+    final suffix = loseAcknowledgementFor;
+    if (suffix != null && path.endsWith(suffix)) {
+      loseAcknowledgementFor = null;
       throw const SocketException('response lost');
     }
   }
@@ -84,8 +104,11 @@ void main() {
     appdata.settings['backupRemoteLocation'] = null;
     operations = _Ops();
     ComicBackupManager.ops = operations;
-    ComicBackupManager.exportComic = (comic, path) =>
-        File(path).writeAsString(comic.title).then<void>((_) {});
+    ComicBackupManager.exportComic = (comic, path) async {
+      await File(path).writeAsString(comic.title);
+      await File('$path.metadata.json').writeAsString('{}');
+      await File('$path.cover.png').writeAsBytes([1]);
+    };
   });
   tearDown(() {
     ComicBackupManager.resetOps();
@@ -96,7 +119,7 @@ void main() {
   });
 
   test(
-    'lost upload acknowledgement is verified on retry without replaying successes',
+    'a lost sidecar response only retries missing files and unfinished comics',
     () async {
       final batch = ComicBackupManager.createBackupBatch([
         _comic('One'),
@@ -108,10 +131,29 @@ void main() {
         ArchiveItemState.failed,
         ArchiveItemState.success,
       ]);
-      expect(operations.uploads, 2);
+      expect(operations.uploads, 4);
+      final listed = await ComicBackupManager.listBackups();
+      expect(listed.data.single.name, batch.items[1].fileName);
       await batch.run(retryFailed: true);
       expect(batch.count(ArchiveItemState.success), 2);
-      expect(operations.uploads, 2);
+      expect(operations.uploads, 6);
+      expect(operations.remote, hasLength(6));
+      expect(operations.downloads, 1);
+    },
+  );
+
+  test(
+    'a lost CBZ response is verified without uploading the group again',
+    () async {
+      operations.loseAcknowledgementFor = '.cbz';
+      final batch = ComicBackupManager.createBackupBatch([_comic('One')]);
+      addTearDown(batch.dispose);
+      await batch.run();
+      expect(batch.items.single.state, ArchiveItemState.failed);
+      expect(operations.uploads, 3);
+      await batch.run(retryFailed: true);
+      expect(batch.items.single.state, ArchiveItemState.success);
+      expect(operations.uploads, 3);
       expect(operations.downloads, 1);
     },
   );
@@ -119,15 +161,18 @@ void main() {
   test(
     'a same-name conflict is preserved when the retry digest differs',
     () async {
+      operations.loseAcknowledgementFor = '.cbz';
       final batch = ComicBackupManager.createBackupBatch([_comic('One')]);
       addTearDown(batch.dispose);
       await batch.run();
-      final path = operations.remote.keys.single;
+      final path = operations.remote.keys.singleWhere(
+        (path) => path.endsWith('.cbz'),
+      );
       operations.remote[path] = [9, 8, 7];
       await batch.run(retryFailed: true);
       expect(batch.items.single.state, ArchiveItemState.failed);
       expect(operations.remote[path], [9, 8, 7]);
-      expect(operations.uploads, 1);
+      expect(operations.uploads, 3);
     },
   );
 

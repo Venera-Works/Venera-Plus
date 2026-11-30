@@ -324,6 +324,8 @@ abstract class CBZ {
   static Future<LocalComic> import(
     File file, {
     bool allowDuplicateTitle = false,
+    File? metadataSidecar,
+    File? coverSidecar,
   }) async {
     final extractionRoot = Directory(
       App.cachePath,
@@ -338,6 +340,8 @@ abstract class CBZ {
         layout,
         fallbackTitle: comicFileStem(file.name),
         allowDuplicateTitle: allowDuplicateTitle,
+        metadataSidecar: metadataSidecar,
+        coverSidecar: coverSidecar,
       );
     } finally {
       await extractionRoot.deleteIgnoreError(recursive: true);
@@ -416,6 +420,8 @@ abstract class CBZ {
     ComicFileSystemLayout layout, {
     required String fallbackTitle,
     bool allowDuplicateTitle = false,
+    File? metadataSidecar,
+    File? coverSidecar,
   }) async {
     DocumentImportSession? session;
     try {
@@ -430,6 +436,19 @@ abstract class CBZ {
         } catch (e) {
           Log.warning("CBZ", "Failed to parse metadata: $e");
         }
+      }
+      if (metadataSidecar != null) {
+        final sidecar = jsonDecode(await metadataSidecar.readAsString());
+        if (sidecar is! Map<String, dynamic>) {
+          throw const FormatException('metadata.json must contain an object');
+        }
+        metaData = ComicMetaData.fromJson({
+          'title': fallbackTitle,
+          'author': '',
+          'tags': const <String>[],
+          ...?metaData?.toJson(),
+          ...sidecar,
+        });
       }
       if (metaData == null) {
         metaData = ComicMetaData(title: fallbackTitle, author: "", tags: []);
@@ -456,7 +475,7 @@ abstract class CBZ {
         metaData.title,
         allowDuplicateTitle: allowDuplicateTitle,
       );
-      final coverFile = layout.inferredCover!;
+      final coverFile = coverSidecar ?? layout.inferredCover!;
       final coverName = await session.copyCover(
         coverFile,
         extension: coverFile.extension,
@@ -537,7 +556,11 @@ abstract class CBZ {
     };
   }
 
-  static Future<File> export(LocalComic comic, String outFilePath) async {
+  static Future<File> export(
+    LocalComic comic,
+    String outFilePath, {
+    bool writeSidecars = false,
+  }) async {
     if (comic.isIncomplete) {
       throw StateError('Retry missing images before exporting this comic.'.tl);
     }
@@ -571,8 +594,11 @@ abstract class CBZ {
         await src.copyMem(FilePath.join(cache.path, name));
       }
       final cover = comic.coverFile;
+      final coverName = 'cover.${cover.extension}';
       await cover.copyMem(
-        FilePath.join(cache.path, 'cover.${cover.extension}'),
+        writeSidecars
+            ? '$outFilePath.$coverName'
+            : cache.joinFile(coverName).path,
       );
       final metaData = ComicMetaData(
         title: comic.title,
@@ -580,12 +606,17 @@ abstract class CBZ {
         tags: comic.tags,
         chapters: chapters,
       );
-      await cache.joinFile('metadata.json').writeAsString(jsonEncode(metaData));
-      await cache
-          .joinFile('ComicInfo.xml')
-          .writeAsString(
-            _buildComicInfoXml(metaData, pageCount: images.length),
-          );
+      final metadataFile = writeSidecars
+          ? File('$outFilePath.metadata.json')
+          : cache.joinFile('metadata.json');
+      await metadataFile.writeAsString(jsonEncode(metaData));
+      if (!writeSidecars) {
+        await cache
+            .joinFile('ComicInfo.xml')
+            .writeAsString(
+              _buildComicInfoXml(metaData, pageCount: images.length),
+            );
+      }
       final cbz = File(outFilePath);
       if (cbz.existsSync()) cbz.deleteSync();
       await _compress(cache.path, cbz.path);

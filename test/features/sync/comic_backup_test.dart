@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart' as archive;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
@@ -140,9 +143,9 @@ void main() {
       final newer = DateTime(2024, 2, 1);
       ComicBackupManager.ops = _FakeBackupOps(
         listResult: [
-          BackupFile(name: 'not-a-comic.txt', size: 10, modified: newer),
-          BackupFile(name: 'old.cbz', size: 20, modified: older),
-          BackupFile(name: 'new.CBZ', size: 30, modified: newer),
+          _entry('/archive/not-a-comic.txt', size: 10, modified: newer),
+          _entry('/archive/old.cbz', size: 20, modified: older),
+          _entry('/archive/new.CBZ', size: 30, modified: newer),
         ],
       );
 
@@ -208,33 +211,37 @@ void main() {
           'u',
           'p',
         ];
-        final uploadedPaths = <String>[];
         final dupComic = _comic('Dup');
         final freshComic = _comic('Fresh');
         final dupFileName = ComicBackupManager.backupFileName(dupComic);
         final fakeOps = _FakeBackupOps(
           listResult: [
-            BackupFile(name: dupFileName, size: 0, modified: DateTime(2024)),
+            _entry('/venera_backup/$dupFileName', modified: DateTime(2024)),
           ],
         );
         ComicBackupManager.ops = fakeOps;
-        ComicBackupManager.exportComic = (comic, path) async {
-          File(path).writeAsStringSync(comic.title);
-        };
+        ComicBackupManager.exportComic = _exportFixture;
 
         final result = await ComicBackupManager.backup([
           dupComic,
           freshComic,
         ], onProgress: (_, _, _) {});
-        uploadedPaths.addAll(fakeOps.uploadedRemotePaths);
-
         expect(result.success, 1);
         expect(result.skipped, 1);
         expect(result.failed, 0);
-        expect(uploadedPaths, hasLength(1));
-        expect(uploadedPaths.single, startsWith('/venera_backup/Fresh_'));
-        expect(uploadedPaths.single, endsWith('.cbz'));
-        expect(Directory(App.cachePath).listSync().whereType<File>(), isEmpty);
+        final archiveName = ComicBackupManager.backupFileName(freshComic);
+        final directory = archiveName.substring(0, archiveName.length - 4);
+        final path = '/venera_backup/$directory/$archiveName';
+        expect(fakeOps.uploadedRemotePaths, [
+          '$path.metadata.json',
+          '$path.cover.jpg',
+          path,
+        ]);
+        expect(Directory(App.cachePath).listSync(), isEmpty);
+
+        final repeated = await ComicBackupManager.backup([freshComic]);
+        expect(repeated.skipped, 1);
+        expect(fakeOps.uploadedRemotePaths, hasLength(3));
       },
     );
 
@@ -245,13 +252,13 @@ void main() {
       ComicBackupManager.ops = _FakeBackupOps(onUpload: () => uploadCount++);
       ComicBackupManager.exportComic = (comic, path) async {
         exportCount++;
-        File(path).writeAsStringSync(comic.title);
+        await _exportFixture(comic, path);
       };
 
       final result = await ComicBackupManager.backup([
         _comic('One'),
         _comic('Two'),
-      ], isCancelled: () => uploadCount > 0);
+      ], isCancelled: () => uploadCount == 3);
 
       expect(result.success, 1);
       expect(result.skipped, 0);
@@ -264,9 +271,7 @@ void main() {
       () async {
         final rpc = _CloudBackupRpc();
         _configureCloudBackup(rpc);
-        ComicBackupManager.exportComic = (comic, path) async {
-          await File(path).writeAsString(comic.title);
-        };
+        ComicBackupManager.exportComic = _exportFixture;
 
         final backup = ComicBackupManager.backup([
           _comic('One'),
@@ -292,7 +297,7 @@ void main() {
         ComicBackupManager.exportComic = (comic, path) async {
           exportStarted.complete();
           await exportGate.future;
-          await File(path).writeAsString(comic.title);
+          await _exportFixture(comic, path);
         };
 
         final backup = ComicBackupManager.backup([
@@ -311,6 +316,98 @@ void main() {
   });
 
   group('ComicBackupManager.restore', () {
+    test(
+      'roundtrips a split archive and restores the edited sidecars',
+      () async {
+        appdata.settings['backupWebdav'] = [
+          'https://example.com/dav',
+          'u',
+          'p',
+        ];
+        final fakeOps = _FakeBackupOps();
+        ComicBackupManager.ops = fakeOps;
+        LocalManager.debugSkipComicSourceInit = true;
+        final manager = LocalManager();
+        addTearDown(() async {
+          await manager.pendingDownloadTaskWrites;
+          LocalManager.resetForTesting();
+          Directory(App.dataPath).deleteSync(recursive: true);
+          Directory(App.cachePath).deleteSync(recursive: true);
+        });
+        await manager.init();
+
+        final comic = LocalComic(
+          id: '1',
+          title: '原书名',
+          subtitle: '原作者',
+          tags: const ['标签'],
+          directory: 'split-book',
+          chapters: ComicChapters({'0': '序章', '1': '终章'}),
+          cover: 'cover.jpg',
+          comicType: ComicType.local,
+          downloadedChapters: const ['0', '1'],
+          createdAt: DateTime(2026),
+        );
+        for (final chapter in comic.downloadedChapters) {
+          final page = File('${comic.baseDir}/$chapter/0001.jpg');
+          await page.create(recursive: true);
+          await page.writeAsBytes([int.parse(chapter) + 1]);
+        }
+        await File('${comic.baseDir}/cover.jpg').writeAsBytes([3]);
+        await manager.add(comic);
+
+        final backup = await ComicBackupManager.backup([comic]);
+        expect(backup.success, 1, reason: backup.errors.join('\n'));
+        final listed = await ComicBackupManager.listBackups();
+        expect(listed.success, isTrue);
+        final item = listed.data.single;
+        final directory = item.directory!;
+        final path = '$directory${item.name}';
+        expect(
+          directory,
+          '/venera_backup/${item.name.substring(0, item.name.length - 4)}/',
+        );
+        expect(
+          archive.ZipDecoder()
+              .decodeBytes(fakeOps.files[path]!)
+              .map((entry) => entry.name),
+          ['0001.jpg', '0002.jpg'],
+        );
+
+        final metadata =
+            jsonDecode(utf8.decode(fakeOps.files['$path.metadata.json']!))
+                as Map<String, dynamic>;
+        metadata['title'] = '云端书名';
+        metadata['author'] = '云端作者';
+        fakeOps.files['$path.metadata.json'] = utf8.encode(
+          jsonEncode(metadata),
+        );
+        fakeOps.files['$path.cover.jpg'] = [7, 8, 9];
+
+        final restored = await ComicBackupManager.restore([item]);
+        expect(restored.success, 1, reason: restored.errors.join('\n'));
+        final imported = manager.findByName('云端书名')!;
+        expect(imported.subtitle, '云端作者');
+        expect(imported.tags, ['标签']);
+        expect(imported.chapters!.allChapters, {'0': '序章', '1': '终章'});
+        expect(await File('${imported.baseDir}/cover.jpg').readAsBytes(), [
+          7,
+          8,
+          9,
+        ]);
+
+        final deleted = await ComicBackupManager.deleteBackup(item);
+        expect(deleted.success, isTrue);
+        expect(fakeOps.deletedRemotePaths, [
+          '$path.metadata.json',
+          '$path.cover.jpg',
+          path,
+          directory,
+        ]);
+        expect((await ComicBackupManager.listBackups()).data, isEmpty);
+      },
+    );
+
     test('downloads and imports selected backups', () async {
       appdata.settings['backupWebdav'] = ['https://example.com/dav', 'u', 'p'];
       final importedPaths = <String>[];
@@ -350,6 +447,28 @@ void main() {
       expect(fakeOps.deletedRemotePaths, ['/venera_backup/A.cbz']);
     });
   });
+}
+
+Future<void> _exportFixture(LocalComic comic, String path) async {
+  await File(path).writeAsString(comic.title);
+  await File('$path.metadata.json').writeAsString('{}');
+  await File('$path.cover.jpg').writeAsBytes([1]);
+}
+
+RemoteEntry _entry(
+  String path, {
+  bool isDirectory = false,
+  int? size,
+  DateTime? modified,
+}) {
+  final namePath = isDirectory ? path.substring(0, path.length - 1) : path;
+  return RemoteEntry(
+    name: namePath.split('/').last,
+    path: path,
+    isDirectory: isDirectory,
+    size: size,
+    modifiedAt: modified?.millisecondsSinceEpoch,
+  );
 }
 
 LocalComic _comic(String title) {
@@ -457,8 +576,10 @@ class _CloudBackupRpc implements OpenListRpcClient {
 class _FakeBackupOps implements ComicBackupWebDavOps {
   _FakeBackupOps({this.listResult = const [], this.onUpload});
 
-  final List<BackupFile> listResult;
+  final List<RemoteEntry> listResult;
   final void Function()? onUpload;
+  final directories = <String>{};
+  final files = <String, List<int>>{};
   String? listedPath;
   String? testedPath;
   final uploadedRemotePaths = <String>[];
@@ -471,17 +592,27 @@ class _FakeBackupOps implements ComicBackupWebDavOps {
   }
 
   @override
-  @override
-  Future<List<BackupFile>> list(BackupConfig config) async {
-    listedPath = config.remotePath;
-    return listResult;
+  Future<List<RemoteEntry>> list(BackupConfig config, String directory) async {
+    listedPath = directory;
+    bool isChild(String path) =>
+        path.startsWith(directory) &&
+        path.length > directory.length &&
+        !path.substring(directory.length).contains('/');
+    return [
+      for (final entry in listResult)
+        if (isChild(entry.path)) entry,
+      for (final path in directories)
+        if (isChild(path.substring(0, path.length - 1)))
+          _entry(path, isDirectory: true),
+      for (final path in files.keys)
+        if (isChild(path)) _entry(path, size: files[path]!.length),
+    ];
   }
 
   @override
-  Future<bool> exists(BackupConfig config, String remotePath) async => false;
-
-  @override
-  Future<void> ensureDirectory(BackupConfig config) async {}
+  Future<void> ensureDirectory(BackupConfig config, String directory) async {
+    directories.add(directory);
+  }
 
   @override
   Future<void> uploadFile(
@@ -490,6 +621,7 @@ class _FakeBackupOps implements ComicBackupWebDavOps {
     String remotePath,
   ) async {
     uploadedRemotePaths.add(remotePath);
+    files[remotePath] = await File(localPath).readAsBytes();
     onUpload?.call();
   }
 
@@ -500,11 +632,15 @@ class _FakeBackupOps implements ComicBackupWebDavOps {
     String localPath,
   ) async {
     downloadedRemotePaths.add(remotePath);
-    File(localPath).writeAsStringSync(remotePath);
+    await File(
+      localPath,
+    ).writeAsBytes(files[remotePath] ?? utf8.encode(remotePath));
   }
 
   @override
   Future<void> deleteFile(BackupConfig config, String remotePath) async {
     deletedRemotePaths.add(remotePath);
+    files.remove(remotePath);
+    directories.remove(remotePath);
   }
 }

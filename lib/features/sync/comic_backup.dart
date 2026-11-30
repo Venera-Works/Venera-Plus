@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/appdata.dart';
@@ -7,6 +8,7 @@ import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/local_comics/import_export/import_export.dart';
 import 'package:venera_plus/features/local_comics/local_storage_guard.dart';
 import 'package:venera_plus/foundation/file_system.dart';
+import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/network/webdav.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 import 'package:webdav_client/webdav_client.dart' hide File;
@@ -91,24 +93,26 @@ class BackupConfig {
     await appdata.saveData(false);
   }
 
-  String remoteFilePath(String fileName) {
-    final directory = location?.directory ?? remotePath;
-    return '${normalizeRemoteDirectory(directory)}$fileName';
+  String remoteFilePath(String fileName, {String? directory}) {
+    final path = directory ?? location?.directory ?? remotePath;
+    return '${normalizeRemoteDirectory(path)}$fileName';
   }
 }
 
-/// A CBZ backup file stored on WebDAV.
+/// 远端归档条目，旧版平铺文件没有独立目录。
 class BackupFile {
   const BackupFile({
     required this.name,
     required this.size,
     required this.modified,
+    this.directory,
     this.targetIdentity,
   });
 
   final String name;
   final int size;
   final DateTime modified;
+  final String? directory;
   final String? targetIdentity;
 
   @override
@@ -118,21 +122,22 @@ class BackupFile {
           runtimeType == other.runtimeType &&
           name == other.name &&
           size == other.size &&
-          modified == other.modified;
+          modified == other.modified &&
+          directory == other.directory &&
+          targetIdentity == other.targetIdentity;
 
   @override
-  int get hashCode => Object.hash(name, size, modified, targetIdentity);
+  int get hashCode =>
+      Object.hash(name, size, modified, directory, targetIdentity);
 }
 
 /// Abstraction over WebDAV operations to keep backup logic testable.
 abstract class ComicBackupWebDavOps {
   Future<void> test(BackupConfig config);
 
-  Future<List<BackupFile>> list(BackupConfig config);
+  Future<List<RemoteEntry>> list(BackupConfig config, String directory);
 
-  Future<bool> exists(BackupConfig config, String remotePath);
-
-  Future<void> ensureDirectory(BackupConfig config);
+  Future<void> ensureDirectory(BackupConfig config, String directory);
 
   Future<void> uploadFile(
     BackupConfig config,
@@ -160,30 +165,25 @@ class _WebDavComicBackupOps implements ComicBackupWebDavOps {
   }
 
   @override
-  Future<List<BackupFile>> list(BackupConfig config) async {
-    final entries = await _client(config).readDir(config.remotePath);
+  Future<List<RemoteEntry>> list(BackupConfig config, String directory) async {
+    final entries = await _client(config).readDir(directory);
     return entries
-        .where((entry) => entry.isDir != true && entry.name != null)
+        .where((entry) => entry.name != null)
         .map(
-          (entry) => BackupFile(
+          (entry) => RemoteEntry(
             name: entry.name!,
-            size: entry.size ?? 0,
-            modified: entry.mTime ?? DateTime.fromMillisecondsSinceEpoch(0),
+            path: '$directory${entry.name!}',
+            isDirectory: entry.isDir == true,
+            size: entry.size,
+            modifiedAt: entry.mTime?.millisecondsSinceEpoch,
           ),
         )
         .toList();
   }
 
   @override
-  Future<bool> exists(BackupConfig config, String remotePath) async {
-    final entries = await _client(config).readDir(config.remotePath);
-    final name = remotePath.split('/').last;
-    return entries.any((entry) => entry.name == name);
-  }
-
-  @override
-  Future<void> ensureDirectory(BackupConfig config) async {
-    await _client(config).mkdirAll(config.remotePath);
+  Future<void> ensureDirectory(BackupConfig config, String directory) async {
+    await _client(config).mkdirAll(directory);
   }
 
   @override
@@ -255,33 +255,12 @@ class _RemoteComicBackupOps implements ComicBackupWebDavOps {
       _run(config, (store) => store.list(config.remotePath));
 
   @override
-  Future<List<BackupFile>> list(BackupConfig config) async =>
-      (await _run(
-            config,
-            (store) => store.list(config.remotePath, refresh: true),
-          ))
-          .where((entry) => !entry.isDirectory)
-          .map(
-            (entry) => BackupFile(
-              name: entry.name,
-              size: entry.size ?? 0,
-              modified: DateTime.fromMillisecondsSinceEpoch(
-                entry.modifiedAt ?? 0,
-              ),
-            ),
-          )
-          .toList();
+  Future<List<RemoteEntry>> list(BackupConfig config, String directory) =>
+      _run(config, (store) => store.list(directory, refresh: true));
 
   @override
-  Future<bool> exists(BackupConfig config, String remotePath) async =>
-      (await _run(
-        config,
-        (store) => store.list(config.remotePath, refresh: true),
-      )).any((entry) => entry.name == remotePath.split('/').last);
-
-  @override
-  Future<void> ensureDirectory(BackupConfig config) =>
-      _run(config, (store) => store.mkdir(config.remotePath));
+  Future<void> ensureDirectory(BackupConfig config, String directory) =>
+      _run(config, (store) => store.mkdir(directory));
 
   @override
   Future<void> uploadFile(
@@ -338,6 +317,15 @@ class BackupResult {
 class ComicBackupManager {
   const ComicBackupManager._();
 
+  static const _metadataSuffix = '.metadata.json';
+  static final _backupDirectoryPattern = RegExp(
+    r'_\d{4}-\d{2}-\d{2}_[0-9a-f]{16}$',
+    caseSensitive: false,
+  );
+  static const _uploadConflict = ArchiveTransferFailure(
+    'Remote archive conflicts with this transfer. No file was overwritten.',
+  );
+
   static ComicBackupWebDavOps ops = _WebDavComicBackupOps();
   static final ComicBackupWebDavOps _remoteOps = _RemoteComicBackupOps();
 
@@ -381,24 +369,83 @@ class ComicBackupManager {
       return const Res.error('Invalid WebDAV archive configuration');
     }
     try {
-      final files = await _opsFor(config).list(config);
-      final cbzFiles =
-          files
-              .where((file) => file.name.toLowerCase().endsWith('.cbz'))
-              .map(
-                (file) => BackupFile(
-                  name: file.name,
-                  size: file.size,
-                  modified: file.modified,
-                  targetIdentity: config.targetIdentity,
-                ),
-              )
-              .toList()
-            ..sort((a, b) => b.modified.compareTo(a.modified));
-      return Res(cbzFiles);
+      final operations = _opsFor(config);
+      final files = <BackupFile>[];
+      void addArchive(RemoteEntry entry, {String? directory}) {
+        files.add(
+          BackupFile(
+            name: entry.name,
+            size: entry.size ?? 0,
+            modified: DateTime.fromMillisecondsSinceEpoch(
+              entry.modifiedAt ?? 0,
+            ),
+            directory: directory,
+            targetIdentity: config.targetIdentity,
+          ),
+        );
+      }
+
+      for (final entry in await operations.list(config, config.remotePath)) {
+        if (!_isFileName(entry.name)) continue;
+        if (!entry.isDirectory) {
+          if (comicFileExtension(entry.name) == 'cbz') addArchive(entry);
+        } else if (_backupDirectoryPattern.hasMatch(entry.name)) {
+          final directory = config.remoteFilePath('${entry.name}/');
+          final contents = await _listArchiveDirectory(
+            operations,
+            config,
+            directory,
+          );
+          final archive = _namedEntry(contents, '${entry.name}.cbz');
+          if (archive != null && !archive.isDirectory) {
+            addArchive(archive, directory: directory);
+          }
+        }
+      }
+      files.sort((a, b) => b.modified.compareTo(a.modified));
+      return Res(files);
     } catch (e) {
       return Res.error(e.toString());
     }
+  }
+
+  static bool _isFileName(String name) =>
+      name.isNotEmpty && !name.contains('/') && !name.contains(r'\');
+
+  static RemoteEntry? _namedEntry(List<RemoteEntry> entries, String name) {
+    final lowerName = name.toLowerCase();
+    return entries.firstWhereOrNull(
+      (entry) => entry.name.toLowerCase() == lowerName,
+    );
+  }
+
+  static Future<List<RemoteEntry>> _listArchiveDirectory(
+    ComicBackupWebDavOps operations,
+    BackupConfig config,
+    String directory,
+  ) async {
+    try {
+      return await operations.list(config, directory);
+    } on RemoteStorageException catch (error) {
+      if (!error.isNotFound) rethrow;
+    } on DioException catch (error) {
+      if (error.response?.statusCode != 404) rethrow;
+    }
+    return const [];
+  }
+
+  static Iterable<RemoteEntry> _archiveSidecars(
+    List<RemoteEntry> entries,
+    String archiveName,
+  ) {
+    final metadataName = '${archiveName.toLowerCase()}$_metadataSuffix';
+    return entries.where(
+      (entry) =>
+          !entry.isDirectory &&
+          _isFileName(entry.name) &&
+          (entry.name.toLowerCase() == metadataName ||
+              matchesComicCoverFileName(entry.name, prefix: archiveName)),
+    );
   }
 
   static String _safeError(Object error, BackupConfig config) {
@@ -407,6 +454,20 @@ class ComicBackupManager {
       text = text.replaceAll(config.pass, logRedactionMask);
     }
     return text;
+  }
+
+  static Future<void> _verifyRemoteFile(
+    ComicBackupWebDavOps operations,
+    BackupConfig config,
+    String remotePath,
+    File downloaded,
+    Digest? expected,
+  ) async {
+    if (expected == null) throw _uploadConflict;
+    await operations.downloadFile(config, remotePath, downloaded.path);
+    if (await sha256.bind(downloaded.openRead()).first != expected) {
+      throw _uploadConflict;
+    }
   }
 
   static ComicArchiveBatch createBackupBatch(List<LocalComic> comics) {
@@ -421,22 +482,23 @@ class ComicBackupManager {
         ArchiveItem(title: comic.title, fileName: backupFileName(comic)),
     ];
     final uploadedDigests = <int, Digest>{};
-    Set<String>? remoteNames;
-    Future<void>? setup;
-    Future<void> initialize() async {
+    final location = config.location;
+    final isOpenList =
+        location != null &&
+        RemoteStorageAccounts.instance.account(location.accountId)?.backend ==
+            StorageBackend.openlist;
+    Future<Map<String, RemoteEntry>>? setup;
+    Future<Map<String, RemoteEntry>> initialize() async {
       if (!config.isValid) {
         throw const ArchiveTransferFailure(
           'Invalid WebDAV archive configuration',
         );
       }
-      await operations.ensureDirectory(config);
-      try {
-        remoteNames = {
-          for (final file in await operations.list(config)) file.name,
-        };
-      } catch (_) {
-        remoteNames = null;
-      }
+      await operations.ensureDirectory(config, config.remotePath);
+      return {
+        for (final entry in await operations.list(config, config.remotePath))
+          entry.name.toLowerCase(): entry,
+      };
     }
 
     return ComicArchiveBatch(
@@ -452,58 +514,113 @@ class ComicBackupManager {
           );
         }
         if (retry) setup = null;
-        await (setup ??= initialize());
+        final root = await (setup ??= initialize());
         if (stopped()) return ArchiveItemState.cancelled;
         final item = items[index];
-        final remote = config.remoteFilePath(item.fileName);
-        final exists = retry || remoteNames == null
-            ? await operations.exists(config, remote)
-            : remoteNames!.contains(item.fileName);
+        if (root[item.fileName.toLowerCase()]?.isDirectory == false) {
+          return ArchiveItemState.skipped;
+        }
+        final directoryName = comicFileStem(item.fileName);
+        final folder = root[directoryName.toLowerCase()];
+        if (folder?.isDirectory == false) throw _uploadConflict;
+        final directory = config.remoteFilePath(
+          '${folder?.name ?? directoryName}/',
+        );
+        final contents = folder == null
+            ? const <RemoteEntry>[]
+            : await _listArchiveDirectory(operations, config, directory);
         if (stopped()) return ArchiveItemState.cancelled;
-        if (exists && !retry) return ArchiveItemState.skipped;
+        final existingArchive = _namedEntry(contents, item.fileName);
+        if (existingArchive?.isDirectory == true) throw _uploadConflict;
+        if (existingArchive != null && !retry) return ArchiveItemState.skipped;
         final workspace = await Directory(cache).createTemp('comic-backup-');
         try {
-          final file = File(FilePath.join(workspace.path, 'archive.cbz'));
-          if (exists) {
-            final expected = uploadedDigests[index];
-            if (expected == null) {
-              throw const ArchiveTransferFailure(
-                'Remote archive conflicts with this transfer. No file was overwritten.',
-              );
-            }
-            await operations.downloadFile(config, remote, file.path);
-            if (await sha256.bind(file.openRead()).first != expected) {
-              throw const ArchiveTransferFailure(
-                'Remote archive conflicts with this transfer. No file was overwritten.',
-              );
-            }
-            remoteNames?.add(item.fileName);
-            return ArchiveItemState.success;
+          final downloaded = workspace.joinFile('verify');
+          if (existingArchive != null) {
+            await _verifyRemoteFile(
+              operations,
+              config,
+              '$directory${existingArchive.name}',
+              downloaded,
+              uploadedDigests[index],
+            );
+            return stopped()
+                ? ArchiveItemState.cancelled
+                : ArchiveItemState.success;
           }
+          final file = workspace.joinFile('archive.cbz');
           if (exporter != null) {
             await exporter(targets[index], file.path);
           } else {
-            await CBZ.export(targets[index], file.path);
+            await CBZ.export(targets[index], file.path, writeSidecars: true);
           }
           if (stopped()) return ArchiveItemState.cancelled;
-          uploadedDigests[index] = await sha256.bind(file.openRead()).first;
-          if (stopped()) return ArchiveItemState.cancelled;
-          if (config.location case final location?) {
-            final backend = RemoteStorageAccounts.instance
-                .account(location.accountId)
-                ?.backend;
-            if (backend == StorageBackend.openlist &&
-                await operations.exists(config, remote)) {
-              return stopped()
-                  ? ArchiveItemState.cancelled
-                  : ArchiveItemState.skipped;
+          final cover = workspace.listSync().whereType<File>().firstWhere(
+            (entry) => matchesComicCoverFileName(entry.name, prefix: file.name),
+          );
+          final metadata = File('${file.path}$_metadataSuffix');
+          if (folder == null) {
+            await operations.ensureDirectory(config, directory);
+            root[directoryName.toLowerCase()] = RemoteEntry(
+              name: directoryName,
+              path: directory,
+              isDirectory: true,
+            );
+          }
+          // 先准备元数据和封面，最后上传正文以供归档列表识别。
+          final components = {
+            '${item.fileName}$_metadataSuffix': metadata,
+            '${item.fileName}.cover.${cover.extension}': cover,
+            item.fileName: file,
+          };
+          for (final MapEntry(key: name, value: component)
+              in components.entries) {
+            if (stopped()) return ArchiveItemState.cancelled;
+            final siblings = isOpenList
+                ? await operations.list(config, directory)
+                : contents;
+            final existing = _namedEntry(siblings, name);
+            if (stopped()) return ArchiveItemState.cancelled;
+            if (existing?.isDirectory == true) throw _uploadConflict;
+            if (component == cover &&
+                _archiveSidecars(siblings, item.fileName).any(
+                  (entry) =>
+                      entry != existing &&
+                      matchesComicCoverFileName(
+                        entry.name,
+                        prefix: item.fileName,
+                      ),
+                )) {
+              throw _uploadConflict;
             }
+            if (existing != null) {
+              if (component == file && !retry) return ArchiveItemState.skipped;
+              final expected = component == file
+                  ? uploadedDigests[index]
+                  : await sha256.bind(component.openRead()).first;
+              if (stopped()) return ArchiveItemState.cancelled;
+              await _verifyRemoteFile(
+                operations,
+                config,
+                '$directory${existing.name}',
+                downloaded,
+                expected,
+              );
+              continue;
+            }
+            if (component == file) {
+              uploadedDigests[index] = await sha256.bind(file.openRead()).first;
+            }
+            if (stopped()) return ArchiveItemState.cancelled;
+            await operations.uploadFile(
+              config,
+              component.path,
+              '$directory$name',
+            );
           }
-          if (stopped()) return ArchiveItemState.cancelled;
-          await operations.uploadFile(config, file.path, remote);
-          if (epoch != _taskEpoch) return ArchiveItemState.cancelled;
-          remoteNames?.add(item.fileName);
-          return ArchiveItemState.success;
+          return epoch == _taskEpoch
+              ? ArchiveItemState.success
+              : ArchiveItemState.cancelled;
         } finally {
           await workspace.deleteIgnoreError(recursive: true);
         }
@@ -547,19 +664,62 @@ class ComicBackupManager {
             ).createTemp('comic-restore-');
             var registering = false;
             try {
-              final file = File(
-                FilePath.join(workspace.path, sanitizeFileName(backup.name)),
-              );
+              final file = workspace.joinFile(sanitizeFileName(backup.name));
+              final directory = backup.directory;
+              File? metadataSidecar;
+              File? coverSidecar;
+              if (directory != null) {
+                final siblings = await operations.list(config, directory);
+                final sidecars = _archiveSidecars(
+                  siblings,
+                  backup.name,
+                ).toList();
+                final metadata = _namedEntry(
+                  sidecars,
+                  '${backup.name}$_metadataSuffix',
+                );
+                sidecars.sort((a, b) => compareComicFileNames(a.name, b.name));
+                final cover = findMatchingComicCover(
+                  sidecars,
+                  nameOf: (entry) => entry.name,
+                  prefix: backup.name,
+                );
+                if (metadata != null) {
+                  if (stopped()) return ArchiveItemState.cancelled;
+                  metadataSidecar = workspace.joinFile('metadata.json');
+                  await operations.downloadFile(
+                    config,
+                    '$directory${metadata.name}',
+                    metadataSidecar.path,
+                  );
+                }
+                if (cover != null) {
+                  if (stopped()) return ArchiveItemState.cancelled;
+                  coverSidecar = workspace.joinFile(
+                    'cover.${comicFileExtension(cover.name)}',
+                  );
+                  await operations.downloadFile(
+                    config,
+                    '$directory${cover.name}',
+                    coverSidecar.path,
+                  );
+                }
+              }
+              if (stopped()) return ArchiveItemState.cancelled;
               await operations.downloadFile(
                 config,
-                config.remoteFilePath(backup.name),
+                config.remoteFilePath(backup.name, directory: directory),
                 file.path,
               );
               if (stopped()) return ArchiveItemState.cancelled;
               final comic = importer != null
                   ? await importer(file.path)
-                  : await CBZ.import(file);
-              // An import has produced local files; finish registration before cancellation.
+                  : await CBZ.import(
+                      file,
+                      metadataSidecar: metadataSidecar,
+                      coverSidecar: coverSidecar,
+                    );
+              // 导入已生成本地文件，先完成入库。
               registering = true;
               if (register != null) {
                 await register(comic);
@@ -623,9 +783,22 @@ class ComicBackupManager {
       );
     }
     try {
-      await _opsFor(
+      final operations = _opsFor(config);
+      final directory = file.directory;
+      if (directory != null) {
+        final siblings = await operations.list(config, directory);
+        for (final sidecar in _archiveSidecars(siblings, file.name)) {
+          await operations.deleteFile(config, '$directory${sidecar.name}');
+        }
+      }
+      await operations.deleteFile(
         config,
-      ).deleteFile(config, config.remoteFilePath(file.name));
+        config.remoteFilePath(file.name, directory: directory),
+      );
+      if (directory != null &&
+          (await operations.list(config, directory)).isEmpty) {
+        await operations.deleteFile(config, directory);
+      }
       return const Res(true);
     } catch (e) {
       return Res.error(e.toString());
@@ -633,10 +806,6 @@ class ComicBackupManager {
   }
 
   static String backupFileName(LocalComic comic) {
-    final name = sanitizeFileName(
-      comic.title,
-      maxLength: maxSanitizedFileNameLength,
-    );
     final now = DateTime.now();
     final timestamp =
         '${now.year}-${_twoDigits(now.month)}-${_twoDigits(now.day)}';
@@ -644,7 +813,15 @@ class ComicBackupManager {
       utf8.encode(jsonEncode([comic.comicType.value, comic.id])),
     );
     final suffix = identity.toString().substring(0, 16);
-    return '${name}_${timestamp}_$suffix.cbz';
+    final metadataName = sanitizeFileNameWithSuffix(
+      comic.title,
+      middle: '_${timestamp}_$suffix',
+      extension: '.cbz$_metadataSuffix',
+      fallback: 'comic',
+    );
+    return metadataName
+        .substring(0, metadataName.length - _metadataSuffix.length)
+        .replaceFirst(RegExp(r'^[. ]+'), '');
   }
 
   static String _twoDigits(int value) => value.toString().padLeft(2, '0');
