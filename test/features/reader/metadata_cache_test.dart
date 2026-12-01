@@ -240,7 +240,10 @@ void main() {
       await expectLater(load(), throwsA('offline'));
       failPages = false;
       emptyPages = true;
-      expect(await load(), isEmpty);
+      await expectLater(
+        load(),
+        throwsA('Comic source returned no chapter images.'),
+      );
       emptyPages = false;
       expect(await load(), isNotEmpty);
       expect(await load(), isNotEmpty);

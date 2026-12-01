@@ -522,6 +522,138 @@ void main() {
         expect(oldPage.readAsBytesSync(), orderedEquals(oldPageBytes));
       });
 
+      test('无章节漫画返回空清单时保留任务，重试有图后才入库', () async {
+        ImageDownloader.configureSourceImageLoading(
+          thumbnailLoadingConfig: (_, _) => {
+            'loadBytes': (CancelToken _) async => png,
+          },
+        );
+        addTearDown(ImageDownloader.debugResetSourceImageLoading);
+        addTearDown(CacheManager.resetForTesting);
+        final requests = <String>[];
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (image, _, _, _, {target}) async* {
+              requests.add(image);
+              yield imageData;
+            };
+
+        var pagesAvailable = false;
+        final task = ImagesDownloadTask(
+          source: _testSource(
+            sourceKey,
+            loadComicPages: (_, _) async =>
+                pagesAvailable ? const Res(['page-1']) : const Res([]),
+          ),
+          comicId: 'empty-book',
+          comic: ComicDetails.fromJson({
+            'title': 'Empty book',
+            'cover': 'cover.png',
+            'tags': <String, List<String>>{},
+            'sourceKey': sourceKey,
+            'comicId': 'empty-book',
+          }),
+          skipUnavailableImages: true,
+        );
+
+        manager.addTask(task);
+        await task.pendingCleanup;
+        expect(task.isError, isTrue);
+        expect(
+          task.message,
+          contains('Comic source returned no chapter images.'),
+        );
+        expect(manager.downloadingTasks.single, same(task));
+        expect(manager.find(task.id, task.comicType), isNull);
+        expect(requests, isEmpty);
+
+        pagesAvailable = true;
+        await manager.resumeTask(task);
+        await task.pendingCleanup;
+        expect(requests, ['page-1']);
+        expect(
+          File('${task.path}/0.png').readAsBytesSync(),
+          orderedEquals(png),
+        );
+        expect(task.progress, 1);
+        expect(manager.find(task.id, task.comicType), isNotNull);
+        expect(manager.downloadingTasks, isEmpty);
+      });
+
+      test('旧队列重取空章节清单并复用正常章节和已下载页面', () async {
+        final output = Directory('${root.path}/restored-empty-chapter')
+          ..createSync();
+        final cover = File('${output.path}/cover.png')..writeAsBytesSync(png);
+        Directory('${output.path}/first').createSync();
+        final oldPageBytes = [...png, 7];
+        final oldPage = File('${output.path}/first/0.png')
+          ..writeAsBytesSync(oldPageBytes);
+
+        final chapterRequests = <String?>[];
+        ComicSourceManager().remove(sourceKey);
+        ComicSourceManager().add(
+          _testSource(
+            sourceKey,
+            loadComicPages: (_, chapter) async {
+              chapterRequests.add(chapter);
+              return const Res(['second-page']);
+            },
+          ),
+        );
+        File('${root.path}/downloading_tasks.json').writeAsStringSync(
+          jsonEncode([
+            {
+              'type': 'ImagesDownloadTask',
+              'source': sourceKey,
+              'comicId': 'restored-empty-chapter',
+              'comic': {
+                'title': 'Restored comic with an empty chapter',
+                'cover': 'cover.png',
+                'tags': <String, List<String>>{},
+                'chapters': {'first': 'First', 'second': 'Second'},
+                'sourceKey': sourceKey,
+                'comicId': 'restored-empty-chapter',
+              },
+              'path': output.path,
+              'cover': 'file://${cover.path}',
+              'images': {
+                'first': ['first-page'],
+                'second': <String>[],
+              },
+              'downloadedCount': 1,
+              'totalCount': 1,
+              'index': 1,
+              'chapter': 0,
+            },
+          ]),
+        );
+        manager.restoreDownloadingTasks();
+        final task = manager.downloadingTasks.single as ImagesDownloadTask;
+
+        final requests = <String>[];
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (image, _, _, _, {target}) async* {
+              requests.add(image);
+              yield imageData;
+            };
+
+        await manager.resumeTask(task);
+        await task.pendingCleanup;
+
+        expect(chapterRequests, ['second']);
+        expect(requests, ['second-page']);
+        expect(oldPage.readAsBytesSync(), orderedEquals(oldPageBytes));
+        expect(
+          File('${output.path}/second/0.png').readAsBytesSync(),
+          orderedEquals(png),
+        );
+        expect(task.progress, 1);
+        expect(manager.find(task.id, task.comicType)!.downloadedChapters, [
+          'first',
+          'second',
+        ]);
+        expect(manager.downloadingTasks, isEmpty);
+      });
+
       test('旧队列恢复只补丢失的第 3 页和空白的第 7 页', () async {
         final output = Directory('${root.path}/restored-book')..createSync();
         final cover = File('${output.path}/cover.png')..writeAsBytesSync(png);

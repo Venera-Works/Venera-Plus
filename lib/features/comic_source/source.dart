@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
+import 'package:venera_plus/foundation/translations.dart';
 
 import 'category.dart';
 import 'favorites.dart';
@@ -99,7 +100,7 @@ class ComicSource {
 
   final ComicThumbnailLoader? loadComicThumbnail;
 
-  /// Load comic pages.
+  /// 加载章节图片，成功结果至少包含一张图片。
   final LoadComicPagesFunc? loadComicPages;
 
   final GetImageLoadingConfigFunc? getImageLoadingConfig;
@@ -312,7 +313,7 @@ class ComicSource {
     this.settings,
     this.loadComicInfo,
     this.loadComicThumbnail,
-    this.loadComicPages,
+    LoadComicPagesFunc? loadComicPages,
     this.getImageLoadingConfig,
     this.getThumbnailLoadingConfig,
     this.filePath,
@@ -336,7 +337,17 @@ class ComicSource {
     this.archiveDownloader, {
     this.updateReadProgressFunc,
     this.replyCommentFunc,
-  });
+  }) : loadComicPages = loadComicPages == null
+           ? null
+           : ((id, chapter) async {
+               final result = await loadComicPages(id, chapter);
+               if (result.success && result.data.isEmpty) {
+                 return Res.error(
+                   'Comic source returned no chapter images.'.tl,
+                 );
+               }
+               return result;
+             });
 }
 
 class AccountConfig {

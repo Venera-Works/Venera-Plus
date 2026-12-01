@@ -200,6 +200,23 @@ void main() {
     expect(onlineCalls, 1);
   });
 
+  test('在线章节返回空清单时报错，重试有图后可读', () async {
+    ComicSourceManager().remove(_key);
+    ComicSourceManager().add(
+      source((id, ep) async {
+        onlineCalls++;
+        return Res(onlineCalls == 1 ? [] : ['https://example.invalid/$ep.jpg']);
+      }),
+    );
+
+    await expectLater(
+      load(),
+      throwsA('Comic source returned no chapter images.'),
+    );
+    expect(await load(), ['https://example.invalid/first.jpg']);
+    expect(onlineCalls, 2);
+  });
+
   test(
     'online recovery errors are reported and keep download records',
     () async {

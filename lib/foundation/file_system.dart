@@ -44,9 +44,11 @@ Future<Uint8List> readFileBytesChecked(
 }
 
 /// 分块复制导入文件。SAF 的长度可能未知，读取以实际 EOF 为准。
+/// 调用方已创建目标文件时，可沿用该文件句柄。
 Future<void> copyFileBytesChecked(
   File source,
   File destination, {
+  bool createDestination = true,
   bool requireNonEmpty = false,
   bool synchronousIO = false,
   void Function()? checkStop,
@@ -79,10 +81,12 @@ Future<void> copyFileBytesChecked(
           throw FileSystemException('Empty file read', source.path);
         }
         // SAF 要求先建立目标文件，再取得写入句柄。
-        if (synchronousIO) {
-          destination.createSync();
-        } else {
-          await destination.create();
+        if (createDestination) {
+          if (synchronousIO) {
+            destination.createSync();
+          } else {
+            await destination.create();
+          }
         }
         final output = synchronousIO
             ? destination.openSync(mode: FileMode.write)

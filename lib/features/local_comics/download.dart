@@ -932,7 +932,9 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     if (json["images"] != null) {
       images = {};
       for (var entry in json["images"].entries) {
-        images[entry.key] = List<String>.from(entry.value);
+        // 旧队列里的空清单需要在恢复时从源重新获取。
+        final pages = List<String>.from(entry.value);
+        if (pages.isNotEmpty) images[entry.key] = pages;
       }
     }
 

@@ -333,14 +333,11 @@ class LocalManager with ChangeNotifier {
   }
 
   Future<String?> _setNewPath(String newPath) async {
-    var newDir = Directory(newPath);
-    if (!await newDir.exists()) {
-      return "Directory does not exist";
-    }
-    if (!await newDir.list().isEmpty) {
-      return "Directory is not empty";
-    }
     try {
+      final newDir = Directory(newPath);
+      if (!await newDir.exists()) {
+        return "Directory does not exist";
+      }
       for (final task in downloadingTasks.toList()) {
         task.pause();
         await task.pendingCleanup;
@@ -358,6 +355,9 @@ class LocalManager with ChangeNotifier {
       }
     } catch (e, s) {
       Log.error("IO", e, s);
+      if (e is LocalStorageMigrationConflict) {
+        return '${e.message.tl}\n${e.path}';
+      }
       return e.toString();
     }
     _checkNoMedia();

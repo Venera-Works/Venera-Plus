@@ -258,6 +258,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         GeneratedPluginRegistrant.registerWith(flutterEngine)
+        LocalStorageMigrationSaf(applicationContext.contentResolver)
+            .register(flutterEngine.dartExecutor.binaryMessenger)
         closeAppUpdateChannel()
         appUpdateChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger, "venera/app_update",
