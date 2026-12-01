@@ -676,17 +676,10 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
         builder: (context) => StatefulBuilder(
           builder: (context, setState) => ContentDialog(
             title: "Download".tl,
-            content: CheckboxListTile(
-              title: Text("Download as images".tl),
-              subtitle: cloudCount == targets.length
-                  ? null
-                  : Text(
-                      "This setting only applies to cloud library comics.".tl,
-                    ),
+            content: DownloadAsImagesTile(
+              hasWebsiteSources: cloudCount != targets.length,
               value: asImages,
-              onChanged: (checked) {
-                setState(() => asImages = checked == true);
-              },
+              onChanged: (checked) => setState(() => asImages = checked),
             ),
             actions: [
               TextButton(
