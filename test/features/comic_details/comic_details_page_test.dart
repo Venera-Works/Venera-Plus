@@ -195,8 +195,39 @@ void main() {
           expect(reader.page, 2);
           await _popReader(tester, fixture);
         } else {
-          await _waitForText(tester, 'Read');
-          await tester.pumpAndSettle();
+          final replacement = find.byWidgetPredicate(
+            (widget) =>
+                widget is ComicPage &&
+                !widget.selectSource &&
+                widget.id == target.id &&
+                widget.sourceKey == targetKey,
+          );
+          final readButton = find.descendant(
+            of: replacement,
+            matching: find.widgetWithText(FilledButton, 'Read'),
+          );
+          final clock = Stopwatch()..start();
+          while (true) {
+            final element = replacement.evaluate().singleOrNull;
+            final route = element == null ? null : ModalRoute.of(element);
+            if (route != null &&
+                route.isCurrent &&
+                route.animation?.isCompleted == true &&
+                readButton.evaluate().isNotEmpty) {
+              break;
+            }
+            if (clock.elapsed >= const Duration(seconds: 10)) {
+              fail(
+                'Timed out waiting for the current details page for '
+                '${target.id} ($targetKey) to finish its transition and show '
+                'the Read button.',
+              );
+            }
+            await tester.pump(const Duration(milliseconds: 20));
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)),
+            );
+          }
         }
         expect(favorites.replacements, [
           (fixture.comicId, fixture.type, target.id),
