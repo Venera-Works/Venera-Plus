@@ -36,7 +36,7 @@ dependencies:
       url: https://github.com/venera-app/flutter.widgets
       ref: 09e756b1f1b04e6298318d99ec20a787fb360f59
       path: packages/scrollable_positioned_list
-  flutter_reorderable_grid_view: ^5.7.0
+  flutter_reorderable_grid_view: ^5.10.0
   uuid: ^4.6.0
   desktop_webview_window:
     git:
@@ -85,8 +85,8 @@ dependencies:
   enough_convert: ^1.7.1
   display_mode: ^0.0.2
   flutter_staggered_grid_view: ^0.7.0
-  archive: ^4.6.0
-  image: ^4.12.0
+  archive: ^4.7.1
+  image: ^4.13.1
   pdfrx: ^2.4.7
   ffi: ^2.2.0
   pdfium_dart: ^0.2.5
