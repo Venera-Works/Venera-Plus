@@ -1,41 +1,46 @@
 # Automatic reading and reading information
 
-[中文](automatic_reading.zh.md) · [Reader Side Margins](reader_width.en.md)
+[简体中文](automatic_reading.zh.md) · [Reader Side Margins](reader_width.en.md) · [Documentation Index](../README.en.md)
+
+## Reader Settings
+
+Open reader preferences from **Settings → Reader** or the **Settings** button in the reader bottom toolbar. Options are organized into six groups: **Layout**, **Interaction**, **Automatic reading**, **Display**, **Chapters**, and **Images**.
+
+Use **Scope** at the top of the panel to enable per-device or per-comic overrides, evaluated in order: **Per-comic > Per-device > Global**.
 
 ## Start and configure automatic reading
 
-Start automatic reading in the reader menu or assign it to the long-press action. Gallery modes turn pages at the configured interval; continuous and waterfall modes support smooth or stepped scrolling.
+Tap the **Play** button on the reader bottom bar to start automatic reading, and tap again to pause:
 
-Image waiting and screen-awake options are on Settings → Reading and the in-reader settings panel. Comic-specific and device-specific preferences take precedence when enabled.
-
-Images are awaited by default. Enable “Skip unavailable images during automatic reading” to advance past failed images at the normal reading pace and move past loading images after a configurable timeout. The default is 10 seconds, adjustable from 1 to 60 seconds. Only unobstructed foreground time counts. Touch, long press, menus and the background pause advancement. Chapter loading errors still require a retry.
-
-Continuous and waterfall reading can keep scrolling after a zoom gesture ends. Speed is measured in screen pixels, and the enlarged tail of the final page is read before stopping or crossing chapters. Gallery modes pause while actively zoomed.
-
-For aggregated cloud works, automatic reading continues only within the current edition group and stops at its end. Select another edition explicitly through the chapter list.
-
-On Android and iOS, automatic reading keeps the screen awake by default. This can be disabled in reader settings. Stopping, backgrounding or leaving restores system sleep. Image waiting, screen-awake and original pixel dimension settings inherit global, device and comic preferences.
+- **Advancement modes**: Paginated gallery modes turn pages according to **Auto page-turn interval** (default `5s`, range `1–20s`; zooming in pauses page turns). Vertical continuous and webtoon modes scroll smoothly (staying scrollable while zoomed and advancing chapters only after reaching the bottom of the final page).
+- **Slow or broken images** (**Reader → Automatic reading**): By default, auto-reading waits for each page to load. Enabling **Skip unavailable images during auto-reading** skips failed images at normal cadence and advances past still-loading images once **Unavailable image wait time** expires (default `10s`, range `1–60s`, counting only unobstructed foreground time; touching the screen, opening menus, or backgrounding pauses the timer).
+- **Wake lock & edition boundaries**: Android and iOS enable **Keep screen on during auto-reading** by default, releasing the wake lock on pause, backgrounding, or exit. Multi-edition cloud comics stop at the end of the active edition rather than crossing into another edition automatically.
 
 ## Manual page turns and two-page reading
 
-In vertical continuous and waterfall modes, tapping a page-turn region or using a page-turn key moves about 90% of the visible height in either direction. The overlap makes it easier to follow dialogue through a tall image. Volume-key page turns use the same distance when enabled.
+- **90% viewport paging for vertical strips**: In vertical continuous and webtoon modes, tapping tap-zones, pressing keyboard navigation keys, or using Android volume-key paging scrolls **~90% of the visible height** per step—leaving ~10% overlap so dialogue across tall panels stays easy to follow.
+- **Equal-height two-page spreads**: In horizontal gallery mode, set **Pages per screen (landscape)** or **Pages per screen (portrait)** to `2` under **Layout**. Paired pages render side-by-side at equal height while preserving aspect ratios; wide landscape spreads automatically take a full screen on their own before pairing resumes. Enable **Single page on first screen** so covers align double-page spreads properly.
+- **Volume & chapter number sorting**: Tap the sort button on the details page or reader chapter drawer to sort **Ascending by volume/chapter**, **Descending by volume/chapter**, or **Original order** (e.g. ordering `Ch.10, 2, Chapter 3, Ch.1` cleanly as `Ch.1, 2, Chapter 3, Ch.10` without breaking read badges or chapter links).
 
-In a horizontal gallery, set the image count for the current screen orientation to 2. Facing pages keep their proportions and line up at the top and bottom. An image wider than it is tall occupies a spread by itself. Square pages can pair with their neighbors. Enable “Show single image on first page” to display the cover on its own.
+## Original Images and Image Favorites
 
-Use the sort button in the comic details or reader chapter list to select “Volume and chapter ascending”, “Volume and chapter descending”, or the original source order. For example, ascending order places `第1话`, `2`, `Chapter 3`, and `第10话` in that sequence. Equal numbers keep their original order. Read markers, bookmarks and chapter links follow the original chapter.
+- **View original image**: Long-press a page for **~500 ms** on touchscreens (or right-click on desktop) and select **View original image** to inspect and save the full-resolution source image (compact mobile menus show **View original image** and **Save image**).
+- **Single-page image favorites**: Tap **Favorite image** on the reader toolbar to bookmark the current page. Switch to **Favorites** inside the reader's **Chapters** drawer to jump to bookmarked pages in the current comic, or browse all bookmarked pages under **Library → Image Favorites**.
 
 ## Reading information
 
-“Settings → Browsing and Favorites → Show detailed reading progress” adds chapter and page totals to history and enabled history badges on comic cards. Chapter and group names are saved during normal reading. Older records fall back to ordinal positions without extra network requests. Grouped chapter totals refer to the current group.
+Turning on **Show detailed reading progress** under **Settings → Appearance → Status Badges** (off by default) displays detailed chapter titles and page counts in Reading History and on comic tiles with history badges enabled. Grouped chapters compute totals within the active group.
 
 ## Reading statistics
 
-Open reading statistics from Library → Reading Records to see total reading time, the number of tracked comics, and time by comic. Deleting, clearing, or automatically expiring reading history preserves these statistics. Reading the same comic from the same source again continues its accumulated time, independently of reading progress.
+Open **Settings → Reading statistics** (or tap **Reading statistics** at the top-right of **Library → History**) to view total reading time, tracked comic count, and per-comic duration rankings:
 
-Use the clear action at the top right of the statistics page to reset all statistics while keeping history and progress. Upgrading migrates reading time from remaining history; previously deleted time cannot be recovered without a backup. Statistics are included in full app-data backups and synchronization. Restoring a backup restores its statistics; older backups can only provide time still present in their history.
+- **Persisted independently of history**: Reading duration accumulates by source and comic ID in its own table—deleting history items, clearing history, or running automatic history retention **keeps your reading statistics intact**, and re-reading continues accumulating time.
+- **Reset & sync**: Choose **Clear reading statistics** from the top-right menu on the statistics page to reset durations without touching reading progress. Statistics are included in `.venera` snapshots and automatically migrate legacy history durations on upgrade or backup restore.
 
 ## Reading diagnostics
 
-Choose “Reading diagnostics” from the reader menu to start a manual capture of up to 45 seconds. Browse pages and quickly revisit them, then reopen the dialog to stop, preview and copy the report. Backgrounding, changing reading modes or leaving stops capture. Reports are cleared when the reader closes; capture is off by default and nothing is uploaded.
+To troubleshoot slow image loading or frame drops, open **⋯ → Reading diagnostics** inside the reader to record up to **45 seconds** of stage timing samples. Browse a few pages and reopen diagnostics to stop, preview, and copy the report (backgrounding, switching reader modes, or exiting stops capture automatically; off by default and never uploaded automatically).
 
-Reports contain anonymous image numbers, numeric timings, cache state and basic reader options, excluding comic content, titles, paths, URLs, accounts, scripts and error text. Read, processing, decoding and display waits help locate delays but are not CPU timings. Frame samples are not measured session FPS. Work completed before capture, including preloading, may have no stage samples.
+> [!NOTE]
+> Diagnostic reports contain only anonymous image indices, stage wait durations (fetch / process / decode / display), cache states, and basic layout settings—**never comic titles, file paths, URLs, credentials, or scripts**.

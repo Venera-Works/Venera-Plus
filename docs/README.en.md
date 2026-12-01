@@ -1,60 +1,71 @@
 # Documentation Index
 
-Default Chinese index: [README.md](README.md)
+[简体中文](README.md) · [Back to Repository Root](../README.md)
 
-This is the English companion index for `docs/`. Documents are grouped by type and use `topic.zh.md` / `topic.en.md` language suffixes. The `experiments/` directory is the exception: experiment plans and task notes are maintained in Chinese only.
+This is the English index for `docs/`. Except for research notes under `experiments/`, all formal documents are maintained in paired `topic.zh.md` and `topic.en.md` files.
 
-Guides describe the current source and configuration, which may include unreleased features. See the root [CHANGELOG](../CHANGELOG.md) for package-version differences. Historical validation, versions, and authorizations in experiment records retain their original scope.
+> [!NOTE]
+> Documentation tracks the current branch and may describe features that have not shipped in a stable release yet. Check the root [CHANGELOG](../CHANGELOG.md) for per-release changes.
 
-## Directory Rules
+## User and CLI Guides
 
-| Directory | Type | Language rule |
+- **[Import Comic & Cloud Format Guide](user/import_comic.en.md)** ([中文](user/import_comic.zh.md)): Local folder, archive, PDF, and image-based EPUB import rules, multi-volume grouping, metadata schemas, and comic archive backups.
+- **[Downloads and Missing-page Repair](user/downloads.en.md)** ([中文](user/downloads.zh.md)): Downloading original cloud files vs. per-page images, missing-page tolerance, and resumable transfers.
+- **[Multi-cloud Storage](user/multi_cloud.en.md)** ([中文](user/multi_cloud.zh.md)): Connecting Baidu Netdisk, Quark, 115, 123 Pan, OneDrive, Google Drive, and WebDAV, plus library refresh and rate-limit rules.
+- **[App Data Synchronization](user/data_sync.en.md)** ([中文](user/data_sync.zh.md)): Cross-device `.venera` snapshot sync, manual backup/migration, follow-update state merging, and keyword blocking rules.
+- **[Switching Sources and Bangumi Sync](user/bangumi_groups.en.md)** ([中文](user/bangumi_groups.zh.md)): Migrating favorites across sources, syncing reading progress to Bangumi, and configuring custom Bangumi mirrors.
+- **[Automatic Reading and Reading Information](user/automatic_reading.en.md)** ([中文](user/automatic_reading.zh.md)): Auto-advance, double-page pairing, vertical strip paging, viewing original images, reading statistics, and diagnostics.
+- **[Reader Side Margins](user/reader_width.en.md)** ([中文](user/reader_width.zh.md)): Adjusting horizontal margins in vertical continuous and webtoon modes, plus adaptive image-width targets.
+- **[Headless Mode](user/headless.en.md)** ([中文](user/headless.zh.md)): Running data sync, source script updates, and subscription checks from the command line.
+
+## Settings Pages
+
+The main navigation bar has four top-level tabs: **Home**, **Library**, **Explore**, and **Settings**. Inside **Settings**, all 12 pages are organized into four groups:
+
+| Group | Pages | What You Configure Here |
 |---|---|---|
-| `api/` | Developer APIs, extension interfaces, script contracts | Chinese and English |
-| `architecture/` | Repository structure, module boundaries, architecture rules | Chinese and English; Chinese is the default maintenance entry |
-| `development/` | Local development, builds, testing, and developer troubleshooting | Chinese and English; Chinese is the default maintenance entry |
-| `user/` | User guides, import formats, command-line usage | Chinese and English |
-| `examples/` | Minimal code examples referenced by API documentation | Shared by both language versions; comments use Simplified Chinese |
-| `experiments/` | Experiments, task tracking, technical research | Chinese only; not a public roadmap commitment |
+| **Preferences** | General · Appearance · Reader | Language, app lock, and window hotkey; theme colors and comic-card badges; global reader layout and navigation options |
+| **Content** | Library · Explore · Sources | Quick-favorite target and history retention; explore layout, search sources, and keyword filters; website extensions and cloud comic libraries |
+| **Data** | Sync · Storage · Reading statistics | Cloud accounts, app-data sync, comic archive backup, Bangumi connection, and local `.venera` import/export; local comic directory, download options, and cache cleanup; reading time and rankings |
+| **System** | Network · Advanced · About | Proxy and custom DNS; runtime logs, debug switches, and source reload; update checks and release channels |
+
+> [!TIP]
+> Open the active download queue directly via the **Downloading** button in **Library → Local Comics**.
 
 ## Developer API
 
-- [漫画源开发说明](api/comic_source.zh.md) / [Comic Source Guide](api/comic_source.en.md)
-- [JavaScript API](api/js.zh.md) / [JavaScript API](api/js.en.md)
-- [Minimal comic source example](examples/minimal_source.js) (interface template using fictitious endpoints)
+- **[Comic Source Guide](api/comic_source.en.md)** ([中文](api/comic_source.zh.md)): Models, chapter-ordering contracts, and debugging workflow for JavaScript comic source extensions.
+- **[JavaScript API](api/js.en.md)** ([中文](api/js.zh.md)): Built-in QuickJS runtime APIs for networking, HTML parsing, encoding/crypto, image processing, and UI prompts.
+- **[Minimal comic source example](examples/minimal_source.js)**: Self-contained starter template using fictitious example domains.
 
 ## Architecture
 
-- [项目结构约定](architecture/project_structure.zh.md) / [Project Structure](architecture/project_structure.en.md)
+- **[Project Structure](architecture/project_structure.en.md)** ([中文](architecture/project_structure.zh.md)): Directory boundaries across `lib/` and `test/`, feature entry files, and import-direction rules.
 
 ## Development and Builds
 
-- [构建与开发](development/build.zh.md) / [Build and Development](development/build.en.md)
-- [依赖治理](development/dependencies.zh.md) / [Dependency Governance](development/dependencies.en.md)
-- [Git 依赖接管与替换审计](development/dependency_audit.zh.md) / [Git Dependency Audit](development/dependency_audit.en.md)
-
-## User And CLI
-
-- [本地漫画导入](user/import_comic.zh.md) / [Import Comic](user/import_comic.en.md)
-- [应用数据同步](user/data_sync.zh.md) / [App Data Synchronization](user/data_sync.en.md)
-- [漫画换源与 Bangumi 同步](user/bangumi_groups.zh.md) / [Switching Sources and Bangumi Sync](user/bangumi_groups.en.md)
-- [多网盘存储](user/multi_cloud.zh.md) / [Multi-cloud Storage](user/multi_cloud.en.md)
-- [条漫左右边距](user/reader_width.zh.md) / [Reader Side Margins](user/reader_width.en.md)
-- [无头命令模式](user/headless.zh.md) / [Headless Mode](user/headless.en.md)
-- [自动阅读与阅读信息](user/automatic_reading.zh.md) / [Automatic Reading](user/automatic_reading.en.md)
-- [下载与缺页补下载](user/downloads.zh.md) / [Downloads](user/downloads.en.md)
+- **[Build and Development](development/build.en.md)** ([中文](development/build.zh.md)): FVM setup, prebuilt native dependencies, quality gates, per-platform packaging, and release workflows.
+- **[Dependency Governance](development/dependencies.en.md)** ([中文](development/dependencies.zh.md)): Native dependency constraints, Git dependency pinning rules, and upgrade checklists.
+- **[Git Dependency Audit](development/dependency_audit.en.md)** ([中文](development/dependency_audit.zh.md)): Provenance audit, patch scope, and replacement requirements for pinned Git packages.
 
 ## Experiments
 
-- [图片增强实验](experiments/image_enhancement.zh.md)
-- [CopyManga 图片请求兼容性技术预研](experiments/copy_manga_compatibility.zh.md)
-- [VeneraPlus 品牌与应用身份迁移计划](experiments/venera_plus_identity_migration.zh.md)
+- [图片增强实验](experiments/image_enhancement.zh.md) (Chinese only)
+- [CopyManga 图片请求兼容性技术预研](experiments/copy_manga_compatibility.zh.md) (Chinese only)
+- [VeneraPlus 品牌与应用身份迁移计划](experiments/venera_plus_identity_migration.zh.md) (Chinese only)
 
-## Maintenance Rules
+## Directory Rules and Maintenance Principles
 
-- Keep the root README focused on the most useful user-facing entry points.
-- Except for `experiments/`, every new document should have both Chinese and English versions.
-- Chinese documents are the default entry. If the two versions cannot be perfectly synchronized, keep the Chinese version complete and accurate first.
-- Keep behavior, defaults, and limitations aligned across both languages. Core lockfiles, `pubspec.yaml`, and `pubspec.lock` define dependency versions. Check links, anchors, and examples as needed, without presenting historical test output as current verification.
-- `experiments/` documents record decisions, risks, and tasks before a feature is stable.
-- Comic source documents describe only the extension interface and runtime contract. They must not provide, recommend, maintain, or verify third-party comic sources.
+| Subdirectory | Purpose | Language Policy |
+|---|---|---|
+| `user/` | End-user guides, file layout rules, and CLI usage | Chinese and English |
+| `api/` | Extension developer guides and JS runtime references | Chinese and English |
+| `architecture/` | Directory boundaries, module contracts, and import rules | Chinese and English (Chinese is the primary entry) |
+| `development/` | Local setup, builds, testing, and troubleshooting | Chinese and English (Chinese is the primary entry) |
+| `examples/` | Minimal code samples referenced by API guides | Shared across both languages; comments in Simplified Chinese |
+| `experiments/` | Technical research, design notes, and migration tracking | Chinese only; not a public roadmap commitment |
+
+- **Focused root README**: Keep the root `README.md` concise and user-oriented; place detailed guides under `docs/`.
+- **Bilingual parity**: Keep behavior, defaults, UI paths, and internal anchors synchronized across `.zh.md` and `.en.md` pairs (with Chinese maintained first when changes land).
+- **Source of truth**: Rely on `pubspec.yaml`, `pubspec.lock`, and native lockfiles for exact versions; never present historical test logs as current verification.
+- **Extension boundary**: Comic source documentation covers only the extension interface and runtime contract, and must never provide, recommend, maintain, or verify third-party comic sources.

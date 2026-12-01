@@ -108,7 +108,7 @@ All `Convert` functions execute synchronously and operate on `ArrayBuffer` for b
 
 `comic.onImageLoad` and `comic.onThumbnailLoad` return configuration objects:
 
-`onImageLoad(url, comicId, epId, target)` may return asynchronously; `onThumbnailLoad(url)` must return synchronously. Reader preloading uses the effective layout `target` too. Operations without viewport constraints, such as saving, copying, or sharing originals, may receive `null`.
+`onImageLoad(url, comicId, epId, target)` may return asynchronously. `onThumbnailLoad(url)` must return synchronously. Reader preloading uses the effective layout `target`. Operations without viewport constraints, such as viewing, saving, copying, or sharing originals, can pass `null`.
 
 | Field | Type | Description |
 |---|---|---|

@@ -108,7 +108,7 @@ try {
 
 `comic.onImageLoad` 与 `comic.onThumbnailLoad` 返回普通对象配置图片请求：
 
-`onImageLoad(url, comicId, epId, target)` 可以异步返回，`onThumbnailLoad(url)` 必须同步返回。阅读器的预加载同样使用当前有效的 `target`；保存、复制或分享原图等无视口约束的操作可传入 `null`。
+`onImageLoad(url, comicId, epId, target)` 可以异步返回，`onThumbnailLoad(url)` 必须同步返回。阅读器预加载使用当前生效的 `target`。查看、保存、复制或分享原图等无视口约束的操作可传入 `null`。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|

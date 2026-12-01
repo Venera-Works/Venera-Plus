@@ -1,29 +1,42 @@
 # Downloads and missing-page repair
 
-[中文](downloads.zh.md) · [Import Comic](import_comic.en.md)
+[简体中文](downloads.zh.md) · [Import Comic](import_comic.en.md) · [Documentation Index](../README.en.md)
+
+Click **Downloading** in the top bar of **Library → Local Comics** to view, pause, or resume active download tasks. Default download preferences live under **Settings → Storage → Download**, where **Download threads** can be set between `1` and `16` (default: `5`).
 
 ## Download from cloud libraries
 
-Choose **Download** from comic details or the reader's chapter list to save the cloud originals. **Download as images** starts unchecked each time you open the picker. Turn it on to use page-by-page downloads and missing-page repair. When adding to a comic from the same source, follow the picker prompt to match the format of the local copy.
+When you tap **Download** from a cloud comic's details page or reader chapter list, you can choose between two storage modes:
 
-- Use **Download original file** to save a whole ZIP/CBZ, image-based EPUB, or PDF. Turn on **Download as images** to select individual chapters inside it.
-- For works with several volumes, select which volumes to download. Each keeps its own original file. For image folders, select chapters to save with their original image names and relative paths.
-- A single choice applies to all cloud library comics in a favorites batch. The batch downloads each complete work and keeps the existing download behavior for website sources. Cancel the picker to cancel the batch.
+| Download Mode | Default State | When to Use & How It Works |
+|---|---|---|
+| **Original files** | Enabled by default (**Download as images** unchecked) | Saves original `ZIP / CBZ`, `PDF`, or image-based `EPUB` archives—or original image folders—byte-for-byte alongside any cover and metadata files. Multi-volume titles let you pick individual volumes. |
+| **Download as images** | Unchecked each time the dialog opens | Saves selected chapters as individual page images. Choose this when you only want specific chapters inside a single `ZIP / CBZ / EPUB / PDF`, or when you need per-page missing-page repair. |
 
-After pausing or restarting the app, open **Library → Local Comics** to read the content already available. Resume from the download queue or choose **Resume download** from the local comic menu. Images from folders are readable offline once saved. ZIP/CBZ and image-based EPUB pages become available after the image data and the data needed to read it have been written. PDF pages become available as their required data arrives. If a PDF needs the complete file to repair its index, reading starts after the file and index are ready. Each volume becomes readable according to its own download progress.
-
-Completed work folders in the download location contain the original files and any cover or metadata sidecars already present in the cloud. These files are byte-for-byte identical to the cloud copies. Standalone files keep their filenames. Volumes and image folders keep filenames and paths relative to the work folder. The app keeps the comic's source, details, and reading progress.
+- **Appending and batch downloads**: When downloading additional chapters/volumes for a cloud comic that already has a local copy, keep the same storage mode as the existing local copy. Batch downloads started from Favorites apply your chosen mode to every cloud title in that batch (downloading full works; canceling aborts the batch), while website extensions always download as images.
+- **Offline reading during partial downloads**: If a transfer is paused or the app restarts, already-downloaded content can be read offline from **Library → Local Comics**, and resumed anytime via **Downloading** or the comic menu's **Continue download**:
+  - **Image folders**: Pages become readable as soon as each image file is saved.
+  - **ZIP / CBZ & image-based EPUB**: Pages become readable once their image entries and required archive index bytes are written.
+  - **PDF**: Readable page-by-page as chunks arrive, except damaged PDFs whose cross-reference index requires the full file to repair.
 
 ## Allow unavailable images
 
-“Continue past unavailable images” is off by default in an image task's menu. Change “Continue past unavailable images by default” for new tasks under Settings → Storage and Sync → Local Storage and Downloads. Existing and restored tasks keep their own option. When enabled, exhausted connection failures, HTTP 404/410 and unsupported image data are recorded as missing pages while other pages continue. Authentication, certificate, cancellation and local write failures still stop the task.
+By default, an image download task stops if any page fails to download. To skip broken pages and finish downloading the remaining images, enable missing-page tolerance at either level:
+
+- **Global default for new tasks**: Turn on **Skip unavailable images when downloading** under **Settings → Storage → Download** (off by default).
+- **Per-task override**: Toggle **Continue with available images** in an individual task's menu. Existing tasks and tasks restored after restart keep their own setting.
+
+When enabled, exhausted network retries, `404 / 410` missing images, and unsupported image bytes are recorded as missing pages while the rest of the chapter continues. Authentication errors, TLS certificate failures, manual cancellation, and local disk-write errors still stop the task immediately.
 
 ## Repair missing pages
 
-Incomplete tasks enter “Waiting for missing pages” and allow the queue to continue. The local library displays the missing-page count and lets you read completed pages, with placeholders preserving original page numbers. Use “Retry missing images” in the task or local comic menu to repair only missing pages. Options and missing positions survive restart; restored tasks stay paused.
+- **Non-blocking queue**: Tasks that finish with skipped images enter a **Missing pages** state without blocking subsequent tasks in the queue.
+- **Placeholder reading & targeted retry**: Local Comics displays the missing-page count; available pages can be read normally while missing slots keep their page numbers with placeholders. Selecting **Retry missing images** from the queue or local comic menu fetches only the missing pages without re-downloading completed ones.
+- **Persistence & removal**: Missing-page records survive restarts (restored in a paused state). Removing a missing-page task from the queue keeps your downloaded local pages so you can start a repair task again later. If the upstream chapter's page list has changed, re-download that chapter instead.
 
-Removing an incomplete task keeps its local pages. A repair task can still be created from the local comic menu. If the source page list has changed, download the affected chapter again. Export and archive operations require all missing pages to be repaired first.
+> [!IMPORTANT]
+> Exporting or archiving a comic is disabled until all missing pages are repaired, preventing incomplete backups.
 
 ## Android background downloads
 
-User-started Android downloads use a foreground service with progress notifications and a notification pause action. Temporary connection failures have bounded exponential backoff; validated connectivity and foreground events can wake an existing wait. User-paused tasks are not restarted. The service shares the app process lifetime; force-stop and manufacturer power restrictions can still interrupt downloads.
+On Android, active downloads run with a foreground service that shows progress in the notification shade and supports pausing directly from the notification. Temporary network drops retry with capped backoff and wake early when connectivity returns or the app comes back to the foreground, without resuming tasks you paused manually. Because the service shares the app process, force-stopping the app or aggressive OEM battery killers will still interrupt transfers.
