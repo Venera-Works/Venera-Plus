@@ -235,7 +235,7 @@ Extracted CBZ folders exported by VeneraPlus pair flat images with a UTF-8 `meta
 
 When connected under **Settings → Sync → Bangumi** (with write access on the remote folder):
 
-- **Conservative exact matching**: Enabling **Auto metadata scrape** (off by default) strips common release/language/scanlation brackets, extracts explicit author hints, and requires an exact title match (including CJK traditional/simplified and full/half-width variants; magazine issues keep exact issue dates). Ambiguous candidates remain `noMatch` (persisted locally so refreshes do not re-query repeatedly).
+- **Conservative exact matching**: Enabling **Auto metadata scrape** (off by default) strips common release/language/scanlation brackets, extracts explicit author hints, and requires an exact title match, including traditional/simplified Chinese and full/half-width variants. Magazine issues keep their exact dates. If the full title has no match, the app tries removing unfamiliar, space-separated trailing brackets and requires corroboration from the author or an independent member title. Ambiguous candidates and conflicting member titles remain `noMatch`, which is stored locally to avoid repeated searches on refresh.
 - **Create-only safety**: Automatic scraping writes new `metadata.json` files using create-only requests (merging official `meta_tags` and top 10 user tags without downloading Bangumi covers) and never overwrites existing or malformed JSON files.
 - **Manual re-scrape & binding**:
   - Use **⋯ → Re-scrape metadata** on a cloud comic's details page anytime, even when global auto-scrape is off.

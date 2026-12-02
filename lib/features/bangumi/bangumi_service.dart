@@ -292,15 +292,26 @@ class BangumiService {
         if (subject.id > 0) results.putIfAbsent(subject.id, () => subject);
       }
     }
-    final exact = results.values
-        .where(
-          (subject) => hints.names.any((name) => hints.matches(name, subject)),
-        )
-        .toList(growable: false);
+    const detailLimit = 5;
     final details = <int, BangumiSubject>{};
     final people = <int, List<BangumiSubjectPerson>>{};
 
-    Future<bool> validSubject(BangumiSubject subject) async {
+    List<BangumiSubject> matchingResults({required bool strippedSuffix}) =>
+        results.values
+            .where((result) {
+              final subject = details[result.id] ?? result;
+              return hints.names.any(
+                (name) =>
+                    name.strippedSuffix == strippedSuffix &&
+                    hints.matches(name, subject),
+              );
+            })
+            .toList(growable: false);
+
+    Future<bool> validSubject(
+      BangumiSubject subject, {
+      required bool allowStrippedSuffix,
+    }) async {
       Future<bool> authorsMatch(Iterable<String> names) async {
         for (final name in names) {
           final key = BangumiMetadataHints.chineseKey(name);
@@ -328,7 +339,10 @@ class BangumiService {
       }
 
       Future<bool> validName(BangumiMetadataName name) async {
-        if (!hints.matches(name, subject)) return false;
+        if (name.strippedSuffix && !allowStrippedSuffix ||
+            !hints.matches(name, subject)) {
+          return false;
+        }
         if (name.needsCorroboration &&
             hints.authors.isEmpty &&
             name.authors.isEmpty &&
@@ -366,36 +380,48 @@ class BangumiService {
     }
 
     Future<({BangumiSubject? subject, bool complete})> confirm(
-      List<BangumiSubject> candidates,
-    ) async {
-      if (details.length + candidates.length > 5) {
+      List<BangumiSubject> candidates, {
+      bool allowStrippedSuffix = false,
+    }) async {
+      final unknownCount = candidates
+          .where((candidate) => !details.containsKey(candidate.id))
+          .length;
+      if (details.length + unknownCount > detailLimit) {
         return (subject: null, complete: false);
       }
       BangumiSubject? matched;
       for (final candidate in candidates) {
-        final detailed = await request(
+        final detailed = details[candidate.id] ??= await request(
           (gateway) => gateway.getSubject(candidate.id),
         );
-        details[candidate.id] = detailed;
-        if (!await validSubject(detailed)) continue;
+        if (!await validSubject(
+          detailed,
+          allowStrippedSuffix: allowStrippedSuffix,
+        )) {
+          continue;
+        }
         if (matched != null) return (subject: null, complete: false);
         matched = detailed;
       }
       return (subject: matched, complete: true);
     }
 
-    if (exact.isNotEmpty) {
-      final confirmed = await confirm(exact);
-      if (confirmed.subject != null || !confirmed.complete) {
-        return confirmed.subject;
-      }
+    final exact = await confirm(matchingResults(strippedSuffix: false));
+    if (exact.subject != null || !exact.complete) return exact.subject;
+
+    final unchecked = results.values
+        .where((subject) => !details.containsKey(subject.id))
+        .toList(growable: false);
+    if (details.length + unchecked.length <= detailLimit) {
+      final aliases = await confirm(unchecked);
+      if (aliases.subject != null || !aliases.complete) return aliases.subject;
     }
-    final fallback = await confirm(
-      results.values
-          .where((subject) => !details.containsKey(subject.id))
-          .toList(growable: false),
+
+    final shortened = await confirm(
+      matchingResults(strippedSuffix: true),
+      allowStrippedSuffix: true,
     );
-    return fallback.subject;
+    return shortened.subject;
   }
 
   static bool _isAuthorRelation(String relation) {

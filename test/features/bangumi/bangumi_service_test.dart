@@ -335,6 +335,32 @@ void main() {
     },
   );
 
+  test('stripping unknown suffixes requires a unique author match', () async {
+    connectSettings();
+    const title = '[作者甲] 星河纪行 [中国語] [自定义注记] [DL版]';
+    final correct = subject(title: '星河纪行', authors: ['作者甲']);
+    final wrongAuthor = subject(id: 43, title: '星河纪行', authors: ['作者乙']);
+    final sameAuthor = subject(id: 44, title: '星河纪行', authors: ['作者甲']);
+    gateway.subjects.addAll({
+      for (final candidate in [correct, wrongAuthor, sameAuthor])
+        candidate.id: candidate,
+    });
+
+    for (final (results, expectedId) in [
+      ([wrongAuthor, correct], correct.id),
+      ([wrongAuthor], null),
+      ([correct, sameAuthor], null),
+    ]) {
+      gateway.searchResults = results;
+      final matched = await service.matchSubjectForMetadata(
+        title,
+        directoryTitle: title,
+        fileNames: ['$title.zip'],
+      );
+      expect(matched?.id, expectedId);
+    }
+  });
+
   test('an unlabeled author word remains part of the title', () async {
     connectSettings();
     gateway.searchResults = [

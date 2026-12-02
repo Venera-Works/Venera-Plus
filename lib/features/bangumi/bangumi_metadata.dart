@@ -18,6 +18,7 @@ class BangumiMetadataName {
     this.title, {
     this.authors = const [],
     this.needsCorroboration = false,
+    this.strippedSuffix = false,
   }) : key = BangumiMetadataHints.normalize(title),
        chineseKey = BangumiMetadataHints.chineseKey(title),
        issue = BangumiMetadataHints.issueOf(title);
@@ -25,6 +26,7 @@ class BangumiMetadataName {
   final String title;
   final List<String> authors;
   final bool needsCorroboration;
+  final bool strippedSuffix;
   final String key;
   final String chineseKey;
   final String? issue;
@@ -154,10 +156,14 @@ class BangumiMetadataHints {
       addKeyword(primary.first.title);
       addVariant(primary.first.title);
     }
+    // 在查询预算内为去掉后缀的书名保留一个搜索词。
+    final shortened = names.where((name) => name.strippedSuffix).firstOrNull;
+    if (shortened != null) addKeyword(shortened.title);
     for (final member in members) {
       addKeyword(member.first.title);
     }
     for (final name in names) {
+      if (name.strippedSuffix) continue;
       addKeyword(name.title);
       addVariant(name.title);
     }
@@ -275,13 +281,37 @@ class BangumiMetadataHints {
         title = bracket[1] ?? bracket[2] ?? bracket[3]!;
       }
       if (title.isEmpty || _generic.hasMatch(title)) return;
-      result.add(
-        BangumiMetadataName(
-          title,
-          authors: [...labeledAuthors, ...creator],
-          needsCorroboration: corroboration || needsCorroboration,
-        ),
+      final name = BangumiMetadataName(
+        title,
+        authors: [...labeledAuthors, ...creator],
+        needsCorroboration: corroboration || needsCorroboration,
       );
+      result.add(name);
+
+      final shortenedNames = <BangumiMetadataName>[];
+      while (true) {
+        final suffix = _trailingBracket.firstMatch(title);
+        // 紧贴书名的括号可能是正题的一部分。
+        if (suffix == null || suffix.start == 0 || title[suffix.start] != ' ') {
+          break;
+        }
+        final marker = suffix[1] ?? suffix[2] ?? suffix[3]!;
+        final volume = RemoteComicVolumeName.parse('$marker.cbz');
+        if (volume.numbered && volume.unit.isNotEmpty) break;
+        title = title.substring(0, suffix.start).trimRight();
+        if (_generic.hasMatch(title) || issueOf(title) != name.issue) break;
+
+        final shortened = BangumiMetadataName(
+          title,
+          authors: name.authors,
+          needsCorroboration: true,
+          strippedSuffix: true,
+        );
+        if (shortened.key.isNotEmpty && shortened.key != name.key) {
+          shortenedNames.add(shortened);
+        }
+      }
+      result.addAll(shortenedNames.reversed);
     }
 
     var candidate = remaining;
