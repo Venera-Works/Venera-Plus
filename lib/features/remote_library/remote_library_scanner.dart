@@ -669,6 +669,13 @@ class _RemoteLibraryScanner {
       final work = await directoryWork(id, entries, depth);
       if (work != null) return [...?knownArchives, work];
       final archiveComics = knownArchives ?? await archives(entries, id);
+      if (archiveComics.length == 1) {
+        final archiveWork = archiveComics.single.work;
+        if (archiveWork != null && archiveWork.family == null) {
+          return archiveComics;
+        }
+      }
+
       final chapterArchives = <_RemoteDiscoveredDirectory>[];
       final version = _directoryContentVersion(directory, entries);
       Future<List<_RemoteDiscoveredDirectory>> current({

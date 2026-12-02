@@ -34,6 +34,7 @@ void main() {
   late RemoteLibraryEngine engine;
   late ComicSource source;
   final ranges = <_TrackedRange>[];
+  final fullImagePaths = <String>{};
   final clients = <Dio>[];
   var nonRangeRequests = 0;
 
@@ -49,6 +50,7 @@ void main() {
     RemoteLibrarySource.archiveSchedulerFactory = () =>
         RemoteReadScheduler(minInterval: Duration.zero);
     ranges.clear();
+    fullImagePaths.clear();
     nonRangeRequests = 0;
     probe = _PdfProbe();
     RemotePdfReader.debugOpenDocument = probe.open;
@@ -68,7 +70,12 @@ void main() {
       ).firstMatch(rangeHeader ?? '');
       if (match == null) {
         nonRangeRequests++;
-        request.response.statusCode = 400;
+        if (rangeHeader == null && fullImagePaths.contains(path)) {
+          request.response.headers.contentType = ContentType('image', 'jpeg');
+          request.response.add(file.bytes);
+        } else {
+          request.response.statusCode = 400;
+        }
         await request.response.close();
         return;
       }
@@ -218,6 +225,230 @@ void main() {
         ranges.every((r) => r.path == '/library/混排作品 %/Nedpy_02.epub'),
         isTrue,
         reason: 'Only the selected volume must be opened',
+      );
+    },
+  );
+
+  test(
+    'refresh replaces stale directory comics with one work in each ZIP layout',
+    () async {
+      const title = '神鬼妖怪桃花緣';
+      const folder = '[yam]神鬼妖怪桃花緣 [Chinese]';
+      final coverBytes = image.encodeJpg(image.Image(width: 4, height: 4));
+      final firstPages = [
+        image.encodeJpg(image.Image(width: 6, height: 4)),
+        image.encodeJpg(image.Image(width: 8, height: 4)),
+      ];
+      final volumes = [
+        _createZip(1, cover: coverBytes, firstPage: firstPages[0]),
+        _createZip(2, firstPage: firstPages[1]),
+      ];
+      final library = engine.library;
+      final repository = RemoteLibraryRepository.instance;
+      final cacheKey = 'remote-library:${library.id}';
+      await repository.setLastSuccessfulSync(cacheKey, 1);
+
+      for (final (root, zipSubdirectory) in const [
+        ('/nested/.标准/', 'zip/'),
+        ('/flat/.标准/', ''),
+      ]) {
+        final folderId = '$root$folder/';
+        final volumePaths = [
+          '$folderId$zipSubdirectory[yam] $title 1卷.zip',
+          '$folderId$zipSubdirectory[yam] $title 2卷.zip',
+        ];
+        store.texts['${folderId}metadata.json'] = RemoteTextFile(
+          content: jsonEncode({'title': title, 'author': 'yam', 'tags': []}),
+        );
+        for (var i = 0; i < volumePaths.length; i++) {
+          store.addFile(volumePaths[i], volumes[i]);
+        }
+        await repository.upsertSummaries(cacheKey, [
+          RemoteLibraryCachedComic(
+            id: folderId,
+            sortIndex: 0,
+            title: title,
+            author: '',
+            tags: const [],
+            cover: '',
+            snapshot: null,
+            remoteETag: null,
+            remoteModifiedAt: null,
+          ),
+        ], rootPath: root);
+
+        await engine.cancel();
+        engine = RemoteLibraryEngine(
+          library: library.copyWith(directories: [root]),
+          store: store,
+        );
+        source = engine.create();
+        final loadPage = source.explorePages.single.loadPage!;
+
+        final oldList = await loadPage(1);
+        expect(oldList.success, isTrue, reason: oldList.errorMessage);
+        expect(oldList.data.map((comic) => comic.id), [folderId], reason: root);
+        final oldSearch = await engine.loadComics(
+          1,
+          keyword: title,
+          showAuthor: true,
+        );
+        expect(oldSearch.success, isTrue, reason: oldSearch.errorMessage);
+        expect(oldSearch.data.map((comic) => comic.id), [
+          folderId,
+        ], reason: root);
+
+        final sync = await engine.synchronize(force: true, deep: false);
+        await engine.waitForBackgroundTasks();
+        expect(sync.success, isTrue, reason: sync.errorMessage);
+        final list = await loadPage(1);
+        expect(list.success, isTrue, reason: list.errorMessage);
+        expect(list.data, hasLength(1), reason: root);
+        final work = list.data.single;
+        expect(work.id, startsWith(remoteComicWorkPrefix));
+        expect(RemoteComicWork.location(work.id), (
+          directory: folderId,
+          family: null,
+        ));
+        expect(work.title, title);
+        final search = await engine.loadComics(
+          1,
+          keyword: title,
+          showAuthor: true,
+        );
+        expect(search.success, isTrue, reason: search.errorMessage);
+        expect(search.data.map((comic) => comic.id), [work.id], reason: root);
+
+        final info = await source.loadComicInfo!(work.id);
+        expect(info.success, isTrue, reason: info.errorMessage);
+        expect(info.data.chapters!.allChapters.keys, volumePaths);
+        final cover = await ImageDownloader.loadThumbnail(
+          work.cover,
+          source.key,
+          work.id,
+        ).last;
+        expect(cover.imageBytes, coverBytes);
+        for (var i = 0; i < volumePaths.length; i++) {
+          final volume = volumePaths[i];
+          final pages = await source.loadComicPages!(work.id, volume);
+          expect(pages.success, isTrue, reason: pages.errorMessage);
+          expect(
+            await ImageDownloader.loadComicImageBytes(
+              pages.data.first,
+              source.key,
+              work.id,
+              volume,
+            ),
+            firstPages[i],
+            reason: volume,
+          );
+        }
+
+        final refresh = await engine.synchronize(force: true, deep: false);
+        await engine.waitForBackgroundTasks();
+        expect(refresh.success, isTrue, reason: refresh.errorMessage);
+        final refreshedList = await loadPage(1);
+        expect(
+          refreshedList.success,
+          isTrue,
+          reason: refreshedList.errorMessage,
+        );
+        expect(refreshedList.data.map((comic) => comic.id), [
+          work.id,
+        ], reason: root);
+      }
+    },
+  );
+
+  test(
+    'a directory comic needs readable pages alongside ZIP volumes',
+    () async {
+      const folderId = '/library/Sidecar Cover Work/';
+      const coverPath = '${folderId}cover.jpg';
+      const pagePath = '${folderId}001.jpg';
+      const volumePaths = [
+        '${folderId}Sidecar Cover Work 1卷.zip',
+        '${folderId}Sidecar Cover Work 2卷.zip',
+      ];
+      final coverBytes = image.encodeJpg(image.Image(width: 4, height: 4));
+      final pageBytes = image.encodeJpg(image.Image(width: 8, height: 6));
+      final archivePageBytes = image.encodeJpg(
+        image.Image(width: 6, height: 6),
+      );
+      fullImagePaths.addAll([coverPath, pagePath]);
+      store.texts['${folderId}metadata.json'] = const RemoteTextFile(
+        content: '{"title":"Sidecar Cover Work","author":"","tags":[]}',
+      );
+      store.addFile(volumePaths[0], _createZip(1, firstPage: archivePageBytes));
+      store.addFile(volumePaths[1], _createZip(2));
+      store.addFile(coverPath, coverBytes);
+
+      final sync = await engine.synchronize(force: true, deep: false);
+      await engine.waitForBackgroundTasks();
+      expect(sync.success, isTrue, reason: sync.errorMessage);
+      final loadPage = source.explorePages.single.loadPage!;
+      final coverOnly = await loadPage(1);
+      expect(coverOnly.success, isTrue, reason: coverOnly.errorMessage);
+      expect(coverOnly.data, hasLength(1));
+      final onlyWork = coverOnly.data.single;
+      expect(onlyWork.id, startsWith(remoteComicWorkPrefix));
+      expect(RemoteComicWork.location(onlyWork.id), (
+        directory: folderId,
+        family: null,
+      ));
+      expect(onlyWork.cover, coverPath);
+      final cover = await ImageDownloader.loadThumbnail(
+        onlyWork.cover,
+        source.key,
+        onlyWork.id,
+      ).last;
+      expect(cover.imageBytes, coverBytes);
+
+      store.addFile(pagePath, pageBytes);
+      final refresh = await engine.synchronize(force: true, deep: false);
+      await engine.waitForBackgroundTasks();
+      expect(refresh.success, isTrue, reason: refresh.errorMessage);
+      final mixed = await loadPage(1);
+      expect(mixed.success, isTrue, reason: mixed.errorMessage);
+      expect(mixed.data, hasLength(2));
+      final pictureComic = mixed.data.singleWhere(
+        (comic) => comic.id == folderId,
+      );
+      final archiveWork = mixed.data.singleWhere(
+        (comic) => comic.id.startsWith(remoteComicWorkPrefix),
+      );
+
+      final pictures = await source.loadComicInfo!(pictureComic.id);
+      expect(pictures.success, isTrue, reason: pictures.errorMessage);
+      final picturePages = await source.loadComicPages!(pictureComic.id, null);
+      expect(picturePages.success, isTrue, reason: picturePages.errorMessage);
+      expect(picturePages.data, [pagePath]);
+      expect(
+        await ImageDownloader.loadComicImageBytes(
+          picturePages.data.single,
+          source.key,
+          pictureComic.id,
+          RemoteLibrarySource.rootChapterId,
+        ),
+        pageBytes,
+      );
+
+      final archives = await source.loadComicInfo!(archiveWork.id);
+      expect(archives.success, isTrue, reason: archives.errorMessage);
+      expect(archives.data.chapters!.allChapters.keys, volumePaths);
+      final archivePages = await source.loadComicPages!(
+        archiveWork.id,
+        volumePaths.first,
+      );
+      expect(archivePages.success, isTrue, reason: archivePages.errorMessage);
+      expect(
+        await ImageDownloader.loadComicImageBytes(
+          archivePages.data.first,
+          source.key,
+          archiveWork.id,
+          volumePaths.first,
+        ),
+        archivePageBytes,
       );
     },
   );
@@ -1294,12 +1525,12 @@ Uint8List _createEpub(int revision) {
   return Uint8List.fromList(archive.ZipEncoder().encodeBytes(book, level: 0));
 }
 
-Uint8List _createZip(int revision) {
+Uint8List _createZip(int revision, {Uint8List? cover, Uint8List? firstPage}) {
   final book = archive.Archive();
   void add(String name, List<int> bytes) =>
       book.addFile(archive.ArchiveFile.noCompress(name, bytes.length, bytes));
-  add('Book/cover.jpg', [9, revision]);
-  add('Book/01.jpg', [1, revision]);
+  add('Book/cover.jpg', cover ?? [9, revision]);
+  add('Book/01.jpg', firstPage ?? [1, revision]);
   add('Book/02.jpg', [2, revision]);
   add('Book/03.jpg', [3, revision]);
   add('Book/padding.bin', List.filled(2 * 1024 * 1024, 42));
