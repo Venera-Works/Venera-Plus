@@ -1,261 +1,116 @@
 # 项目结构约定
 
-本文档记录 `lib/` 与 `test/` 的目录边界，用于后续新增功能、迁移旧代码和审查结构调整。
+[English](project_structure.en.md) · [返回文档索引](../README.md)
 
-## 总体原则
+本文档定义 `lib/` 与 `test/` 的目录分层、功能域入口和模块依赖方向，用于指导新增功能、重构迁移与代码审查。
 
-- `app_shell/` 放应用壳层入口，例如鉴权页、首页编排、主导航壳（包含 Home / Library / Explore / Settings 四主导航组织与 `LibraryPage` 书库容器）。
-- `app_runtime/` 放应用运行时组装，例如启动初始化、更新检查、调试重载和无头命令入口。
-- 优先按功能域归集代码。一个功能同时包含状态、数据模型、服务、页面和子组件时，应放在同一个 `features/<domain>/` 下。
-- 不再新增 `pages/` 目录；应用级入口放入 `app_shell/`，业务页面放入对应 `features/<domain>/`。
-- `foundation/` 放跨业务域的应用基础能力，例如应用状态、初始化协议、导航与启动项设置契约（`navigation_settings.dart`）、异步队列、通用 Dart 扩展、常量、日志、本地化、中文转换、文件系统基础工具、文件类型识别、平台文件交互、节流任务调度、图片处理、图片 provider 基类、阅读历史元数据契约、平台连接和通用数据基建。
-- `components/` 放可跨页面复用的 UI 组件。若组件只服务某个业务域，应放回对应的 `features/<domain>/`。
-- `foundation/app.dart` 只作为 `App` 单例入口，不再 re-export `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- 任何文件若使用 BuildContext、Widget、TextStyle 或 Color 扩展，应显式引用实际使用的 `foundation/context.dart` 或 `foundation/widget_utils.dart`，避免把应用状态入口当作 UI 扩展桶。
-- `utils/` 已退场。新增工具应先判断归属：跨功能域基础能力放入 `foundation/`，带明确业务语义的工具放入对应功能域。
-- 文件路径、文件名清洗、目录复制、文件系统扩展和大小格式化等基础文件能力应直接引用 `foundation/file_system.dart`，避免通过平台文件交互入口绕行。
-- 文件选择、目录选择、文件保存、分享和 Android SAF IO override 等平台文件交互应归入 `foundation/file_interaction.dart`；`utils/io.dart` 已退场，不再作为导出入口。
-- 通用 Dart 扩展通过 `foundation/extensions.dart` 对外暴露；具体 List、String、Future 和 nullable collection 转换实现放在 `foundation/extensions/` 下。
-- `network/` 放通用网络、缓存、请求和文件传输基础设施；`network/webdav.dart` 统一 WebDAV 端点、认证、客户端创建和远端路径规则。业务下载任务与接口封装应放在所属功能域中。
-- `network/remote_storage/` 放统一账号与漫画库配置、WebDAV/OpenList 文件访问、Range 读取与缓存，以及同账号共享的请求调度和限流冷却；通过 `remote_storage.dart` 对外导出。账号管理和目录选择界面归 `features/storage/`，漫画识别与阅读归 `features/remote_library/`。
-- `foundation/image_provider` 只保留通用图片加载基础设施；依赖具体业务模型、缓存目录或功能域管理器的 provider 应放在所属 `features/<domain>/`。
+## 顶层目录分层
 
-## `lib/features`
+依赖方向严格自上而下（上层可依赖下层对外入口，下层严禁反向依赖上层）：
 
-`features/` 是业务代码的主要归属地。当前功能域包括：
+| 目录 | 层级定位与职责边界 | 关键依赖约束 |
+|---|---|---|
+| `lib/app_runtime/` | **运行时组装层**：启动初始化（`init.dart`）、无头命令（`headless.dart`）、Android 下载前台服务绑定、Windows 全局快捷键与跨功能域回调注入 | 对外统一经 `app_runtime.dart` 暴露；除 `main.dart` 外任何模块不得依赖本层 |
+| `lib/app_shell/` | **应用壳层**：主导航容器（`main_page.dart`）、首页（`home_page.dart`）、书库容器（`library_page.dart`）与本地鉴权页（`auth_page.dart`） | 对外统一经 `app_shell.dart` 暴露；`features/`、`routing/` 及底层模块不得反向依赖本层 |
+| `lib/routing/` | **路由与外部入口适配层**：将纯业务数据目标、Deep Link、系统文本分享、设置出口及桌面/移动 WebView 适配转换为具体页面跳转 | 作为薄适配层解耦页面跳转，避免业务模型直接耦合具体页面实现 |
+| `lib/features/` | **业务功能域层**：按业务领域归集状态、数据模型、仓储服务、页面与域内专用组件 | 外部模块优先通过各域 `<domain>.dart` 稳定入口引用，禁止直连内部实现文件 |
+| `lib/components/` | **通用 UI 组件层**：跨多个功能域复用的基础控件与弹窗封装 | 仅服务单一业务域的组件应放回对应 `features/<domain>/`；不得依赖 `features/` |
+| `lib/network/` | **通用网络与远端存储层**：HTTP 请求、缓存、Cookie、通用分块下载、`webdav.dart` 以及 `remote_storage/`（统一网盘/OpenList/WebDAV 访问、Range 缓存与限流调度） | 不得依赖 `features/`；具体业务下载任务与界面保留在所属功能域 |
+| `lib/foundation/` | **跨领域应用基建层**：`App` 单例（`app.dart`）、配置持久化（`appdata.dart`）、异步队列、日志、翻译与简繁转换、基础文件系统（`file_system.dart`）、平台文件交互与 SAF 代理（`file_interaction.dart`）、通用图片加载基类与通用扩展（`extensions.dart`） | 最底层基础能力，不得依赖任何业务功能域或壳层 |
+| `pages/` · `utils/` | **已退场历史目录** | 严禁重新新增任何 Dart 源码；新页面按职责归入 `app_shell/` 或 `features/<domain>/`，新工具归入 `foundation/` 或对应业务域 |
 
-- `bangumi/`：Bangumi Access Token 连接、漫画条目绑定、话/卷进度上传、评分编辑和设备本地失败重试。
-- `app_update/`：应用版本检测、Release 更新说明与平台附件选择、Android 安装包下载和系统安装入口；自动检查与关于页共用更新弹窗。
-- `comic_source/`：漫画源模型、解析、分类、收藏映射、标签翻译和漫画源管理等漫画源能力。
-- `comic_storage/`：跨本地目录、CBZ 与 WebDAV 复用的漫画归档元数据、图片文件规则和本地文件系统布局识别。
-- `comic_widgets/`：漫画卡片、列表、评分和跨功能域复用的漫画展示组件；内部按列表、卡片、评分等职责拆分，并通过 `comic_widgets.dart` 统一导出。
-- `comic_details/`：漫画详情页及章节、评论、收藏按钮、封面和缩略图等详情页子模块。
-- `discovery/`：发现页（统一漫画源浏览与分类视图）、分类漫画列表和排行榜等浏览发现页面；双能力书源支持左右滑动切换浏览/分类，保留浏览子页标签选择与视图状态；独立 `CategoriesPage` 已退场。
-- `favorites/`：主页收藏视图（`ReadingFavoritesView`）、本地收藏、网络收藏、收藏夹页面和收藏操作；管理与自动追更共享的可选收藏夹绑定（`readingFolder`），默认未绑定，不自动创建或改名收藏夹。`comic_update_state.dart` 提供章节、页数与时间的比较和版本确认模型，更新状态在收藏数据库中按漫画身份共享持久化。
-- `follow_updates/`：追更检测服务、请求队列和刷新结果汇总；首页、本地收藏、网络收藏和无头入口共用检测流程，自动检查用户绑定收藏夹中的漫画。
-- `history/`：阅读历史、历史记录页、图片收藏模型、图片收藏管理和图片收藏 provider（历史记录阅读入口归入书库）。
-- `image_favorites/`：图片收藏页面、图库浏览和图片查看 UI（展示入口归入书库）。
-- `local_comics/`：本地漫画库管理、下载任务，以及 `import_export/` 下的 CBZ、EPUB、PDF 导入导出工具（浏览与管理入口归入书库）。
-- `reader/`：阅读器页面、手势、章节、图片加载、瀑布流阅读实现，以及图片剪贴板写入、音量键监听等阅读场景专用平台交互。
-- `search/`：搜索首页、搜索结果页、聚合搜索页面和搜索查询过滤规则。
-- `settings/`：设置导航、共享设置控件和 12 个页面入口，按“偏好”“内容”“数据”“系统”分组。
-- `storage/`：统一网盘与 WebDAV 账号管理、授权信息导入、网页登录和远端目录选择界面。
-- `sync/`：基于统一网盘或 WebDAV 账号的应用数据同步、顶栏 `SyncActionButton`、应用数据导入导出和本地漫画备份恢复；所有同步数据通过完整快照传输，云端恢复时合并快照与本机的追更状态，不再使用独立的设备状态文件。
-- `remote_library/`：网盘与 WebDAV 在线漫画库的远端目录发现、作品聚合、元数据、按需阅读及本地索引。
+### 基础工具与 UI 扩展引用约定
 
-新增功能域时，优先采用以下形态：
+- **`foundation/app.dart` 职责收窄**：仅作为 `App` 单例入口，不再 re-export `context.dart` 或 `widget_utils.dart`。任何文件使用 `BuildContext`、`Widget`、`TextStyle` 或 `Color` 扩展时，必须显式导入 `foundation/context.dart` 或 `foundation/widget_utils.dart`；未实际访问 `App` 单例的文件不应为获取 UI 扩展而导入 `foundation/app.dart`。
+- **文件能力职责分离**：纯路径处理、文件名清洗、目录复制与体积格式化直接引用 `foundation/file_system.dart`；系统文件/目录选择器、保存对话框、分享与 Android SAF `IOOverrides` 统一引用 `foundation/file_interaction.dart`。
+- **通用 Dart 扩展**：统一通过 `foundation/extensions.dart` 导入，禁止绕过入口直接引用 `foundation/extensions/` 下的子文件。
+
+## `lib/features` 业务功能域
+
+新增功能域时推荐采用以下目录形态（目录边界以业务归属为准，不强制每个域都同时包含数据层与页面层）：
 
 ```text
 lib/features/<domain>/
-  <domain>.dart
+  <domain>.dart          # 对外稳定导出入口（export-only）
   <domain>_page.dart
   ...
 test/features/<domain>/
   <domain>_test.dart
 ```
 
-不是每个功能域都必须同时有数据层和页面层；目录边界应以业务归属为准。
+### 功能域职责与稳定入口一览
 
-外部模块应优先通过功能域入口引用能力，而不是直接依赖功能域内部实现文件。已经建立稳定入口的功能域，应在入口文件中 export 对外类型：
-- Bangumi 同步通过 `features/bangumi/bangumi.dart` 暴露模型、API、服务、设置和进度面板。
-- 漫画源功能通过 `features/comic_source/comic_source.dart` 暴露漫画源模型、服务、标签翻译和管理页面。
-- 漫画详情页通过 `features/comic_details/comic_details.dart` 暴露 `ComicPage`。
-- 浏览发现功能通过 `features/discovery/discovery.dart` 暴露统一探索页 `ExplorePage`、分类漫画列表和排行榜。
-- 收藏功能通过 `features/favorites/favorites.dart` 暴露主页收藏视图（`ReadingFavoritesView`）、收藏管理器和收藏页面。
-- 追更功能通过 `features/follow_updates/follow_updates.dart` 暴露追更后台检测服务。
-- 历史功能通过 `features/history/history.dart` 暴露历史管理器、图片收藏 provider 和历史页面。
-- 图片收藏功能通过 `features/image_favorites/image_favorites.dart` 暴露图片收藏页面和排序类型。
-- 阅读器通过 `features/reader/reader.dart` 暴露阅读页面、加载入口、章节评论页、章节完成事件和瀑布流模型。
-- 搜索功能通过 `features/search/search.dart` 暴露搜索首页、搜索结果页、聚合搜索页和搜索查询过滤规则。
-- 设置功能通过 `features/settings/settings.dart` 暴露 `SettingsPage` 和各组设置页面。偏好组包含 `GeneralSettings`、`AppearanceSettings`、`ReaderSettings`，内容组包含 `LibrarySettings`、`ExploreSettings`、`ContentSourcesPage`，数据组依次包含 `SyncSettings`、`StorageSettings`、`ReadingStatsPage`，系统组包含 `NetworkSettings`、`AdvancedSettings`、`AboutSettings`。
-- 同步功能通过 `features/sync/sync.dart` 暴露数据同步、顶栏 `SyncActionButton`、数据迁移、漫画备份和漫画归档页面。
-- 存储配置界面通过 `features/storage/storage.dart` 暴露账号管理、令牌导入、目录选择和远端位置字段。
-- 本地漫画通过 `features/local_comics/local_comics.dart` 暴露本地库、下载任务、本地漫画页面和下载队列弹窗，通过 `features/local_comics/import_export/import_export.dart` 暴露导入导出工具。
-- 远程漫画库通过 `features/remote_library/remote_library.dart` 暴露在线阅读源、作品类型和设置页面。
-外部页面、路由和测试不应绕过这些入口直接 import 内部实现文件。
+| 功能域 | 核心职责 | 对外稳定入口 |
+|---|---|---|
+| `app_update/` | 版本更新检测、Release 说明与平台安装包匹配、Android APK 下载与调起安装 | `features/app_update/app_update.dart` |
+| `bangumi/` | Bangumi 令牌连接、条目绑定、话/卷进度回传、评分编辑与本地退避重试队列 | `features/bangumi/bangumi.dart` |
+| `comic_details/` | 漫画详情页及章节列表、评论、收藏面板、封面查看器与缩略图预览 | `features/comic_details/comic_details.dart` |
+| `comic_source/` | JS 漫画源模型、解析器、脚本安装事务、JS 数据桥接、分类与标签翻译 | `features/comic_source/comic_source.dart` |
+| `comic_storage/` | 本地目录、CBZ 与云端书库共用的归档元数据解析、图片扩展名规则与目录结构识别 | `features/comic_storage/comic_storage.dart` |
+| `comic_widgets/` | 跨功能域复用的漫画卡片、列表与评分控件（状态与封面 Provider 由 `app_runtime` 注入） | `features/comic_widgets/comic_widgets.dart` |
+| `discovery/` | 统一发现页 `ExplorePage`（支持双能力源左右滑动切换浏览/分类）、分类列表与排行榜 | `features/discovery/discovery.dart` |
+| `favorites/` | 首页绑定收藏视图（`ReadingFavoritesView`）、两级本地收藏夹、网络收藏及共享追更状态模型（`comic_update_state.dart`） | `features/favorites/favorites.dart` |
+| `follow_updates/` | 自动与手动追更检查服务、并发请求队列及更新汇总（供首页、收藏页与无头模式共用） | `features/follow_updates/follow_updates.dart` |
+| `history/` | 阅读记录、独立阅读时长统计（`reading_stats` 表）、历史页面与单页图片收藏数据管理 | `features/history/history.dart` |
+| `image_favorites/` | 单页图片收藏列表、画廊视图与大图查看界面 | `features/image_favorites/image_favorites.dart` |
+| `local_comics/` | 本地书库、虚拟分类、章节图/归档/云端原件下载引擎，以及多格式导入导出与分卷模型 | `features/local_comics/local_comics.dart`、`import_export/import_export.dart` |
+| `reader/` | 阅读器主页面、排版视图、手势、章节完成通知、剪贴板写图与音量键监听 | `features/reader/reader.dart` |
+| `remote_library/` | 网盘与 WebDAV 在线漫画库的目录扫描、分卷聚合、元数据刮削、按需阅读与后台 Isolate 索引 | `features/remote_library/remote_library.dart` |
+| `search/` | 搜索首页、单源结果页、跨库聚合搜索及本地/云端共用的查询与多标签过滤规则 | `features/search/search.dart` |
+| `settings/` | 设置主导航（偏好/内容/数据/系统四组十二项，见[设置入口](../README.md#设置入口)）及通用设置控件 | `features/settings/settings.dart` |
+| `storage/` | 统一网盘与 WebDAV 账号管理、网页登录授权、令牌导入及远端目录选择器 UI | `features/storage/storage.dart` |
+| `sync/` | `.venera` 应用数据同步、顶栏 `SyncActionButton`、手动数据迁移与本地漫画归档云备份 | `features/sync/sync.dart` |
 
-漫画归档元数据和跨存储介质复用的文件规则统一通过 `features/comic_storage/comic_storage.dart` 暴露；本地漫画、CBZ 和 WebDAV 不应分别复制这些规则，也不应绕过入口直接引用其实现文件。
+### 远程漫画库边界说明
 
-### 远程漫画库边界
+- **严格入口封装**：外部代码统一通过 `features/remote_library/remote_library.dart` 访问 `RemoteLibrary` 前缀类型，扫描器、元数据管线与仓储实现全部封装在域内。
+- **职责拆分与常驻 Isolate**：`remote_library_engine.dart` 负责漫画源适配与调度并复用 `comic_storage/` 规则；`remote_library_repository.dart` 通过常驻后台 Isolate 独占持有 `remote_library.db` 连接并自动完成旧库迁移。
+- **渐进发布与兼容**：目录扫描先发布作品摘要、后台补全元数据、按需解析分卷；列表通知自动合并并在重载期间补刷；旧版 `sourceKey` 与设置键保持向后兼容。
 
-- `remote_library.dart` 是功能域对外入口，外部模块通过该入口访问 `RemoteLibrary` 前缀的业务类型。引擎、仓储、扫描与元数据实现保留在域内，测试对应 `test/features/remote_library/`。
-- `remote_library_engine.dart` 负责漫画源适配与任务编排，目录发现和元数据处理按职责拆分，复用 `comic_storage/` 的文件与归档规则。
-- `remote_library_repository.dart` 提供异步仓储接口，由常驻 isolate 持有 SQLite 连接并执行数据库操作，负责旧库迁移至 `remote_library.db`。
-- 目录发现先发布作品摘要，元数据在后台补全，章节和分卷内容按需读取。列表变更通知合并发送，列表重载期间收到的新变更应在当前重载完成后补刷。
-- 手动刷新通过 `network/remote_storage/` 的 `list(refresh: true)` 贯通到远端目录请求，包括内置 OpenList 的刷新能力。
-- 目录与业务类型更名时，旧 `sourceKey` 和持久化设置键继续兼容，保留已有漫画库、收藏、历史及同步配置的关联。
+## 应用壳层与运行时组装
 
-## `lib/app_shell`
+### `lib/app_shell`
 
-`app_shell/` 保留应用级入口和页面编排：
+- `main_page.dart`：挂载 **主页**、**书库**、**发现**、**设置** 四个一级导航及全局顶栏（同步按钮、搜索按钮、主页右侧菜单）。
+- `home_page.dart`：承载 `ReadingFavoritesView` 展示绑定的本地收藏夹，提供下拉刷新、右侧快速拖动条与右下角阅读记录快捷入口。
+- `library_page.dart`：聚合 **漫画收藏**、**本地漫画**、**单页收藏** 与 **阅读记录** 四个子栏，记忆上次停留分栏与各自滚动位置，并通过 `NestedScrollView` 协调顶部分栏显隐与工具栏吸顶。
+- `auth_page.dart`：启动与切回前台时使用的本地应用锁鉴权页。
 
-- `main_page.dart`：主导航壳，挂载主页、书库、发现和设置四个一级入口，统一在全局顶栏展示同步按钮（`SyncActionButton`）和搜索按钮；主页的 `ReadingFavoritesMenuButton` 位于顶栏最右侧，设置通过独立 Tab 进入。
-- `home_page.dart`：首页，挂载 `favorites.ReadingFavoritesView` 展示用户绑定的收藏夹，提供选择或新建绑定、跨平台下拉刷新和右侧拖动滑块。漫画列表只使用全局顶栏，右下角阅读记录悬浮按钮与发现页刷新按钮大小一致。
-- `library_page.dart`：书库容器，聚合个人内容并记忆分栏，四个分类支持左右滑动和切换动画，保留各分类滚动位置。通过 `NestedScrollView` 和 `NestedScrollScope` 协调活动分类的滚动：分类栏上滑隐藏、下滑优先恢复，分栏工具栏吸顶；非活动分类与旁支滚动区域不接入同一内层控制器。漫画收藏首次默认“全部”，之后恢复最后查看的有效收藏夹。
-- `auth_page.dart`：应用启动和前后台切换时使用的本地鉴权页面。
-应用壳层可以依赖功能域入口；功能域不应反向依赖应用壳层。
-`app_shell.dart` 是壳层对外入口，`main.dart` 等应用组装代码应通过它引用应用级页面；`features/`、`routing/`、`foundation/`、`network/`、`utils/` 和 `components/` 不应依赖 `app_shell/`。
+### `lib/app_runtime`
 
-## `lib/app_runtime`
+- `init.dart`：串并联初始化核心基础设施与数据库，并完成**跨功能域解耦接线**（如将漫画源保存与历史变更接到 `DataSync`、将远程库注册为运行时漫画源、将阅读器章节读完事件接到本地追更确认与 Bangumi 进度上传，以及向 `comic_widgets` 注入卡片状态与封面 Provider）。
+- `android_downloads.dart`：将现有 `LocalManager` 下载队列绑定至 Android 前台服务与通知栏控制，不额外创建第二套下载引擎。
+- `windows_hotkey.dart`：组装 Windows 主窗口全局隐藏/呼出热键及其本机配置文件读写。
+- `headless.dart`：命令行 `--headless` 批处理入口。
 
-`app_runtime/` 保留应用启动和运行模式组装：
+## 测试目录组织
 
-- `init.dart`：应用启动初始化、功能域回调注册、更新检查和调试重载入口。
-- `android_downloads.dart`：将现有下载队列绑定到 Android 前台服务，处理通知栏暂停、网络恢复和生命周期，不创建第二个下载引擎。
-- `windows_hotkey.dart`：组装 Windows 主窗口全局快捷键，独立保存本机配置并通过原生通道注册。
-- `headless.dart`：无头命令模式入口。
+常规单元与 Widget 测试镜像 `lib/` 目录结构：
 
-运行时组装层可以依赖功能域、基础设施和路由入口；业务功能域不应反向依赖运行时组装。
-`app_runtime.dart` 是运行时组装对外入口，`main.dart` 等应用入口代码应通过它引用启动和无头模式能力；`app_shell/`、`features/`、`routing/`、`foundation/`、`network/`、`utils/` 和 `components/` 不应依赖 `app_runtime/`。
+- `lib/features/<domain>/` → `test/features/<domain>/`
+- `lib/foundation/`、`lib/network/`、`lib/components/`、`lib/app_runtime/`、`lib/routing/`、`tool/` → `test/` 下同名目录
+- `test/support/`：跨测试共享辅助工具（如 `sqlite.dart` 原生可用性探测）；真实文件/数据库异步等待复用 `test/widget_test_io.dart`。
 
-跨功能域的运行时连接也归 `app_runtime/` 负责。漫画源保存后的数据同步通过回调注入，远程漫画源通过附加源 provider 注入，阅读器的章节完成事件通过回调连接 Bangumi 单向进度上传；`comic_source/` 和 `reader/` 不应为了这些运行时能力反向依赖 `sync/`、`remote_library/` 或 `bangumi/`。
+平台与原生集成测试单独存放：
+- `test/integration/` 与 `test/driver/`：设备级集成测试场景（如 `platform_smoke.dart`）与宿主端截图/产物校验驱动（如 `platform_smoke_driver.dart`），入口文件刻意省略 `_test.dart` 后缀以避免被常规 `flutter test --coverage` 收集。
+- `test/native/` 与 `windows/tests/`：分别供 Android Gradle/JUnit 与 Windows C++/CTest 执行原生层测试。执行参数详见[构建与开发 — 质量检查](../development/build.zh.md#质量检查)。
 
-跨功能域复用的漫画展示组件只声明展示所需的状态与 provider 接口。收藏、历史、本地漫画封面和收藏页显示偏好由 `app_runtime/` 注入，`comic_widgets/` 不应直接依赖这些业务域的管理器或实现文件。
+## 结构边界自动门禁
 
-## `lib/pages`
+`.github/scripts/check_structure_imports.py` 会在本地与 CI 中扫描 `lib/` 下所有 `import / export / part`，拦截以下违规依赖（可通过 `--print-feature-dependencies` 查看功能域间依赖统计）：
 
-`pages/` 已退场，不再承载源码。若新增页面无法归属到现有功能域，应先判断它是应用壳层入口还是新的业务域：前者放入 `app_shell/`，后者放入 `features/<domain>/` 并提供功能域入口。
+1. **禁止恢复已退场路径**：禁止在 `lib/pages/` 或 `lib/utils/` 下新增任何 Dart 文件。
+2. **禁止逆向跨层依赖**：业务域与基础层不得依赖 `app_shell/`；除 `main.dart` 外不得依赖 `app_runtime/`；`foundation/`、`network/`、`components/` 不得依赖 `features/`。
+3. **禁止绕过解耦契约直连**：
+   - `features/comic_source/` 不得直接依赖 `history/`、`sync/` 或 `remote_library/`（共享历史契约走 `foundation/history_contract.dart`，运行时联动由 `app_runtime/` 注入）。
+   - `features/comic_widgets/` 不得直接依赖 `favorites/`、`history/` 或 `local_comics/`。
+4. **禁止绕过功能域稳定入口与恢复 `part` 大文件**：外部代码不得直接导入已建立稳定入口的功能域内部文件（其中 `remote_library/` 全量内部文件受严格保护）；`reader`、`settings`、`history`、`favorites`、`comic_details`、`comic_source`、`image_favorites` 已拆分的独立实现文件不得退回 `part / part of` 形态。
+5. **禁止间接混用 `app.dart` 扩展桶**：各受控目录中未实际使用 `App` 单例的文件不得通过 `foundation/app.dart` 间接获取 UI 扩展。
 
-## `lib/routing`
+## 结构迁移检查清单
 
-`routing/` 放应用级路由适配代码，用于把功能域中的纯数据目标、deep link、平台分享入口、设置组件出口、WebView/桌面 WebView 适配和需要页面协作的流程转换为具体页面跳转。功能域模型不应直接 import `pages/`；若需要根据业务目标打开页面，应优先在 `routing/` 中添加薄适配层。
-
-## 测试目录
-
-测试目录应尽量镜像源码目录：
-
-- `lib/features/<domain>/` 对应 `test/features/<domain>/`。
-- `lib/foundation/` 对应 `test/foundation/`。
-- `lib/network/` 对应 `test/network/`。
-- `lib/components/` 对应 `test/components/`。
-- `lib/app_runtime/` 对应 `test/app_runtime/`。
-- `lib/routing/` 对应 `test/routing/`。
-- `tool/` 对应 `test/tool/`。
-- `test/support/` 放跨测试文件复用的辅助能力，例如 `sqlite.dart` 的原生 SQLite 可用性探测；Widget 测试中的真实 IO 通过 `test/widget_test_io.dart` 协调。
-- `utils/` 已退场，不再新增对应测试目录；基础工具测试放入 `test/foundation/`，业务工具测试放入对应 `test/features/<domain>/`。
-
-对于平台冒烟与原生集成测试：
-
-- `test/integration/`：平台与原生集成测试场景代码（仅显式执行；入口文件刻意不以 `_test.dart` 结尾，如 `platform_smoke.dart`，避免被常规 `flutter test --coverage` 默认发现与收集）。
-- `test/driver/`：宿主端集成测试驱动与截图/产物强校验（如 `platform_smoke_driver.dart`，入口亦无 `_test.dart` 后缀）。
-- `test/native/`：供 Android Gradle/JUnit 使用的原生测试源码；Windows C++/CTest 测试位于 `windows/tests/`。
-- 原生集成测试的具体执行说明与参数参见[构建与开发中的质量检查说明](../development/build.zh.md#质量检查)。
-
-移动源码时，应同步移动或更新对应测试文件，并修正 package import。若当前环境缺少平台依赖导致部分测试跳过，应至少保证相关测试可编译并记录跳过原因。
-
-## 迁移检查清单
-
-每次结构迁移应完成以下检查：
-
-- 使用 `git mv` 保留文件历史。
-- 更新所有 `package:venera_plus/...` 和相对 import。
-- 使用 `rg` 确认旧路径没有残留引用。
-- 运行 `python .github/scripts/check_structure_imports.py`，确认没有受限方向的 import/export。
-- 需要记录用户可见差异时，只更新 `CHANGELOG.md` 的「未发布（Unreleased）」章节，保留已发布记录；同一功能合并描述最终结果。
-- 对本次修改的 Dart 文件执行 `fvm dart format` 和格式校验。
-- 运行针对受影响文件或目录的 `fvm flutter analyze`，以及相关的 `fvm flutter test`；已有有效结果无需重复执行。纯文档修改只检查文档。
-- 提交与分支操作仅在用户明确要求时执行。
-
-## 结构边界检查
-
-`.github/scripts/check_structure_imports.py` 会扫描 `lib/` 下的 Dart import/export，阻止新增以下方向的依赖：
-
-需要审查当前功能域依赖时，可运行 `python .github/scripts/check_structure_imports.py --print-feature-dependencies` 输出功能域之间的 import 数量；该报告用于识别后续收束目标，不要求一次性消除所有跨域依赖。
-
-- `lib/pages` 中重新新增 Dart 源码。
-- `lib/utils/tags_translation.dart`、`lib/utils/translations.dart`、`lib/utils/image.dart`、`lib/utils/io.dart`、`lib/utils/file_type.dart`、`lib/utils/init.dart`、`lib/utils/throttled_task_runner.dart`、`lib/utils/channel.dart`、`lib/utils/clipboard_image.dart`、`lib/utils/volume.dart`、`lib/utils/opencc.dart`、`lib/utils/ext.dart` 等已退场业务/应用基础文件重新出现。
-- `lib/utils/` 下重新新增任何 Dart 源码；跨功能域基础能力应进入 `foundation/`，业务专用 helper 应进入对应 `features/<domain>/`。
-- `features/`、`routing/`、`foundation/`、`network/`、`utils/`、`components/` 反向依赖 `app_shell/`。
-- `app_shell/`、`features/`、`routing/`、`foundation/`、`network/`、`utils/`、`components/` 反向依赖 `app_runtime/`。
-- `foundation/`、`network/`、`utils/`、`components/` 依赖 `features/` 或 `pages/`。
-- `features/comic_source/` 不得直接依赖 `features/history/`、`features/sync/` 或 `features/remote_library/`；共享阅读历史元数据契约应放在 `foundation/history_contract.dart`，同步和附加源由 `app_runtime/` 注入。
-- `features/comic_widgets/` 不得直接依赖 `features/favorites/`、`features/history/` 或 `features/local_comics/`；卡片状态、封面 provider、收藏页显示偏好和状态监听由 `app_runtime/` 注入。
-- `foundation/app.dart` 重新 export `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `components/` 中未使用 `App` 单例的文件通过 `foundation/app.dart` 间接引用 UI 扩展；应直接引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `components/` 中使用 BuildContext UI 扩展、Widget/TextStyle/Color helper 却未显式引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `features/comic_details/` 中未使用 `App` 单例的文件通过 `foundation/app.dart` 间接引用 UI 扩展；应直接引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `features/comic_source/` 中未使用 `App` 单例的文件通过 `foundation/app.dart` 间接引用 UI 扩展；应直接引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `features/discovery/` 中未使用 `App` 单例的文件通过 `foundation/app.dart` 间接引用 UI 扩展；应直接引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `features/history/` 中未使用 `App` 单例的文件通过 `foundation/app.dart` 间接引用 UI 扩展；应直接引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `features/local_comics/` 中未使用 `App` 单例的文件通过 `foundation/app.dart` 间接引用 UI 扩展；应直接引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `features/reader/` 中未使用 `App` 单例的文件通过 `foundation/app.dart` 间接引用 UI 扩展；应直接引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `features/search/` 中未使用 `App` 单例的文件通过 `foundation/app.dart` 间接引用 UI 扩展；应直接引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `features/settings/` 中未使用 `App` 单例的文件通过 `foundation/app.dart` 间接引用 UI 扩展；应直接引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `features/sync/` 中未使用 `App` 单例的文件通过 `foundation/app.dart` 间接引用 UI 扩展；应直接引用 `foundation/context.dart` 或 `foundation/widget_utils.dart`。
-- `features/<domain>/` 依赖 `pages/`。
-- 外部 `lib/` 代码绕过 `app_shell/app_shell.dart` 直接依赖应用壳层内部页面。
-- 外部 `lib/` 代码绕过 `app_runtime/app_runtime.dart` 直接依赖运行时组装内部文件。
-- `foundation/` 和已收窄的纯文件系统调用点通过 `utils/io.dart` 间接引用文件系统基础能力；应直接使用 `foundation/file_system.dart`。
-- 已建立稳定入口的功能域，外部 `lib/` 代码绕过入口直接依赖其内部实现文件。
-- `remote_library/` 的全部内部实现文件均受入口检查约束，外部 `lib/` 代码统一引用 `features/remote_library/remote_library.dart`。
-- `foundation/extensions.dart` 重新承载实现、import 或 part，或外部代码绕过该入口直接依赖 `foundation/extensions/` 下的分类实现文件。
-- 历史功能中图片收藏模型或管理实现绕过 `features/history/history.dart` 稳定入口，或重新作为 `history_manager.dart` 的 part。
-- 设置功能中的共享设置控件绕过 `features/settings/settings.dart` 稳定入口，或重新作为 `settings_page.dart` 的 part。
-- 设置功能中的关于页、更新日志或更新检查逻辑绕过 `features/settings/settings.dart` 稳定入口，或重新作为 `settings_page.dart` 的 part。
-- 设置功能中的外观设置逻辑绕过 `features/settings/settings.dart` 稳定入口，或重新作为 `settings_page.dart` 的 part。
-- 设置功能中的本地收藏设置逻辑绕过 `features/settings/settings.dart` 稳定入口，或重新作为 `settings_page.dart` 的 part。
-- 设置功能中的日志查看或导出逻辑绕过 `features/settings/settings.dart` 稳定入口，或重新作为 `app.dart` 的 part。
-- 设置功能中的调试工具逻辑绕过 `features/settings/settings.dart` 稳定入口，或重新作为 `settings_page.dart` 的 part。
-- 设置功能中的网络、代理或 DNS 设置逻辑绕过 `features/settings/settings.dart` 稳定入口，或重新作为 `settings_page.dart` 的 part。
-- 设置功能中的探索页偏好、筛选页配置或屏蔽词设置绕过 `features/settings/settings.dart` 稳定入口，或重新作为 `settings_page.dart` 的 part。
-- 设置功能中的应用数据、缓存、认证或同步设置绕过 `features/settings/settings.dart` 稳定入口，或重新作为 `settings_page.dart` 的 part。
-- 设置功能中的阅读器设置绕过 `features/settings/settings.dart` 稳定入口，或 `settings_page.dart` 重新声明 part library。
-
-浏览发现页面已经纳入稳定入口约束，外部代码应通过 `features/discovery/discovery.dart` 引用探索页、分类页、分类漫画列表和排行榜。
-浏览发现功能内部的分类漫画页和排行榜页不应通过 `foundation/app.dart` 间接引用 UI 扩展；仅实际访问 `App` 单例的发现页实现文件保留该入口。
-
-设置页面已经纳入稳定入口约束，外部代码应通过 `features/settings/settings.dart` 引用设置页、阅读设置和页面选择设置面板。
-设置功能内部的本地收藏设置、调试页、日志页和设置入口页不应通过 `foundation/app.dart` 间接引用 UI 扩展；仅实际访问 `App` 单例的设置实现文件保留该入口。
-
-图片收藏页面已经纳入稳定入口约束，外部代码应通过 `features/image_favorites/image_favorites.dart` 引用图片收藏 UI。
-图片收藏功能内部的图片查看页应保持独立实现文件，不应重新作为 `image_favorites_page.dart` 的 part。
-图片收藏功能内部的图库页应保持独立实现文件，不应重新作为 `image_favorites_page.dart` 的 part。
-图片收藏功能内部的条目组件应保持独立实现文件，不应重新作为 `image_favorites_page.dart` 的 part。
-
-同步功能与操作按钮已经纳入稳定入口约束，外部代码应通过 `features/sync/sync.dart` 引用同步 UI 与能力。
-同步功能内部的漫画归档页不应通过 `foundation/app.dart` 间接引用 UI 扩展；仅实际访问 `App` 单例的同步实现文件保留该入口。
-
-本地漫画页面与下载队列已经纳入稳定入口约束，外部代码应通过 `features/local_comics/local_comics.dart` 引用本地漫画 UI。
-本地漫画下载队列弹窗不应通过 `foundation/app.dart` 间接引用 UI 扩展；仅实际访问 `App` 单例的本地漫画实现文件保留该入口。
-
-漫画源管理页面和标签翻译已经纳入稳定入口约束，外部代码应通过 `features/comic_source/comic_source.dart` 引用漫画源能力。
-
-历史页面已经纳入稳定入口约束，外部代码应通过 `features/history/history.dart` 引用历史 UI。
-
-搜索页面和搜索查询过滤规则已经纳入稳定入口约束，外部代码应通过 `features/search/search.dart` 引用搜索能力。
-搜索功能内部的聚合搜索页不应通过 `foundation/app.dart` 间接引用 UI 扩展；仅实际访问 `App` 单例的搜索实现文件保留该入口。
-
-漫画展示组件已经纳入稳定入口约束，外部代码应通过 `features/comic_widgets/comic_widgets.dart` 引用漫画列表、卡片、评分控件和后续拆出的展示组件。
-
-收藏功能中的收藏动作应保持独立实现文件，并通过 `features/favorites/favorites.dart` 暴露，不应重新作为 `favorites_page.dart` 的 part。
-收藏功能内部的文件夹侧边栏应保持独立实现文件，不应重新作为 `favorites_page.dart` 的 part。
-收藏功能内部的网络收藏页应保持独立实现文件，不应重新作为 `favorites_page.dart` 的 part。
-收藏功能内部的本地收藏页应保持独立实现文件，不应重新作为 `favorites_page.dart` 的 part。
-
-漫画详情功能内部的封面查看页应保持独立实现文件，不应重新作为 `comic_page.dart` 的 part。
-漫画详情功能内部的评论页应保持独立实现文件，不应重新作为 `comic_page.dart` 的 part。
-漫画详情功能内部的操作按钮、章节列表、评论页、封面查看、评论预览和缩略图不应通过 `foundation/app.dart` 间接引用 UI 扩展；仅实际访问 `App` 单例的详情实现文件保留该入口。
-漫画详情功能内部的操作按钮组件应保持独立实现文件，外部代码不应绕过 `features/comic_details/comic_details.dart` 直接依赖。
-漫画详情功能内部的评论预览组件应保持独立实现文件，不应重新作为 `comic_page.dart` 的 part。
-漫画详情功能内部的缩略图预览组件应保持独立实现文件，不应重新作为 `comic_page.dart` 的 part。
-漫画详情功能内部的章节列表组件应保持独立实现文件，不应重新作为 `comic_page.dart` 的 part。
-漫画详情功能内部的收藏面板应保持独立实现文件，不应重新作为 `comic_page.dart` 的 part。
-漫画详情功能内部的动作 mixin 应保持独立实现文件，`comic_page.dart` 不应重新声明 part library。
-漫画源功能内部的核心模型应保持独立实现文件，并通过 `features/comic_source/comic_source.dart` 稳定入口向外暴露。
-漫画源功能内部的回调类型定义应保持独立实现文件，并通过 `features/comic_source/comic_source.dart` 稳定入口向外暴露。
-漫画源功能内部的分类数据应保持独立实现文件，并通过 `features/comic_source/comic_source.dart` 稳定入口向外暴露。
-漫画源功能内部的翻译扩展应保持独立实现文件，并通过 `features/comic_source/comic_source.dart` 稳定入口向外暴露。
-漫画源功能内部的图片加载注册应保持独立实现文件，并通过显式解析器连接漫画源管理器与网络图片层。
-漫画源功能内部的收藏数据应保持独立实现文件，并通过 `features/comic_source/comic_source.dart` 稳定入口向外暴露。
-漫画源功能内部的 JS 数据桥接应保持独立实现文件，并通过显式回调连接漫画源管理器与 JS 引擎。
-漫画源功能内部的类型桥接扩展应保持独立实现文件，并通过 `features/comic_source/comic_source.dart` 稳定入口向外暴露。
-漫画源功能内部的 JS 返回值归一化工具应保持独立实现文件，并由解析器与测试入口显式依赖。
-漫画源功能内部的主类和源配置数据应保持独立实现文件，并通过注册表回调连接漫画源管理器。
-漫画源功能内部的解析器应保持独立实现文件，并通过类型桥接和 JS 数据桥接注册函数连接运行环境。
-阅读器功能内部的章节评论页应保持独立实现文件，并通过 `features/reader/reader.dart` 稳定入口向外暴露。
-阅读器章节评论页不应通过 `foundation/app.dart` 间接引用 UI 扩展；仅实际访问 `App` 单例的阅读器实现文件保留该入口。
-阅读器功能入口 `reader.dart` 应保持 export-only，不应重新声明 part library。
-阅读器主实现 `reader_page.dart`、脚手架、图片视图、手势、漫画图片组件、加载入口和章节列表应保持普通 Dart 实现文件，不应重新作为 `reader.dart` 或 `reader_page.dart` 的 part。
-阅读器功能外部代码应通过 `features/reader/reader.dart` 引用阅读页面、加载入口、章节评论页和瀑布流模型，不应直接依赖 reader 内部实现文件。
-
-当前不再保留过渡例外；发现受限 import/export 时应通过移动代码、抽出回调或增加 `routing/` 薄适配层来恢复依赖方向。
+1. 使用 `git mv` 移动源码与对应测试文件以保留 Git 历史，并更新相关 `import`。
+2. 使用 `rg` 全仓检索确认旧路径无残留引用。
+3. 运行 `python .github/scripts/check_structure_imports.py` 确认零架构违规。
+4. 对修改的 `.dart` 文件执行 `fvm dart format` 及格式校验，并按影响范围运行针对性的 `fvm flutter analyze` 与 `fvm flutter test`。
+5. 若存在用户可见差异，仅写入 `CHANGELOG.md` 的「未发布」章节；仅在用户明确要求时执行 Git 提交操作。

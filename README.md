@@ -8,58 +8,57 @@
   ![License](https://img.shields.io/badge/License-GPL--3.0-10B981?style=flat-square)
 </div>
 
-VeneraPlus 是一款在手机和电脑上使用的漫画阅读器，可以读本地文件、网盘漫画。
+VeneraPlus 是一款跨平台开源漫画阅读器，支持在手机、平板与电脑上统一管理并阅读**本地漫画**、**网盘漫画库**与**自定义扩展源**。
 
-## 能做什么
+## 核心功能
 
-- **本地阅读**：导入图片文件夹、CBZ / CB7 / ZIP / 7Z 压缩包、PDF 和图片型 EPUB。
-- **多种阅读方式**：单页、双页、连续滚动、瀑布流，支持左右翻页、自动翻页、亮度和条漫边距调节。
-- **网盘漫画库**：连接百度网盘、夸克、115、123 云盘、OneDrive、Google Drive 或 WebDAV，按需阅读图片目录、ZIP/CBZ、图片型 EPUB 和 PDF，支持作品分卷聚合与阅读版本。
-- **收藏与进度**：管理收藏、阅读记录和下载，可关联 Bangumi 条目并向 Bangumi 同步阅读进度。可为网盘漫画刮削元数据。
-- **同步与备份**：在设备间同步收藏、设置和阅读记录，也可单独备份漫画文件。
+- **本地书架管理**：支持导入图片文件夹、`ZIP / CBZ`、`7Z / CB7`、`PDF` 与图片型 `EPUB`。其中 `ZIP / CBZ / PDF / EPUB` 默认保留原文件，支持多卷自动聚合、多版本切换与自建虚拟分类。
+- **网盘按需阅读**：内置多网盘与 WebDAV 支持（百度网盘、夸克、115、123 云盘、OneDrive、Google Drive、WebDAV），无需整包下载即可按页流式阅读云端目录与归档，也可将原文件下载到本地离线阅读。
+- **舒适阅读体验**：提供单页、双页等高配对、纵向连续滚动、瀑布流与自动翻页模式；支持条漫左右边距调节、长按查看原图、章节按卷话编号排序与单页图片收藏。
+- **收藏、刮削与追踪**：支持两级本地收藏夹、跨库聚合搜索与独立阅读时长统计；连接 **Bangumi** 后可自动或手动刮削作品元数据，并在读完章节后同步阅读进度。
+- **多端同步与归档**：通过网盘或 WebDAV 同步设置、收藏、阅读进度与统计数据，也支持将本地漫画单独打包备份到云端。
 
 ## 下载安装
 
-点击下表链接下载 **v3.2.3 正式版**，也可前往 [最新正式版发布页](https://github.com/Venera-Works/Venera-Plus/releases/latest) 查看更新：
+当前最新正式版为 **v3.2.3**，完整变更说明见 [GitHub Releases](https://github.com/Venera-Works/Venera-Plus/releases/latest)：
 
-| 设备 | 选择哪个文件 |
+| 平台 | 安装包下载与选择说明 |
 |---|---|
-| Android 手机 / 平板 | 安卓设备可下载 [arm64](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-android-arm64-v8a.apk) 版本，不清楚型号时安装 [通用版](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-android.apk) |
-| Windows | [Windows-installer.exe](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-windows-installer.exe) 安装版，或 [Windows-portable.zip](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-windows-portable.zip) 解压便携版 |
-| Linux | Ubuntu / Debian：[.deb（x64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/venera-plus_3.2.3_amd64.deb)、[.deb（ARM64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/venera-plus_3.2.3_arm64.deb)；Arch Linux：[.pkg.tar.zst（x64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/venera-plus-3.2.3-43-x86_64.pkg.tar.zst) |
-| iPhone / iPad | [.ipa](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-ios-3.2.3%2B43.ipa)，需自行签名安装 |
-| macOS | [Apple 芯片（arm64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-macos-arm64.dmg) 或 [Intel 芯片（x86_64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-macos-x86_64.dmg) |
+| Android 手机 / 平板 | 绝大多数新设备选 [arm64-v8a](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-android-arm64-v8a.apk)；旧款 32 位设备选 [armeabi-v7a](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-android-armeabi-v7a.apk)；模拟器或 x86 设备选 [x86_64](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-android-x86_64.apk)；不确定架构时下载 [通用版](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-android.apk) |
+| Windows | [安装版（.exe）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-windows-installer.exe) 或解压即用的 [便携版（.zip）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-windows-portable.zip) |
+| macOS | Apple 芯片（M 系列）选 [arm64 DMG](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-macos-arm64.dmg)；Intel 芯片选 [x86_64 DMG](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-macos-x86_64.dmg) |
+| Linux | Ubuntu / Debian：[.deb（x64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/venera-plus_3.2.3_amd64.deb)、[.deb（ARM64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/venera-plus_3.2.3_arm64.deb)<br>Arch Linux：[.pkg.tar.zst（x64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/venera-plus-3.2.3-43-x86_64.pkg.tar.zst) |
+| iPhone / iPad | [.ipa 安装包](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-ios-3.2.3%2B43.ipa)（需使用自备工具签名安装） |
 
-`Source code` 是源码，不是安装包。
+> [!NOTE]
+> 发布页底部的 `Source code` 为项目源代码，安装使用请下载上表对应系统的安装包。
 
-## 第一次使用
+## 快速上手
 
-1. **读本地漫画**：打开「书库 → 本地漫画 → 导入」，选择漫画文件夹、压缩包、PDF 或图片型 EPUB。
-2. **读网盘漫画**：在「设置 → 存储与同步 → 网盘账号」添加账号，再到「在线漫画库」选择存放漫画的目录；回到「发现」选择该漫画库即可阅读图片目录、ZIP/CBZ、图片型 EPUB 或 PDF。按需阅读文件要求存储服务支持 HTTP Range。
-3. **使用漫画源**：在「设置 → 来源与服务 → 管理漫画源」安装自行获取的扩展，再到「发现」浏览或使用右上角搜索。
-
-主页可以绑定常看的收藏夹。
+1. **阅读本地漫画**：进入「书库 → 本地漫画 → 导入」，选择漫画文件夹、压缩包、PDF 或图片型 EPUB 即可入库阅读。
+2. **连接网盘漫画库**：先在「设置 → 同步 → 网盘账号」登录网盘或添加 WebDAV，再到「设置 → 漫画源 → 云端漫画库」点击右下角添加漫画目录，之后即可在「发现」页切换并浏览该书库（按需阅读归档需服务端支持 HTTP Range）。
+3. **添加网站漫画源**：进入「设置 → 漫画源 → 网站源」点击添加，导入自备的源脚本，随后可在「发现」浏览或通过顶栏「搜索」跨源查找。
+4. **定制主页与追踪**：主页右上角「更多 → 文件夹」可绑定常看的本地收藏夹并开启自动追更；在「设置 → 同步 → Bangumi」连接账号可开启进度同步与元数据刮削。
 
 ## 同步、备份与迁移
 
-以下入口都在「设置 → 存储与同步」中：
+相关功能统一集中在「设置 → 同步」页面：
 
-| 入口 | 用来做什么 |
+| 功能入口 | 用途说明 |
 |---|---|
-| 应用数据同步 | 通过网盘或 WebDAV 上传、恢复设置、收藏和阅读记录等应用数据，不包含漫画图片；支持手动、实时和定时同步 |
-| 漫画归档备份 | 将本地漫画文件备份到网盘或 WebDAV，需要时下载恢复 |
-| 应用数据导入与导出 | 手动导出或导入 `.venera` 数据备份，方便迁移收藏、记录和设置 |
+| **应用数据同步** | 通过网盘或 WebDAV 同步设置、收藏夹、阅读进度、阅读统计与已装漫画源（不含本地漫画文件），支持手动、实时与定时三种模式 |
+| **漫画归档备份** | 将本地漫画独立打包备份至网盘或 WebDAV（正文 CBZ 与封面、元数据分文件保存），随时可下载恢复 |
+| **导出 / 导入应用数据** | 手动生成或恢复 `.venera` 备份包，适合离线备份、换机迁移，或从旧版 Venera 迁移数据 |
 
-从 Venera 迁移时，先在旧版导出 `.venera`，再在新版「应用数据导入与导出」中导入；已下载的漫画文件需另行迁移。
-
-同步下载会用云端的完整备份恢复本地数据，不会逐条合并。备份包含漫画库配置和账号登录信息，请使用可信的存储位置。
+> [!IMPORTANT]
+> 从云端下载同步会用远端快照覆盖本机的设置、收藏与阅读记录；`.venera` 快照内包含网盘授权与站点登录信息，请仅保存在受信任的存储位置。
 
 ## 文档与反馈
 
-- 使用说明：[本地漫画导入](docs/user/import_comic.zh.md) · [多网盘设置](docs/user/multi_cloud.zh.md) · [应用数据同步](docs/user/data_sync.zh.md) · [全部文档](docs/README.md)
-- 遇到问题：在 [GitHub Issues](https://github.com/Venera-Works/Venera-Plus/issues) 附上系统、应用版本、复现步骤和日志。漫画源内容或失效问题请联系对应源作者。
-- 开发与贡献：使用 **Flutter 3.41.4**，参阅[构建指南](docs/development/build.zh.md)和[贡献指南](CONTRIBUTING.md)。
+- **使用指南**：[本地导入与云端目录规范](docs/user/import_comic.zh.md) · [下载与缺页补下载](docs/user/downloads.zh.md) · [多网盘连接设置](docs/user/multi_cloud.zh.md) · [应用数据同步](docs/user/data_sync.zh.md) · [换源与 Bangumi](docs/user/bangumi_groups.zh.md) · [完整文档索引](docs/README.md)
+- **问题反馈**：可在「设置 → 高级 → 运行日志」右上角导出日志，前往 [GitHub Issues](https://github.com/Venera-Works/Venera-Plus/issues) 提交系统环境、应用版本、复现步骤与日志文件（第三方漫画源自身的内容或失效问题请联系对应源作者）。
+- **构建与贡献**：项目基于 **Flutter 3.41.4** 开发，详见[构建与开发指南](docs/development/build.zh.md)与[贡献指南](CONTRIBUTING.md)。
 
 ## 许可与致谢
 
-项目使用 [GPL-3.0](LICENSE) 许可证。感谢 [venera-app/venera](https://github.com/venera-app/venera) 、 [CyrilPeng/Venera-Next](https://github.com/CyrilPeng/Venera-Next) 、[venera-app/venera-prime](https://github.com/venera-app/venera-prime) 、[OpenList](https://github.com/OpenListTeam/OpenList) 的开源贡献。
+本项目基于 [GPL-3.0](LICENSE) 许可证开源。感谢 [venera-app/venera](https://github.com/venera-app/venera)、[CyrilPeng/Venera-Next](https://github.com/CyrilPeng/Venera-Next)、[venera-app/venera-prime](https://github.com/venera-app/venera-prime) 与 [OpenList](https://github.com/OpenListTeam/OpenList) 的开源贡献。

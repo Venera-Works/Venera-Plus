@@ -17,6 +17,8 @@ This repository does not provide, host, recommend, endorse, maintain, or verify 
 3. Add optional features as needed: explore, categories, accounts, network favorites, comments, unidirectional remote progress sync, and settings.
 4. Extensions run inside the QuickJS engine. Do not use `import`, `export`, `require`, or globals that rely on Node.js or browser DOM environments.
 
+To test your own extension, open **Settings → Sources → Website Sources**, choose **Add**, and select the local JS file. Check errors under **Settings → Advanced → Logs**, or use **Reload Comic Sources** in **Advanced** to reload installed scripts.
+
 ## 1. Scripts and Minimal Template
 
 An extension is a UTF-8 `.js` file declaring an entry class that extends `ComicSource`. Use class fields and arrow functions to define callbacks, where `this` references the source instance:
@@ -105,7 +107,7 @@ for (const chapter of [...apiChapters].reverse()) {
 ```
 
 - **Object Key Numeric Ordering**: JavaScript engines enumerate integer-like keys in ascending numerical order. To preserve custom chapter ordering, use non-integer keys (such as the `ep_` prefix in the template).
-- **Existing Source Compatibility**: The `ep_` prefix is for newly authored sources. Existing sources fixing chapter order **must preserve their original chapter ID format**. Never renumber existing chapters with reversed array indices or bulk-rename ID prefixes, as doing so breaks user reading history, downloads, and bookmarks.
+- **Existing Source Compatibility**: The `ep_` prefix is for newly authored sources. Keep the original chapter IDs when correcting chapter order in an existing source. Reading history, downloads, and image favorites reference these IDs.
 - **Grouped Chapters**: For grouped comics, `chapters` uses `{ "Group Name": { "ep_id": "Title" } }`. Verify both group order and chapter order within each group. Only reverse groups that require ordering adjustments.
 
 ### Timestamps and Author Namespaces
@@ -124,13 +126,12 @@ Author namespaces include `author`, `authors`, `artist`, `artists`, `作者`, or
 
 ### Comic Update Detection and Read Confirmation
 
-Home, local favorites, network favorites, and headless checks share persistent update state keyed by source and comic ID. Checks compare stable chapter IDs, valid page-count growth, and forward changes in the source update time. Added chapters can be detected even when the date is unchanged or absent. Renaming, reordering, or removing chapters alone does not create an update; a new chapter ID is detected even when the total count stays the same. Duplicate chapter IDs within grouped catalogs are distinguished by group identity.
+Home, local favorites, network favorites, and headless CLI checks share persistent update state keyed by `(sourceKey, comicId)`:
 
-Details may provide `chapterPageCounts: {chapterId: positiveInteger}` for chapter page counts and `maxPage` for a comic without chapters. Chapter counts must uniquely match the current catalog; unmatched counts or counts ambiguous across groups are excluded from comparison. When chapters, page counts, and a parseable date are all unavailable, the result is unknown rather than unchanged. An empty catalog or temporarily missing fields does not erase an established baseline.
-
-Favoriting from details or switching sources saves the loaded catalog, page counts, and date as the comparison baseline. Home shows a valid source update time, or unknown when none is available; favorite and check times are not substituted. Details for tracked comics share the update-check refresh flow and write the latest catalog to the reading cache. Changed chapter page counts invalidate the corresponding image-list cache, and a shorter loaded page list cannot confirm a newer content version.
-
-The first usable chapter catalog or other comparison basis establishes a baseline and preserves an existing update badge. A badge represents newly detected content awaiting confirmation, rather than every unread chapter predating the favorite. Entering the reader does not clear it. Completing a chapter confirms only that chapter's visible content version; users can also explicitly mark currently known updates as read. Reading an old chapter does not clear a new chapter, and discoveries made during reading remain pending.
+- **Detection signals**: Compares stable chapter IDs, valid page-count growth, and forward `updateTime` changes. Newly added chapter IDs trigger an update even when dates are missing or unchanged, whereas renaming, reordering, or deleting chapters alone does not (grouped catalogs scope chapter IDs by group).
+- **Page-count fields**: `ComicDetails` may supply `chapterPageCounts: {chapterId: positiveInteger}` for chapters or `maxPage` for single-unit works (ambiguous or unmatched entries are ignored). When chapters, page counts, and parseable dates are all absent, the check reports `unknown` rather than `unchanged`, and transient empty catalogs never wipe an existing baseline.
+- **Baseline & cache invalidation**: Favoriting from details or switching sources records the loaded catalog, page counts, and date as the baseline; legacy favorites establish a baseline on first check without flagging preexisting chapters as new. Page-count growth invalidates cached chapter image lists automatically.
+- **Read acknowledgement**: Merely opening the reader leaves update badges intact—completing a chapter confirms only that chapter's content version (or users can manually mark updates read), and reading older chapters never clears unread newer ones.
 
 
 ## 3. Search, Explore, and Categories
@@ -229,7 +230,7 @@ Across `onImageLoad`, `onThumbnailLoad`, and retry `onLoadFailed`, VeneraPlus ap
   - `splitWideImage` (`boolean`): whether dual-page split mode is enabled.
 - **`target: null` Semantics**:
   - `target: null` indicates **no specific reader viewport layout constraint**.
-  - Reader actions like "Save Original", "Copy Original", "Share Original", export, or general preloading pass `target: null`.
+  - Reader actions such as **View Original Image**, **Save Image**, **Copy Image**, and **Share**, as well as exports and preloading without layout constraints, can pass `target: null`.
   - The app expresses an intent for original image data; the source's `onImageLoad` decides whether to return higher-resolution URLs or preserve default CDN behavior.
 - **Legacy Compatibility**: Older sources with three parameters `(url, comicId, epId)` continue to work without modification.
 

@@ -1,62 +1,57 @@
 # 依赖治理
 
-English version: [dependencies.en.md](dependencies.en.md)
+[English](dependencies.en.md) · [机器可读清单](git_dependencies.json) · [替换审计](dependency_audit.zh.md) · [返回文档索引](../README.md)
 
-本文记录 VeneraPlus 的直接依赖治理规则，重点说明不来自 pub.dev 的 Git 依赖。`pubspec.lock` 是构建复现依据，但不能替代依赖来源和维护责任说明。
+本文定义 VeneraPlus 的直接依赖管理规范，重点约束非 `pub.dev` 官方源的定制 Git 依赖。`pubspec.lock` 仅保障构建可复现，不能替代依赖来源、定制补丁与安全维护责任记录。
 
-## 基本规则
+## 基本准则
 
-- 同时提交 `pubspec.yaml` 和 `pubspec.lock` 的相关变更。
-- 直接依赖优先使用 pub.dev 的稳定版本；使用 Git fork 时必须说明原因。
-- Git 依赖必须固定到不可变 commit，不能使用默认分支、`main` 或 `HEAD`。
-- 不通过 `dart pub global activate -s git` 等方式绕过项目依赖清单安装 Git 工具；现有检查器会拒绝工作流中的此类安装。
-- 升级依赖时检查上游变更、安全公告、许可证、平台构建和相关测试。
-- 发布到 pub.dev 不能替代安全维护；发布前仍需完成差异审计和上游同步计划。
+- **同步提交**：修改依赖声明时必须同时提交 `pubspec.yaml` 与 `pubspec.lock`。
+- **官方源优先**：直接依赖优先采用 `pub.dev` 稳定版；引入任何 Git fork 均须记录明确原因。
+- **固定不可变提交**：所有 Git 依赖必须锁定到完整 commit SHA，严禁指向默认分支、`main` 或 `HEAD`。
+- **禁止绕过清单全局安装**：严禁在脚本或工作流中使用 `dart pub global activate -s git` 等方式绕过项目依赖清单安装 Git 工具（自动化检查器会直接拦截）。
+- **升级必审**：升级依赖前必须核查上游变更说明、安全公告、开源许可证、各目标平台编译兼容性及回归测试；将 fork 发布至 `pub.dev` 并不能免除差异审计与上游同步责任。
 
 ## 关键原生与平台依赖边界
 
-- `sqlite3`: 迁移至 3.5.2（sqlite3 v3 架构）。v3 改由 Dart build hooks 负责原生二进制分发与构建绑定，移除了旧有插件 `sqlite3_flutter_libs` 及生成的原生注册逻辑。原生执行依赖预编译产物与 build hook，不使用系统全局或自行编译覆盖。
-- `dynamic_color`: 保留 1.8.1。1.9.0 存在 AGP 8 构建回归问题；2.0.2 引入 `material_ui ^1.0.0`，其 SDK 约束要求 Flutter >= 3.44 / Dart >= 3.12，与本项目固定的 Flutter 3.41.4 / Dart 3.11.1 不兼容，因此暂不升级并保持 1.8.1 版本边界。
-- `rhttp` / `flutter_rust_bridge`：当前 Dart 侧 `rhttp 0.15.1` 必须配套 `flutter_rust_bridge 2.11.1`，声明与覆盖配置均保持该版本。原生 Cargo 清单将桥接运行库及宏固定到上游提交 `d59f05b6b0da3606933385f80cbd9e21cc35b59c`，保持 `2.11.1` 绑定协议并修复取消后的迟到回调崩溃。Dependabot 忽略桥接库的独立升级，后续需随 `rhttp` 一并验证原生绑定与联网功能。
-- `rhttp` 预编译由 `Venera-Works/Venera-rhttp` 发布，`native/prebuilts/rhttp/` 固定源归档摘要、签名公钥、编译参数及 Cargo 清单和锁文件，四份文件与资源仓库同步。准备脚本在计算源码 hash 前应用原生依赖锁定，并只对当前版本应用经过摘要校验的 Cargokit 修改；产物缺失或验签失败即停止。新 hash 必须先完成完整预编译发布，再构建应用；升级时同步两仓库的配置及脚本中的源文件摘要。
-- `rhttp` 原生依赖锁定到 `bytes 1.11.1`、`rustls 0.23.46`、`rustls-webpki 0.103.14` 和 `time 0.3.47`，修复内存边界、TLS 握手和会话机密、证书与 CRL 校验及 RFC 2822 解析漏洞。保留 `quinn-proto 0.11.19` 和 `quinn-udp 0.5.16` 的 QUIC 修复。使用已完成全平台签名发布的 [`precompiled_a75ea2c9d25abac35a14b40d2261964a`](https://github.com/Venera-Works/Venera-rhttp/releases/tag/precompiled_a75ea2c9d25abac35a14b40d2261964a)，Rust 工具链统一升级至 `1.88.0`，满足 `time 0.3.47` 的最低版本要求；FRB 绑定保持 `2.11.1`。
-- `rhttp` 锁定 `url 2.5.9` 和 `form_urlencoded 1.2.3`，修复 URL 来源解析的递归栈溢出。`cookie 0.18.3` 纳入私有 Cookie 的修复。[RustSec 的 url 公告](https://rustsec.org/advisories/RUSTSEC-2026-0592.html) · [RustSec 的 cookie 公告](https://rustsec.org/advisories/RUSTSEC-2026-0594.html)
-- `image` / `archive`：升级至 `image 4.12.0` 和 `archive 4.6.0`，代码使用的 ZIP 解码接口要求 `archive >= 4.6.0`。本地 ZIP/CBZ 的 Dart 兜底解压通过 Latin-1 保留旧编码文件名的原始字节，先尝试 UTF-8，再复用 GBK 恢复逻辑；显式设置 `throwOnError: true`，保持损坏压缩数据的错误传播。
-- `pdfrx` / `pdfium_dart`：云端 PDF 通过 `FPDFAvail` 检查所需字节，在两次原生调用之间读取有界 Range；原生回调只同步读取已有缓存，不能发起网络请求或因任务取消返回读取失败。所有 PDFium 操作复用 `PdfrxEntryFunctions.compute` 的串行 worker，文档关闭后才释放 availability、回调及缓存。直接声明现有锁定版本的 `ffi 2.2.0` 和 `pdfium_dart 0.2.5`，与 `pdfrx 2.4.7` 共用原生库。
-- OpenList 内核由 `Venera-Works/Venera-OpenList-Core` 独立发布，当前锁定版本为 `0.1.0-beta.7`、RPC ABI 为 `1`。`native/openlist_core/core.lock.json` 固定 GitHub Release tag、源码提交和每个平台资产摘要；应用只下载锁定资产，不在应用工作流中安装 Go 或编译内核。升级必须先发布内核版本，再完整更新锁文件中的资产与许可证信息。
+- **`sqlite3`（`3.5.2`，v3 架构）**：采用 Dart Build Hooks 机制分发预编译原生库并绑定 FFI，已彻底移除旧版 `sqlite3_flutter_libs` 插件与原生生成注册代码，不依赖系统全局 SQLite 库。
+- **`dynamic_color`（固定 `1.8.1`）**：`1.9.0` 存在 AGP 8 构建回归，而 `2.0.2` 引入的 `material_ui ^1.0.0` 要求 Flutter >= 3.44 / Dart >= 3.12，与当前锁定的 Flutter `3.41.4` / Dart `3.11.1` 不兼容。
+- **`rhttp`（`0.15.1`）与 `flutter_rust_bridge`（`2.11.1`）**：
+  - **桥接版本绑定**：Dart 侧声明与 `dependency_overrides` 必须保持 `flutter_rust_bridge 2.11.1`（Dependabot 忽略其独立升级）；原生 Cargo 清单将桥接运行库与宏锁定至上游提交 `d59f05b6b0da3606933385f80cbd9e21cc35b59c`，在维持 `2.11.1` 协议的同时修复请求取消后的迟到回调崩溃。
+  - **独立签名预编译**：原生产物由 `Venera-Works/Venera-rhttp` 编译签名发布（当前基线 [`precompiled_a75ea2c9d25abac35a14b40d2261964a`](https://github.com/Venera-Works/Venera-rhttp/releases/tag/precompiled_a75ea2c9d25abac35a14b40d2261964a)，Rust 工具链 `1.88.0`），`native/prebuilts/rhttp/` 下四份锁文件与资源仓库严格同步，缺失产物或验签失败直接终止构建。
+  - **安全补丁锁定**：原生侧锁定 `bytes 1.11.1`、`rustls 0.23.46`、`rustls-webpki 0.103.14`、`time 0.3.47`、`quinn-proto 0.11.19`、`quinn-udp 0.5.16`、`url 2.5.9`、`form_urlencoded 1.2.3` 与 `cookie 0.18.3`（涵盖内存边界、TLS/CRL 校验、QUIC、URL 解析栈溢出 [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html) 及私有 Cookie [RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html) 修复）。
+- **`image`（`4.12.0`）与 `archive`（`4.6.0`）**：本地 ZIP/CBZ 的 Dart 兜底解压以 Latin-1 保留旧编码文件名原始字节，优先尝试 UTF-8 解码，失败回退 GBK 恢复，并显式启用 `throwOnError: true` 确保损坏压缩包不会静默吞错。
+- **`pdfrx`（`2.4.7`）与 `pdfium_dart`（`0.2.5`）**：云端 PDF 通过 `FPDFAvail` 在两次原生调用之间按需拉取有界 Range，原生回调仅同步读取内存缓存，所有 PDFium 操作共用 `PdfrxEntryFunctions.compute` 串行 Worker，关闭文档后再释放句柄与缓存（显式声明 `ffi 2.2.0` 与 `pdfium_dart 0.2.5` 共用底层原生库）。
+- **OpenList 内核（`core-v0.1.0-beta.7`，RPC ABI `1`）**：由 `Venera-Works/Venera-OpenList-Core` 独立发布，经 `native/openlist_core/core.lock.json` 固定 Release Tag、源码提交与全平台资产摘要，应用工作流不安装 Go 编译环境。
 
-## 当前 Git 依赖
+## 当前 Git 依赖清单
 
-| 依赖 | 当前 commit | 上游 / 许可证 | 暂时保留定制仓库的直接原因 |
+| 依赖包 | 锁定 Commit / 来源 | 上游与许可证 | 保留定制分支的直接原因 |
 |---|---|---|---|
-| `flutter_qjs` | `Venera-Works/Venera-flutter_qjs@6db68c29e7c26c81502c4b4c95275a2644770c2a` | `venera-app/flutter_qjs` / MIT | 由 Venera-Works 独立维护 TypedData 优化及 QuickJS-NG 核心补丁，保留原 API、FFI ABI 和平台构建方式 |
-| `photo_view` | `a1255d1b5945aad4b7323303ec2ecdf0c90ffc4c` | 未记录 fork 上游 / MIT | 固定版本调整了 `PhotoViewCoreState` 动画位置修正，阅读器缩放和手势依赖该行为 |
-| `scrollable_positioned_list` | `09e756b1f1b04e6298318d99ec20a787fb360f59` | `google/flutter.widgets` / BSD-3-Clause | 固定版本增加 `scrollControllerCallback` 和 `scrollBehavior`，连续阅读定位依赖这些接口 |
-| `desktop_webview_window` | `7801fc582ecf5a7351632887891ecf309a7b2583` | `wgh136/flutter_desktop_webview` / 未声明 | 固定版本包含 Windows ARM64 构建修复，替换前需验证全部桌面平台 |
-| `flutter_inappwebview` | `3ef899b3db57c911b080979f1392253b835f98ab` | `pichillilorenzo/flutter_inappwebview` / Apache-2.0 | 固定版本包含 `GraphicsContext` 释放修复；内嵌 WebView 和 Cloudflare 流程依赖该分支行为 |
-| `lodepng_flutter` | `ac7d05dde32e8d728102a9ff66e6b55f05d94ba1` | 未记录 fork 上游 / 许可证文件仍为占位内容 | 固定版本包含 NDK r28 构建适配，图片处理链路仍依赖其原生插件 |
-| `webdav_client` | `2f669c98fb81cff1c64fee93466a1475c77e4273` | `wgh136/webdav_client` / BSD-3-Clause | 固定版本增加多种认证方式支持，WebDAV 阅读和备份依赖该兼容性 |
-| `flutter_saf` | `056a419a504258e6c6352871f9c888b3fd5bc2f4` | `venera-app/venera-prime` 的 `packages/flutter_saf`，源自 `venera-app/flutter_saf` / 插件许可证仍为占位内容 | 保留 `0.0.1` 插件接口与发布构建配置，获取目录句柄、JNI 生命周期和通用 DocumentsProvider 修复；详见依赖审计 |
-| `flutter_7zip` | `b33344797f1d2469339e0e1b75f5f954f1da224c` | `wgh136/flutter_7zip` / 许可证文件仍为占位内容 | 固定版本修复编译错误，CBZ 和归档兼容回退链路依赖该插件 |
+| `flutter_qjs` | `Venera-Works/Venera-flutter_qjs@6db68c29e7c26c81502c4b4c95275a2644770c2a` | `venera-app/flutter_qjs` · MIT | 组织自维护 TypedData 扫描优化与 QuickJS-NG 安全及协程析构补丁（详见 [UPSTREAM.md](https://github.com/Venera-Works/Venera-flutter_qjs/blob/6db68c29e7c26c81502c4b4c95275a2644770c2a/UPSTREAM.md)） |
+| `photo_view` | `a1255d1b5945aad4b7323303ec2ecdf0c90ffc4c` | 未记录 fork 上游 · MIT | 调整了 `PhotoViewCoreState` 动画位置修正逻辑，阅读器缩放与手势依赖该行为 |
+| `scrollable_positioned_list` | `09e756b1f1b04e6298318d99ec20a787fb360f59` | `google/flutter.widgets` · BSD-3-Clause | 扩展了 `scrollControllerCallback` 与 `scrollBehavior`，供连续阅读跳页定位使用 |
+| `desktop_webview_window` | `7801fc582ecf5a7351632887891ecf309a7b2583` | `wgh136/flutter_desktop_webview` · 未声明 | 含桌面代理与 Windows ARM64 构建修复，替换前需完成全桌面平台回归验证 |
+| `flutter_inappwebview` | `3ef899b3db57c911b080979f1392253b835f98ab` | `pichillilorenzo/flutter_inappwebview` · Apache-2.0 | 含 `GraphicsContext` 释放泄漏修复，网页登录与 Cloudflare 验证流程依赖该分支 |
+| `lodepng_flutter` | `ac7d05dde32e8d728102a9ff66e6b55f05d94ba1` | 未记录 fork 上游 · 占位许可证 | 含 Android NDK r28 构建适配，图片处理管线仍依赖其原生 PNG 编解码 |
+| `webdav_client` | `2f669c98fb81cff1c64fee93466a1475c77e4273` | `wgh136/webdav_client` · BSD-3-Clause | 集成 `RHttpAdapter` 与多种认证方式支持，WebDAV 在线阅读与备份依赖该实现 |
+| `flutter_saf` | `056a419a504258e6c6352871f9c888b3fd5bc2f4` | `venera-app/venera-prime`（`packages/flutter_saf`）· 占位许可证 | 保持 `0.0.1` 接口兼容并包含目录句柄、JNI 生命周期与通用 DocumentsProvider 修复 |
+| `flutter_7zip` | `b33344797f1d2469339e0e1b75f5f954f1da224c` | `wgh136/flutter_7zip` · 占位许可证 | 修复原生编译错误，作为 `7Z / CB7` 导入及归档解压兼容回退依赖 |
 
-上表依据固定源码和提交说明记录保留定制依赖的原因。完整机器可读清单见 [git_dependencies.json](git_dependencies.json)，详细替换审计与责任边界见 [Git 依赖接管与替换审计](dependency_audit.zh.md)。每次升级 Git 依赖时，应在 PR 中补充上游仓库、对比范围、全部定制修改、上游 PR（如有）、安全影响和回滚方式。
-`desktop_webview_window` 未声明许可证，`lodepng_flutter`、`flutter_saf` 和 `flutter_7zip` 的许可证文件仍是占位内容。这些是已知供应链债务：升级前必须向维护方核实许可证，无法确认时应迁移到许可证清晰的上游版本或替代包。
+> [!WARNING]
+> **已知许可证供应链债务**：`desktop_webview_window` 未声明许可证，`lodepng_flutter`、`flutter_saf`、`flutter_7zip` 的许可证文件仍为模板占位符。升级这些依赖前须向维护方核实开源授权；若无法确认，应优先评估迁移至许可证清晰的上游版本或替代方案。完整机器可读清单见 [git_dependencies.json](git_dependencies.json)，详细审计见 [Git 依赖接管与替换审计](dependency_audit.zh.md)。
 
-`flutter_qjs` 的源码与补丁在 [Venera-flutter_qjs](https://github.com/Venera-Works/Venera-flutter_qjs) 独立维护，[UPSTREAM.md](https://github.com/Venera-Works/Venera-flutter_qjs/blob/6db68c29e7c26c81502c4b4c95275a2644770c2a/UPSTREAM.md) 记录原始基线及回移范围。应用的声明、锁文件和来源清单固定同一完整提交。
+## 上游化与升级流程
 
-## 上游化流程
+1. 将当前锁定 commit 与上游对应版本做完整 `git diff` 审计。
+2. 将通用修复拆分为最小 PR 回馈上游；无法上游化的定制逻辑在本仓库补齐文档与测试守护。
+3. 上游发布安全补丁时，先同步到定制仓库完成验证，再更新本项目的锁定 commit。
+4. 长期失修且暂无法替换的依赖应记录已知风险，严禁切换到浮动分支。
 
-1. 将当前 commit 与上游对应版本进行差异比较。
-2. 将可通用的修改拆成最小 PR 提交上游。
-3. 对无法上游化的修改补充本仓库维护说明和测试。
-4. 上游发布安全修复后，先更新 fork，再更新本项目锁定 commit。
-5. 连续失去维护且无法替代的依赖应记录风险，不应无声切换到浮动分支。
+## 变更自检清单
 
-## 审查清单
-
-- [ ] `pubspec.yaml` 使用固定 commit，未出现 `HEAD` 或默认分支。
-- [ ] `pubspec.lock` 的 resolved commit 与声明一致。
-- [ ] 已运行 `fvm dart tool/check_git_dependencies.dart`，工作流没有绕过清单全局安装 Git 工具。
-- [ ] 依赖声明改动后已运行 `fvm flutter pub get --enforce-lockfile`，并对受影响模块执行 `fvm flutter analyze` 与相关 `fvm flutter test`。
-- [ ] 需要的平台构建已在获授权的本机或 CI 中完成；未验证的平台与原因已说明，未把依赖准备成功视为运行验证。
-- [ ] 已检查许可证、安全公告和上游变更记录。
+- [ ] `pubspec.yaml` 中所有 Git 依赖均使用完整不可变 commit SHA，无分支名或 `HEAD`。
+- [ ] `pubspec.lock` 解析出的 `resolved-ref` 与声明及 `git_dependencies.json` 完全一致，且通过 `fvm dart tool/check_git_dependencies.dart`。
+- [ ] 已执行 `fvm flutter pub get --enforce-lockfile`，并对受影响模块运行 `fvm flutter analyze` 与相关 `fvm flutter test`。
+- [ ] 涉及原生改动的平台已在获授权的本地环境或 CI 完成实际编译与运行验证（不把依赖拉取成功等同于运行验证）。
+- [ ] 已核查许可证状态、安全公告、上游差异与回滚路径并在 PR 中说明。

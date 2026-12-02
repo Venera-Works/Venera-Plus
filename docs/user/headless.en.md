@@ -1,66 +1,63 @@
 # VeneraPlus Headless Mode
 
-Default Chinese version: [headless.zh.md](headless.zh.md)
+[简体中文](headless.zh.md) · [Documentation Index](../README.en.md)
 
-VeneraPlus's headless mode allows you to run key features from the command line, making it easy to automate tasks and integrate with other tools. This document outlines the available commands and their usage.
+VeneraPlus includes a command-line headless mode (`--headless`) for running cloud data sync, batch source-script updates, and subscription update checks without opening a GUI window—ideal for cron jobs, Task Scheduler, or external automation scripts.
 
 ## How to Use
 
-To activate headless mode, use the `--headless` flag when running the VeneraPlus executable (e.g. `venera-plus` on Linux or `VeneraPlus.exe` on Windows), followed by the desired command.
+Complete the required one-time setup in the GUI first:
+- **App data sync target**: **Settings → Sync → App Data Sync**
+- **Installed website sources**: **Settings → Sources → Website Sources**
+- **Bound follow-updates folder**: **Home → More (⋯) → Folder**
+
+Then invoke the executable (`venera-plus` on Linux, `VeneraPlus.exe` on Windows) with `--headless`:
 
 ```bash
-venera-plus --headless <command> [subcommand] [options]
+# Linux / macOS
+venera-plus [--ignore-disheadless-log] --headless <command> [subcommand] [options]
 ```
 
-First configure the accounts, sync destination, comic sources, and Home favorites folder needed by the command in the graphical app. In Windows PowerShell, run `.\VeneraPlus.exe` from the installed program directory, for example:
-
 ```powershell
+# Windows PowerShell (from the install or portable directory)
 .\VeneraPlus.exe --ignore-disheadless-log --headless webdav up
 ```
 
+### Command Quick Reference
+
+| Command | Description | Non-zero Exit When |
+|---|---|---|
+| `webdav up` | Packs and uploads the current local `.venera` snapshot to your configured cloud/WebDAV folder | Unconfigured or upload fails |
+| `webdav down` | Downloads and restores the highest-version remote `.venera` snapshot (even if older than local) | Unconfigured or restore fails |
+| `updatescript all` | Checks and updates every installed comic source script that has an available update | Invalid args (check JSON `data.errors` for per-source failures) |
+| `updatesubscribe` | Checks all comics inside the Home-bound local favorite folder for new chapters | Unbound folder or any comic check error |
+| `updatesubscribe --update-comic-by-id-type <id> <type>` | Checks a single comic (`id` and `sourceKey`) inside the bound favorite folder | Missing comic or check error |
+
 ## Global Options
 
-- **`--ignore-disheadless-log`**: Suppresses application logs while retaining `[CLI PRINT]` results. Place it before `--headless` so it is not parsed as a command argument.
+- **`--ignore-disheadless-log`**: Suppresses standard runtime logs so stdout stays clean for `[CLI PRINT]` JSON lines. **Place this flag before `--headless`** so it is not parsed as a subcommand argument.
 
 ## Commands
 
 ### `webdav`
 
-The command retains the name `webdav`, but uses the shared cloud or WebDAV account and directory configured under Settings → Storage and Sync → App Data Sync. It transfers complete `.venera` snapshots and reports an error when no sync destination is configured.
-
-- **`webdav up`**: Uploads the current local complete snapshot.
-- **`webdav down`**: Manually downloads and restores the latest remote complete snapshot by version ordering, even if it is older than the local version; automatic version-skipping rules do not apply.
-
-Only `up` and `down` are available. Network or restore failures print `status: error` and exit nonzero.
-
-**Example:**
+Transfers complete `.venera` snapshots using the cloud or WebDAV account and directory configured in **Settings → Sync → App Data Sync** (see [App Data Synchronization](data_sync.en.md) for sync boundaries):
 
 ```bash
 venera-plus --headless webdav up
+venera-plus --headless webdav down
 ```
 
 ### `updatescript`
 
-Update comic source scripts.
-
-- **`updatescript all`**: Checks for and applies all available updates for your comic source scripts.
-
-**Example:**
+Checks and applies updates for all installed JS comic source extensions:
 
 ```bash
 venera-plus --headless updatescript all
 ```
 
-**Output Format:**
-
-The `updatescript` command provides detailed progress and a final summary.
-
-**Progress Logs:**
-
-- **`Progress`**: Indicates a successful update for a single script.
-- **`ProgressError`**: Indicates a failure during a script update.
-
-**Example `Progress` Log:**
+- Prints `{"status": "success", "message": "No updates found."}` when everything is up to date.
+- Otherwise emits per-source `Progress` / `ProgressError` events followed by a final summary (inspect `data.errors` in the summary to detect individual script failures):
 
 ```json
 {
@@ -79,32 +76,17 @@ The `updatescript` command provides detailed progress and a final summary.
 }
 ```
 
-**Final Summary:**
-
-A summary is provided at the end, detailing the total number of scripts, how many were updated, and how many failed.
-
-The summary's `status: success` means the batch has finished; inspect `data.errors` too. An individual source failure does not necessarily give this command a nonzero exit code.
-
 ```json
 {
   "status": "success",
   "message": "All scripts updated.",
-  "data": {
-    "total": 5,
-    "updated": 4,
-    "errors": 1
-  }
+  "data": { "total": 5, "updated": 4, "errors": 1 }
 }
 ```
 
 ### `updatesubscribe`
 
-Checks the persisted favorites folder bound to Home and automatic update checks. The command waits for pending downloads before resolving that binding; an unbound or deleted folder is an error.
-
-- **`updatesubscribe`**: Checks comics in the folder bound to Home.
-- **`updatesubscribe --update-comic-by-id-type <id> <type>`**: Updates one comic in that folder by `id` and `type`.
-
-**Example:**
+Runs follow-update checks against the local favorite folder bound to Home (waits for any pending initial sync download first; exits with an error if no valid folder is bound):
 
 ```bash
 # Update all comics in the bound folder
@@ -116,24 +98,20 @@ venera-plus --headless updatesubscribe --update-comic-by-id-type "comic-id" "sou
 
 ## Output Format
 
-Structured results are JSON objects prefixed with `[CLI PRINT]`. Scripts should filter for that prefix and parse the following JSON rather than treating all standard output as results. Every object contains `status` and `message`, with `data` when returning a payload.
-
-Failed `webdav` transfers, invalid commands, and `updatesubscribe` errors exit nonzero. Check individual `updatescript` failures through its summary as described above. See [App Data Synchronization](data_sync.en.md) for snapshot scope and restore behavior.
+Structured results are printed to stdout as single-line JSON prefixed with `[CLI PRINT] `. Automation scripts should filter lines starting with `[CLI PRINT] ` and parse the trailing JSON, ignoring any other stdout lines. Every payload includes `status` (`running` / `success` / `error`), `message`, and optional `data`.
 
 ### `updatesubscribe` Output
 
-The `updatesubscribe` command provides detailed progress and final results in JSON format.
+During execution, `updatesubscribe` emits per-comic `Progress` / `ProgressError` lines, an `Update check complete.` summary, and a final `Updated comics list.` containing all comics that currently have unacknowledged updates:
 
-**Progress Logs:**
+- **Status counters**:
+  - `updated`: New chapters, page-count growth, or newer update timestamp detected.
+  - `unchanged`: Matches the stored baseline with no new updates.
+  - `baseline`: First-time baseline recorded for a legacy favorite entry.
+  - `unknown`: Source returned no comparable chapters, page count, or date (request failures report via `ProgressError` / `errors` without incrementing `unknown`).
+  - `newChapters`: Count of newly discovered chapters in this run.
 
-During an update, you will receive `Progress` or `ProgressError` messages.
-
-- **`Progress`**: Indicates a successful step in the update process.
-- **`ProgressError`**: Indicates an error occurred while updating a specific comic.
-
-Progress and `Update check complete.` payloads include counts for `updated`, `unchanged`, `baseline`, `unknown`, and `errors`, plus `newChapters` for newly discovered chapters in this check. The first usable comparison basis counts as `baseline`. Missing comparable chapters, page counts, and dates count as `unknown` rather than unchanged. Individual progress also includes `updateStatus`: `updated`, `unchanged`, `baseline`, or `unknown`. Request failures use `ProgressError` and the `error` field and are not counted again under `unknown`.
-
-**Example `Progress` Log:**
+**Progress & error examples**:
 
 ```json
 {
@@ -142,20 +120,25 @@ Progress and `Update check complete.` payloads include counts for `updated`, `un
   "data": {
     "current": 1,
     "total": 10,
+    "updated": 1,
+    "errors": 0,
+    "baseline": 0,
+    "unknown": 0,
+    "unchanged": 0,
+    "newChapters": 2,
+    "updateStatus": "updated",
     "comic": {
       "id": "some-comic-id",
       "name": "Some Comic Name",
       "coverUrl": "https://example.com/cover.jpg",
       "author": "Author Name",
       "type": "source-key",
-      "updateTime": "2023-10-27T12:00:00Z",
+      "updateTime": "2026-10-27T12:00:00Z",
       "tags": ["tag1", "tag2"]
     }
   }
 }
 ```
-
-**Example `ProgressError` Log:**
 
 ```json
 {
@@ -164,18 +147,13 @@ Progress and `Update check complete.` payloads include counts for `updated`, `un
   "data": {
     "current": 2,
     "total": 10,
-    "comic": {
-      "id": "another-comic-id",
-      "name": "Another Comic Name"
-    },
+    "comic": { "id": "another-comic-id", "name": "Another Comic Name" },
     "error": "Error message here"
   }
 }
 ```
 
-**Final Output:**
-
-Once checking completes, the final JSON object lists comics with updates still awaiting confirmation, including discoveries from earlier checks that have not been completed in the reader or explicitly marked as read.
+**Final updated comics list example**:
 
 ```json
 {
@@ -188,7 +166,7 @@ Once checking completes, the final JSON object lists comics with updates still a
       "coverUrl": "https://example.com/cover.jpg",
       "author": "Author Name",
       "type": "source-key",
-      "updateTime": "2023-10-27T12:00:00Z",
+      "updateTime": "2026-10-27T12:00:00Z",
       "tags": ["tag1", "tag2"]
     }
   ]

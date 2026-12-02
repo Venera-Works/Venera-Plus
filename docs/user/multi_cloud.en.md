@@ -1,71 +1,75 @@
 # Multi-cloud storage
 
-[中文](multi_cloud.zh.md) · [Documentation index](../README.en.md)
+[简体中文](multi_cloud.zh.md) · [Documentation Index](../README.en.md)
 
-VeneraPlus connects Baidu Netdisk, Quark, 115, 123 Cloud, OneDrive, and Google Drive through its embedded OpenList core. WebDAV accounts are also supported.
-
-The embedded core is built independently by Venera-OpenList-Core and packaged with the app. The app uses a fixed released core version and does not download or run an OpenList service on the device.
+VeneraPlus bundles a standalone `Venera-OpenList-Core` binary to connect directly to major cloud drives and WebDAV servers—without downloading external binaries at runtime or exposing a local HTTP server on your device.
 
 ## Add and authorize accounts
 
-Choose Add on the cloud account management page in Storage & Sync, then select a provider to open its account form. When adding Baidu Netdisk, Quark, 115, 123 Cloud, or OneDrive, the form contains only the name and "Log in and authorize" button. Successful authorization automatically saves the account and tests the connection, without manual token or Cookie entry or another Save action. A blank name uses the provider name; duplicate names must be changed before authorization starts. Canceling or failing authorization does not save an account and keeps the entered name. Editing an existing account opens its form directly, where you can still change its name and credentials and choose "Save and test connection". Go back from the form to choose another provider, or go back from the provider list to cancel adding an account. Baidu Netdisk, 115, 123 Cloud, and OneDrive authorization and online token refresh continue to use the official OpenList API. The app does not expose an OpenList HTTP server.
+Go to **Settings → Sync**, tap **Cloud Accounts**, and use **Add cloud account** in the bottom-right corner to choose a storage provider:
 
-Automatic token authorization for 115, 123 Cloud, Baidu, and OneDrive uses the parameters provided by OpenList. This covers OAuth App verification for 115 and Baidu, official OAuth verification for 123 Cloud, and personal OAuth App authorization for OneDrive. No client ID or application secret is required from the user.
+| Provider | Sign-in Method | Setup Notes |
+|---|---|---|
+| **Baidu Netdisk · 115 · 123 Pan · OneDrive** | Built-in OAuth sign-in | Enter a unique display name (leave blank to use the provider name) and tap **Sign in and authorize**. Once authorized, the account is saved and tested automatically—no client ID or secret needed. |
+| **Quark** | In-app WebView Cookie sign-in | Uses the `Quark` Cookie driver: tap **Sign in and authorize**, sign in to Quark inside the built-in WebView, and VeneraPlus automatically captures the full session cookies (including `HttpOnly`) once directory access succeeds. Legacy `QuarkOpen` accounts keep their ID and library bindings after signing in again. |
+| **Google Drive** | Bring-your-own OAuth client | Enter your own Google Cloud `Client ID` and `Client Secret`, then tap **Sign in and authorize** (see steps below). |
+| **WebDAV** | Server URL + credentials | Enter the WebDAV endpoint URL, username, and password, then tap **Save and test connection**. |
 
-Quark uses the `Quark` Cookie driver. Choose "Log in and authorize" to sign in on Quark's official website inside the app's WebView. After confirming that the session can list drive files, the app reads the native cookie store, including HttpOnly cookies. New accounts are then saved and tested automatically. Existing `QuarkOpen` accounts require a new login; saving an edited account retains its ID and configured directories, without the old tokens, AppID, or SignKey.
-
-Enter a server address, username, and password to save a WebDAV account. You can manually update tokens or Cookies when editing other cloud accounts. Baidu, 123 Cloud, and OneDrive require a refresh token. 115 requires both an access token and a refresh token.
+> [!TIP]
+> When editing an existing cloud account, you can either re-authorize or manually update tokens/cookies (Baidu, 123 Pan, and OneDrive use a refresh token; 115 requires both access and refresh tokens).
 
 ### Google Drive authorization with your own OAuth client
 
-In the Google Cloud console, enable the Google Drive API, configure the OAuth consent screen, and create a **Web application** OAuth client. Register the default callback from the OpenList guide as an authorized redirect URI. [Google Cloud console](https://console.cloud.google.com/) · [OpenList instructions](https://doc.oplist.org/guide/drivers/google_drive)
+1. In the [Google Cloud Console](https://console.cloud.google.com/), enable the **Google Drive API**, configure the OAuth consent screen, and create an OAuth client of type **Web application**.
+2. Add the default redirect URI documented in the [official OpenList Google Drive guide](https://doc.oplist.org/guide/drivers/google_drive) under **Authorized redirect URIs** (if you host a custom callback URL instead, see [google_drive_callback.mjs](../examples/google_drive_callback.mjs)).
+3. When adding or editing a Google Drive account in VeneraPlus, fill in your `Client ID` and `Client Secret` and tap **Sign in and authorize**. After initial token exchange, subsequent token refreshes go directly from VeneraPlus to Google.
 
-When adding or editing a Google Drive account, enter its `Client ID` and `Client Secret`, then choose **Log in and authorize**. VeneraPlus uses these credentials to exchange tokens through OpenList. After you authorize Google Drive inside the app, VeneraPlus saves the account and tests the connection automatically. It refreshes tokens directly with Google.
-
-Accounts with a self-hosted callback use their saved address. After choosing **Log in and authorize**, complete authorization in the system browser and return to VeneraPlus. [Self-hosted callback script](../examples/google_drive_callback.mjs)
-
-If the account previously used shared OpenList credentials, edit the existing account and authorize with the same Google account to keep its library, sync, and backup directories. For an external OAuth app in **Testing**, add your Google account as a test user. Drive refresh tokens issued in this state expire after seven days.
+> [!NOTE]
+> - Users migrating from legacy shared credentials should edit their existing Google Drive account and re-authorize with the same Google account so all library, sync, and backup bindings stay intact.
+> - While a Google OAuth app is in **Testing** status, add your Google account to the test users list; refresh tokens in Testing mode expire after 7 days.
 
 ## Configure uses and comic directories
 
-Settings → Storage and Sync groups cloud accounts, online comic libraries, app-data sync, and comic archive backup by purpose, showing the selected accounts, directories, and sync status. Authorize an account once and reuse it across purposes. You can add an account from any account selector and continue the current form. After connecting an account for the first time, you can also choose its purpose directly.
+Once added, a single cloud or WebDAV account can be shared across three features:
 
-Settings → Sources and Services → Content Sources manages website sources and remote comic libraries in separate groups on one page. Choose Add and select a source type: install website sources from repositories or import a link or file; add remote libraries by selecting a cloud account and comic directories, with the option to create an account during setup. Online Comic Libraries in Storage and Sync and source-management actions in discovery and search open this same page.
+1. **Cloud Comic Libraries** (**Settings → Sources → Cloud Libraries**, or **Explore → Manage → Sources**):
+   - Tap **Add**, name the library, select an account, and pick one or more comic directories.
+   - Switch to the library from the top source selector in **Explore** to browse and read.
+   - Multiple directories in one library are merged: identical full remote paths are deduplicated, while same-named works under different paths remain separate.
+2. **App Data Sync** (**Settings → Sync → App Data Sync**): Select one account and a single folder for `.venera` app-data snapshots.
+3. **Comic Archive Backup** (**Settings → Sync → Comic Archive Backup**): Select one account and a single folder to back up local comics into per-comic subfolders containing the body CBZ, cover, and metadata (see [Comic Archive and Restore](import_comic.en.md#comic-archive-and-restore)).
 
-Each online comic library can select one account and one or more recognition directories. Results are combined, with duplicate full remote paths shown once and same-named comics in different paths kept separately. App-data sync and comic archive backup each use one account and one directory: the former transfers settings, favorites, reading records, and other app data; the latter backs up and restores CBZ comic files.
+**Directory picker tip**: Tapping a folder's name navigates inside it; tapping the checkbox at the end of a row (or **Current folder**) selects it. Cloud libraries allow multi-directory selection across folders, whereas App Data Sync and Comic Archive Backup accept a single directory. Tap **Done** in the bottom-right corner to confirm.
 
-In the directory picker, choose a folder name to open it and use the checkbox at the end of its row to select it. The Current folder row also allows selecting the root or an empty folder. Selections remain checked when navigating between directories. The fixed bottom area shows the selected count, with Done on the right to return to configuration; going back cancels the selection changes. Libraries support multiple directories, while sync and backup allow one directory.
+## Cloud Library Sorting
+
+After selecting a cloud library in **Explore**, tap **Sort** in the toolbar to switch ordering (saved independently per library on each device):
+
+- **Name** (default): Alphabetical/natural title order.
+- **Recently added**: Newest indexed works first.
+- **Recently updated**: Ordered by remote modification timestamp, falling back to first-indexed time when unavailable.
 
 ## Refresh, caches, and rate limits
 
-Opening an online library first shows cached or newly discovered works. Covers, authors, tags, and other details are filled in progressively in the background. Opening comic details or selecting a volume reads the chapters and file content needed for that view. The library's refresh button requests remote directories again and updates the list as works are discovered or details become available. Use it after adding, deleting, or moving comics outside the app. Showing the first results does not mean the entire scan has finished.
-
-New 115 libraries have Automatic library updates disabled by default; other providers default to enabled, and existing libraries keep their settings. Choose updates every 15 minutes, every hour, every six hours, or every day; the default is six hours. Checks run only while the app runs. Opening a library without an index still creates its first index even when automatic updates are disabled. This interval is separate from the app-data sync schedule.
-
-Automatic scans reuse local directory listings for up to one hour on 115 and ten minutes on other providers. Listings survive restarts; manual refresh always requests remote directories again. Recognition directories are scanned independently: successful roots update their indexes, failed roots retain their previous indexes and record an error, and newly discovered works may already be visible. A failed directory read is not treated as an empty directory that removes existing works.
-
-When rate limiting is detected, new directory, direct-link, metadata-write, image, and reading-range requests on the same account are paused while locally cached content remains available. The app follows the server's retry time, or waits fifteen minutes when none is provided. The cooldown is stored locally and applies to manual refresh and requests after a restart. Pending metadata writes also respect their retry time at startup.
+- **Progressive loading & status**: Opening a cloud library immediately shows cached or newly discovered entries while covers, authors, and tags fill in progressively in the background; chapter lists and archive contents load on demand when you open details or volumes. Both **Explore** and **Settings → Sources → Cloud Libraries** display live scan, metadata, and rate-limit status. Tap **Refresh** to re-fetch remote directories after external file changes.
+- **Automatic refresh intervals**: Newly created **115** libraries default to **Auto refresh library** turned off; other providers default to on (every 6 hours by default; configurable to 15 minutes, 1 hour, 6 hours, or daily while the app is running). Opening an unindexed library for the first time builds an initial index even when auto-refresh is off.
+- **Directory cache & fault isolation**: Automatic scans reuse valid local directory caches (1 hour for 115, 10 minutes for other providers, persisted across restarts), whereas manual **Refresh** always queries the remote server. Configured root directories are scanned independently: a failing directory keeps its previous index and surfaces an error rather than wiping existing entries as if the folder were empty.
+- **Rate-limit cooldowns**: When rate limiting is detected, directory listings, download links, metadata writes, thumbnails, and range reads sharing that account pause while local cached content remains accessible. VeneraPlus honors server `Retry-After` hints or applies progressive provider-specific backoff persisted locally across manual refreshes and app restarts.
 
 ## Online reading formats
 
-Online libraries support image directories, remote ZIP/CBZ files, image-based EPUB files, and PDF files. Volume files belonging to one work can be aggregated; explicit edition folders and duplicate volumes become selectable reading groups, while non-overlapping volumes can mix formats. Volumes and covers are inspected and cached on demand, and sequential reading and preloading stop at edition boundaries. Independent ZIP/CBZ files retain chapter folders and groups, EPUB follows spine order and distinguishes chapters from page navigation, and PDF renders original pages with bookmark-based chapters. See [comic import and online reading](import_comic.en.md#on-demand-zipcbz-image-based-epub-and-pdf-reading) for layout examples and metadata rules.
-
-On-demand cloud file reading requires HTTP Range support from the actual file server. Servers that ignore Range, return the full file, or supply invalid partial responses cause an explicit failure without an automatic full download. This also applies to cloud download links, proxies, and redirects. ZIP/CBZ reading supports ZIP/ZIP64 with Store/Deflate, excluding encrypted or split archives and other compression methods. Download 7z/CB7 files for local import, or extract their comic images into a remote directory.
+- **Supported on-demand formats**: Image folders, remote `ZIP / CBZ` (unencrypted, single-part Store/Deflate ZIP or ZIP64), image-based `EPUB`, and unencrypted `PDF`. Multi-volume works group volumes and editions automatically; see [On-Demand ZIP/CBZ, Image-based EPUB, and PDF Reading](import_comic.en.md#on-demand-zipcbz-image-based-epub-and-pdf-reading).
+- **HTTP Range requirement**: Streaming archives requires the storage endpoint (including redirect targets and proxies) to **properly honor HTTP Range requests**. Servers that ignore `Range` and return the entire file fail explicitly instead of silently downloading whole archives. `7Z / CB7` archives must be downloaded for local import or extracted remotely first.
+- **Offline copies & custom covers**: Download original files for offline reading from the details page or chapter list (see [Download from cloud libraries](downloads.en.md#download-from-cloud-libraries)), or upload/restore custom covers from the details menu (see [Custom Covers](import_comic.en.md#custom-covers)).
 
 ## Cross-device configuration and legacy data
 
-Existing WebDAV sync and archive settings are automatically added to the shared accounts while retaining their remote directories. Local comic paths, cache settings, and download threads are under Local Storage and Downloads; manual data transfer is under App Data Import and Export.
-
-App-data snapshots include all saved cloud accounts and their credentials, including Google Drive client secrets and accounts not yet used by a comic library. For 123 Cloud, the access token, refresh token, absolute expiration time, and token update time are synchronized together. The newer authorization is used for the same account, and older snapshots cannot replace newer local tokens. New devices and restarts reuse the existing access token until it expires or the API rejects it. Legacy tokens without an expiration time are tried first. Importing them does not restart their lifetime. Other providers retain a still-valid local authorization during restore. The data-sync destination stays local. Archive-backup configuration is synchronized only when its opt-in is enabled.
-
-Restoring a snapshot removes cloud storage accounts deleted from the synced configuration and preserves the account used by the local App Data Sync destination, keeping the sync connection available even if that account is absent from the snapshot.
-
-123 Cloud refreshes can be retried after temporary network or service failures. An explicit `invalid_grant` retains the original error and marks the authorization invalid; sign in again or synchronize a newer authorization to recover. If the provider revokes old refresh tokens after rotation, devices that have not synchronized the new authorization may still need to sign in again.
-
-Account names must be unique, ignoring leading and trailing whitespace and letter case. Use the same name for the same account on every device and different names for different accounts. Synchronization merges accounts with the same name and provider, updating library, sync, and backup references while retaining library IDs and favorite associations. Accounts with matching names but different providers are retained with a name suffix to distinguish them. Renaming an account retains its internal ID.
-
-Snapshots contain account credentials. See [App Data Synchronization](data_sync.en.md#sync-boundaries) for included data and device-local settings. Directory indexes, image caches, and rate-limit cooldowns remain local.
+- **Legacy WebDAV migration**: Existing WebDAV sync and backup settings automatically migrate into unified cloud accounts while preserving remote paths.
+- **Cross-device account sync & merging**:
+  - Saved cloud/WebDAV accounts and credentials (including Google Drive client secrets) sync inside `.venera` snapshots; see [App Data Synchronization](data_sync.en.md#sync-boundaries).
+  - **Naming rule**: Account names are case-insensitively unique (trimmed). Use the **same account name** for the same cloud drive across devices so snapshots merge matching provider accounts automatically while preserving library and favorite links; same-named accounts of different provider types are kept with a suffix.
+  - **Token precedence & deletion sync**: 123 Pan syncs its access token, refresh token, and expiry timestamp as a unit and keeps whichever copy is newer; other providers prefer valid local credentials on restore. Accounts deleted on another synced device are removed when restoring a snapshot, except the account actively used by this device's **App Data Sync** target.
 
 ## Platform support
 
-The macOS app continues to support macOS 12. The core runtime requires macOS 13 or later for the six OpenList providers; WebDAV and local features remain available on macOS 12.
+The macOS app supports **macOS 12 and later**, while the six built-in OpenList cloud drivers require **macOS 13 or later**. On macOS 12, WebDAV and all local comic features remain available.

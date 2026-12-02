@@ -1,66 +1,63 @@
 # VeneraPlus 无头命令模式
 
-英文版本：[headless.en.md](headless.en.md)
+[English](headless.en.md) · [返回文档索引](../README.md)
 
-VeneraPlus 的无头命令模式允许从命令行运行部分关键功能，适合自动化任务或与其他工具集成。本文档说明当前可用命令和输出格式。
+VeneraPlus 提供命令行无头模式（`--headless`），无需打开图形窗口即可执行云端数据同步、漫画源脚本批量更新与收藏追更检查，便于挂载到系统定时任务（Cron / 计划任务）或外部自动化脚本中。
 
 ## 使用方式
 
-运行 VeneraPlus 可执行文件时添加 `--headless` 参数（Linux 命令为 `venera-plus`，Windows 为 `VeneraPlus.exe`），并跟随需要执行的命令。
+先在图形界面完成对应功能的初始配置：
+- **数据同步目标**：「设置 → 同步 → 应用数据同步」
+- **已安装网站源**：「设置 → 漫画源 → 网站源」
+- **追更绑定收藏夹**：主页右上角「更多 → 文件夹」
+
+随后在终端调用可执行文件（Linux 为 `venera-plus`，Windows 为 `VeneraPlus.exe`）并传入 `--headless`：
 
 ```bash
-venera-plus --headless <command> [subcommand] [options]
+# Linux / macOS
+venera-plus [--ignore-disheadless-log] --headless <command> [subcommand] [options]
 ```
 
-先在图形界面完成账号、同步目标、漫画源和主页收藏夹等所需配置，再使用对应命令。Windows PowerShell 可在已安装程序的目录中运行 `.\VeneraPlus.exe`，例如：
-
 ```powershell
+# Windows PowerShell（在安装目录或便携版目录下运行）
 .\VeneraPlus.exe --ignore-disheadless-log --headless webdav up
 ```
 
+### 命令速查表
+
+| 命令 | 作用说明 | 失败退出码 |
+|---|---|---|
+| `webdav up` | 将本机当前应用数据打包为 `.venera` 快照上传至已配置的网盘/WebDAV 目录 | 非 `0` |
+| `webdav down` | 下载并恢复远端按版本号排序最新的一份 `.venera` 快照（即使版本低于本机也会恢复） | 非 `0` |
+| `updatescript all` | 检查并批量更新所有存在新版本的已安装漫画源脚本 | 批处理完成返回 `0`（单源错误看 JSON `data.errors`） |
+| `updatesubscribe` | 检查主页已绑定本地收藏夹内所有漫画的章节更新 | 存在检查错误或未绑定时非 `0` |
+| `updatesubscribe --update-comic-by-id-type <id> <type>` | 仅检查主页绑定收藏夹中指定漫画 ID 与来源标识（`sourceKey`）的单部作品 | 失败或不在夹内时非 `0` |
+
 ## 全局选项
 
-- **`--ignore-disheadless-log`**：抑制应用日志，保留 `[CLI PRINT]` 结果。将此选项放在 `--headless` 前，避免它被当成命令参数。
+- **`--ignore-disheadless-log`**：静默常规运行日志，仅保留带 `[CLI PRINT]` 前缀的结构化结果输出。**请务必放在 `--headless` 之前**，否则会被当作子命令参数。
 
-## 命令
+## 命令详解与输出示例
 
 ### `webdav`
 
-命令名保留为 `webdav`，实际使用“设置 → 存储与同步 → 应用数据同步”中配置的统一网盘或 WebDAV 账号及目录，操作完整 `.venera` 快照。未配置同步目标时会报错。
-
-- **`webdav up`**：上传当前本地完整快照。
-- **`webdav down`**：手动下载并恢复按版本排序最新的远端完整快照，即使其版本低于本机；与自动下载的版本跳过规则不同。
-
-只有 `up` 和 `down` 可用；网络或恢复失败会输出 `status: error` 并以非零退出码结束。
-
-**示例：**
+复用「设置 → 同步 → 应用数据同步」中保存的网盘或 WebDAV 账号与目录传输完整快照（未配置同步目标时直接报错退出；同步范围详见[应用数据同步](data_sync.zh.md)）：
 
 ```bash
 venera-plus --headless webdav up
+venera-plus --headless webdav down
 ```
 
 ### `updatescript`
 
-更新漫画源脚本。
-
-- **`updatescript all`**：检查并应用所有可用的漫画源脚本更新。
-
-**示例：**
+批量检查并更新全部可升级的 JS 漫画源脚本：
 
 ```bash
 venera-plus --headless updatescript all
 ```
 
-**输出格式：**
-
-`updatescript` 会输出详细进度和最终汇总。
-
-**进度日志：**
-
-- **`Progress`**：单个脚本更新成功。
-- **`ProgressError`**：某个脚本更新失败。
-
-**`Progress` 日志示例：**
+- 无可用更新时输出 `{"status": "success", "message": "No updates found."}`。
+- 存在更新时逐个输出 `Progress`（单源更新成功）或 `ProgressError`（单源更新失败），最后输出汇总结果（脚本调用方应检查汇总中的 `data.errors` 判断是否有个别源更新失败）：
 
 ```json
 {
@@ -79,61 +76,42 @@ venera-plus --headless updatescript all
 }
 ```
 
-**最终汇总：**
-
-命令结束时会输出脚本总数、更新数量和失败数量。
-
-汇总的 `status: success` 表示批处理已经结束；仍需检查 `data.errors`，单个源失败不一定使该命令以非零退出码结束。
-
 ```json
 {
   "status": "success",
   "message": "All scripts updated.",
-  "data": {
-    "total": 5,
-    "updated": 4,
-    "errors": 1
-  }
+  "data": { "total": 5, "updated": 4, "errors": 1 }
 }
 ```
 
 ### `updatesubscribe`
 
-检查主页和自动追更使用的持久化收藏夹绑定。命令会等待待处理下载完成；未绑定或已删除的收藏夹会报错。
-
-- **`updatesubscribe`**：检查主页绑定收藏夹内的漫画。
-- **`updatesubscribe --update-comic-by-id-type <id> <type>`**：按 `id` 和 `type` 更新该收藏夹中的单个漫画。
-
-**示例：**
+对主页绑定的本地收藏夹执行追更检查（启动后会先等待在途的数据同步下载完成；若尚未绑定收藏夹或目标收藏夹已删除则报错退出）：
 
 ```bash
-# 更新绑定收藏夹中的全部漫画
+# 检查绑定收藏夹内的全部漫画
 venera-plus --headless updatesubscribe
 
-# 更新单个漫画
+# 仅检查该收藏夹内的指定单部漫画
 venera-plus --headless updatesubscribe --update-comic-by-id-type "comic-id" "source-key"
 ```
 
 ## 输出格式
 
-无头命令的结构化结果是带 `[CLI PRINT]` 前缀的 JSON 对象。脚本应筛选此前缀，再解析其后的 JSON，不将其他标准输出当作结果。对象始终包含 `status` 和 `message`，返回数据时还会包含 `data` 字段。
-
-`webdav` 传输失败、无效命令和 `updatesubscribe` 检查错误使用非零退出码；`updatescript` 的逐项失败按上面的汇总规则判断。同步范围与快照恢复规则见[应用数据同步](data_sync.zh.md)。
+所有无头命令均通过标准输出打印以 `[CLI PRINT] ` 开头的单行 JSON。自动化脚本只需按前缀过滤 `[CLI PRINT] ` 并解析其后的 JSON 字符串，忽略其余控制台输出。每条消息均包含 `status`（`running` / `success` / `error`）和 `message`，携带负载时包含 `data`。
 
 ### `updatesubscribe` 输出
 
-`updatesubscribe` 会用 JSON 输出详细进度和最终结果。
+执行期间会依次打印单本进度（`Progress` / `ProgressError`）、检查完成统计（`Update check complete.`）以及最终仍处于「有未读更新」状态的漫画列表（`Updated comics list.`）：
 
-**进度日志：**
+- **状态分类字段**：
+  - `updated`：本次检测到新章节、有效页数增长或更新时间推进。
+  - `unchanged`：与上次基准一致，无新增内容。
+  - `baseline`：旧收藏首次建立比较基准（不将历史章节误报为新更新）。
+  - `unknown`：源未返回可比较的章节、页数或日期（请求报错单独计入 `errors`，不重复计入 `unknown`）。
+  - `newChapters`：本次检查新发现的章节数量。
 
-更新过程中会收到 `Progress` 或 `ProgressError` 消息。
-
-- **`Progress`**：表示更新流程中的一个步骤成功。
-- **`ProgressError`**：表示更新某个漫画时发生错误。
-
-进度和 `Update check complete.` 汇总中的 `data` 提供 `updated`、`unchanged`、`baseline`、`unknown`、`errors` 计数，以及本次发现的新增章节数 `newChapters`。首次获得比较依据计入 `baseline`；缺少可比较章节、页数和日期计入 `unknown`，不计为没有更新。单本进度还提供 `updateStatus`，值为 `updated`、`unchanged`、`baseline` 或 `unknown`；请求失败通过 `ProgressError` 和 `error` 字段报告，不重复计入 `unknown` 数量。
-
-**`Progress` 日志示例：**
+**单本进度与错误示例**：
 
 ```json
 {
@@ -142,20 +120,25 @@ venera-plus --headless updatesubscribe --update-comic-by-id-type "comic-id" "sou
   "data": {
     "current": 1,
     "total": 10,
+    "updated": 1,
+    "errors": 0,
+    "baseline": 0,
+    "unknown": 0,
+    "unchanged": 0,
+    "newChapters": 2,
+    "updateStatus": "updated",
     "comic": {
       "id": "some-comic-id",
       "name": "Some Comic Name",
       "coverUrl": "https://example.com/cover.jpg",
       "author": "Author Name",
       "type": "source-key",
-      "updateTime": "2023-10-27T12:00:00Z",
+      "updateTime": "2026-10-27T12:00:00Z",
       "tags": ["tag1", "tag2"]
     }
   }
 }
 ```
-
-**`ProgressError` 日志示例：**
 
 ```json
 {
@@ -164,18 +147,13 @@ venera-plus --headless updatesubscribe --update-comic-by-id-type "comic-id" "sou
   "data": {
     "current": 2,
     "total": 10,
-    "comic": {
-      "id": "another-comic-id",
-      "name": "Another Comic Name"
-    },
+    "comic": { "id": "another-comic-id", "name": "Another Comic Name" },
     "error": "Error message here"
   }
 }
 ```
 
-**最终输出：**
-
-更新完成后会返回最终 JSON 对象，其中 `data` 是当前仍有待确认更新的漫画列表，包含此前检查发现且尚未读完或手动确认的更新。
+**最终待读更新漫画列表输出示例**（包含此前已发现但尚未读完确认的作品）：
 
 ```json
 {
@@ -188,7 +166,7 @@ venera-plus --headless updatesubscribe --update-comic-by-id-type "comic-id" "sou
       "coverUrl": "https://example.com/cover.jpg",
       "author": "Author Name",
       "type": "source-key",
-      "updateTime": "2023-10-27T12:00:00Z",
+      "updateTime": "2026-10-27T12:00:00Z",
       "tags": ["tag1", "tag2"]
     }
   ]
