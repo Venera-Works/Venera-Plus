@@ -22,7 +22,7 @@ This document defines governance rules for VeneraPlus's direct dependencies, wit
   - **Security crate pins**: Locks `bytes 1.11.1`, `rustls 0.23.46`, `rustls-webpki 0.103.14`, `time 0.3.47`, `quinn-proto 0.11.19`, `quinn-udp 0.5.16`, `url 2.5.9`, `form_urlencoded 1.2.3`, and `cookie 0.18.3` (covering memory bounds, TLS/CRL validation, QUIC fixes, URL origin recursion [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html), and private cookies [RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html)).
 - **`image` (`4.12.0`) & `archive` (`4.6.0`)**: Dart fallback ZIP/CBZ extraction preserves raw legacy filename bytes via Latin-1, attempts UTF-8 first before GBK recovery, and sets `throwOnError: true` so corrupted compressed entries propagate errors cleanly.
 - **`pdfrx` (`2.4.7`) & `pdfium_dart` (`0.2.5`)**: Cloud PDFs query `FPDFAvail` and fetch bounded byte ranges between native calls; native callbacks read cached bytes synchronously, and all PDFium work runs on the serialized `PdfrxEntryFunctions.compute` worker before releasing handles on close (`ffi 2.2.0` and `pdfium_dart 0.2.5` are declared directly alongside `pdfrx 2.4.7`).
-- **OpenList Core (`core-v0.1.0-beta.7`, RPC ABI `1`)**: Released independently by `Venera-Works/Venera-OpenList-Core` and pinned via `native/openlist_core/core.lock.json` without compiling Go in application workflows.
+- **OpenList Core (`core-v0.1.0-beta.9`, RPC ABI `1`)**: Released independently by `Venera-Works/Venera-OpenList-Core` and pinned via `native/openlist_core/core.lock.json` without compiling Go in application workflows.
 
 ## Current Git Dependencies
 

@@ -813,15 +813,20 @@ abstract class ImageDownloader {
 
     var configs = <String, dynamic>{};
     if (sourceKey != null) {
-      configs =
-          await _comicImageLoadingConfigResolver?.call(
-            sourceKey,
-            imageKey,
-            cid,
-            eid,
-            target: target,
-          ) ??
-          {};
+      try {
+        configs =
+            await _comicImageLoadingConfigResolver?.call(
+              sourceKey,
+              imageKey,
+              cid,
+              eid,
+              target: target,
+            ) ??
+            {};
+      } on DioException catch (error) {
+        if (cancelToken.isCancelled && CancelToken.isCancel(error)) return;
+        rethrow;
+      }
     }
     var retriesRemaining = 5;
     while (true) {

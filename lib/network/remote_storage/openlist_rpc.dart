@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/foundation/translations.dart';
+
 import 'models.dart';
 import 'remote_file_store.dart';
 
@@ -57,14 +60,16 @@ class OpenListFileStore implements RemoteFileStore {
   final StorageAccount account;
   final OpenListRpcClient _rpc;
   final Future<void> Function()? waitForInitialization;
+  static const _readTimeout = Duration(seconds: 15);
   var _nextTransfer = 0;
   final _activeTasks = <String>{};
   final _submittedTasks = <String>{};
   final _cancelledTasks = <String>{};
+  final _nativeCancels = <String, Future<void>>{};
   final _initializationWaits = <String, Completer<void>>{};
 
   @override
-  Future<void> test() async => _operation('test', const {});
+  Future<void> test() async => _operation('test', const {}, readOnly: true);
 
   @override
   Future<List<RemoteEntry>> list(
@@ -74,18 +79,21 @@ class OpenListFileStore implements RemoteFileStore {
     final value = await _operation('list', {
       'path': normalizeRemoteDirectory(directory),
       'refresh': refresh,
-    });
+    }, readOnly: true);
     final entries = value['entries'] as List? ?? const [];
     return entries.whereType<Map>().map((item) => _entry(item)).toList();
   }
 
   @override
   Future<RemoteEntry> stat(String path) async =>
-      _entry(await _operation('stat', {'path': path}));
+      _entry(await _operation('stat', {'path': path}, readOnly: true));
 
   @override
   Future<RemoteLink> link(String path, {bool refresh = false}) async {
-    final value = await _operation('link', {'path': path, 'refresh': refresh});
+    final value = await _operation('link', {
+      'path': path,
+      'refresh': refresh,
+    }, readOnly: true);
     return RemoteLink(
       url: value['url'] as String? ?? '',
       headers: _stringMap(value['headers']),
@@ -94,7 +102,7 @@ class OpenListFileStore implements RemoteFileStore {
 
   @override
   Future<RemoteTextFile> readText(String path) async {
-    final value = await _operation('readText', {'path': path});
+    final value = await _operation('readText', {'path': path}, readOnly: true);
     return RemoteTextFile(
       content: value['content'] as String? ?? '',
       eTag: value['eTag'] as String?,
@@ -166,20 +174,39 @@ class OpenListFileStore implements RemoteFileStore {
 
   Future<Map<String, dynamic>> _operation(
     String method,
-    Map<String, dynamic> request,
-  ) async {
+    Map<String, dynamic> request, {
+    bool readOnly = false,
+  }) {
     final taskId = _newTaskId();
     _activeTasks.add(taskId);
-    try {
-      await _waitForInitialization(taskId);
-      _throwIfCancelled(taskId);
-      _submittedTasks.add(taskId);
-      final data = await _data(method, {...request, 'taskId': taskId});
-      _throwIfCancelled(taskId);
-      return data;
-    } finally {
-      await _finishTask(taskId);
-    }
+    final operation = () async {
+      try {
+        await _waitForInitialization(taskId);
+        _throwIfCancelled(taskId);
+        _submittedTasks.add(taskId);
+        final data = await _data(method, {...request, 'taskId': taskId});
+        _throwIfCancelled(taskId);
+        return data;
+      } finally {
+        await _finishTask(taskId);
+      }
+    }();
+    if (!readOnly) return operation;
+    return operation.timeout(
+      _readTimeout,
+      onTimeout: () {
+        unawaited(
+          _requestCancel(taskId).catchError((Object _) {
+            Log.warning('OpenList', '取消超时的读取请求失败');
+          }),
+        );
+        throw RemoteStorageException(
+          'Cloud storage request timed out. Check your connection and try again.'
+              .tl,
+          code: 'timeout',
+        );
+      },
+    );
   }
 
   Future<void> _transfer(
@@ -234,15 +261,18 @@ class OpenListFileStore implements RemoteFileStore {
   }
 
   Future<void> _requestCancel(String taskId) async {
+    if (!_activeTasks.contains(taskId)) return;
     _cancelledTasks.add(taskId);
     _initializationWaits.remove(taskId)?.complete();
     if (!_submittedTasks.contains(taskId)) return;
-    final response = await _rpc.invoke('cancel', {
-      'accountId': account.id,
-      'taskId': taskId,
+    await _nativeCancels.putIfAbsent(taskId, () async {
+      final response = await _rpc.invoke('cancel', {
+        'accountId': account.id,
+        'taskId': taskId,
+      });
+      final error = response['error'];
+      if (error is Map) throw _error(error);
     });
-    final error = response['error'];
-    if (error is Map) throw _error(error);
   }
 
   void _throwIfCancelled(String taskId) {
@@ -258,6 +288,10 @@ class OpenListFileStore implements RemoteFileStore {
     _activeTasks.remove(taskId);
     _cancelledTasks.remove(taskId);
     if (!_submittedTasks.remove(taskId)) return;
+    // 取消和释放顺序固定，避免晚到的取消在内核留下未使用的任务 ID。
+    await _nativeCancels
+        .remove(taskId)
+        ?.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     await _rpc.invoke('releaseTask', {
       'accountId': account.id,
       'taskId': taskId,

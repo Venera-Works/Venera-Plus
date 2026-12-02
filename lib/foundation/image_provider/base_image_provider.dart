@@ -150,7 +150,8 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
               (e is RemoteStorageException &&
                   (e.isNotFound ||
                       e.isRateLimited ||
-                      e.isAuthorizationFailure))) {
+                      e.isAuthorizationFailure ||
+                      e.code == 'timeout'))) {
             rethrow;
           }
           // Local IO already has bounded retries. Network cache failures keep

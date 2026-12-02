@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
@@ -41,6 +42,100 @@ void main() {
     });
     await storage.ensureInitialized();
     expect(rpc.configurations.single.containsKey('proxy'), isFalse);
+  });
+
+  test('首次初始化期间切换代理，读取等待新代理生效', () async {
+    String? proxy;
+    storage.configureOpenList(
+      rpc,
+      dataDir: dataDir.path,
+      proxyResolver: () async => proxy,
+    );
+    final ready = storage.ensureInitialized();
+    await rpc.started.future;
+    final listing = storage.storeFor(_account.id).list('/');
+    await pumpEventQueue();
+    expect(rpc.calls, ['initialize']);
+
+    proxy = '127.0.0.1:7891';
+    rpc.ready.complete(const {
+      'data': {'ready': true},
+    });
+    await ready;
+    expect(await listing, isEmpty);
+    expect(rpc.configurations, [
+      {'dataDir': dataDir.path},
+      {'dataDir': dataDir.path, 'proxy': 'http://127.0.0.1:7891'},
+    ]);
+    expect(rpc.calls, [
+      'initialize',
+      'accounts',
+      'initialize',
+      'list',
+      'releaseTask',
+    ]);
+  });
+
+  test('初始化等待超时后不提交旧请求，完成初始化后可重试', () {
+    fakeAsync((async) {
+      final initialized = Completer<void>();
+      final store = OpenListFileStore(
+        _account,
+        rpc,
+        waitForInitialization: () => initialized.future,
+      );
+      final results = <Object>[];
+      _captureResult(store.list('/'), results);
+      async.elapse(const Duration(seconds: 15));
+      expect(results, [_readTimeout]);
+      expect(rpc.calls, isEmpty);
+
+      initialized.complete();
+      async.flushMicrotasks();
+      expect(rpc.calls, isEmpty);
+      _captureResult(store.list('/'), results);
+      async.flushMicrotasks();
+      expect(rpc.calls, ['list', 'releaseTask']);
+      expect(results, [_readTimeout, isEmpty]);
+    });
+  });
+
+  test('已提交的读取超时后先取消再释放任务，随后可以重试', () {
+    fakeAsync((async) {
+      final pending = Completer<Map<String, dynamic>>();
+      final cancelling = Completer<Map<String, dynamic>>();
+      rpc.pendingResponses.addAll({'list': pending, 'cancel': cancelling});
+      final store = OpenListFileStore(_account, rpc);
+      final results = <Object>[];
+      _captureResult(store.list('/'), results);
+      async.elapse(const Duration(seconds: 14));
+      final (method, taskId) = rpc.taskCalls.single;
+      expect(method, 'list');
+      expect(results, isEmpty);
+
+      async.elapse(const Duration(seconds: 1));
+      expect(results, [_readTimeout]);
+      expect(rpc.taskCalls, [('list', taskId), ('cancel', taskId)]);
+      pending.complete(const {
+        'data': {'entries': []},
+      });
+      async.flushMicrotasks();
+      expect(rpc.calls, ['list', 'cancel']);
+
+      cancelling.complete(const {});
+      async.flushMicrotasks();
+      expect(rpc.taskCalls.last, ('releaseTask', taskId));
+      rpc.pendingResponses.remove('list');
+      _captureResult(store.list('/'), results);
+      async.flushMicrotasks();
+      expect(results, [_readTimeout, isEmpty]);
+      final (_, retryId) = rpc.taskCalls[3];
+      expect(retryId, isNot(taskId));
+      expect(rpc.taskCalls.sublist(3), [
+        ('list', retryId),
+        ('releaseTask', retryId),
+      ]);
+    });
   });
 
   test('系统代理变化后网盘操作等待更新，并发操作共享代理更新', () async {
@@ -355,12 +450,31 @@ const _account = StorageAccount(
   authorization: {'refresh_token': 'saved'},
 );
 
+final _readTimeout = isA<RemoteStorageException>().having(
+  (error) => error.code,
+  'code',
+  'timeout',
+);
+
+void _captureResult(Future<List<RemoteEntry>> future, List<Object> results) {
+  unawaited(
+    future.then<void>(
+      results.add,
+      onError: (Object error) {
+        results.add(error);
+      },
+    ),
+  );
+}
+
 class _StartupRpc implements OpenListRpcClient {
   final started = Completer<void>();
   var ready = Completer<Map<String, dynamic>>();
   final calls = <String>[];
   final saved = <Map<String, dynamic>>[];
   final configurations = <Map<String, dynamic>>[];
+  final taskCalls = <(String, String)>[];
+  final pendingResponses = <String, Completer<Map<String, dynamic>>>{};
   var nativeRefreshToken = 'rotated';
 
   @override
@@ -369,6 +483,8 @@ class _StartupRpc implements OpenListRpcClient {
     Map<String, dynamic> request,
   ) async {
     calls.add(method);
+    if (request['taskId'] case final String id) taskCalls.add((method, id));
+    if (pendingResponses[method] case final pending?) return pending.future;
     if (method == 'initialize') {
       configurations.add(Map.of(request));
       if (!started.isCompleted) started.complete();

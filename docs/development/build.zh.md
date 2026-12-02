@@ -46,7 +46,7 @@ fvm flutter pub get --enforce-lockfile
 
 ### 1. OpenList 网盘内核
 
-- **维护仓库与锁文件**：由 `Venera-Works/Venera-OpenList-Core` 独立发布，当前锁定 **`core-v0.1.0-beta.7`**（RPC ABI `1`），版本号、源码提交与各平台 SHA-256 统一记录在 [core.lock.json](../../native/openlist_core/core.lock.json)。
+- **维护仓库与锁文件**：由 `Venera-Works/Venera-OpenList-Core` 独立发布，当前锁定 **`core-v0.1.0-beta.9`**（RPC ABI `1`），版本号、源码提交与各平台 SHA-256 统一记录在 [core.lock.json](../../native/openlist_core/core.lock.json)。
 - **拉取方式**：在 `flutter pub get` 后执行 `python3 .github/scripts/fetch_openlist_core.py <platform>`（支持 `android`、`ios`、`macos-universal`、`windows-x64`、`linux-x64`、`linux-arm64`），仅准备原生库文件，不会启动任何本地服务。升级时须先在内核仓库发版并确认许可证与资产齐全，再更新锁文件。
 
 ### 2. QuickJS 引擎

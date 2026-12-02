@@ -46,7 +46,7 @@ Heavy native components are built and signed in dedicated repositories so applic
 
 ### 1. OpenList Core
 
-- **Repository & lockfile**: Released independently by `Venera-Works/Venera-OpenList-Core`, currently pinned to **`core-v0.1.0-beta.7`** (RPC ABI `1`). Version, source SHA, and per-platform SHA-256 digests live in [core.lock.json](../../native/openlist_core/core.lock.json).
+- **Repository & lockfile**: Released independently by `Venera-Works/Venera-OpenList-Core`, currently pinned to **`core-v0.1.0-beta.9`** (RPC ABI `1`). Version, source SHA, and per-platform SHA-256 digests live in [core.lock.json](../../native/openlist_core/core.lock.json).
 - **Fetch step**: After `flutter pub get`, run `python3 .github/scripts/fetch_openlist_core.py <platform>` (`android`, `ios`, `macos-universal`, `windows-x64`, `linux-x64`, or `linux-arm64`). Upgrades must publish and verify the new core release before updating `core.lock.json`.
 
 ### 2. QuickJS Runtime

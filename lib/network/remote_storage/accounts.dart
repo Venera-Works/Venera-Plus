@@ -147,10 +147,15 @@ class RemoteStorageAccounts with ChangeNotifier {
   Future<void> ensureInitialized() async {
     final dataDir = _dataDir;
     if (dataDir == null) return;
-    final resolver = _proxyResolver;
-    final proxy = resolver == null ? _proxy : await resolver();
-    await (_initialization ?? initialize(dataDir: dataDir, proxy: proxy));
-    await updateProxy(proxy);
+    final pending = _initialization;
+    if (pending == null) {
+      final resolver = _proxyResolver;
+      final proxy = resolver == null ? _proxy : await resolver();
+      await (_initialization ?? initialize(dataDir: dataDir, proxy: proxy));
+    } else {
+      await pending;
+    }
+    await _updateProxy();
   }
 
   Future<void> initialize({required String dataDir, String? proxy}) {
@@ -182,26 +187,30 @@ class RemoteStorageAccounts with ChangeNotifier {
     _openListReady = true;
   }
 
-  Future<void> updateProxy(String? proxy) async {
+  Future<void> _updateProxy() async {
     final rpc = _openListRpc;
     final dataDir = _dataDir;
-    if (rpc == null || dataDir == null) return;
-    await (_initialization ?? initialize(dataDir: dataDir, proxy: proxy));
+    final resolve = _proxyResolver;
+    if (rpc == null || dataDir == null || resolve == null) return;
     while (_proxyUpdate != null) {
       await _proxyUpdate;
     }
-    if (_proxy == proxy) return;
-    final update = rpc
-        .invoke('initialize', {
+    final update = () async {
+      // 初始化和上一轮代理更新可能已耗时，取实际提交请求前的配置。
+      final proxy = await resolve();
+      if (_proxy == proxy) return;
+      _throwRpcError(
+        await rpc.invoke('initialize', {
           'dataDir': dataDir,
           if (proxy != null && proxy.isNotEmpty)
             'proxy': proxy.contains('://') ? proxy : 'http://$proxy',
-        })
-        .then(_throwRpcError);
+        }),
+      );
+      _proxy = proxy;
+    }();
     _proxyUpdate = update;
     try {
       await update;
-      _proxy = proxy;
     } finally {
       _proxyUpdate = null;
     }
@@ -645,27 +654,19 @@ class RemoteStorageAccounts with ChangeNotifier {
         await rpc.invoke('deleteAccount', {'id': nativeId});
       } catch (_) {}
     }
-    var saved = false;
     for (final account in accounts.where((item) {
       final addition = additions[item.id];
       return item.backend == StorageBackend.openlist &&
-          !_pendingNativeAccounts.containsKey(item.id) &&
           (addition == null ||
               (item.driver == '123 Open' &&
                   _tokenUpdatedAt(item.authorization) >
                       _tokenUpdatedAt(addition)));
     })) {
-      try {
-        await _saveNativeAccount(rpc, account);
-        saved = true;
-      } on RemoteStorageException {
-        // 保留本机授权，供下次初始化重试。
-      }
+      pending.putIfAbsent(account.id, () => {});
     }
-    final latest = saved
-        ? await _readNativeAdditions() ?? additions
-        : additions;
-    await _cacheNativeAuthorizations(latest);
+    // 新账号或较新的授权在使用该账号时写入，保存驱动可能会访问网盘。
+    _writePendingNativeAccounts(pending);
+    await _cacheNativeAuthorizations(additions);
   }
 
   Future<void> _cacheNativeAuthorizations(

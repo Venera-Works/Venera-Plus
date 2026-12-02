@@ -1,34 +1,34 @@
 {
   "schema": 1,
   "repository": "Venera-Works/Venera-OpenList-Core",
-  "version": "0.1.0-beta.7",
-  "tag": "core-v0.1.0-beta.7",
-  "sourceCommit": "58b037a54ae11cf3bd9ad9a5c416a1801309d372",
+  "version": "0.1.0-beta.9",
+  "tag": "core-v0.1.0-beta.9",
+  "sourceCommit": "c21293a8a1ba08a7839d1e37ca3e6f6adfa4d016",
   "rpcAbi": 1,
   "assets": {
     "android": {
       "name": "openlist-core-android.zip",
-      "sha256": "0cfef18903a02564c416c89578e659688e1f93a8e3234776ca5be02eebb58af8"
+      "sha256": "c7a34dccb38f1605dd8359fe611f1d3ac21a999a5a31bd90f2782ab586ba0dc4"
     },
     "ios": {
       "name": "openlist-core-ios.zip",
-      "sha256": "fd528e414d26c08bfdd428e9cfb5a00c7c750d35ddd22dedf563165457ff788f"
+      "sha256": "c0cef8ede5d1d9716682728ac2dd7d931972dc585a14745462f34a94d996d2c0"
     },
     "linux-arm64": {
       "name": "openlist-core-linux-arm64.zip",
-      "sha256": "d213341d378580c8b4cc241533a99b3c9d767d76a10966332fddec832b7739a6"
+      "sha256": "b90a87531d4da8d9eb83df3705c84d50f9f9bb05f15eb88f1f9235873d99925d"
     },
     "linux-x64": {
       "name": "openlist-core-linux-x64.zip",
-      "sha256": "2741948d52e5cd47dd6bce5268bd73f58f43cd6c5550cdeaf3550328228bba22"
+      "sha256": "bcdbbef45d439263f67ab69a1bdd725b57393da11fe51e70e46135ce5c3a5002"
     },
     "macos-universal": {
       "name": "openlist-core-macos-universal.zip",
-      "sha256": "62d75cdba805956b96a14fcdef4e42d29119b99132577df1a5eaf98455118b3c"
+      "sha256": "a46aa8adfc8de1feec269f322d8633c5281a65627ac811abe1b5d80638bd865b"
     },
     "windows-x64": {
       "name": "openlist-core-windows-x64.zip",
-      "sha256": "5bc42d8e08b2adb3d2f59c59b7cc8c90d64b83ab0b90c2782ba33024daede405"
+      "sha256": "e179aeb83ef05c0465e7233fd93230815297e7d6d6e863568cf6874352c01f78"
     }
   }
 }
