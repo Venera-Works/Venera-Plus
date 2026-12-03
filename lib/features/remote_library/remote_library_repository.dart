@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:venera_plus/features/search/library_search_query.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/sqlite_connection.dart';
 
 part 'remote_library_repository_worker.dart';
@@ -61,11 +62,12 @@ class RemoteLibraryCachedComic {
   }) {
     if (!isReady || snapshot?['metadataFilePresent'] == true) return false;
     if (snapshot?['metadataScraperVersion'] != scraperVersion) return true;
-    final status = snapshot?['metadataScrapeStatus'];
-    if (status == 'pending') return true;
-    if (status != 'failed') return false;
     final retryAt = snapshot?['metadataScrapeRetryAt'];
-    return retryAt is! int || retryAt <= now;
+    return switch (snapshot?['metadataScrapeStatus']) {
+      'noMatch' || 'matched' || 'notNeeded' => false,
+      'failed' => retryAt is! int || retryAt <= now,
+      _ => true,
+    };
   }
 
   bool hasSameRemoteVersion({String? eTag, int? modifiedAt}) {
@@ -176,8 +178,13 @@ class RemoteLibraryRepository {
     roots?.toList(growable: false),
   ]);
 
-  Future<Map<String, RemoteLibraryCachedComic>> versions(String configKey) =>
-      _request(_RemoteLibraryOperation.versions, [configKey]);
+  Future<Map<String, RemoteLibraryCachedComic>> versions(
+    String configKey, {
+    Iterable<String>? roots,
+  }) => _request(_RemoteLibraryOperation.versions, [
+    configKey,
+    roots?.toList(growable: false),
+  ]);
 
   Future<Map<String, RemoteLibraryCachedComic>> all(String configKey) =>
       _request(_RemoteLibraryOperation.all, [configKey]);

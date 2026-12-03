@@ -40,7 +40,7 @@ const _maxDiscoveryDepth = 8;
 const _maxDiscoveryDirectories = 2000;
 const _maxMetadataMergeAttempts = 3;
 const _maxMetadataRetryAttempts = 4;
-const _defaultScraperVersion = '3';
+const defaultMetadataScraperVersion = '4';
 const _metadataPendingKey = 'webdavMetadataPending';
 const rootChapterId = '__root__';
 const rootChapterTitle = 'Images';
@@ -613,6 +613,19 @@ class RemoteLibraryEngine {
       run.generation == _state.syncGeneration &&
       run.configurationIdentity == _configurationIdentity(_config);
 
+  bool Function() _captureMetadataContext(
+    RemoteLibraryConfig config,
+    int generation,
+  ) {
+    // 注册书库变更会关闭旧引擎，旧单库则在同一引擎上读取动态设置。
+    final legacyConnection = _legacy ? config.connectionKey : null;
+    return () =>
+        !_state.disposed &&
+        config.isValid &&
+        generation == _state.syncGeneration &&
+        (legacyConnection == null || legacyConnection == _config.connectionKey);
+  }
+
   void _throwIfSynchronizationObsolete(
     _RemoteLibrarySyncRun run, {
     String? comicId,
@@ -662,16 +675,37 @@ class RemoteLibraryEngine {
         _state.disposed) {
       return;
     }
+    final contextIsCurrent = _captureMetadataContext(
+      config,
+      _state.syncGeneration,
+    );
+    final memoryKey = jsonEncode([config.cacheKey, comicId]);
+    bool isCurrent() {
+      if (!contextIsCurrent()) return false;
+      final latest = _snapshotCache[memoryKey];
+      return latest == null || latest.bangumiSubjectId == subjectId;
+    }
+
     unawaited(
-      Future.sync(
-        () => handler(
+      Future<void>.sync(() async {
+        if (!isCurrent()) return;
+        final directory = _metadataTarget(config, comicId).directory;
+        if (!config.directories
+            .map(normalizeRemoteDirectory)
+            .any(directory.startsWith)) {
+          return;
+        }
+        await handler(
           scopeId: config.libraryId,
           sourceKey: _activeSourceKey,
           comicId: comicId,
           subjectId: subjectId,
-        ),
-      ).catchError((Object error, StackTrace stackTrace) {
-        Log.error('Remote Library metadata binding', error, stackTrace);
+          isComicCurrent: isCurrent,
+        );
+      }).catchError((Object error, StackTrace stackTrace) {
+        if (isCurrent()) {
+          Log.error('Remote Library metadata binding', error, stackTrace);
+        }
       }),
     );
   }
@@ -835,6 +869,7 @@ class RemoteLibraryEngine {
   }
 
   void initializeMetadataRetry() => _metadata.initializeMetadataRetry();
+  Future<void> processCachedMetadata() => _metadata.processCachedMetadata();
   Future<void> retryPendingMetadata({bool force = false}) =>
       _metadata.retryPendingMetadata(force: force);
   Future<void> writeMetadata(
@@ -1347,50 +1382,71 @@ class RemoteLibraryEngine {
     try {
       final snapshot = await _loadSnapshot(config, id);
       _notifyMetadataSubject(config, id, snapshot.bangumiSubjectId);
-      final archiveDisplay = snapshot.archive == null
-          ? null
-          : _archiveChapterDisplay(snapshot.archive!);
-      return Res(
-        ComicDetails.fromJson({
-          'title': snapshot.title,
-          'subtitle': null,
-          'cover': snapshot.cover,
-          'description': snapshot.description,
-          'tags': snapshot.detailTags,
-          'chapters': snapshot.archive?.requiresFullDownload == true
-              ? null
-              : snapshot.work?.chapters ??
-                    archiveDisplay?.titles ??
-                    (snapshot.chapters.length == 1 &&
-                            snapshot.chapters.containsKey(rootChapterId)
-                        ? null
-                        : snapshot.chapters),
-          'chapterGroups': archiveDisplay?.groups,
-          'chapterPageCounts':
-              snapshot.work?.pageCounts ?? snapshot.archive?.chapterPageCounts,
-          'sourceKey': _activeSourceKey,
-          'comicId': id,
-          'externalIds': {
-            if (snapshot.bangumiSubjectId != null)
-              'bangumi': snapshot.bangumiSubjectId.toString(),
-          },
-          'thumbnails': null,
-          'recommend': null,
-          'isFavorite': false,
-          'subId': null,
-          'likesCount': null,
-          'isLiked': null,
-          'commentCount': null,
-          'uploader': null,
-          'uploadTime': null,
-          'updateTime': null,
-          'url': null,
-          'maxPage': snapshot.pageCount,
-        }),
-      );
+      return Res(_comicDetailsFromSnapshot(id, snapshot));
     } catch (e) {
       return Res.error(e.toString());
     }
+  }
+
+  ({Object snapshot, ComicDetails details})? cachedComicDetails(
+    String id, {
+    Object? previousSnapshot,
+  }) {
+    final snapshot = _snapshotCache[jsonEncode([_config.cacheKey, id])];
+    if (snapshot == null ||
+        identical(snapshot, previousSnapshot) ||
+        !snapshot.chaptersInspected) {
+      return null;
+    }
+    return (
+      snapshot: snapshot,
+      details: _comicDetailsFromSnapshot(id, snapshot),
+    );
+  }
+
+  ComicDetails _comicDetailsFromSnapshot(
+    String id,
+    _RemoteComicSnapshot snapshot,
+  ) {
+    final archiveDisplay = snapshot.archive == null
+        ? null
+        : _archiveChapterDisplay(snapshot.archive!);
+    return ComicDetails.fromJson({
+      'title': snapshot.title,
+      'subtitle': null,
+      'cover': snapshot.cover,
+      'description': snapshot.description,
+      'tags': snapshot.detailTags,
+      'chapters': snapshot.archive?.requiresFullDownload == true
+          ? null
+          : snapshot.work?.chapters ??
+                archiveDisplay?.titles ??
+                (snapshot.chapters.length == 1 &&
+                        snapshot.chapters.containsKey(rootChapterId)
+                    ? null
+                    : snapshot.chapters),
+      'chapterGroups': archiveDisplay?.groups,
+      'chapterPageCounts':
+          snapshot.work?.pageCounts ?? snapshot.archive?.chapterPageCounts,
+      'sourceKey': _activeSourceKey,
+      'comicId': id,
+      'externalIds': {
+        if (snapshot.bangumiSubjectId != null)
+          'bangumi': snapshot.bangumiSubjectId.toString(),
+      },
+      'thumbnails': null,
+      'recommend': null,
+      'isFavorite': false,
+      'subId': null,
+      'likesCount': null,
+      'isLiked': null,
+      'commentCount': null,
+      'uploader': null,
+      'uploadTime': null,
+      'updateTime': null,
+      'url': null,
+      'maxPage': snapshot.pageCount,
+    });
   }
 
   ({Map<String, String> titles, Map<String, String> groups})
@@ -1591,24 +1647,33 @@ class RemoteLibraryEngine {
     if (syncRun != null) {
       _throwIfSynchronizationObsolete(syncRun, comicId: id);
     }
+    _RemoteComicSnapshot enqueueScrapeAndReturn(_RemoteComicSnapshot snapshot) {
+      if (!background && !forceMetadataScrape) {
+        _metadata.enqueueScrape(config, id, snapshot: snapshot, run: syncRun);
+      }
+      return snapshot;
+    }
+
     final memoryKey = jsonEncode([config.cacheKey, id]);
     if (!forceRefresh) {
       final memoryCached = _snapshotCache[memoryKey];
       if (memoryCached != null &&
           (summaryOnly || memoryCached.chaptersInspected)) {
-        return memoryCached;
+        return enqueueScrapeAndReturn(memoryCached);
       }
       final diskCached = await _cache.find(config.cacheKey, id);
       _ensureActive();
       final completedDuringRead = _snapshotCache[memoryKey];
       if (completedDuringRead != null &&
           (summaryOnly || completedDuringRead.chaptersInspected)) {
-        return completedDuringRead;
+        return enqueueScrapeAndReturn(completedDuringRead);
       }
       if (diskCached?.isReady == true) {
         final snapshot = _RemoteComicSnapshot.fromJson(diskCached!.snapshot!);
         _snapshotCache[memoryKey] = snapshot;
-        if (summaryOnly || snapshot.chaptersInspected) return snapshot;
+        if (summaryOnly || snapshot.chaptersInspected) {
+          return enqueueScrapeAndReturn(snapshot);
+        }
       }
     }
 
@@ -1634,7 +1699,7 @@ class RemoteLibraryEngine {
       if (!forceRefresh &&
           snapshot != null &&
           (summaryOnly || snapshot.chaptersInspected)) {
-        return snapshot;
+        return enqueueScrapeAndReturn(snapshot);
       }
       if (identical(_snapshotInFlight[memoryKey], inFlight)) {
         _snapshotInFlight.remove(memoryKey);
@@ -1691,6 +1756,16 @@ class RemoteLibraryEngine {
               forceMetadataScrape: forceMetadataScrape,
               previousSnapshot: previousSnapshot,
               file: archiveFile,
+              listVersionChanged:
+                  summaryOnly &&
+                  existing != null &&
+                  remoteDirectory != null &&
+                  (existing.remoteETag?.isNotEmpty == true ||
+                      existing.remoteModifiedAt != null) &&
+                  !existing.hasSameRemoteVersion(
+                    eTag: remoteDirectory.eTag,
+                    modifiedAt: remoteDirectory.modifiedAt,
+                  ),
               rootEntries: rootEntries,
               preferredCover: preferredCover,
               cancelToken: cancelToken,
@@ -1777,10 +1852,7 @@ class RemoteLibraryEngine {
         }
         _ensureActive();
         if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
-        if (!background && !forceMetadataScrape) {
-          _metadata.enqueueScrape(config, id, published, run: syncRun);
-        }
-        return published;
+        return enqueueScrapeAndReturn(published);
       });
     });
     _snapshotInFlight[memoryKey] = future;
@@ -2001,14 +2073,9 @@ class RemoteLibraryEngine {
         )) {
       final workDirectoryName = _directoryName(work.directory);
       final fileNames = <String>{
-        for (final volume in work.volumes) ...[
-          _directoryName(volume.archive.path),
-          if (volume.archive.index case final index?)
-            for (final entry in index.entries) _directoryName(entry.name),
-          if (volume.archive.epubPages case final pages?)
-            for (final page in pages) _directoryName(page),
-        ],
-      }.toList(growable: false);
+        for (final volume in work.volumes)
+          ..._archiveMetadataFileNames(volume.archive),
+      };
       final authors = _metadata._metadataAuthors([
         inherited?.author,
         for (final volume in work.volumes) ...[
@@ -2170,6 +2237,7 @@ class RemoteLibraryEngine {
     bool forceMetadataScrape = false,
     _RemoteComicSnapshot? previousSnapshot,
     RemoteLibraryEntry? file,
+    bool listVersionChanged = false,
     RemoteArchiveComic? previousArchive,
     List<RemoteLibraryEntry>? rootEntries,
     String? preferredCover,
@@ -2195,12 +2263,35 @@ class RemoteLibraryEngine {
         } finally {
           state.archiveTokens.remove(token);
         }
+        final eTag = entry.eTag?.isNotEmpty == true ? entry.eTag : null;
+        var listed = file;
+        if (listed == null && (eTag == null || entry.modifiedAt == null)) {
+          siblings ??= await _readSnapshotDirectory(
+            config,
+            target.directory,
+            syncRun,
+          );
+          listed = siblings.firstWhereOrNull(
+            (item) => !item.isDirectory && item.name == _directoryName(path),
+          );
+        }
+        final listETag = listed?.eTag?.isNotEmpty == true ? listed?.eTag : null;
+        final compatibleListing =
+            listed != null &&
+            entry.size != null &&
+            entry.size == listed.size &&
+            (eTag == null || listETag == null || eTag == listETag) &&
+            (entry.modifiedAt == null ||
+                listed.modifiedAt == null ||
+                entry.modifiedAt == listed.modifiedAt);
         file = RemoteLibraryEntry(
           name: entry.name,
           isDirectory: false,
           size: entry.size,
-          eTag: entry.eTag,
-          modifiedAt: entry.modifiedAt,
+          eTag: eTag ?? (compatibleListing ? listETag : null),
+          modifiedAt:
+              entry.modifiedAt ??
+              (compatibleListing ? listed.modifiedAt : null),
         );
       } else {
         siblings ??= await _readSnapshotDirectory(
@@ -2216,11 +2307,13 @@ class RemoteLibraryEngine {
     final size = file?.size ?? previous?.size ?? 0;
     var archive =
         previous != null &&
+            !listVersionChanged &&
             (summaryOnly && file == null ||
                 previous.matches(
                   size: size,
                   eTag: file?.eTag,
                   modifiedAt: file?.modifiedAt,
+                  allowMissingValidators: summaryOnly && previous.isInspected,
                 ))
         ? previous
         : RemoteArchiveComic(
@@ -2309,14 +2402,6 @@ class RemoteLibraryEngine {
           forceMetadataScrape: forceMetadataScrape,
         )) {
       final archiveDirectoryName = _directoryName(target.directory);
-      final fileNames = <String>{
-        _directoryName(path),
-        if (archive.index case final index?)
-          for (final entry in index.entries)
-            if (!_isIgnoredEntry(entry.name)) _directoryName(entry.name),
-        if (archive.epubPages case final pages?)
-          for (final page in pages) _directoryName(page),
-      }.toList(growable: false);
       final authors = _metadata._metadataAuthors([
         archive.embeddedMetadata?.author,
         archive.metadata?.author,
@@ -2332,7 +2417,7 @@ class RemoteLibraryEngine {
           directoryTitle: archiveDirectoryName.isEmpty
               ? null
               : archiveDirectoryName,
-          fileNames: fileNames,
+          fileNames: _archiveMetadataFileNames(archive).toSet(),
           authors: authors,
         ),
         syncRun: syncRun,
@@ -2885,6 +2970,19 @@ class RemoteLibraryEngines {
     }
   }
 
+  static void processAllCachedMetadata() {
+    for (final engine in _bySourceKey.values) {
+      unawaited(
+        engine.processCachedMetadata().catchError((
+          Object error,
+          StackTrace stackTrace,
+        ) {
+          Log.error('Remote Library metadata cache', error, stackTrace);
+        }),
+      );
+    }
+  }
+
   static final _closing = <Future<void>>{};
 
   static Future<void> cancelAll() async {
@@ -3000,4 +3098,16 @@ String? _findCoverPath(
 
 bool _isIgnoredEntry(String name) {
   return isIgnoredComicStorageEntry(name) || isComicArchiveFileName(name);
+}
+
+Iterable<String> _archiveMetadataFileNames(RemoteArchiveComic archive) sync* {
+  yield _directoryName(archive.path);
+  for (final entry in archive.index?.entries ?? const <RemoteZipEntry>[]) {
+    if (!entry.isDirectory && !entry.name.split('/').any(_isIgnoredEntry)) {
+      yield _directoryName(entry.name);
+    }
+  }
+  for (final page in archive.epubPages ?? const <String>[]) {
+    if (!page.split('/').any(_isIgnoredEntry)) yield _directoryName(page);
+  }
 }

@@ -23,6 +23,7 @@ typedef RemoteLibraryMetadataSubjectHandler =
       required String sourceKey,
       required String comicId,
       required int subjectId,
+      bool Function()? isComicCurrent,
     });
 
 typedef RemoteLibraryMetadataWriteGuard =

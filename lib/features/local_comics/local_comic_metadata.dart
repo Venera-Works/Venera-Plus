@@ -330,7 +330,11 @@ class LocalComicMetadata {
   static bool _retryDue(_LocalMetadataWork work) {
     final attempts = appdata.implicitData[_attemptsKey];
     final saved = attempts is Map ? attempts[work.comic.id] : null;
-    if (saved is! Map || saved['work'] != work.identity) return true;
+    if (saved is! Map ||
+        saved['work'] != work.identity ||
+        saved['scraperVersion'] != defaultMetadataScraperVersion) {
+      return true;
+    }
     final retryAt = saved['retryAt'];
     if (retryAt == null && saved.containsKey('retryAt')) return false;
     return retryAt is! int || retryAt <= DateTime.now().millisecondsSinceEpoch;
@@ -345,7 +349,11 @@ class LocalComicMetadata {
       if (raw is Map)
         for (final entry in raw.entries)
           if (entry.key is String) entry.key as String: entry.value,
-      work.comic.id: {'work': work.identity, 'retryAt': retryAt},
+      work.comic.id: {
+        'work': work.identity,
+        'retryAt': retryAt,
+        'scraperVersion': defaultMetadataScraperVersion,
+      },
     };
     appdata.implicitData[_attemptsKey] = attempts;
     await appdata.writeImplicitData();

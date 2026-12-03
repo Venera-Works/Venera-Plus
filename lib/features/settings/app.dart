@@ -9,7 +9,6 @@ import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/features/bangumi/bangumi.dart';
-import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/features/storage/storage.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -199,16 +198,8 @@ class _SyncSettingsState extends State<SyncSettings> {
               subtitle: bangumiUsername.isEmpty
                   ? 'Not connected'.tl
                   : bangumiUsername,
-              callback: () => showPopUpWidget(
-                context,
-                BangumiSettingsPage(
-                  onConnectionChanged: () {
-                    if (BangumiService().isConnected) {
-                      unawaited(RemoteLibraryEngines.refreshAll());
-                    }
-                  },
-                ),
-              ),
+              callback: () =>
+                  showPopUpWidget(context, const BangumiSettingsPage()),
               actionTitle: 'Set'.tl,
             ).toSliver(),
             SettingPartTitle(

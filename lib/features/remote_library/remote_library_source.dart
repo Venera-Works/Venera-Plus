@@ -13,7 +13,7 @@ class RemoteLibrarySource {
   static RemoteLibraryOps _ops = _createDefaultOps();
   static RemoteLibraryMetadataScraper? _metadataScraper;
   static bool Function()? _metadataScrapingEnabled;
-  static String _metadataScraperVersion = _defaultScraperVersion;
+  static String _metadataScraperVersion = defaultMetadataScraperVersion;
   static RemoteLibraryMetadataWriteGuard? _metadataWriteGuard;
   static RemoteLibraryMetadataSubjectHandler? _metadataSubjectHandler;
 
@@ -51,19 +51,43 @@ class RemoteLibrarySource {
   static void configureMetadataScraper(
     RemoteLibraryMetadataScraper? scraper, {
     bool Function()? isEnabled,
-    String scraperVersion = _defaultScraperVersion,
+    String scraperVersion = defaultMetadataScraperVersion,
   }) {
     _metadataScraper = scraper;
     _metadataScrapingEnabled = isEnabled;
     _metadataScraperVersion = scraperVersion.trim().isEmpty
-        ? _defaultScraperVersion
+        ? defaultMetadataScraperVersion
         : scraperVersion.trim();
   }
 
   static void configureMetadataSubjectHandler(
-    RemoteLibraryMetadataSubjectHandler? handler,
+    FutureOr<void> Function({
+      required String scopeId,
+      required String sourceKey,
+      required String comicId,
+      required int subjectId,
+    })?
+    handler,
   ) {
-    _metadataSubjectHandler = handler;
+    if (handler == null) {
+      _metadataSubjectHandler = null;
+    } else if (handler is RemoteLibraryMetadataSubjectHandler) {
+      _metadataSubjectHandler = handler;
+    } else {
+      _metadataSubjectHandler =
+          ({
+            required scopeId,
+            required sourceKey,
+            required comicId,
+            required subjectId,
+            isComicCurrent,
+          }) => handler(
+            scopeId: scopeId,
+            sourceKey: sourceKey,
+            comicId: comicId,
+            subjectId: subjectId,
+          );
+    }
   }
 
   static void configureMetadataWriteGuard(

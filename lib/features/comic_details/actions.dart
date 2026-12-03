@@ -44,6 +44,13 @@ abstract mixin class ComicPageActions {
 
   Future<void> refreshDetails({bool coverOnly = false});
 
+  @protected
+  void refreshCachedRemoteDetails();
+
+  @protected
+  bool get isUpdatingRemoteDetails =>
+      _isUpdatingCover || _isRetryingMetadataScrape;
+
   LocalComic? get localComic;
 
   bool get isRemoteLibraryComic =>
@@ -203,6 +210,7 @@ abstract mixin class ComicPageActions {
     } finally {
       loading?.close();
       _isUpdatingCover = false;
+      refreshCachedRemoteDetails();
     }
   }
 
@@ -311,6 +319,7 @@ abstract mixin class ComicPageActions {
     } finally {
       loadingController.close();
       _isRetryingMetadataScrape = false;
+      refreshCachedRemoteDetails();
     }
   }
 

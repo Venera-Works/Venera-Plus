@@ -7,7 +7,8 @@ class _RemoteLibraryMetadataPipeline {
   final _metadataWriteTails = <String, Future<void>>{};
   int _metadataPayloadSequence = 0;
   Timer? _metadataRetryTimer;
-  final _completions = <String, Future<void> Function()>{};
+  final _completions =
+      <({int generation, String comicId}), Future<void> Function()>{};
   final _scrapes = <String, Future<void> Function()>{};
   final _scrapeKeys = <String>{};
   final _discoveryPauses = <_RemoteLibrarySyncRun>{};
@@ -24,16 +25,28 @@ class _RemoteLibraryMetadataPipeline {
       >{};
   Future<void> _snapshotWriteTail = Future<void>.value();
   Timer? _snapshotTimer;
-  int _completionWorkers = 0;
+  final _completionWorkers = <int>[];
+  Completer<void>? _completionsDrained;
   int _scrapeWorkers = 0;
   int? _snapshotGeneration;
   final _cancelled = Completer<void>();
 
-  int get pendingCompletionCount => _completions.length + _completionWorkers;
+  int get pendingCompletionCount =>
+      _completions.length + _completionWorkers.length;
+
+  bool _hasCompletions(int generation) =>
+      _completionWorkers.contains(generation) ||
+      _completions.keys.any((key) => key.generation == generation);
+
+  void _releaseCompletionWaiters() {
+    _completionsDrained?.complete();
+    _completionsDrained = null;
+  }
 
   void discardObsoleteTasks(int generation) {
+    _completions.removeWhere((key, _) => key.generation != generation);
+    _releaseCompletionWaiters();
     final prefix = '$generation:';
-    _completions.removeWhere((key, _) => !key.startsWith(prefix));
     _scrapes.removeWhere((key, _) {
       if (key.startsWith(prefix)) return false;
       _scrapeKeys.remove(key);
@@ -57,7 +70,7 @@ class _RemoteLibraryMetadataPipeline {
     _RemoteLibrarySyncRun run,
   ) {
     if (!_engine._isSynchronizationCurrent(run)) return;
-    final key = '${run.generation}:${directory.id}';
+    final key = (generation: run.generation, comicId: directory.id);
     _completions[key] = () async {
       _engine._throwIfSynchronizationObsolete(run);
       final snapshot = await _engine._loadSnapshot(
@@ -79,37 +92,103 @@ class _RemoteLibraryMetadataPipeline {
         directory.id,
         snapshot.bangumiSubjectId,
       );
-      enqueueScrape(config, directory.id, snapshot, run: run);
+      enqueueScrape(config, directory.id, snapshot: snapshot, run: run);
     };
     _engine._updateSyncActivity();
     _pump();
   }
 
-  void enqueueScrape(
-    RemoteLibraryConfig config,
-    String id,
-    _RemoteComicSnapshot snapshot, {
-    _RemoteLibrarySyncRun? run,
-  }) {
-    if (_engine._state.disposed ||
-        !RemoteLibrarySource._canScrapeMetadata ||
-        snapshot.archive != null && !snapshot.archive!.isInspected ||
-        !_shouldAttemptMetadataScrape(
-          previousSnapshot: snapshot,
-          metadataFilePresent: snapshot.metadataFilePresent,
-          scraperVersion: RemoteLibrarySource._metadataScraperVersion,
-          now: RemoteLibrarySource.metadataNowProvider(),
-          automaticScrapingEnabled: true,
-        )) {
+  Future<void> processCachedMetadata() => _track(_processCachedMetadata());
+
+  Future<void> _processCachedMetadata() async {
+    final config = _engine._config;
+    final generation = _engine._state.syncGeneration;
+    final isCurrent = _engine._captureMetadataContext(config, generation);
+    final canBind = RemoteLibrarySource._metadataSubjectHandler != null;
+    if (!isCurrent() || (!canBind && !RemoteLibrarySource._canScrapeMetadata)) {
       return;
     }
+    // 等当前扫描发布根目录成员，并把补全后的快照写入数据库。
+    if (_engine._state.syncRun case final run?) {
+      await run.complete;
+      if (!isCurrent()) return;
+    }
+    if (_hasCompletions(generation)) {
+      await (_completionsDrained ??= Completer<void>()).future;
+      if (!isCurrent()) return;
+    }
+    await flushSnapshots();
+    if (!isCurrent()) return;
+    final cachedVersions = await _engine._cache.versions(
+      config.cacheKey,
+      roots: config.remoteLibrary?.directories,
+    );
+    if (!isCurrent()) return;
+    final now = RemoteLibrarySource.metadataNowProvider();
+    for (final entry in cachedVersions.values) {
+      if (!isCurrent()) return;
+      if (!entry.isReady) continue;
+      final id = entry.id;
+      final subjectId = switch (entry.snapshot?['bangumiSubjectId']) {
+        final int value when canBind && value > 0 => value,
+        _ => null,
+      };
+      final shouldScrape =
+          RemoteLibrarySource._canScrapeMetadata &&
+          entry.shouldRetryMetadataScrape(
+            scraperVersion: RemoteLibrarySource._metadataScraperVersion,
+            now: now,
+          ) &&
+          (!_engine._isArchiveId(id) ||
+              entry.snapshot?['chaptersInspected'] != false);
+      if (subjectId != null) {
+        _engine._notifyMetadataSubject(config, id, subjectId);
+      }
+      if (shouldScrape && isCurrent()) enqueueScrape(config, id);
+    }
+  }
+
+  bool _canScrapeSnapshot(_RemoteComicSnapshot snapshot) =>
+      snapshot.archive?.isInspected != false &&
+      _shouldAttemptMetadataScrape(
+        previousSnapshot: snapshot,
+        metadataFilePresent: snapshot.metadataFilePresent,
+        scraperVersion: RemoteLibrarySource._metadataScraperVersion,
+        now: RemoteLibrarySource.metadataNowProvider(),
+        automaticScrapingEnabled: RemoteLibrarySource._canScrapeMetadata,
+      );
+
+  void enqueueScrape(
+    RemoteLibraryConfig config,
+    String id, {
+    _RemoteComicSnapshot? snapshot,
+    _RemoteLibrarySyncRun? run,
+  }) {
     final generation = run?.generation ?? _engine._state.syncGeneration;
+    final isCurrent = _engine._captureMetadataContext(config, generation);
+    if (!isCurrent() ||
+        !RemoteLibrarySource._canScrapeMetadata ||
+        (snapshot != null && !_canScrapeSnapshot(snapshot))) {
+      return;
+    }
     final key = '$generation:$id';
     if (!_scrapeKeys.add(key)) return;
     _scrapes[key] = () async {
       try {
-        if (generation != _engine._state.syncGeneration) return;
+        if (!isCurrent() || !RemoteLibrarySource._canScrapeMetadata) return;
         if (run != null) _engine._throwIfSynchronizationObsolete(run);
+        final memoryKey = jsonEncode([config.cacheKey, id]);
+        RemoteLibraryCachedComic? cached;
+        if (!_engine._snapshotCache.containsKey(memoryKey)) {
+          cached = await _engine._cache.find(config.cacheKey, id);
+          if (!isCurrent()) return;
+        }
+        final snapshot =
+            _engine._snapshotCache[memoryKey] ??
+            (cached?.isReady == true
+                ? _RemoteComicSnapshot.fromJson(cached!.snapshot!)
+                : null);
+        if (snapshot == null || !_canScrapeSnapshot(snapshot)) return;
         final target = _engine._metadataTarget(config, id);
         final work = snapshot.work;
         final archive = snapshot.archive;
@@ -122,21 +201,18 @@ class _RemoteLibraryMetadataPipeline {
           input: RemoteLibraryMetadataInput(
             title: target.title,
             directoryTitle: _directoryName(target.directory),
-            fileNames: [
-              ...snapshot.chapterImages.keys,
-              for (final image in snapshot.rootImages) image.name,
-              for (final images in snapshot.chapterImages.values) ...images,
+            fileNames: {
               if (work != null)
                 for (final volume in work.volumes)
-                  _directoryName(volume.archive.path),
-              if (archive != null) ...[
-                _directoryName(archive.path),
-                if (archive.index != null)
-                  for (final entry in archive.index!.entries)
-                    _directoryName(entry.name),
-                ...?archive.epubPages,
+                  ..._archiveMetadataFileNames(volume.archive)
+              else if (archive != null)
+                ..._archiveMetadataFileNames(archive)
+              else ...[
+                ...snapshot.chapterImages.keys,
+                for (final image in snapshot.rootImages) image.name,
+                for (final images in snapshot.chapterImages.values) ...images,
               ],
-            ],
+            },
             authors: _metadataAuthors([
               snapshot.author,
               archive?.embeddedMetadata?.author,
@@ -145,18 +221,22 @@ class _RemoteLibraryMetadataPipeline {
           syncRun: run,
           expectedGeneration: generation,
         );
-        _ensureMetadataContextActive();
-        if (generation != _engine._state.syncGeneration) return;
+        if (!isCurrent()) return;
         // 刮削独立于章节加载，合并到此刻最新的快照，保住期间取得的卷索引。
         await flushSnapshots();
+        if (!isCurrent()) return;
         await _engine._withSnapshotLock(id, () async {
-          if (generation != _engine._state.syncGeneration) return;
+          if (!isCurrent()) return;
           final cached = await _engine._cache.find(config.cacheKey, id);
-          if (cached == null || !cached.isReady) return;
-          final memoryKey = jsonEncode([config.cacheKey, id]);
+          if (!isCurrent() || cached == null || !cached.isReady) return;
           final latest =
               _engine._snapshotCache[memoryKey] ??
               _RemoteComicSnapshot.fromJson(cached.snapshot!);
+          if (latest.metadataFilePresent &&
+              result.metadata == null &&
+              !result.filePresent) {
+            return;
+          }
           final json = latest.toJson();
           json.addAll({
             'metadataFilePresent': result.filePresent,
@@ -194,7 +274,6 @@ class _RemoteLibraryMetadataPipeline {
               };
             }
           }
-          if (generation != _engine._state.syncGeneration) return;
           final updated = _RemoteComicSnapshot.fromJson(
             json,
             retainedWork: latest.work,
@@ -215,10 +294,7 @@ class _RemoteLibraryMetadataPipeline {
               remoteModifiedAt: cached.remoteModifiedAt,
             ),
           ]);
-          if (generation != _engine._state.syncGeneration ||
-              _engine._state.disposed) {
-            return;
-          }
+          if (!isCurrent()) return;
           _engine._snapshotCache[memoryKey] = updated;
           _engine._notifyMetadataSubject(config, id, updated.bangumiSubjectId);
           _engine._notifyContent();
@@ -232,21 +308,24 @@ class _RemoteLibraryMetadataPipeline {
 
   void _pump() {
     if (_engine._state.disposed || _discoveryPauses.isNotEmpty) return;
-    while (_completionWorkers < 2 && _completions.isNotEmpty) {
+    while (_completionWorkers.length < 2 && _completions.isNotEmpty) {
       final key = _completions.keys.first;
       final action = _completions.remove(key)!;
-      _completionWorkers++;
-      _startWorker(action, scraping: false);
+      _completionWorkers.add(key.generation);
+      _startWorker(action, completionGeneration: key.generation);
     }
     while (_scrapeWorkers < 2 && _scrapes.isNotEmpty) {
       final key = _scrapes.keys.first;
       final action = _scrapes.remove(key)!;
       _scrapeWorkers++;
-      _startWorker(action, scraping: true);
+      _startWorker(action);
     }
   }
 
-  void _startWorker(Future<void> Function() action, {required bool scraping}) {
+  void _startWorker(
+    Future<void> Function() action, {
+    int? completionGeneration,
+  }) {
     late final Future<void> task;
     task = RemoteReadContext(priority: RemoteReadPriority.background).run(
       () async {
@@ -261,10 +340,14 @@ class _RemoteLibraryMetadataPipeline {
             Log.error('Remote Library metadata', error, stackTrace);
           }
         } finally {
-          if (scraping) {
+          if (completionGeneration == null) {
             _scrapeWorkers--;
           } else {
-            _completionWorkers--;
+            _completionWorkers.remove(completionGeneration);
+            if (_completionsDrained != null &&
+                !_hasCompletions(_engine._state.syncGeneration)) {
+              _releaseCompletionWaiters();
+            }
             _engine._updateSyncActivity();
           }
           _active.remove(task);
@@ -417,6 +500,7 @@ class _RemoteLibraryMetadataPipeline {
     _metadataRetryTimer?.cancel();
     _snapshotTimer?.cancel();
     _completions.clear();
+    _releaseCompletionWaiters();
     _scrapes.clear();
     _pendingSnapshots.clear();
     if (!_cancelled.isCompleted) _cancelled.complete();
@@ -756,9 +840,10 @@ class _RemoteLibraryMetadataPipeline {
   }) async {
     final generation = expectedGeneration ?? _engine._state.syncGeneration;
     final scanToken = _engine._state.scanToken;
+    final isCurrent = _engine._captureMetadataContext(config, generation);
     void ensureCurrent() {
       _ensureMetadataContextActive();
-      if (generation != _engine._state.syncGeneration) {
+      if (!isCurrent()) {
         throw const _RemoteSynchronizationObsoleteException();
       }
       if (syncRun != null) _engine._throwIfSynchronizationObsolete(syncRun);

@@ -7,6 +7,7 @@ import 'package:venera_plus/features/bangumi/bangumi_api.dart';
 import 'package:venera_plus/features/bangumi/bangumi_service.dart';
 import 'package:venera_plus/features/bangumi/bangumi_server.dart';
 import 'package:venera_plus/features/bangumi/bangumi_server_settings.dart';
+import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -247,6 +248,7 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
     });
     try {
       await _service.connect(token);
+      RemoteLibraryEngines.processAllCachedMetadata();
       widget.onConnectionChanged?.call();
       if (mounted) {
         setState(() => _savedConnectionInvalid = false);
@@ -326,6 +328,9 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
     appdata.settings['bangumiAutoMetadataScrapeEnabled'] = value;
     try {
       await widget.saveSettings();
+      if (value && _service.isConnected) {
+        RemoteLibraryEngines.processAllCachedMetadata();
+      }
       if (mounted) setState(() => _errorMessage = null);
     } catch (error) {
       appdata.settings['bangumiAutoMetadataScrapeEnabled'] = previous;

@@ -240,6 +240,7 @@ class _RemoteLibraryScanner {
                   completeMetadata: shouldRefresh,
                 );
                 if (!shouldRefresh) {
+                  _engine._throwIfSynchronizationObsolete(run);
                   _engine._notifyMetadataSubject(
                     rootConfig,
                     id,

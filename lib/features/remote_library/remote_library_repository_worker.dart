@@ -473,7 +473,7 @@ class _RemoteLibraryDatabase {
           _catalogFilter(configKey, arguments[1] as List<String>?),
         );
       case _RemoteLibraryOperation.versions:
-        return versions(configKey);
+        return versions(configKey, arguments[1] as List<String>?);
       case _RemoteLibraryOperation.all:
         return {
           for (final row in db.select(
@@ -809,16 +809,29 @@ class _RemoteLibraryDatabase {
       row['tag'] as String,
   ];
 
-  Map<String, RemoteLibraryCachedComic> versions(String configKey) => {
+  Map<String, RemoteLibraryCachedComic> versions(
+    String configKey,
+    List<String>? roots,
+  ) {
+    final versions = <String, RemoteLibraryCachedComic>{};
     for (final row in db.select(
       '''
-      SELECT id, sort_index, remote_etag, remote_modified_at, snapshot_state_json, source_modified_at
-      FROM remote_library_comics WHERE config_key = ?;
+      SELECT c.id, c.sort_index, c.remote_etag, c.remote_modified_at,
+        c.snapshot_state_json, c.source_modified_at
+      FROM remote_library_comics c
+      WHERE c.config_key = ?${roots == null ? '' : _rootFilter(configKey, roots)};
     ''',
-      [configKey],
-    ))
-      row['id'] as String: _comic(row, versionOnly: true),
-  };
+      [configKey, ...?roots],
+    )) {
+      final id = row['id'] as String;
+      try {
+        versions[id] = _comic(row, versionOnly: true);
+      } catch (error, stackTrace) {
+        Log.error('Remote Library cached summary', '$id: $error', stackTrace);
+      }
+    }
+    return versions;
+  }
 
   RemoteLibraryCachedComic _comic(
     Row row, {

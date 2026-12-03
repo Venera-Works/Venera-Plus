@@ -114,11 +114,25 @@ class RemoteArchiveComic {
       )
       .toString();
 
-  bool matches({required int size, String? eTag, int? modifiedAt}) =>
-      this.size == size &&
-      this.eTag == eTag &&
-      this.modifiedAt == modifiedAt &&
-      ((eTag?.isNotEmpty ?? false) || modifiedAt != null);
+  bool matches({
+    required int size,
+    String? eTag,
+    int? modifiedAt,
+    bool allowMissingValidators = false,
+  }) {
+    if (this.size != size) return false;
+    final hasETag = eTag?.isNotEmpty == true;
+    if (!allowMissingValidators) {
+      return this.eTag == eTag &&
+          this.modifiedAt == modifiedAt &&
+          (hasETag || modifiedAt != null);
+    }
+    final commonETag = hasETag && this.eTag?.isNotEmpty == true;
+    final commonModifiedAt = this.modifiedAt != null && modifiedAt != null;
+    return (commonETag || commonModifiedAt) &&
+        (!commonETag || this.eTag == eTag) &&
+        (!commonModifiedAt || this.modifiedAt == modifiedAt);
+  }
 
   String imageKey([String? entry]) =>
       '$remoteArchiveImagePrefix${base64Url.encode(utf8.encode(jsonEncode([path, version, entry ?? coverEntry])))}';

@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:shimmer_animation/shimmer_animation.dart';
 import 'package:venera_plus/components/appbar.dart';
@@ -24,6 +26,7 @@ import 'package:venera_plus/features/follow_updates/follow_updates.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
+import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/features/search/search.dart' show libraryTagLabel;
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/log.dart';
@@ -120,6 +123,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   bool _watchingLocalDetails = false;
   bool _startedLocalRefresh = false;
+  RemoteLibraryEngine? _remoteDetailsEngine;
+  ({Object snapshot, ComicDetails details})? _cachedRemoteDetails;
   String? _sourceLoadError;
 
   bool showAppbarTitle = false;
@@ -177,7 +182,20 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     _historyManager = HistoryManager();
     _historyManager.addListener(_onHistoryChanged);
     scrollController.addListener(onScroll);
+    ComicSourceManager().addListener(_onComicSourcesChanged);
+    _onComicSourcesChanged();
     super.initState();
+  }
+
+  @override
+  void didUpdateWidget(covariant ComicPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.sourceKey != oldWidget.sourceKey ||
+        widget.id != oldWidget.id ||
+        widget.selectSource != oldWidget.selectSource) {
+      _cachedRemoteDetails = null;
+      _onComicSourcesChanged();
+    }
   }
 
   @override
@@ -193,6 +211,10 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   @override
   void dispose() {
     _historyManager.removeListener(_onHistoryChanged);
+    ComicSourceManager().removeListener(_onComicSourcesChanged);
+    _remoteDetailsEngine?.contentVersion.removeListener(
+      refreshCachedRemoteDetails,
+    );
     if (_watchingLocalDetails) {
       LocalManager().removeListener(_onLocalDetailsChanged);
     }
@@ -384,6 +406,57 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     });
   }
 
+  void _onComicSourcesChanged() {
+    final engine = widget.selectSource
+        ? null
+        : RemoteLibraryEngines.forSearch(widget.sourceKey);
+    if (!identical(_remoteDetailsEngine, engine)) {
+      _remoteDetailsEngine?.contentVersion.removeListener(
+        refreshCachedRemoteDetails,
+      );
+      _remoteDetailsEngine = engine;
+      engine?.contentVersion.addListener(refreshCachedRemoteDetails);
+    }
+    refreshCachedRemoteDetails();
+  }
+
+  @override
+  void refreshCachedRemoteDetails() {
+    if (!mounted || widget.selectSource || isUpdatingRemoteDetails) return;
+    final previous = data;
+    if (previous == null || previous is _LocalComicDetails) return;
+    final previousCache = _cachedRemoteDetails;
+    final cached = _remoteDetailsEngine?.cachedComicDetails(
+      widget.id,
+      previousSnapshot: previousCache?.snapshot,
+    );
+    if (cached == null) return;
+    _cachedRemoteDetails = cached;
+    final latest = cached.details;
+    final coverChanged = latest.cover != previous.cover;
+    // 首次对齐时保留来源返回的封面和页数，后续只响应缓存里的实际变化。
+    final archiveDisplayChanged =
+        previousCache != null &&
+        (latest.cover != previousCache.details.cover ||
+            latest.maxPage != previousCache.details.maxPage);
+    if (latest.id != previous.id ||
+        latest.sourceKey != previous.sourceKey ||
+        latest.title != previous.title ||
+        latest.description != previous.description ||
+        archiveDisplayChanged ||
+        !listEquals(latest.plainTags, previous.plainTags) ||
+        latest.externalIds['bangumi'] != previous.externalIds['bangumi'] ||
+        jsonEncode(latest.chapters?.toJson()) !=
+            jsonEncode(previous.chapters?.toJson()) ||
+        !mapEquals(latest.chapterPageCounts, previous.chapterPageCounts) ||
+        !mapEquals(latest.chapterGroups, previous.chapterGroups)) {
+      setState(() {
+        if (coverChanged) _coverRevision++;
+        data = latest;
+      });
+    }
+  }
+
   Future<void> _refreshLocalDetails(LocalComic local) async {
     try {
       await LocalComicMetadata.refresh(local);
@@ -395,6 +468,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   @override
   Future<void> onDataLoaded() async {
     if (widget.selectSource) return;
+    refreshCachedRemoteDetails();
     final local = localComic;
     if (local != null) {
       if (!_watchingLocalDetails) {

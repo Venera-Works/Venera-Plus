@@ -265,7 +265,9 @@ Future<void> init({bool deferBackgroundTasks = false}) async {
   registerAppDataSettingsChangedHandler(() async {
     await RemoteComicLibraryRegistry.migrateLegacyRemoteLibrary();
     await _refreshRemoteComicLibrariesAfterSettingsImport();
-    await BangumiService().initialize();
+    final bangumi = BangumiService();
+    await bangumi.initialize();
+    if (bangumi.isConnected) RemoteLibraryEngines.processAllCachedMetadata();
   });
   RemoteLibrarySource.configureMetadataScraper(
     scrapeBangumiMetadataForRemoteLibrary,
@@ -426,13 +428,11 @@ void startBackgroundTasks() {
   startBangumiAfterDataSync(
     waitForDownload: dataSync.waitForDownload,
     createInitializer: () => () async {
-      await BangumiService().initialize();
+      final bangumi = BangumiService();
+      await bangumi.initialize();
       RemoteLibraryEngines.initializeAllMetadataRetry();
       RemoteLibraryEngines.checkAllAutomaticSync();
-      if (BangumiService().isConnected &&
-          appdata.settings['bangumiAutoMetadataScrapeEnabled'] == true) {
-        RemoteLibraryEngines.checkAllAutomaticSync();
-      }
+      if (bangumi.isConnected) RemoteLibraryEngines.processAllCachedMetadata();
       FollowUpdatesService.initChecker();
     },
   );

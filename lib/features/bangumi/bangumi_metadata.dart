@@ -65,7 +65,8 @@ class BangumiMetadataHints {
     r'\s*(?:\[([^\[\]]+)\]|【([^【】]+)】|\(([^()]+)\))\s*$',
   );
   static final _noise = RegExp(
-    r'^(?:chinese|中文|中国翻訳|中國翻譯|中国翻译|漢化|汉化|翻訳|翻譯|翻译|'
+    r'^(?:chinese|中文|中国語|中國語|中国语|中国翻訳|中國翻譯|中国翻译|'
+    r'英語|英语|英訳|english|漢化|汉化|翻訳|翻譯|翻译|'
     r'无修正|無修正|dl版|digital|完结|已完结|完結|已完結|'
     r'全\d+(?:卷|巻|册|冊)|kindle(?:版)?|高清(?:版)?|日文(?:版)?|日本語|'
     r'台版|臺版|台湾版|台灣版|典藏版|珍藏版|重制版|重製版|'
@@ -152,13 +153,14 @@ class BangumiMetadataHints {
       );
     }
 
-    if (primary.isNotEmpty) {
-      addKeyword(primary.first.title);
-      addVariant(primary.first.title);
-    }
-    // 在查询预算内为去掉后缀的书名保留一个搜索词。
+    if (primary.isNotEmpty) addKeyword(primary.first.title);
+    // 优先为去掉后缀的书名及其简繁变体保留搜索词。
     final shortened = names.where((name) => name.strippedSuffix).firstOrNull;
-    if (shortened != null) addKeyword(shortened.title);
+    if (shortened != null) {
+      addKeyword(shortened.title);
+      addVariant(shortened.title);
+    }
+    if (primary.isNotEmpty) addVariant(primary.first.title);
     for (final member in members) {
       addKeyword(member.first.title);
     }
