@@ -13,20 +13,31 @@ ComicMetaData comicMetadataFromBangumiSubject(BangumiSubject subject) =>
       bangumiSubjectId: subject.id,
     );
 
+enum BangumiMetadataNameForm { full, bracketed, shortened }
+
 class BangumiMetadataName {
   BangumiMetadataName(
     this.title, {
     this.authors = const [],
     this.needsCorroboration = false,
-    this.strippedSuffix = false,
+    this.form = BangumiMetadataNameForm.full,
+    this.tagAuthors,
+    this.translatedTitle,
   }) : key = BangumiMetadataHints.normalize(title),
        chineseKey = BangumiMetadataHints.chineseKey(title),
-       issue = BangumiMetadataHints.issueOf(title);
+       issue = BangumiMetadataHints.issueOf(title),
+       translatedKey = translatedTitle == null
+           ? null
+           : BangumiMetadataHints.chineseKey(translatedTitle);
 
   final String title;
   final List<String> authors;
   final bool needsCorroboration;
-  final bool strippedSuffix;
+  final BangumiMetadataNameForm form;
+  // 从结构中拆出的书名需要作者佐证，即使文件名里没有标签。
+  final List<String>? tagAuthors;
+  final String? translatedTitle;
+  final String? translatedKey;
   final String key;
   final String chineseKey;
   final String? issue;
@@ -85,6 +96,16 @@ class BangumiMetadataHints {
   static final _creatorPrefix = RegExp(
     r'^(?:\[([^\[\]]+)\]|【([^【】]+)】)\s*(.+)$',
   );
+  static final _squareTag = RegExp(r'\[([^\[\]]*)\]|【([^【】]*)】');
+  static final _extraSeparator = RegExp(r'\s+\+\s+');
+  static final _bookExtra = RegExp(
+    r'特典|小冊子|小册子|リーフレット|leaflet|bonus booklet',
+    caseSensitive: false,
+  );
+  static final _bilingualTitle = RegExp(
+    r'^(.*?[\u3040-\u30ff].*?)\s+(\p{Script=Han}[\p{Script=Han}\p{P}0-9 ]+)$',
+    unicode: true,
+  );
   static final _pageSuffix = RegExp(
     r'(?:[_ -]+p(?:age)?\d+)?[_ -]+img\d+$|[_ -]+p(?:age)?\d+$',
     caseSensitive: false,
@@ -110,6 +131,10 @@ class BangumiMetadataHints {
     final names = <BangumiMetadataName>[];
     final members = <List<BangumiMetadataName>>[];
     final memberKeys = <String>{};
+    final titleKeys = {
+      normalize(title),
+      if (directoryTitle != null) normalize(directoryTitle),
+    };
     final explicitAuthors = <String>{
       for (final author in authors) ..._authorNames(author),
     };
@@ -132,7 +157,21 @@ class BangumiMetadataHints {
           .map((name) => '${name.chineseKey}:${name.authors.join(',')}')
           .join('|');
       if (!memberKeys.add(key)) continue;
-      if (parsed.any((name) => !name.needsCorroboration)) members.add(parsed);
+      final stem = comicFileStem(fileName.trim());
+      final stemKey = normalize(
+        stem.toLowerCase().endsWith('.kepub')
+            ? stem.substring(0, stem.length - 6)
+            : stem,
+      );
+      // 目录和同名压缩包来自同一个命名提示。
+      if (!titleKeys.contains(stemKey) &&
+          parsed.any(
+            (name) =>
+                name.form == BangumiMetadataNameForm.full &&
+                !name.needsCorroboration,
+          )) {
+        members.add(parsed);
+      }
       names.addAll(parsed);
     }
     final keywords = <String>[];
@@ -153,11 +192,37 @@ class BangumiMetadataHints {
       );
     }
 
-    if (primary.isNotEmpty) addKeyword(primary.first.title);
-    // 优先为去掉后缀的书名及其简繁变体保留搜索词。
-    final shortened = names.where((name) => name.strippedSuffix).firstOrNull;
+    final shortenedNames = names.where(
+      (name) => name.form == BangumiMetadataNameForm.shortened,
+    );
+    final cleaned = shortenedNames
+        .where((name) => name.tagAuthors != null)
+        .firstOrNull;
+    void addTitleKeywords(BangumiMetadataName name) {
+      addKeyword(name.title);
+      if (name.translatedTitle case final translation?) {
+        addKeyword(OpenCC.traditionalToSimplified(translation));
+      }
+    }
+
+    if (cleaned != null && primary.contains(cleaned)) {
+      addTitleKeywords(cleaned);
+    }
+    final bracketed = primary.where(
+      (name) => name.form == BangumiMetadataNameForm.bracketed,
+    );
+    if (primary.isNotEmpty) {
+      final fullTitle = primary.first.title;
+      addKeyword(
+        _squareTag.matchAsPrefix(fullTitle) != null && bracketed.isNotEmpty
+            ? bracketed.first.title
+            : fullTitle,
+      );
+    }
+    if (bracketed.isNotEmpty) addKeyword(bracketed.last.title);
+    final shortened = cleaned ?? shortenedNames.firstOrNull;
     if (shortened != null) {
-      addKeyword(shortened.title);
+      addTitleKeywords(shortened);
       addVariant(shortened.title);
     }
     if (primary.isNotEmpty) addVariant(primary.first.title);
@@ -165,7 +230,7 @@ class BangumiMetadataHints {
       addKeyword(member.first.title);
     }
     for (final name in names) {
-      if (name.strippedSuffix) continue;
+      if (name.form == BangumiMetadataNameForm.shortened) continue;
       addKeyword(name.title);
       addVariant(name.title);
     }
@@ -195,6 +260,12 @@ class BangumiMetadataHints {
               chineseKey(value) == name.chineseKey);
     }
 
+    if (name.translatedKey case final translatedKey?) {
+      if (chineseKey(subject.nameCn) != translatedKey &&
+          !subject.aliases.any((alias) => chineseKey(alias) == translatedKey)) {
+        return false;
+      }
+    }
     return equal(subject.title, chinese: subject.nameCn.isNotEmpty) ||
         equal(subject.originalTitle) ||
         equal(subject.nameCn, chinese: true) ||
@@ -298,8 +369,7 @@ class BangumiMetadataHints {
           break;
         }
         final marker = suffix[1] ?? suffix[2] ?? suffix[3]!;
-        final volume = RemoteComicVolumeName.parse('$marker.cbz');
-        if (volume.numbered && volume.unit.isNotEmpty) break;
+        if (_isVolumeTag(marker)) break;
         title = title.substring(0, suffix.start).trimRight();
         if (_generic.hasMatch(title) || issueOf(title) != name.issue) break;
 
@@ -307,7 +377,7 @@ class BangumiMetadataHints {
           title,
           authors: name.authors,
           needsCorroboration: true,
-          strippedSuffix: true,
+          form: BangumiMetadataNameForm.shortened,
         );
         if (shortened.key.isNotEmpty && shortened.key != name.key) {
           shortenedNames.add(shortened);
@@ -327,7 +397,88 @@ class BangumiMetadataHints {
     }
     if (catalog != null) add(candidate, corroboration: true);
     add(remaining);
+    result.addAll(_namesFromTags(candidate, labeledAuthors.toList()));
     return result;
+  }
+
+  static List<BangumiMetadataName> _namesFromTags(
+    String title,
+    List<String> authors,
+  ) {
+    final result = <BangumiMetadataName>[];
+    final issue = issueOf(title);
+    void add(
+      String value,
+      List<String> tags, {
+      BangumiMetadataNameForm form = BangumiMetadataNameForm.shortened,
+      String? translation,
+    }) {
+      value = value.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (value.isEmpty ||
+          _generic.hasMatch(value) ||
+          issueOf(value) != issue) {
+        return;
+      }
+      result.add(
+        BangumiMetadataName(
+          value,
+          authors: authors,
+          form: form,
+          tagAuthors: [for (final tag in tags) ..._authorNames(tag)],
+          translatedTitle: translation,
+        ),
+      );
+    }
+
+    final tags = <String>[];
+    final cleaned = title.replaceAllMapped(_squareTag, (match) {
+      final tag = match[1] ?? match[2]!;
+      if (_isVolumeTag(tag)) return match[0]!;
+      tags.add(tag);
+      return ' ';
+    }).trim();
+    final parts = cleaned.split(_extraSeparator);
+    final mainTitle =
+        parts.length > 1 && parts.skip(1).every(_bookExtra.hasMatch)
+        ? parts.first
+        : cleaned;
+    if (_bilingualTitle.firstMatch(mainTitle) case final bilingual?) {
+      add(bilingual[1]!, tags, translation: bilingual[2]!);
+    }
+    if (mainTitle != title) add(mainTitle, tags);
+    if (cleaned != mainTitle) add(cleaned, tags);
+
+    // 先保留能与正式书名对应的括号，再尝试完全去掉标签的书名。
+    var bracketed = title;
+    final outsideTags = <String>[];
+    while (true) {
+      final leading = _squareTag.matchAsPrefix(bracketed);
+      if (leading == null) break;
+      final tag = leading[1] ?? leading[2]!;
+      if (_isVolumeTag(tag)) break;
+      bracketed = bracketed.substring(leading.end).trimLeft();
+      outsideTags.add(tag);
+    }
+    if (outsideTags.isNotEmpty && _squareTag.hasMatch(bracketed)) {
+      add(bracketed, outsideTags, form: BangumiMetadataNameForm.bracketed);
+    }
+    while (true) {
+      final trailing = _trailingBracket.firstMatch(bracketed);
+      if (trailing == null) break;
+      final tag = trailing[1] ?? trailing[2];
+      if (tag == null || _isVolumeTag(tag)) break;
+      bracketed = bracketed.substring(0, trailing.start).trimRight();
+      outsideTags.add(tag);
+      if (_squareTag.hasMatch(bracketed)) {
+        add(bracketed, outsideTags, form: BangumiMetadataNameForm.bracketed);
+      }
+    }
+    return result;
+  }
+
+  static bool _isVolumeTag(String tag) {
+    final volume = RemoteComicVolumeName.parse('$tag.cbz');
+    return volume.numbered && volume.unit.isNotEmpty;
   }
 
   static List<String> _authorNames(String value) => value

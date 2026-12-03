@@ -361,6 +361,113 @@ void main() {
     }
   });
 
+  test(
+    'metadata search uses the cleaned title and verifies extracted tags',
+    () async {
+      connectSettings();
+      const fileName = '［归档］【作者甲】星河航路[临时注记]番外[译本标记]';
+      const keyword = '星河航路 番外';
+      final correct = subject(title: '星河航路番外');
+      final wrong = subject(id: 43, title: '星河航路番外', authors: ['作者甲工作室']);
+      gateway.subjects.addAll({correct.id: correct, wrong.id: wrong});
+      gateway.persons[correct.id] = const [
+        BangumiSubjectPerson(name: '作者甲', relation: '作画'),
+      ];
+      gateway.persons[wrong.id] = const [
+        BangumiSubjectPerson(name: '作者甲', relation: '出版社'),
+      ];
+      gateway.searchResultsByKeyword[keyword] = [wrong, correct];
+
+      final matched = await service.matchSubjectForMetadata(
+        fileName,
+        directoryTitle: fileName,
+        fileNames: ['$fileName.zip', '临时页面[同步标记]_01.pdf'],
+      );
+      expect(gateway.searchKeywords.first, keyword);
+      expect(matched?.id, correct.id);
+
+      gateway.searchResultsByKeyword[keyword] = [wrong];
+      final unmatched = await service.matchSubjectForMetadata(
+        fileName,
+        directoryTitle: fileName,
+        fileNames: ['$fileName.zip'],
+      );
+      expect(unmatched, isNull);
+    },
+  );
+
+  test('metadata matching prefers the official bracketed title', () async {
+    connectSettings();
+    final mainWork = subject(title: '群星', authors: ['作者甲']);
+    final sequel = subject(id: 43, title: '群星[续篇]', authors: ['作者甲']);
+    gateway.subjects.addAll({mainWork.id: mainWork, sequel.id: sequel});
+    gateway.searchResultsByKeyword.addAll({
+      '群星': [mainWork],
+      '群星[续篇]': [sequel],
+    });
+
+    final matched = await service.matchSubjectForMetadata(
+      '[归档][作者甲] 群星[续篇][译本标记]',
+    );
+    expect(gateway.searchKeywords.first, '群星');
+    expect(gateway.searchKeywords, contains('群星[续篇]'));
+    expect(matched?.id, sequel.id);
+  });
+
+  test(
+    'metadata searches the main title of a book with bonus material',
+    () async {
+      connectSettings();
+      final book = subject(title: '星际漫游', authors: ['作者甲']);
+      gateway.subjects[book.id] = book;
+      gateway.searchResultsByKeyword[book.title] = [book];
+
+      for (final bonus in ['4Pリーフレット', '書店限定小冊子 + 別冊特典']) {
+        gateway.searchKeywords.clear();
+        final stem = '[作者甲] 星际漫游 + $bonus [中国翻訳]';
+        final matched = await service.matchSubjectForMetadata(
+          stem,
+          directoryTitle: stem,
+          fileNames: ['$stem .zip'],
+        );
+        expect(gateway.searchKeywords.first, book.title);
+        expect(matched?.id, book.id);
+      }
+    },
+  );
+
+  test(
+    'metadata checks both names of a bilingual book on the same entry',
+    () async {
+      connectSettings();
+      const original = 'ほしの航路';
+      final book = subject(
+        title: '星际航路',
+        nameCn: '星际航路',
+        originalTitle: original,
+        authors: ['作者甲'],
+      );
+      final other = subject(
+        id: 43,
+        title: '另一个译名',
+        nameCn: '另一个译名',
+        originalTitle: original,
+        authors: ['作者甲'],
+      );
+      gateway.subjects.addAll({book.id: book, other.id: other});
+      gateway.searchResultsByKeyword.addAll({
+        original: [other, book],
+        book.nameCn: [book],
+      });
+
+      final matched = await service.matchSubjectForMetadata(
+        '[作者甲] ほしの航路 星際航路[译本标记]',
+      );
+      expect(gateway.searchKeywords.take(2), [original, book.nameCn]);
+      expect(matched?.id, book.id);
+    },
+  );
+
   test('an unlabeled author word remains part of the title', () async {
     connectSettings();
     gateway.searchResults = [
@@ -5052,6 +5159,7 @@ BangumiBinding bindingForComic(String comicId) =>
 class FakeBangumiGateway implements BangumiGateway {
   BangumiUser user = const BangumiUser('alice', 'Alice');
   List<BangumiSubject> searchResults = [];
+  final searchResultsByKeyword = <String, List<BangumiSubject>>{};
   final Map<int, BangumiSubject> subjects = {};
   final Map<int, List<BangumiSubjectPerson>> persons = {};
   final Map<String, Completer<void>> searchBlockers = {};
@@ -5089,7 +5197,7 @@ class FakeBangumiGateway implements BangumiGateway {
     searchKeywords.add(keyword);
     operationCalls.add('search:$keyword');
     await searchBlockers[keyword]?.future;
-    return searchResults;
+    return searchResultsByKeyword[keyword] ?? searchResults;
   }
 
   @override

@@ -296,63 +296,63 @@ class BangumiService {
     final details = <int, BangumiSubject>{};
     final people = <int, List<BangumiSubjectPerson>>{};
 
-    List<BangumiSubject> matchingResults({required bool strippedSuffix}) =>
+    List<BangumiSubject> matchingResults(BangumiMetadataNameForm form) =>
         results.values
             .where((result) {
               final subject = details[result.id] ?? result;
               return hints.names.any(
-                (name) =>
-                    name.strippedSuffix == strippedSuffix &&
-                    hints.matches(name, subject),
+                (name) => name.form == form && hints.matches(name, subject),
               );
             })
             .toList(growable: false);
 
     Future<bool> validSubject(
-      BangumiSubject subject, {
-      required bool allowStrippedSuffix,
-    }) async {
-      Future<bool> authorsMatch(Iterable<String> names) async {
-        for (final name in names) {
-          final key = BangumiMetadataHints.chineseKey(name);
-          if (subject.authors.any(
-            (author) => BangumiMetadataHints.chineseKey(author) == key,
-          )) {
-            continue;
-          }
-          var persons = people[subject.id];
-          if (persons == null) {
-            persons = await request<List<BangumiSubjectPerson>>(
-              (gateway) => gateway.getSubjectPersons(subject.id),
-            );
-            people[subject.id] = persons;
-          }
-          if (!persons.any(
-            (person) =>
-                _isAuthorRelation(person.relation) &&
-                BangumiMetadataHints.chineseKey(person.name) == key,
-          )) {
-            return false;
-          }
+      BangumiSubject subject,
+      BangumiMetadataNameForm form,
+    ) async {
+      final authorKeys = subject.authors
+          .map(BangumiMetadataHints.chineseKey)
+          .where((key) => key.isNotEmpty)
+          .toSet();
+      Future<bool> authorsMatch(
+        Iterable<String> names, {
+        bool requireAll = true,
+      }) async {
+        final keys = names.map(BangumiMetadataHints.chineseKey).toSet();
+        if (keys.isEmpty) return requireAll;
+        bool matches() => requireAll
+            ? authorKeys.containsAll(keys)
+            : keys.any(authorKeys.contains);
+
+        if (matches()) return true;
+        final persons = people[subject.id] ??= await request(
+          (gateway) => gateway.getSubjectPersons(subject.id),
+        );
+        for (final person in persons) {
+          if (!_isAuthorRelation(person.relation)) continue;
+          final key = BangumiMetadataHints.chineseKey(person.name);
+          if (key.isNotEmpty) authorKeys.add(key);
         }
-        return true;
+        return matches();
       }
 
       Future<bool> validName(BangumiMetadataName name) async {
-        if (name.strippedSuffix && !allowStrippedSuffix ||
-            !hints.matches(name, subject)) {
-          return false;
-        }
-        if (name.needsCorroboration &&
-            hints.authors.isEmpty &&
-            name.authors.isEmpty &&
-            !hints.members.any(
-              (member) => member.any(
-                (other) =>
-                    !other.needsCorroboration && hints.matches(other, subject),
-              ),
-            )) {
-          return false;
+        if (!hints.matches(name, subject)) return false;
+        if (hints.authors.isEmpty && name.authors.isEmpty) {
+          if (name.tagAuthors case final tagAuthors?) {
+            return authorsMatch(tagAuthors, requireAll: false);
+          }
+          if (name.needsCorroboration &&
+              !hints.members.any(
+                (member) => member.any(
+                  (other) =>
+                      !other.needsCorroboration &&
+                      other.form == BangumiMetadataNameForm.full &&
+                      hints.matches(other, subject),
+                ),
+              )) {
+            return false;
+          }
         }
         return authorsMatch(name.authors);
       }
@@ -360,7 +360,7 @@ class BangumiService {
       if (!await authorsMatch(hints.authors)) return false;
       var named = false;
       for (final name in hints.names) {
-        if (await validName(name)) {
+        if (name.form == form && await validName(name)) {
           named = true;
           break;
         }
@@ -380,9 +380,9 @@ class BangumiService {
     }
 
     Future<({BangumiSubject? subject, bool complete})> confirm(
-      List<BangumiSubject> candidates, {
-      bool allowStrippedSuffix = false,
-    }) async {
+      List<BangumiSubject> candidates,
+      BangumiMetadataNameForm form,
+    ) async {
       final unknownCount = candidates
           .where((candidate) => !details.containsKey(candidate.id))
           .length;
@@ -394,34 +394,33 @@ class BangumiService {
         final detailed = details[candidate.id] ??= await request(
           (gateway) => gateway.getSubject(candidate.id),
         );
-        if (!await validSubject(
-          detailed,
-          allowStrippedSuffix: allowStrippedSuffix,
-        )) {
-          continue;
-        }
+        if (!await validSubject(detailed, form)) continue;
         if (matched != null) return (subject: null, complete: false);
         matched = detailed;
       }
       return (subject: matched, complete: true);
     }
 
-    final exact = await confirm(matchingResults(strippedSuffix: false));
+    const full = BangumiMetadataNameForm.full;
+    final exact = await confirm(matchingResults(full), full);
     if (exact.subject != null || !exact.complete) return exact.subject;
 
     final unchecked = results.values
         .where((subject) => !details.containsKey(subject.id))
         .toList(growable: false);
     if (details.length + unchecked.length <= detailLimit) {
-      final aliases = await confirm(unchecked);
+      final aliases = await confirm(unchecked, full);
       if (aliases.subject != null || !aliases.complete) return aliases.subject;
     }
 
-    final shortened = await confirm(
-      matchingResults(strippedSuffix: true),
-      allowStrippedSuffix: true,
-    );
-    return shortened.subject;
+    for (final form in [
+      BangumiMetadataNameForm.bracketed,
+      BangumiMetadataNameForm.shortened,
+    ]) {
+      final match = await confirm(matchingResults(form), form);
+      if (match.subject != null || !match.complete) return match.subject;
+    }
+    return null;
   }
 
   static bool _isAuthorRelation(String relation) {
