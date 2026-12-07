@@ -35,7 +35,7 @@ This document defines governance rules for VeneraPlus's direct dependencies, wit
 | `flutter_inappwebview` | `3ef899b3db57c911b080979f1392253b835f98ab` | `pichillilorenzo/flutter_inappwebview` · Apache-2.0 | Fixes `GraphicsContext` deallocation leaks used by web login and Cloudflare flows |
 | `lodepng_flutter` | `ac7d05dde32e8d728102a9ff66e6b55f05d94ba1` | Unrecorded fork upstream · Placeholder license | Android NDK r28 build compatibility for native PNG encoding/decoding |
 | `webdav_client` | `2f669c98fb81cff1c64fee93466a1475c77e4273` | `wgh136/webdav_client` · BSD-3-Clause | `RHttpAdapter` integration and multi-auth compatibility for WebDAV reading and backups |
-| `flutter_saf` | `056a419a504258e6c6352871f9c888b3fd5bc2f4` | `venera-app/venera-prime` (`packages/flutter_saf`) · Placeholder license | Preserves `0.0.1` plugin compatibility while adding directory-handle, JNI lifetime, and generic DocumentsProvider fixes |
+| `flutter_saf` | `a5545b17d6a7f4c18f0d612239b56de624cd5738` | `venera-app/venera-prime` (`packages/flutter_saf`) · Placeholder license | Preserves `0.0.1` plugin compatibility while adding directory-handle, JNI lifetime, and generic DocumentsProvider fixes |
 | `flutter_7zip` | `b33344797f1d2469339e0e1b75f5f954f1da224c` | `wgh136/flutter_7zip` · Placeholder license | Native build fixes for `7Z / CB7` import and archive extraction fallback |
 
 > [!WARNING]

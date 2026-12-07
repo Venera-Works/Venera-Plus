@@ -35,7 +35,7 @@
 | `flutter_inappwebview` | `3ef899b3db57c911b080979f1392253b835f98ab` | `pichillilorenzo/flutter_inappwebview` · Apache-2.0 | 含 `GraphicsContext` 释放泄漏修复，网页登录与 Cloudflare 验证流程依赖该分支 |
 | `lodepng_flutter` | `ac7d05dde32e8d728102a9ff66e6b55f05d94ba1` | 未记录 fork 上游 · 占位许可证 | 含 Android NDK r28 构建适配，图片处理管线仍依赖其原生 PNG 编解码 |
 | `webdav_client` | `2f669c98fb81cff1c64fee93466a1475c77e4273` | `wgh136/webdav_client` · BSD-3-Clause | 集成 `RHttpAdapter` 与多种认证方式支持，WebDAV 在线阅读与备份依赖该实现 |
-| `flutter_saf` | `056a419a504258e6c6352871f9c888b3fd5bc2f4` | `venera-app/venera-prime`（`packages/flutter_saf`）· 占位许可证 | 保持 `0.0.1` 接口兼容并包含目录句柄、JNI 生命周期与通用 DocumentsProvider 修复 |
+| `flutter_saf` | `a5545b17d6a7f4c18f0d612239b56de624cd5738` | `venera-app/venera-prime`（`packages/flutter_saf`）· 占位许可证 | 保持 `0.0.1` 接口兼容并包含目录句柄、JNI 生命周期与通用 DocumentsProvider 修复 |
 | `flutter_7zip` | `b33344797f1d2469339e0e1b75f5f954f1da224c` | `wgh136/flutter_7zip` · 占位许可证 | 修复原生编译错误，作为 `7Z / CB7` 导入及归档解压兼容回退依赖 |
 
 > [!WARNING]
