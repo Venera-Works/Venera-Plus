@@ -414,6 +414,104 @@ void main() {
     expect(matched?.id, sequel.id);
   });
 
+  test('outer tags preserve formal parentheses and volume numbers', () async {
+    connectSettings();
+    final book = subject(title: '猫之眼', authors: ['北条司']);
+    final special = subject(id: 43, title: '猫之眼 (特辑)', authors: ['北条司']);
+    final volume = subject(id: 44, title: '猫之眼 (1)', authors: ['北条司']);
+    for (final candidate in [book, special, volume]) {
+      gateway.subjects[candidate.id] = candidate;
+      gateway.searchResultsByKeyword[candidate.title] = [candidate];
+    }
+
+    final matched = await service.matchSubjectForMetadata(
+      '(归档批次) [北条司] 猫之眼 (特辑) (电子扫描)',
+    );
+    expect(matched?.id, special.id);
+    expect(gateway.searchKeywords, containsAll([book.title, special.title]));
+    expect(
+      (await service.matchSubjectForMetadata('猫之眼 (1) [北条司]'))?.id,
+      volume.id,
+    );
+    gateway.searchResultsByKeyword.remove(volume.title);
+    expect(await service.matchSubjectForMetadata('猫之眼 (1) [北条司]'), isNull);
+  });
+
+  test(
+    'archive names from the library match after release tag cleanup',
+    () async {
+      connectSettings();
+      for (final (stem, title, author) in [
+        (
+          '[砂漠] 俺は屑だからこそ救われる権利がある！ + 4Pリーフレット [中国翻訳]',
+          '俺は屑だからこそ救われる権利がある!',
+          '砂漠',
+        ),
+        ('[綺堂無一] 交尾ごっこ[中文通譯]', '交尾ごっこ', '綺堂無一'),
+        ('(一般コミック) 交尾ごっこ【書房通譯】', '交尾ごっこ', '綺堂無一'),
+        (
+          '[関谷あさみ] ラフスケッチ + メロンブックス限定小冊子 + とらのあな限定小冊子 [中国翻訳]',
+          'ラフスケッチ',
+          '関谷あさみ',
+        ),
+        ('[雪雨こん] ちゅこちゅこ むちゅー [中国翻訳] [篆儀通文書坊漢化]', 'ちゅこちゅこ むちゅー', '雪雨こん'),
+        (
+          '(COMIC1☆20) ちゅこちゅこ・むちゅー (篆儀通文書坊漢化) [繁體中文] [電子版]',
+          'ちゅこちゅこ・むちゅー',
+          '雪雨こん',
+        ),
+      ]) {
+        final book = subject(title: title, authors: [author]);
+        gateway.subjects[book.id] = book;
+        gateway.searchResultsByKeyword
+          ..clear()
+          ..[title] = [book];
+        gateway.searchKeywords.clear();
+        final matched = await service.matchSubjectForMetadata(
+          stem,
+          directoryTitle: '.标准',
+          fileNames: ['$stem .zip'],
+        );
+        expect(gateway.searchKeywords.first, title, reason: stem);
+        expect(gateway.searchKeywords.length, lessThanOrEqualTo(3));
+        expect(matched?.id, book.id, reason: stem);
+      }
+    },
+  );
+
+  test('circle and joint credits identify creators in bracket tags', () async {
+    connectSettings();
+    const title = 'ちゅこちゅこ むちゅー';
+    const author = '雪雨こん';
+    final book = subject(title: title, authors: [author]);
+    gateway.subjects[book.id] = book;
+    gateway.searchResultsByKeyword[title] = [book];
+    for (final stem in [
+      '[雪雨亭 ($author)] $title',
+      '(C104) [雪雨亭 ($author)] $title (オリジナル)',
+      '(归档) [雪雨亭 (別の作家, $author)] $title',
+      '$title【雪雨亭 (別の作家 × $author)】',
+      for (final separator in ['/', '／', '&', '＆', '・', '、', '；'])
+        '$title [別の作家$separator$author]',
+    ]) {
+      gateway.searchKeywords.clear();
+      final matched = await service.matchSubjectForMetadata(stem);
+      expect(matched?.id, book.id, reason: stem);
+      expect(gateway.searchKeywords.first, title, reason: stem);
+    }
+
+    const penName = '雪雨・こん';
+    final alternate = subject(title: title, authors: [penName]);
+    gateway.subjects[book.id] = alternate;
+    gateway.searchResultsByKeyword[title] = [alternate];
+    expect(
+      (await service.matchSubjectForMetadata(
+        '$title [雪雨亭 (別の作家, $penName)]',
+      ))?.id,
+      alternate.id,
+    );
+  });
+
   test(
     'metadata searches the main title of a book with bonus material',
     () async {
@@ -422,7 +520,13 @@ void main() {
       gateway.subjects[book.id] = book;
       gateway.searchResultsByKeyword[book.title] = [book];
 
-      for (final bonus in ['4Pリーフレット', '書店限定小冊子 + 別冊特典']) {
+      for (final bonus in [
+        '4Pリーフレット',
+        '書店限定小冊子 + 別冊特典',
+        'イラストカード',
+        '応援店ペーパー',
+        '描き下ろし4P',
+      ]) {
         gateway.searchKeywords.clear();
         final stem = '[作者甲] 星际漫游 + $bonus [中国翻訳]';
         final matched = await service.matchSubjectForMetadata(
@@ -435,6 +539,34 @@ void main() {
       }
     },
   );
+
+  test('unlabeled extras need a clear bonus or author evidence', () async {
+    connectSettings();
+    final book = subject(title: '星际漫游', authors: ['作者甲']);
+    gateway.subjects[book.id] = book;
+    gateway.searchResultsByKeyword[book.title] = [book];
+
+    final known = await service.matchSubjectForMetadata(
+      '星际漫游 + 別冊特典 + 書店限定小冊子',
+    );
+    expect(known?.id, book.id);
+    for (final title in ['星际漫游 ＋ メモ', '星际漫游 + 別冊特典 + メモ']) {
+      expect(await service.matchSubjectForMetadata(title), isNull);
+    }
+    final withAuthor = await service.matchSubjectForMetadata(
+      '星际漫游 ＋ メモ',
+      authors: ['作者甲'],
+    );
+    expect(withAuthor?.id, book.id);
+
+    final full = subject(id: 43, title: '星际漫游 + メモ', authors: ['作者甲']);
+    gateway.subjects[full.id] = full;
+    gateway.searchResultsByKeyword[full.title] = [full];
+    expect(
+      (await service.matchSubjectForMetadata(full.title, authors: ['作者甲']))?.id,
+      full.id,
+    );
+  });
 
   test(
     'metadata checks both names of a bilingual book on the same entry',
@@ -465,6 +597,69 @@ void main() {
       );
       expect(gateway.searchKeywords.take(2), [original, book.nameCn]);
       expect(matched?.id, book.id);
+    },
+  );
+
+  test(
+    'bilingual matches can use both exact names without author tags',
+    () async {
+      connectSettings();
+      for (final (stem, original, translation) in [
+        (
+          '[虎助遥人] ガールズふぇてぃくしょん 求愛少女性癖全紀錄 [中国翻訳] [DL版]',
+          'ガールズふぇてぃくしょん',
+          '求愛少女性癖全紀錄',
+        ),
+        (
+          'ガールズふぇてぃくしょん ★Love 4 求愛♡ ~記錄♪ [中文通譯]',
+          'ガールズふぇてぃくしょん',
+          '★Love 4 求愛♡ ~記錄♪',
+        ),
+        ('魔法少女の 夜／星夜♥ 2 [中國語]', '魔法少女の 夜', '星夜♥ 2'),
+        ('星が降る|記憶☆ + イラストカード', '星が降る', '記憶☆'),
+      ]) {
+        final translatedKeyword = OpenCC.traditionalToSimplified(translation);
+        final book = subject(
+          title: translatedKeyword,
+          nameCn: translatedKeyword,
+          originalTitle: original,
+          authors: ['虎助遥人'],
+        );
+        final otherTranslation = subject(
+          id: 43,
+          title: '另一个译名',
+          nameCn: '另一个译名',
+          originalTitle: original,
+          authors: book.authors,
+        );
+        final otherOriginal = subject(
+          id: 44,
+          title: translatedKeyword,
+          nameCn: translatedKeyword,
+          originalTitle: '別の作品',
+          authors: book.authors,
+        );
+        for (final candidate in [book, otherTranslation, otherOriginal]) {
+          gateway.subjects[candidate.id] = candidate;
+        }
+        gateway.searchResultsByKeyword
+          ..clear()
+          ..[original] = [otherTranslation, book]
+          ..[translatedKeyword] = [otherOriginal, book];
+        gateway.searchKeywords.clear();
+        final matched = await service.matchSubjectForMetadata(stem);
+        expect(matched?.id, book.id, reason: stem);
+        expect(gateway.searchKeywords.take(2), [original, translatedKeyword]);
+        expect(gateway.searchKeywords.length, lessThanOrEqualTo(3));
+
+        gateway.searchResultsByKeyword[original] = [otherTranslation];
+        gateway.searchResultsByKeyword[translatedKeyword] = [otherOriginal];
+        expect(
+          await service.matchSubjectForMetadata(stem),
+          isNull,
+          reason: stem,
+        );
+      }
     },
   );
 
@@ -596,9 +791,15 @@ void main() {
           '002_img0001.jpg',
           '628_i_u_photo.jpg',
           'metadata.json',
+          '[篆儀通文書坊漢化] 招募.jpg',
+          '(C103) credit.png',
+          '4Pリーフレット_p01.jpg',
+          'メロンブックス限定小冊子_p01.jpg',
+          'おまけ_p01.jpg',
         ],
       );
       expect(matched?.id, 42);
+      expect(gateway.searchKeywords, ['猫之眼', '貓之眼']);
     },
   );
 

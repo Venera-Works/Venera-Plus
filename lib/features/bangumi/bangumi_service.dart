@@ -318,11 +318,17 @@ class BangumiService {
         Iterable<String> names, {
         bool requireAll = true,
       }) async {
-        final keys = names.map(BangumiMetadataHints.chineseKey).toSet();
-        if (keys.isEmpty) return requireAll;
-        bool matches() => requireAll
-            ? authorKeys.containsAll(keys)
-            : keys.any(authorKeys.contains);
+        if (names.isEmpty) return requireAll;
+        bool matches() {
+          if (!requireAll) {
+            return names
+                .map(BangumiMetadataHints.chineseKey)
+                .any(authorKeys.contains);
+          }
+          return names.every(
+            (name) => BangumiMetadataHints.matchesAuthor(name, authorKeys),
+          );
+        }
 
         if (matches()) return true;
         final persons = people[subject.id] ??= await request(
@@ -337,24 +343,24 @@ class BangumiService {
       }
 
       Future<bool> validName(BangumiMetadataName name) async {
-        if (!hints.matches(name, subject)) return false;
-        if (hints.authors.isEmpty && name.authors.isEmpty) {
-          if (name.tagAuthors case final tagAuthors?) {
-            return authorsMatch(tagAuthors, requireAll: false);
-          }
-          if (name.needsCorroboration &&
-              !hints.members.any(
-                (member) => member.any(
-                  (other) =>
-                      !other.needsCorroboration &&
-                      other.form == BangumiMetadataNameForm.full &&
-                      hints.matches(other, subject),
-                ),
-              )) {
-            return false;
-          }
+        if (!hints.matches(name, subject) ||
+            !await authorsMatch(name.authors)) {
+          return false;
         }
-        return authorsMatch(name.authors);
+        if (name.tagAuthors.isNotEmpty) {
+          return authorsMatch(name.tagAuthors, requireAll: false);
+        }
+        if (hints.authors.isNotEmpty || name.authors.isNotEmpty) return true;
+        if (name.requiresAuthor) return false;
+        return !name.needsCorroboration ||
+            hints.members.any(
+              (member) => member.any(
+                (other) =>
+                    !other.needsCorroboration &&
+                    other.form == BangumiMetadataNameForm.full &&
+                    hints.matches(other, subject),
+              ),
+            );
       }
 
       if (!await authorsMatch(hints.authors)) return false;

@@ -138,9 +138,7 @@ class _RemoteLibraryMetadataPipeline {
           entry.shouldRetryMetadataScrape(
             scraperVersion: RemoteLibrarySource._metadataScraperVersion,
             now: now,
-          ) &&
-          (!_engine._isArchiveId(id) ||
-              entry.snapshot?['chaptersInspected'] != false);
+          );
       if (subjectId != null) {
         _engine._notifyMetadataSubject(config, id, subjectId);
       }
@@ -149,7 +147,7 @@ class _RemoteLibraryMetadataPipeline {
   }
 
   bool _canScrapeSnapshot(_RemoteComicSnapshot snapshot) =>
-      snapshot.archive?.isInspected != false &&
+      snapshot.archive?.requiresFullDownload != true &&
       _shouldAttemptMetadataScrape(
         previousSnapshot: snapshot,
         metadataFilePresent: snapshot.metadataFilePresent,
@@ -183,12 +181,22 @@ class _RemoteLibraryMetadataPipeline {
           cached = await _engine._cache.find(config.cacheKey, id);
           if (!isCurrent()) return;
         }
-        final snapshot =
+        var snapshot =
             _engine._snapshotCache[memoryKey] ??
             (cached?.isReady == true
                 ? _RemoteComicSnapshot.fromJson(cached!.snapshot!)
                 : null);
         if (snapshot == null || !_canScrapeSnapshot(snapshot)) return;
+        if (snapshot.work == null && snapshot.archive?.isInspected == false) {
+          // 先写入扫描发布的摘要，再检查单本归档中的索引与元数据。
+          await flushSnapshots();
+          if (!isCurrent() || !RemoteLibrarySource._canScrapeMetadata) return;
+          snapshot = await _engine._loadSnapshot(config, id, background: true);
+          if (!isCurrent()) return;
+          _engine._notifyMetadataSubject(config, id, snapshot.bangumiSubjectId);
+          _engine._notifyContent();
+          if (!_canScrapeSnapshot(snapshot)) return;
+        }
         final target = _engine._metadataTarget(config, id);
         final work = snapshot.work;
         final archive = snapshot.archive;

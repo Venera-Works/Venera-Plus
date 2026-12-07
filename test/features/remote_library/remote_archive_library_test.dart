@@ -42,6 +42,7 @@ void main() {
     int revision, {
     bool distantPage = false,
     bool includeMetadata = true,
+    int? bangumiSubjectId,
     List<Map<String, dynamic>>? chapters,
   }) {
     final book = archive.Archive();
@@ -60,6 +61,7 @@ void main() {
             'title': 'Cloud book',
             'author': 'Author',
             'tags': ['comic'],
+            'bangumiSubjectId': ?bangumiSubjectId,
             'chapters': ?chapters,
           }),
         ),
@@ -482,6 +484,11 @@ void main() {
     'partial sidecar overrides embedded fields and removal restores them',
     () async {
       const sidecar = '/library/漫画 %.cbz.metadata.json';
+      var scraped = 0;
+      RemoteLibrarySource.configureMetadataScraper((_) async {
+        scraped++;
+        return null;
+      });
       store.texts[sidecar] = RemoteTextFile(
         content: jsonEncode({'title': 'Sidecar title'}),
       );
@@ -495,6 +502,7 @@ void main() {
       expect((await engine.synchronize()).success, isTrue);
       await engine.waitForBackgroundTasks();
       expect(ranges, isEmpty);
+      expect(store.stats, 0);
       final list = await source.explorePages.single.loadPage!(1);
       expect(list.data.single.title, 'Sidecar title');
       final info = await source.loadComicInfo!('/library/漫画 %.cbz');
@@ -517,6 +525,7 @@ void main() {
       expect(ranges, hasLength(requests));
       expect(store.textReads, isNot(contains('/library/metadata.json')));
       expect(store.writes, 0);
+      expect(scraped, 0);
     },
   );
 
@@ -527,9 +536,11 @@ void main() {
         archiveName = '漫画 %.$extension';
         final id = '/library/$archiveName';
         final sidecar = '$id.metadata.json';
+        final cover = '$id.cover.jpg';
         zip = createZip(revision, includeMetadata: false);
         final original = Uint8List.fromList(zip);
         store.backend = StorageBackend.webdav;
+        store.texts[cover] = const RemoteTextFile(content: '');
         final scrapedInputs = <RemoteLibraryMetadataInput>[];
         RemoteLibrarySource.configureMetadataScraper((input) async {
           scrapedInputs.add(input);
@@ -541,21 +552,12 @@ void main() {
             chapters: [ComicChapter(title: 'Part', start: 1, end: 2)],
           );
         });
-        await engine.synchronize();
+        expect((await engine.synchronize()).success, isTrue);
         await engine.waitForBackgroundTasks();
-        expect(scrapedInputs, isEmpty);
-        expect(ranges, isEmpty);
-        final inspected = await source.loadComicInfo!(id);
-        expect(inspected.success, isTrue, reason: inspected.errorMessage);
-        await engine.waitForBackgroundTasks();
-        final info = await source.loadComicInfo!(id);
-        expect(info.success, isTrue, reason: info.errorMessage);
+        expect(ranges, isNotEmpty);
         expect(scrapedInputs.single.title, '漫画 %');
         expect(scrapedInputs.single.directoryTitle, 'library');
         expect(scrapedInputs.single.fileNames, contains('漫画 %.$extension'));
-        expect(info.data.title, 'Matched title');
-        expect(info.data.maxPage, 2);
-        expect(info.data.chapters!.titles, ['Part']);
         expect(
           jsonDecode(store.texts[sidecar]!.content)['bangumiSubjectId'],
           123,
@@ -564,6 +566,13 @@ void main() {
         expect(store.textWrites.single.createOnly, isTrue);
         expect(zip, original);
         final requests = ranges.length;
+        final list = await source.explorePages.single.loadPage!(1);
+        expect(list.data.single.title, 'Matched title');
+        expect(list.data.single.cover, cover);
+        final info = await source.loadComicInfo!(id);
+        expect(info.success, isTrue, reason: info.errorMessage);
+        expect(info.data.maxPage, 2);
+        expect(info.data.chapters!.titles, ['Part']);
         await engine.synchronize(force: true);
         await engine.waitForBackgroundTasks();
         expect((await source.loadComicInfo!(id)).data.title, 'Matched title');
@@ -572,6 +581,52 @@ void main() {
       },
     );
   }
+
+  test(
+    'cached archive inspection adopts embedded metadata without scraping',
+    () async {
+      const id = '/library/漫画 %.cbz';
+      zip = createZip(revision, bangumiSubjectId: 456);
+      store.backend = StorageBackend.webdav;
+      var enabled = false;
+      var scraped = 0;
+      final detected = <(String, int)>[];
+      RemoteLibrarySource.configureMetadataScraper((_) async {
+        scraped++;
+        return null;
+      }, isEnabled: () => enabled);
+      RemoteLibrarySource.configureMetadataSubjectHandler(({
+        required scopeId,
+        required sourceKey,
+        required comicId,
+        required subjectId,
+      }) {
+        detected.add((comicId, subjectId));
+      });
+      addTearDown(
+        () => RemoteLibrarySource.configureMetadataSubjectHandler(null),
+      );
+
+      expect((await engine.synchronize()).success, isTrue);
+      await engine.waitForBackgroundTasks();
+      expect(ranges, isEmpty);
+      expect(detected, isEmpty);
+
+      enabled = true;
+      await engine.processCachedMetadata();
+      await engine.waitForBackgroundTasks();
+      expect(ranges, isNotEmpty);
+      expect(detected, [(id, 456)]);
+      final list = await source.explorePages.single.loadPage!(1);
+      expect(list.data.single.title, 'Cloud book');
+      final requests = ranges.length;
+      expect((await engine.synchronize(force: true)).success, isTrue);
+      await engine.waitForBackgroundTasks();
+      expect(ranges, hasLength(requests));
+      expect(scraped, 0);
+      expect(store.textWrites, isEmpty);
+    },
+  );
 
   test(
     'manual binding creates a sidecar and preserves embedded chapters and keys',
@@ -692,30 +747,37 @@ void main() {
     );
   }
 
-  test(
-    'archive scrape noMatch survives refresh without writing another metadata file',
-    () async {
+  for (final status in ['noMatch', 'failed']) {
+    test('archive scrape $status skips inspection on refresh', () async {
       zip = createZip(revision, includeMetadata: false);
+      final previousClock = RemoteLibrarySource.metadataNowProvider;
+      RemoteLibrarySource.metadataNowProvider = () => 0;
+      addTearDown(
+        () => RemoteLibrarySource.metadataNowProvider = previousClock,
+      );
       var scraped = 0;
       RemoteLibrarySource.configureMetadataScraper((_) async {
         scraped++;
+        if (status == 'failed') throw StateError('Scraper unavailable');
         return null;
       });
-      final first = await source.loadComicInfo!('/library/漫画 %.cbz');
-      expect(first.success, isTrue, reason: first.errorMessage);
+      expect((await engine.synchronize()).success, isTrue);
       await engine.waitForBackgroundTasks();
       expect(scraped, 1);
-      await engine.synchronize(force: true);
+      expect(ranges, isNotEmpty);
+      final requests = ranges.length;
+      final stats = store.stats;
+
+      zip = createZip(++revision, includeMetadata: false);
+      expect((await engine.synchronize(force: true)).success, isTrue);
+      await engine.processCachedMetadata();
       await engine.waitForBackgroundTasks();
-      expect(
-        (await source.loadComicInfo!('/library/漫画 %.cbz')).success,
-        isTrue,
-      );
-      await engine.waitForBackgroundTasks();
+      expect(ranges, hasLength(requests));
+      expect(store.stats, stats);
       expect(scraped, 1);
       expect(store.writes, 0);
-    },
-  );
+    });
+  }
 
   test(
     'closing a library cancels archive queries queued during cooldown',

@@ -376,17 +376,21 @@ void main() {
     store.directories['/books/Images/'] = [
       store.image('/books/Images/001.jpg'),
     ];
+    final engine = open(store, ['/books/']);
+    await engine.synchronize();
+    await engine.waitForBackgroundTasks();
+    expect((await engine.loadComics(1)).data, hasLength(4));
+    expect(store.statCalls, 0);
+
     final scrape = Completer<ComicMetaData?>();
     final started = Completer<void>();
-    RemoteLibrarySource.configureMetadataScraper((_) {
+    RemoteLibrarySource.configureMetadataScraper((input) async {
+      if (input.title != 'Images') return null;
       if (!started.isCompleted) started.complete();
       return scrape.future;
     });
-    final engine = open(store, ['/books/']);
-    await engine.synchronize();
+    await engine.processCachedMetadata();
     await started.future;
-    expect((await engine.loadComics(1)).data, hasLength(4));
-    expect(store.statCalls, 0);
     await engine.cancel().timeout(const Duration(seconds: 2));
     expect(store.cancellations, 1);
     scrape.complete(const ComicMetaData(title: '晚到书名', author: '', tags: []));
