@@ -311,6 +311,87 @@ void main() {
         },
       );
 
+      for (final withOnResponse in [false, true]) {
+        test(
+          withOnResponse ? '异步来源回调产出空封面时同址可恢复' : '下载得到零字节时封面失败且同址可恢复',
+          () async {
+            const url = 'https://example.invalid/thumbnail.png';
+            const cacheKey = '$url@cloud@comic';
+            final rawBytes = Uint8List.fromList([1, 2, 3]);
+            final processedBytes = Uint8List.fromList([3, 2, 1]);
+            final callbacks = <_ResponseCallback>[];
+            var loads = 0;
+            ImageDownloader.configureSourceImageLoading(
+              thumbnailLoadingConfig: (_, _) {
+                final isFirstLoad = loads == 0;
+                final config = <String, dynamic>{
+                  'loadBytes': (CancelToken _) async {
+                    loads++;
+                    return isFirstLoad && !withOnResponse
+                        ? Uint8List(0)
+                        : rawBytes;
+                  },
+                };
+                if (withOnResponse) {
+                  final response = _ResponseCallback((args) async {
+                    expect(args.single, rawBytes);
+                    return isFirstLoad ? Uint8List(0) : processedBytes;
+                  });
+                  callbacks.add(response);
+                  config['onResponse'] = response;
+                }
+                return config;
+              },
+            );
+
+            Stream<ImageDownloadProgress> load() =>
+                ImageDownloader.loadThumbnail(url, 'cloud', 'comic');
+
+            await expectLater(
+              load(),
+              emitsInOrder([emitsError(isA<EmptyImageResponse>()), emitsDone]),
+            );
+            expect(loads, 1);
+            expect(await CacheManager().findCache(cacheKey), isNull);
+
+            final bytes = withOnResponse ? processedBytes : rawBytes;
+            expect((await load().single).imageBytes, bytes);
+            final cached = await CacheManager().findCache(cacheKey);
+            expect(await cached!.readAsBytes(), bytes);
+            expect((await load().single).imageBytes, bytes);
+            expect(loads, 2);
+            if (withOnResponse) {
+              expect(callbacks.map((callback) => callback.destroyCount), [
+                1,
+                1,
+              ]);
+            }
+          },
+        );
+      }
+
+      test('空的原始封面数据仍可由来源回调转换为有效字节', () async {
+        const image = 'cover-from-response';
+        final bytes = Uint8List.fromList([1, 2, 3]);
+        final callback = _ResponseCallback((args) {
+          expect(args.single, isEmpty);
+          return bytes;
+        });
+        ImageDownloader.configureSourceImageLoading(
+          thumbnailLoadingConfig: (_, _) => {
+            'loadBytes': (CancelToken _) async => Uint8List(0),
+            'onResponse': callback,
+          },
+        );
+
+        final event = await ImageDownloader.loadThumbnail(
+          image,
+          'cloud',
+        ).single;
+        expect(event.imageBytes, bytes);
+        expect(callback.destroyCount, 1);
+      });
+
       test(
         'last comic listener cancels the pending loader immediately and allows reload',
         () async {

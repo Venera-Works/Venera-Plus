@@ -151,6 +151,57 @@ void main() {
         }
       });
 
+      test('非空查询只清除指定的空缓存，默认查询仍接受空值', () async {
+        final manager = CacheManager();
+        await manager.writeCache('empty-cover', []);
+        await manager.writeCache('empty-data', []);
+        await manager.writeCache('valid-cover', [1, 2, 3]);
+        final emptyFile = (await manager.findCache('empty-cover'))!;
+        expect(await emptyFile.length(), 0);
+
+        expect(
+          await manager.findCache('empty-cover', requireNonEmpty: true),
+          isNull,
+        );
+        expect(await emptyFile.exists(), isFalse);
+        final db = sqlite3.open('${App.dataPath}/cache.db');
+        try {
+          expect(
+            db
+                .select('SELECT key FROM cache ORDER BY key;')
+                .map((row) => row['key']),
+            ['empty-data', 'valid-cover'],
+          );
+        } finally {
+          db.close();
+        }
+
+        expect(await (await manager.findCache('empty-data'))!.length(), 0);
+        final valid = await manager.findCache(
+          'valid-cover',
+          requireNonEmpty: true,
+        );
+        expect(await valid!.readAsBytes(), [1, 2, 3]);
+        expect(manager.currentSize, 3);
+      });
+
+      test('清理空缓存与同键写入按入队顺序保留新的有效数据', () async {
+        final manager = CacheManager();
+        const key = 'rewritten-cover';
+        await manager.writeCache(key, []);
+        final emptyFile = (await manager.findCache(key))!;
+
+        final staleLookup = manager.findCache(key, requireNonEmpty: true);
+        final replacement = manager.writeCache(key, [4, 5]);
+        final nextLookup = manager.findCache(key, requireNonEmpty: true);
+
+        expect(await staleLookup, isNull);
+        await replacement;
+        expect(await emptyFile.exists(), isFalse);
+        expect(await (await nextLookup)!.readAsBytes(), [4, 5]);
+        expect(manager.currentSize, 2);
+      });
+
       test(
         'startup scan does not block lookups and discards stale totals',
         () async {

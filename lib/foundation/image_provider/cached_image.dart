@@ -69,7 +69,7 @@ class CachedImageProvider
   Future<Uint8List> load(chunkEvents, checkStop) => _loadBytes(
     chunkEvents: chunkEvents,
     checkStop: checkStop,
-    allowEmpty: true, // BaseImageProvider retries empty data.
+    allowEmpty: true, // 本地文件的空字节由 BaseImageProvider 重试。
   );
 
   /// 读取原始图片字节，不解码也不缩放。
@@ -101,7 +101,6 @@ class CachedImageProvider
       chunkEvents: chunkEvents,
       checkStop: checkStop,
       cancelSignal: cancelSignal,
-      allowEmpty: allowEmpty,
     );
 
     final source = sourceKey;
@@ -115,11 +114,15 @@ class CachedImageProvider
     }
 
     return _loadWithFallback(() async {
-      final cache = await CacheManager().findCache(diskCacheKey);
+      final cache = await CacheManager().findCache(
+        diskCacheKey,
+        requireNonEmpty: true,
+      );
       checkStop?.call();
       if (cache != null) {
         final cached = await cache.readAsBytes();
-        if (allowEmpty || cached.isNotEmpty) return cached;
+        checkStop?.call();
+        if (cached.isNotEmpty) return cached;
       }
 
       // 同一云端库先排自己的队，避免批量慢封面占满全局槽位。
@@ -160,7 +163,6 @@ class CachedImageProvider
     StreamController<ImageChunkEvent>? chunkEvents,
     void Function()? checkStop,
     Future<void>? cancelSignal,
-    required bool allowEmpty,
   }) async {
     await for (final progress in ImageDownloader.loadThumbnail(
       url,
@@ -176,8 +178,7 @@ class CachedImageProvider
         ),
       );
       final data = progress.imageBytes;
-      if (data != null && (allowEmpty || data.isNotEmpty)) return data;
-      if (data != null) break;
+      if (data != null) return data;
     }
     checkStop?.call();
     throw 'Error: Empty response body.';

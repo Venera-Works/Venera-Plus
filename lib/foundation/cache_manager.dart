@@ -130,10 +130,11 @@ class CacheManager {
     String dbPath,
     String root,
     String key,
+    bool requireNonEmpty,
     SendPort? signal,
   ) => Isolate.run(() {
     signal?.send(null);
-    return _findCache(dbPath, root, key);
+    return _findCache(dbPath, root, key, requireNonEmpty);
   });
 
   static Future<_CachePrune> _pruneBatchAsync(
@@ -404,23 +405,35 @@ class CacheManager {
     }
   }
 
-  Future<File?> findCache(String key) => _enqueue(() async {
-    final dbPath = _dbPath;
-    final root = _root;
-    final signal = debugBeforeLookup;
-    try {
-      final found = await _findCacheAsync(dbPath, root, key, signal);
-      if (found.changed) _fileRevision++;
-      _subtractSize(found.removedBytes);
-      return found.path == null ? null : File(found.path!);
-    } catch (_) {
-      _fileRevision++;
-      _requestSizeScan();
-      rethrow;
-    }
-  });
+  Future<File?> findCache(String key, {bool requireNonEmpty = false}) =>
+      _enqueue(() async {
+        final dbPath = _dbPath;
+        final root = _root;
+        final signal = debugBeforeLookup;
+        try {
+          final found = await _findCacheAsync(
+            dbPath,
+            root,
+            key,
+            requireNonEmpty,
+            signal,
+          );
+          if (found.changed) _fileRevision++;
+          _subtractSize(found.removedBytes);
+          return found.path == null ? null : File(found.path!);
+        } catch (_) {
+          _fileRevision++;
+          _requestSizeScan();
+          rethrow;
+        }
+      });
 
-  static _CacheLookup _findCache(String dbPath, String root, String key) {
+  static _CacheLookup _findCache(
+    String dbPath,
+    String root,
+    String key,
+    bool requireNonEmpty,
+  ) {
     final db = openSqliteDatabase(dbPath);
     try {
       final rows = db.select('SELECT * FROM cache WHERE key = ?;', [key]);
@@ -429,8 +442,11 @@ class CacheManager {
       final file = _fileForRow(root, row);
       final now = DateTime.now().millisecondsSinceEpoch;
       final exists = file.existsSync();
-      if ((row['expires'] as int) < now || !exists) {
-        final bytes = exists ? file.lengthSync() : 0;
+      final expired = (row['expires'] as int) < now;
+      final bytes = exists && (expired || requireNonEmpty)
+          ? file.lengthSync()
+          : 0;
+      if (expired || !exists || (requireNonEmpty && bytes == 0)) {
         if (exists) file.deleteSync();
         db.execute('DELETE FROM cache WHERE key = ?;', [key]);
         return (path: null, removedBytes: bytes, changed: true);

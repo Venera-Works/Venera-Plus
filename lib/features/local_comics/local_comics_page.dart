@@ -760,7 +760,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                       text: "Delete".tl,
                       onClick: () {
                         deleteLocalComics([c]).then((value) {
-                          if (value && multiSelectMode) {
+                          if (value && mounted && multiSelectMode) {
                             setState(() {
                               multiSelectMode = false;
                               selectedComics.clear();
@@ -991,24 +991,50 @@ Future<bool> deleteLocalComics(
   if (action == null || !rootContext.mounted) return false;
   final current = currentComics();
   if (current == null || current.isEmpty) return false;
-  if (current.any(
-    (comic) =>
-        comic.cloudOriginal != null &&
-        manager.downloadsWithUnfinishedOutput.any(
-          (task) => task.id == comic.id && task.comicType == comic.comicType,
-        ),
-  )) {
-    rootContext.showMessage(message: 'The comic is downloading'.tl);
-    return false;
-  }
   if (action == _LocalDeleteAction.chapters) {
     showDeleteChaptersPopWindow(rootContext, current.single);
     return false;
   }
-  manager.batchDeleteComics(current, removeComicFile, removeFavoriteAndHistory);
-  return current.every(
-    (comic) => manager.find(comic.id, comic.comicType) == null,
-  );
+  final loading = removeComicFile
+      ? showLoadingDialog(rootContext, allowCancel: false)
+      : null;
+  final LocalComicDeleteResult result;
+  try {
+    result = await manager.batchDeleteComics(
+      current,
+      removeComicFile,
+      removeFavoriteAndHistory,
+    );
+  } finally {
+    loading?.close();
+  }
+  if (!rootContext.mounted) return false;
+  if (result.failures.isNotEmpty || result.relatedDataFailed) {
+    final messages = [
+      for (final entry in result.failures.entries)
+        '${entry.key.title}\n${entry.value.tl}',
+      if (result.relatedDataFailed)
+        'Could not remove some favorites or reading history.'.tl,
+    ];
+    await showDialog<void>(
+      context: rootContext,
+      builder: (context) => AlertDialog(
+        title: Text(
+          'Success: @a, Failed: @b'.tlParams({
+            'a': result.deleted,
+            'b': result.failures.length,
+          }),
+        ),
+        content: SingleChildScrollView(
+          child: SelectableText(messages.join('\n\n')),
+        ),
+        actions: [
+          TextButton(onPressed: () => context.pop(), child: Text('Close'.tl)),
+        ],
+      ),
+    );
+  }
+  return result.deleted == current.length;
 }
 
 enum _LocalDeleteAction { chapters, work }

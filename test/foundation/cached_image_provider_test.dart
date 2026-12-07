@@ -8,6 +8,7 @@ import 'package:image/image.dart' as img;
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
+import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/network/app_dio.dart' show CancelToken;
 import 'package:venera_plus/network/images.dart';
 
@@ -238,6 +239,102 @@ void main() {
       ImageDownloader.debugResetSourceImageLoading();
       await CacheManager.resetForTesting();
       await directory.delete(recursive: true);
+    });
+
+    Future<Object?> resolveCover(CachedImageProvider provider) async {
+      final result = Completer<Object?>();
+      final stream = provider.resolve(ImageConfiguration.empty);
+      final listener = ImageStreamListener(
+        (image, _) {
+          image.dispose();
+          if (!result.isCompleted) result.complete();
+        },
+        onError: (error, _) {
+          if (!result.isCompleted) result.complete(error);
+        },
+      );
+      stream.addListener(listener);
+      try {
+        return await result.future.timeout(timeout);
+      } finally {
+        stream.removeListener(listener);
+      }
+    }
+
+    for (final source in ['probe', remoteSource]) {
+      test('$source 的旧空封面会清理并在短重试后出图', () async {
+        final provider = CachedImageProvider(
+          'https://example.invalid/empty-cover.png',
+          sourceKey: source,
+          cid: 'comic',
+        );
+        addTearDown(() async {
+          await provider.evict();
+        });
+        final cache = CacheManager();
+        await cache.writeCache(provider.diskCacheKey, []);
+        final emptyFile = (await cache.findCache(provider.diskCacheKey))!;
+        final png = img.encodePng(img.Image(width: 2, height: 2));
+        final cacheHitsBeforeLoading = <bool>[];
+        var requests = 0;
+        ImageDownloader.configureSourceImageLoading(
+          thumbnailLoadingConfig: (_, _) => {
+            'loadBytes': (CancelToken _) async {
+              requests++;
+              final cached = await cache.findCache(provider.diskCacheKey);
+              cacheHitsBeforeLoading.add(cached != null);
+              return requests < 3 ? Uint8List(0) : png;
+            },
+          },
+        );
+
+        expect(await resolveCover(provider), isNull);
+        expect(requests, 3);
+        expect(cacheHitsBeforeLoading, [false, false, false]);
+        expect(await emptyFile.exists(), isFalse);
+        expect(await provider.loadOriginalBytes(), png);
+        expect(requests, 3);
+      });
+    }
+
+    test('封面短重试耗尽后原图和显示可在同址恢复', () async {
+      final wasMuted = Log.isMuted;
+      Log.isMuted = true;
+      addTearDown(() => Log.isMuted = wasMuted);
+      const provider = CachedImageProvider(
+        'https://example.invalid/recoverable-cover.png',
+        sourceKey: remoteSource,
+        cid: 'comic',
+      );
+      addTearDown(() async {
+        await provider.evict();
+      });
+      final png = img.encodePng(img.Image(width: 2, height: 2));
+      var available = false;
+      var requests = 0;
+      ImageDownloader.configureSourceImageLoading(
+        thumbnailLoadingConfig: (_, _) => {
+          'loadBytes': (CancelToken _) async {
+            requests++;
+            return available ? png : Uint8List(0);
+          },
+        },
+      );
+
+      final error = await resolveCover(provider);
+      expect(error.toString(), 'Empty image data after 3 attempts');
+      expect(requests, 3);
+      expect(await CacheManager().findCache(provider.diskCacheKey), isNull);
+      await expectLater(
+        provider.loadOriginalBytes(),
+        throwsA(isA<EmptyImageResponse>()),
+      );
+      expect(requests, 4);
+
+      available = true;
+      expect(await provider.loadOriginalBytes(), png);
+      expect(await resolveCover(provider), isNull);
+      expect(requests, 5);
     });
 
     test('单个云端库只占用三个槽位，普通来源和本地封面可以返回', () async {

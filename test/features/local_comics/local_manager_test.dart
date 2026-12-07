@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
+import 'package:venera_plus/features/favorites/favorites.dart';
+import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
@@ -14,6 +16,7 @@ LocalComic _localComic(
   String subtitle = 'Author',
   List<String> tags = const ['tag'],
   ComicType comicType = _testComicType,
+  CloudOriginalLocalState? cloudOriginal,
 }) {
   return LocalComic(
     id: id,
@@ -26,6 +29,7 @@ LocalComic _localComic(
     comicType: comicType,
     downloadedChapters: const [],
     createdAt: DateTime(2026, 1, 1),
+    cloudOriginal: cloudOriginal,
   );
 }
 
@@ -189,6 +193,137 @@ void main() {
 
       expect(notifyCount, 1);
       expect(manager.find(second.id, second.comicType), isNull);
+    },
+    skip: isSqliteAvailable() ? false : 'sqlite3 native library is unavailable',
+  );
+  test(
+    '整本删除只移除确认清掉或确实不存在的作品并允许重试',
+    () async {
+      final root = Directory.systemTemp.createTempSync('venera-local-delete-');
+      final library = Directory('${root.path}/library')..createSync();
+      File('${root.path}/local_path').writeAsStringSync(library.path);
+      App.dataPath = App.cachePath = root.path;
+      LocalManager.resetForTesting();
+      LocalManager.debugSkipComicSourceInit = true;
+      HistoryManager.cache = null;
+      final manager = LocalManager();
+      final history = HistoryManager();
+      final favorites = LocalFavoritesManager();
+      addTearDown(() async {
+        await history.waitForAsyncWrites();
+        history.close();
+        HistoryManager.cache = null;
+        await favorites.waitForPendingReads();
+        favorites.close();
+        LocalManager.resetForTesting();
+        root.deleteSync(recursive: true);
+      });
+      await manager.init();
+      await history.init();
+      await favorites.init(reconcileReadingBinding: false);
+      final folder = favorites.createFolder('Deletion fixtures');
+
+      final deleted = _localComic('deleted');
+      final blocked = _localComic('blocked');
+      final missing = _localComic('missing');
+      final indexOnly = _localComic(
+        'index-only',
+        cloudOriginal: const CloudOriginalLocalState({}, sourceKey: 'fixture'),
+      );
+      for (final comic in [deleted, blocked, missing, indexOnly]) {
+        await manager.add(comic);
+        expect(
+          favorites.addComic(
+            folder,
+            FavoriteItem(
+              id: comic.id,
+              name: comic.title,
+              coverPath: comic.cover,
+              author: comic.subtitle,
+              type: comic.comicType,
+              tags: comic.tags,
+              favoriteTime: comic.createdAt,
+            ),
+          ),
+          isTrue,
+        );
+        history.addHistory(
+          History.fromMap({
+            'id': comic.id,
+            'type': comic.comicType.value,
+            'title': comic.title,
+            'subtitle': comic.subtitle,
+            'cover': comic.cover,
+            'time': DateTime.now().millisecondsSinceEpoch,
+            'ep': 1,
+            'page': 1,
+            'readEpisode': ['1'],
+          }),
+        );
+      }
+
+      Directory(deleted.baseDir).createSync();
+      File('${deleted.baseDir}/page.jpg').writeAsStringSync('page');
+      final conflictingFile = File(blocked.baseDir)..writeAsStringSync('keep');
+      expect(Directory(missing.baseDir).existsSync(), isFalse);
+      var notifications = 0;
+      manager.addListener(() => notifications++);
+
+      final result = await manager.batchDeleteComics([
+        deleted,
+        blocked,
+        missing,
+      ]);
+      expect(result.deleted, 2);
+      expect(result.failures.keys.map((comic) => comic.id), [blocked.id]);
+      expect(result.relatedDataFailed, isFalse);
+      expect(notifications, 1);
+      expect(Directory(deleted.baseDir).existsSync(), isFalse);
+      for (final comic in [deleted, missing]) {
+        expect(manager.find(comic.id, comic.comicType), isNull);
+        expect(favorites.isExist(comic.id, comic.comicType), isFalse);
+        expect(history.find(comic.id, comic.comicType), isNull);
+      }
+      expect(conflictingFile.readAsStringSync(), 'keep');
+      expect(manager.find(blocked.id, blocked.comicType), isNotNull);
+      expect(favorites.isExist(blocked.id, blocked.comicType), isTrue);
+      expect(history.find(blocked.id, blocked.comicType), isNotNull);
+
+      final saved = conflictingFile.renameSync('${library.path}/kept-file');
+      Directory(blocked.baseDir).createSync();
+      File('${blocked.baseDir}/page.jpg').writeAsStringSync('retry');
+      final retried = await manager.batchDeleteComics([blocked]);
+      expect(retried.deleted, 1);
+      expect(retried.failures, isEmpty);
+      expect(notifications, 2);
+      expect(Directory(blocked.baseDir).existsSync(), isFalse);
+      expect(saved.readAsStringSync(), 'keep');
+      expect(manager.find(blocked.id, blocked.comicType), isNull);
+      expect(favorites.isExist(blocked.id, blocked.comicType), isFalse);
+      expect(history.find(blocked.id, blocked.comicType), isNull);
+
+      Directory(indexOnly.baseDir).createSync();
+      final localOriginal = File('${indexOnly.baseDir}/original.cbz')
+        ..writeAsStringSync('original');
+      final management = cloudOriginalDownloadDirectory(
+        indexOnly.sourceKey,
+        indexOnly.id,
+      )..createSync(recursive: true);
+      final checkpoint = File('${management.path}/checkpoint.json')
+        ..writeAsStringSync('{}');
+      final indexResult = await manager.batchDeleteComics(
+        [indexOnly],
+        false,
+        false,
+      );
+      expect(indexResult.deleted, 1);
+      expect(indexResult.failures, isEmpty);
+      expect(notifications, 3);
+      expect(manager.find(indexOnly.id, indexOnly.comicType), isNull);
+      expect(localOriginal.readAsStringSync(), 'original');
+      expect(checkpoint.readAsStringSync(), '{}');
+      expect(favorites.isExist(indexOnly.id, indexOnly.comicType), isTrue);
+      expect(history.find(indexOnly.id, indexOnly.comicType), isNotNull);
     },
     skip: isSqliteAvailable() ? false : 'sqlite3 native library is unavailable',
   );

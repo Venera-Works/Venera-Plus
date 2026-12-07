@@ -18,6 +18,7 @@ import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
 import 'package:venera_plus/foundation/missing_download_page.dart';
+import 'package:venera_plus/network/images.dart' show EmptyImageResponse;
 import 'package:venera_plus/network/remote_storage/remote_file_store.dart';
 
 abstract class BaseImageProvider<T extends BaseImageProvider<T>>
@@ -129,19 +130,17 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
         try {
           final loaded = await load(chunkEvents, checkStop);
           checkStop();
-          if (loaded.isEmpty) {
-            if (emptyRetries++ >= 2) throw const _EmptyImageDataException();
-            await _waitForRetryDelay(
-              Duration(milliseconds: 150 * emptyRetries),
-              stopCompleter.future,
-            );
-            continue;
-          }
+          if (loaded.isEmpty) throw const EmptyImageResponse();
           data = loaded;
         } on _ImageLoadingStopException {
           rethrow;
-        } on _EmptyImageDataException {
-          rethrow;
+        } on EmptyImageResponse {
+          checkStop();
+          if (emptyRetries++ >= 2) throw const _EmptyImageDataException();
+          await _waitForRetryDelay(
+            Duration(milliseconds: 150 * emptyRetries),
+            stopCompleter.future,
+          );
         } catch (e) {
           checkStop();
           if (e is MissingDownloadPage ||

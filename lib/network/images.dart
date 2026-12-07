@@ -472,17 +472,23 @@ abstract class ImageDownloader {
   ) async* {
     try {
       final cacheKey = "$url@$sourceKey${cid != null ? '@$cid' : ''}";
-      final cache = await CacheManager().findCache(cacheKey);
+      final cache = await CacheManager().findCache(
+        cacheKey,
+        requireNonEmpty: true,
+      );
       if (cancelToken.isCancelled) return;
 
       if (cache != null) {
         final data = await cache.readAsBytes();
-        yield ImageDownloadProgress(
-          currentBytes: data.length,
-          totalBytes: data.length,
-          imageBytes: data,
-        );
-        return;
+        if (cancelToken.isCancelled) return;
+        if (data.isNotEmpty) {
+          yield ImageDownloadProgress(
+            currentBytes: data.length,
+            totalBytes: data.length,
+            imageBytes: data,
+          );
+          return;
+        }
       }
 
       var configs = <String, dynamic>{};
@@ -554,6 +560,7 @@ abstract class ImageDownloader {
         );
       }
       if (cancelToken.isCancelled) return;
+      if (buffer.isEmpty) throw const EmptyImageResponse();
 
       await CacheManager().writeCache(cacheKey, buffer);
       yield ImageDownloadProgress(
@@ -1147,6 +1154,13 @@ class _StreamWrapper<T> {
     }
     unawaited(subscription.cancel());
   }
+}
+
+class EmptyImageResponse implements Exception {
+  const EmptyImageResponse();
+
+  @override
+  String toString() => 'Error: Empty response body.';
 }
 
 class ImageDownloadProgress {
