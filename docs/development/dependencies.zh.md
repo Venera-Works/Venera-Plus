@@ -20,7 +20,7 @@
   - **桥接版本绑定**：Dart 侧声明与 `dependency_overrides` 必须保持 `flutter_rust_bridge 2.11.1`（Dependabot 忽略其独立升级）；原生 Cargo 清单将桥接运行库与宏锁定至上游提交 `d59f05b6b0da3606933385f80cbd9e21cc35b59c`，在维持 `2.11.1` 协议的同时修复请求取消后的迟到回调崩溃。
   - **独立签名预编译**：原生产物由 `Venera-Works/Venera-rhttp` 编译签名发布（当前基线 [`precompiled_a75ea2c9d25abac35a14b40d2261964a`](https://github.com/Venera-Works/Venera-rhttp/releases/tag/precompiled_a75ea2c9d25abac35a14b40d2261964a)，Rust 工具链 `1.88.0`），`native/prebuilts/rhttp/` 下四份锁文件与资源仓库严格同步，缺失产物或验签失败直接终止构建。
   - **安全补丁锁定**：原生侧锁定 `bytes 1.11.1`、`rustls 0.23.46`、`rustls-webpki 0.103.14`、`time 0.3.47`、`quinn-proto 0.11.19`、`quinn-udp 0.5.16`、`url 2.5.9`、`form_urlencoded 1.2.3` 与 `cookie 0.18.3`（涵盖内存边界、TLS/CRL 校验、QUIC、URL 解析栈溢出 [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html) 及私有 Cookie [RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html) 修复）。
-- **`image`（`4.12.0`）与 `archive`（`4.6.0`）**：本地 ZIP/CBZ 的 Dart 兜底解压以 Latin-1 保留旧编码文件名原始字节，优先尝试 UTF-8 解码，失败回退 GBK 恢复，并显式启用 `throwOnError: true` 确保损坏压缩包不会静默吞错。
+- **`image`（`4.13.1`）与 `archive`（`4.7.1`）**：本地 ZIP/CBZ 的 Dart 兜底解压以 Latin-1 保留旧编码文件名原始字节，优先尝试 UTF-8 解码，失败回退 GBK 恢复，并显式启用 `throwOnError: true` 确保损坏压缩包不会静默吞错。
 - **`pdfrx`（`2.4.7`）与 `pdfium_dart`（`0.2.5`）**：云端 PDF 通过 `FPDFAvail` 在两次原生调用之间按需拉取有界 Range，原生回调仅同步读取内存缓存，所有 PDFium 操作共用 `PdfrxEntryFunctions.compute` 串行 Worker，关闭文档后再释放句柄与缓存（显式声明 `ffi 2.2.0` 与 `pdfium_dart 0.2.5` 共用底层原生库）。
 - **OpenList 内核（`core-v0.1.0-beta.9`，RPC ABI `1`）**：由 `Venera-Works/Venera-OpenList-Core` 独立发布，经 `native/openlist_core/core.lock.json` 固定 Release Tag、源码提交与全平台资产摘要，应用工作流不安装 Go 编译环境。
 
