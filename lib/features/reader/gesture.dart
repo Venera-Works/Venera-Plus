@@ -54,6 +54,9 @@ class ReaderGestureDetectorState
   bool? _pullResult;
 
   int fingers = 0;
+  ReaderImageViewController? _dragScrollView;
+  int _dragScrollGeneration = 0;
+  ReaderImageViewController? _stoppingScrollView;
   final _pointerPause = Object();
   final _contextMenuPause = Object();
   bool _contextMenuOpen = false;
@@ -68,6 +71,43 @@ class ReaderGestureDetectorState
 
   void clearIgnoreNextTap() {
     ignoreNextTag = false;
+  }
+
+  void trackReaderScroll(
+    ReaderImageViewController view,
+    ScrollNotification notification,
+  ) {
+    final fromDragOrRebound = switch (notification) {
+      ScrollStartNotification(:final dragDetails, :final metrics) =>
+        dragDetails != null ||
+            (_stoppingScrollView == view && metrics.outOfRange),
+      ScrollUpdateNotification(:final dragDetails) => dragDetails != null,
+      OverscrollNotification(:final dragDetails) => dragDetails != null,
+      _ => false,
+    };
+    if (fromDragOrRebound) {
+      _dragScrollView = view;
+      _dragScrollGeneration++;
+      _previousEvent = null;
+    } else if (notification is ScrollEndNotification &&
+        _dragScrollView == view) {
+      // Flutter 可能在同一次按下中先截停列表，再把事件交给外层 Listener。
+      final generation = _dragScrollGeneration;
+      scheduleMicrotask(() {
+        if (generation == _dragScrollGeneration) _dragScrollView = null;
+      });
+    }
+  }
+
+  void _finishPointer() {
+    fingers--;
+    if (fingers > 0) return;
+    reader.autoReading.pause(_pointerPause, false);
+    if (_stoppingScrollView == null) return;
+    // 松开截停惯性的手指时，超出边界的列表仍可能在同一次事件中开始回弹。
+    scheduleMicrotask(() {
+      if (fingers == 0) _stoppingScrollView = null;
+    });
   }
 
   @override
@@ -128,6 +168,11 @@ class ReaderGestureDetectorState
       behavior: HitTestBehavior.translucent,
       onPointerDown: (event) {
         fingers++;
+        if (fingers == 1) {
+          _stoppingScrollView = _dragScrollView == reader.imageViewController
+              ? _dragScrollView
+              : null;
+        }
         reader.autoReading.pause(_pointerPause, true);
         if (fingers > 1) {
           _primaryPointer = null;
@@ -141,7 +186,11 @@ class ReaderGestureDetectorState
           ignoreNextTag = false;
           return;
         }
-        _tapGestureRecognizer.addPointer(event);
+        if (_stoppingScrollView != null && event.buttons == kPrimaryButton) {
+          _previousEvent = null;
+        } else {
+          _tapGestureRecognizer.addPointer(event);
+        }
         if (fingers == 1 && event.buttons == kPrimaryButton) {
           _primaryPointer = event.pointer;
           _longPressGestureRecognizer.addPointer(event);
@@ -166,8 +215,7 @@ class ReaderGestureDetectorState
       },
       onPointerMove: _updatePull,
       onPointerUp: (event) {
-        fingers--;
-        if (fingers <= 0) reader.autoReading.pause(_pointerPause, false);
+        _finishPointer();
         final pullImage = _pullImage;
         FutureOr<bool?> result;
         if (pullImage != null &&
@@ -181,8 +229,7 @@ class ReaderGestureDetectorState
         _primaryPointer = null;
       },
       onPointerCancel: (event) {
-        fingers--;
-        if (fingers <= 0) reader.autoReading.pause(_pointerPause, false);
+        _finishPointer();
         _returnPull();
         _primaryPointer = null;
       },

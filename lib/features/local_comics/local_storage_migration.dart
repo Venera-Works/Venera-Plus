@@ -46,9 +46,11 @@ class LocalStorageMigration {
     );
   ''');
 
+  Future<File> _stagePath(String path) =>
+      File('${pathFile.path}.new').writeAsString(path, flush: true);
+
   Future<void> _savePath(String path) async {
-    final temporary = File('${pathFile.path}.new');
-    await temporary.writeAsString(path, flush: true);
+    final temporary = await _stagePath(path);
     await temporary.rename(pathFile.path);
   }
 
@@ -82,6 +84,72 @@ class LocalStorageMigration {
     }
     db.execute('DELETE FROM local_storage_move WHERE id = 1');
     return true;
+  }
+
+  static Future<bool> canReadSafRoot(String path) async {
+    try {
+      final directory = Directory(path);
+      if (!await directory.exists() ||
+          (await directory.stat()).type != FileSystemEntityType.directory) {
+        return false;
+      }
+      await directory.list(followLinks: false).drain<void>();
+      return true;
+    } on FileSystemException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<void> rebind(String source, Directory destination) async {
+    assert(source.startsWith('android://'));
+    _ensureTable();
+    if (db.select('SELECT id FROM local_storage_move').isNotEmpty) {
+      throw LocalStorageMigrationConflict(
+        'Finish the previous library cleanup before moving again.',
+        source,
+      );
+    }
+    await _canonical(destination);
+    _requireEmptyDestination(destination);
+    final probe = destination.joinFile(
+      'venera-rebind-${const Uuid().v4()}.tmp',
+    );
+    if (_isSaf(destination.path)) {
+      final document = await _createSafEntry(probe.path);
+      await _saf<void>('removeProbe', probe.path, {'document': document});
+    } else {
+      await probe.create(exclusive: true);
+      await probe.delete();
+    }
+    if (await canReadSafRoot(source)) {
+      throw LocalStorageMigrationConflict(
+        'The previous storage folder is available again. Retry to move your comics.',
+        source,
+      );
+    }
+    _requireEmptyDestination(destination);
+    final temporary = await _stagePath(destination.path);
+    // 先固定旧书的实际路径。即使重命名失败，旧引用也仍指向原处。
+    db.execute(
+      '''
+      UPDATE comics
+      SET directory = CASE WHEN directory = '' THEN ? ELSE ? || directory END
+      WHERE instr(directory, '/') = 0 AND instr(directory, char(92)) = 0
+    ''',
+      [source, source.endsWith('/') ? source : '$source/'],
+    );
+    temporary.renameSync(pathFile.path);
+  }
+
+  static void _requireEmptyDestination(Directory destination) {
+    if (_entries(destination).isNotEmpty) {
+      throw LocalStorageMigrationConflict(
+        'Choose an empty folder for the new storage path.',
+        destination.path,
+      );
+    }
   }
 
   Future<void> move(Directory source, Directory destination) async {

@@ -2,7 +2,12 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
+import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/local_comics/local_storage_migration.dart';
+import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/comic_type.dart';
+
+const _oldPath = 'android://primary:Old Comics';
 
 void main() {
   late Directory root, source, destination;
@@ -231,4 +236,217 @@ void main() {
       expect(child.listSync(), isEmpty);
     },
   );
+
+  group('unavailable SAF library', () {
+    late LocalManager manager;
+    late _UnavailableSafIO io;
+    late File configuredPath;
+
+    setUp(() async {
+      final appData = Directory(p.join(root.path, 'app'))..createSync();
+      App.dataPath = App.cachePath = appData.path;
+      configuredPath = File(p.join(appData.path, 'local_path'))
+        ..writeAsStringSync(_oldPath);
+      io = _UnavailableSafIO(source);
+      LocalManager.resetForTesting();
+      LocalManager.debugSkipComicSourceInit = true;
+      addTearDown(LocalManager.resetForTesting);
+      manager = LocalManager();
+      await IOOverrides.runWithIOOverrides(manager.init, io);
+      await manager.add(_comic('owned'));
+    });
+
+    test('cancelling the rebind keeps the old path and references', () async {
+      expect(
+        await IOOverrides.runWithIOOverrides(
+          () => manager.setNewPath(destination.path),
+          io,
+        ),
+        isNotNull,
+      );
+      var asked = false;
+      await IOOverrides.runWithIOOverrides(
+        () => manager.setNewPath(
+          destination.path,
+          confirmRebind: () async {
+            asked = true;
+            return false;
+          },
+        ),
+        io,
+      );
+
+      expect(asked, isTrue);
+      expect(configuredPath.readAsStringSync(), _oldPath);
+      expect(manager.path, _oldPath);
+      expect(manager.find('owned', ComicType.local)?.directory, 'owned');
+      expect(destination.listSync(), isEmpty);
+    });
+
+    test(
+      'failed destination checks and persistence leave the old path',
+      () async {
+        final existing = File(p.join(destination.path, 'existing.png'))
+          ..writeAsStringSync('existing');
+        Future<String?> attempt() => IOOverrides.runWithIOOverrides(
+          () => manager.setNewPath(
+            destination.path,
+            confirmRebind: () async => true,
+          ),
+          io,
+        );
+
+        expect(await attempt(), isNotNull);
+        expect(existing.readAsStringSync(), 'existing');
+        existing.deleteSync();
+        Directory('${configuredPath.path}.new').createSync();
+
+        expect(await attempt(), isNotNull);
+        expect(configuredPath.readAsStringSync(), _oldPath);
+        expect(manager.path, _oldPath);
+        expect(manager.find('owned', ComicType.local)?.directory, 'owned');
+        expect(destination.listSync(), isEmpty);
+      },
+    );
+
+    test(
+      'confirmation keeps old files, comic references and download output',
+      () async {
+        io.canStat = true; // Provider 能查询根目录的属性，但拒绝列出内容。
+        final output = '$_oldPath/unfinished';
+        final task = _PendingDownload(output);
+        manager.downloadingTasks.add(task);
+        await manager.saveCurrentDownloadingTasks();
+        final checkpoint = File(p.join(App.dataPath, 'downloading_tasks.json'));
+        final snapshot = checkpoint.readAsStringSync();
+        final loaded = manager.find('owned', ComicType.local)!;
+        var asked = false;
+
+        expect(
+          await IOOverrides.runWithIOOverrides(
+            () => manager.setNewPath(
+              destination.path,
+              confirmRebind: () async {
+                asked = true;
+                return true;
+              },
+            ),
+            io,
+          ),
+          isNull,
+        );
+
+        expect(asked, isTrue);
+        expect(configuredPath.readAsStringSync(), destination.path);
+        expect(manager.path, destination.path);
+        expect(
+          manager.find('owned', ComicType.local)?.directory,
+          '$_oldPath/owned',
+        );
+        expect(loaded.baseDir, p.join(_oldPath, 'owned'));
+        expect(
+          File(p.join(source.path, 'page.png')).readAsStringSync(),
+          'page',
+        );
+        expect(destination.listSync(), isEmpty);
+        expect(checkpoint.readAsStringSync(), snapshot);
+        expect(task.path, output);
+
+        await manager.completeTask(task);
+        expect(manager.find('unfinished', ComicType.local)?.baseDir, output);
+
+        LocalManager.resetForTesting();
+        LocalManager.debugSkipComicSourceInit = true;
+        manager = LocalManager();
+        await manager.init();
+        expect(manager.path, destination.path);
+        expect(
+          manager.find('owned', ComicType.local)?.baseDir,
+          '$_oldPath/owned',
+        );
+        expect(manager.find('unfinished', ComicType.local)?.baseDir, output);
+      },
+    );
+  });
+}
+
+LocalComic _comic(String id) => LocalComic(
+  id: id,
+  title: id,
+  subtitle: '',
+  tags: const [],
+  directory: id,
+  chapters: null,
+  cover: 'page.png',
+  comicType: ComicType.local,
+  downloadedChapters: const [],
+  createdAt: DateTime(2026),
+);
+
+final class _UnavailableSafIO extends IOOverrides {
+  _UnavailableSafIO(this.backing);
+
+  final Directory backing;
+  bool canStat = false;
+
+  @override
+  Directory createDirectory(String path) => path == _oldPath
+      ? _UnavailableSafDirectory(backing, canStat)
+      : super.createDirectory(path);
+
+  @override
+  File createFile(String path) => path.startsWith(_oldPath)
+      ? _UnavailableSafFile()
+      : super.createFile(path);
+}
+
+class _UnavailableSafDirectory extends Fake implements Directory {
+  _UnavailableSafDirectory(this.backing, this.canStat);
+
+  final Directory backing;
+  final bool canStat;
+
+  @override
+  String get path => _oldPath;
+
+  @override
+  Future<bool> exists() async => canStat;
+
+  @override
+  Future<FileStat> stat() => backing.stat();
+
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) => Stream.error(FileSystemException('Provider is offline', path));
+}
+
+class _UnavailableSafFile extends Fake implements File {
+  @override
+  void createSync({bool recursive = false, bool exclusive = false}) {
+    throw const FileSystemException('Provider is offline');
+  }
+}
+
+class _PendingDownload extends Fake implements DownloadTask {
+  _PendingDownload(this.path);
+
+  @override
+  String? path;
+
+  @override
+  void pause() {}
+
+  @override
+  Future<void> get pendingCleanup => Future.value();
+
+  @override
+  void keepDownloadedOutput() {}
+
+  @override
+  Map<String, dynamic> toJson() => {'path': path};
+
+  @override
+  LocalComic toLocalComic() => _comic('unfinished');
 }

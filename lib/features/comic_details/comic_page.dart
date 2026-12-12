@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 import 'package:shimmer_animation/shimmer_animation.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/gesture.dart';
@@ -70,6 +71,7 @@ class ComicPage extends StatefulWidget {
     required this.sourceKey,
     this.comicType,
     this.cover,
+    this.preferListCover = true,
     this.title,
     this.heroID,
     this.selectSource = false,
@@ -84,6 +86,9 @@ class ComicPage extends StatefulWidget {
   final ComicType? comicType;
 
   final String? cover;
+
+  /// 只有列表传入的图片会继续作为详情封面。
+  final bool preferListCover;
 
   final String? title;
 
@@ -168,7 +173,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   Widget buildLoading() {
     final local = LocalManager().find(widget.id, _historyType);
     return _ComicPageLoadingPlaceHolder(
-      cover: widget.cover,
+      cover: _listCover ?? widget.cover,
       localCover: local == null ? null : LocalComicImageProvider(local),
       title: widget.title,
       sourceKey: widget.sourceKey,
@@ -1130,8 +1135,35 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     }
   }
 
+  String? get _listCover {
+    if (!widget.preferListCover ||
+        widget.selectSource ||
+        widget.continueReading) {
+      return null;
+    }
+    final cover = widget.cover?.trim();
+    if (cover == null || cover.isEmpty) return null;
+    const filePrefix = 'file://';
+    if (cover.startsWith(filePrefix)) {
+      return p.isAbsolute(cover.substring(filePrefix.length)) ? cover : null;
+    }
+    final uri = Uri.tryParse(cover);
+    if (uri == null || uri.host.isEmpty) return null;
+    return !uri.hasScheme || uri.isScheme('http') || uri.isScheme('https')
+        ? cover
+        : null;
+  }
+
   ImageProvider? get _coverImage {
     if (localComic case final local?) return LocalComicImageProvider(local);
+    final listCover = isRemoteLibraryComic ? null : _listCover;
+    if (listCover != null) {
+      return CachedImageProvider(
+        listCover,
+        sourceKey: widget.sourceKey,
+        cid: widget.id,
+      );
+    }
     final cover = comic.cover;
     return cover.trim().isEmpty
         ? null

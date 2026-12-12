@@ -343,27 +343,25 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('scroll state delays retain event order and cancel on exit', (
-      tester,
-    ) async {
+    testWidgets('瀑布流在惯性滚动中退出后解绑控制器', (tester) async {
       appdata.settings['readerMode'] = 'waterfallTopToBottom';
       final reader = await openReader(tester);
       final flow = reader.imageViewController as ContinuousModeState;
-      flow.delayedSetIsScrolling(true);
-      await tester.pump(const Duration(milliseconds: 200));
-      flow.delayedSetIsScrolling(false);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(flow.delayedIsScrolling, isTrue);
-      await tester.pump(const Duration(milliseconds: 199));
-      expect(flow.delayedIsScrolling, isTrue);
-      await tester.pump(const Duration(milliseconds: 1));
-      expect(flow.delayedIsScrolling, isFalse);
+      final position = flow.scrollController.position;
+      final center = tester.getCenter(find.byType(ContinuousMode));
+      await tester.flingFrom(center, const Offset(0, -160), 1600);
+      final releasedAt = position.pixels;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(position.isScrollingNotifier.value, isTrue);
+      expect(position.pixels, greaterThan(releasedAt));
 
-      flow.delayedSetIsScrolling(true);
-      flow.delayedSetIsScrolling(false);
       await tester.pumpWidget(const SizedBox.shrink());
       expect(flow.mounted, isFalse);
       expect(reader.imageViewController, isNull);
+      expect(flow.itemScrollController.isAttached, isFalse);
+      expect(flow.scrollController.hasClients, isFalse);
+      await tester.pump(const Duration(milliseconds: 350));
       expect(tester.takeException(), isNull);
     });
 

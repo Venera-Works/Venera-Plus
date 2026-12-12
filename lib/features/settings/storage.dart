@@ -47,6 +47,7 @@ class _StorageSettingsState extends State<StorageSettings> {
           callback: () async {
             LoadingDialogController? loadingDialog;
             String? error;
+            var cancelled = false;
             try {
               final String? path;
               if (App.isAndroid) {
@@ -56,19 +57,41 @@ class _StorageSettingsState extends State<StorageSettings> {
               } else {
                 path = await selectDirectory();
               }
-              if (path == null || !mounted) return;
+              if (path == null || !context.mounted) return;
               loadingDialog = showLoadingDialog(
                 App.rootContext,
                 allowCancel: false,
               );
-              error = await LocalManager().setNewPath(path);
+              error = await LocalManager().setNewPath(
+                path,
+                confirmRebind: () async {
+                  loadingDialog?.close();
+                  if (!context.mounted) return false;
+                  var confirmed = false;
+                  await showConfirmDialog(
+                    context: context,
+                    title: 'Change Storage Path'.tl,
+                    content:
+                        'The current storage folder is unavailable. Use the selected empty folder for new comics? Existing comics and unfinished downloads will stay linked to the old folder. To move them, cancel and restore access first.'
+                            .tl,
+                    onConfirm: () => confirmed = true,
+                  );
+                  cancelled = !confirmed || !context.mounted;
+                  if (cancelled) return false;
+                  loadingDialog = showLoadingDialog(
+                    App.rootContext,
+                    allowCancel: false,
+                  );
+                  return true;
+                },
+              );
             } catch (exception, stack) {
               Log.error('Change storage path', exception, stack);
               error = exception.toString();
             } finally {
               loadingDialog?.close();
             }
-            if (!mounted) return;
+            if (!context.mounted || cancelled) return;
             if (error != null) {
               context.showMessage(
                 message: 'Failed to change storage path: @error'.tlParams({

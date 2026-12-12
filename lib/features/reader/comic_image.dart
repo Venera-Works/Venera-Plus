@@ -46,6 +46,7 @@ class ComicImage extends StatefulWidget {
     int? cacheHeight,
     this.onInit,
     this.onDispose,
+    this.onLoadSettled,
     this.onRetry,
     this.zoomController,
     this.showDimensions = false,
@@ -96,6 +97,9 @@ class ComicImage extends StatefulWidget {
   final void Function(State<ComicImage> state)? onInit;
 
   final void Function(State<ComicImage> state)? onDispose;
+
+  /// 图片加载得到首帧或失败时调用。
+  final VoidCallback? onLoadSettled;
 
   final VoidCallback? onRetry;
 
@@ -570,9 +574,12 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           if (!mounted || _imageStream != stream) return;
           _displaySpan?.finish(success: false);
           _cancelPendingProgress();
+          final wasLoading =
+              autoReadingImageState == AutoReadingImageState.loading;
           setState(() {
             _lastException = error;
           });
+          if (wasLoading) widget.onLoadSettled?.call();
         },
       );
     }
@@ -580,6 +587,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _handleImageFrame(ImageInfo imageInfo, bool synchronousCall) {
+    final wasLoading = autoReadingImageState == AutoReadingImageState.loading;
     _displaySpan?.finish(
       width: imageInfo.image.width,
       height: imageInfo.image.height,
@@ -605,6 +613,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       _frameNumber = _frameNumber == null ? 0 : _frameNumber! + 1;
       _wasSynchronouslyLoaded = _wasSynchronouslyLoaded | synchronousCall;
     });
+    if (wasLoading) widget.onLoadSettled?.call();
     if (isFirstBaseFrame) _scheduleDecodeUpgrade();
   }
 
@@ -800,8 +809,8 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
             height = displaySize.height;
           } else if (width == null) {
             width = height! * displaySize.width / displaySize.height;
-          } else if (height == null) {
-            height = width * displaySize.height / displaySize.width;
+          } else {
+            height ??= width * displaySize.height / displaySize.width;
           }
         } else {
           if (width == double.infinity) {

@@ -46,6 +46,7 @@ import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/sync_records.dart';
 import 'package:venera_plus/network/cache.dart';
 import 'package:venera_plus/network/images.dart';
+import 'package:venera_plus/routing/comic_navigation.dart';
 
 import '../../widget_test_io.dart';
 import '../../support/sqlite.dart';
@@ -1427,9 +1428,115 @@ void main() {
     skip: !isSqliteAvailable(),
   );
 
+  testWidgets('网站列表封面用于详情和封面大图', (tester) async {
+    final fixture = await _createFixture(tester, grouped: false);
+    const listCover = 'https://cover.test/list.png';
+    final item = Comic.fromJson({
+      'id': fixture.comicId,
+      'title': fixture.details.title,
+      'cover': listCover,
+    }, fixture.sourceKey);
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await runWidgetIo(tester, () async {
+        await ImageDownloader.debugFlushImageCacheWrites();
+        await CacheManager.resetForTesting();
+      });
+    });
+    await runWidgetIo(tester, () async {
+      await CacheManager.resetForTesting();
+      CacheManager.debugDisableInitialScan = true;
+      await CacheManager().writeCache(
+        '$listCover@${fixture.sourceKey}@${fixture.comicId}',
+        img.encodePng(img.Image(width: 6, height: 4)),
+      );
+    });
+    await tester.pumpWidget(
+      fixture.withHome(
+        Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () => openComic(context, item, read: false),
+                child: const Text('Open list item'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open list item'));
+    await _waitForText(tester, 'Read');
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final cover = find.byWidgetPredicate(
+      (widget) =>
+          widget is AnimatedImage &&
+          widget.image is CachedImageProvider &&
+          (widget.image as CachedImageProvider).url == listCover,
+    );
+    expect(cover, findsOneWidget);
+    final provider = tester.widget<AnimatedImage>(cover).image;
+    await tester.tap(
+      find.ancestor(
+        of: cover,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is GestureDetector &&
+              widget.onTap != null &&
+              widget.onLongPress != null,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(ComicCoverViewer), findsOneWidget);
+    expect(
+      tester.widget<PhotoView>(find.byType(PhotoView)).imageProvider,
+      provider,
+    );
+  }, skip: !isSqliteAvailable());
+
+  testWidgets('本地详情优先使用本地相对路径封面', (tester) async {
+    final fixture = await _createFixture(tester, grouped: false);
+    final local = LocalComic(
+      id: 'local-cover',
+      title: 'Local cover comic',
+      subtitle: '',
+      tags: const [],
+      directory: File(fixture.imageUrls.first.substring(7)).parent.path,
+      chapters: null,
+      cover: 'page-1.png',
+      comicType: ComicType.local,
+      downloadedChapters: const [],
+      createdAt: DateTime(2026),
+    );
+    await runWidgetIo(tester, () => LocalManager().add(local));
+    await tester.pumpWidget(
+      fixture.withHome(
+        ComicPage(
+          id: local.id,
+          sourceKey: local.sourceKey,
+          cover: 'https://cover.test/list.png',
+        ),
+      ),
+    );
+    await _waitForText(tester, 'Read');
+    final cover = find.byWidgetPredicate(
+      (widget) =>
+          widget is AnimatedImage && widget.image is LocalComicImageProvider,
+    );
+    expect(cover, findsOneWidget);
+    final provider =
+        tester.widget<AnimatedImage>(cover).image as LocalComicImageProvider;
+    expect(provider.comic.cover, local.cover);
+  }, skip: !isSqliteAvailable());
+
   testWidgets('云端封面查看器的替换与恢复同步详情、缓存和已有收藏历史', (tester) async {
     const defaultCover = '${_remoteCoverDirectory}001.png';
     const customCover = '${_remoteCoverDirectory}cover.png';
+    const listCover = 'https://cover.test/stale-list.png';
     final defaultBytes = img.encodePng(img.Image(width: 4, height: 6));
     final customBytes = img.encodePng(img.Image(width: 6, height: 4));
     final fixture = await _createFixture(
@@ -1505,9 +1612,18 @@ void main() {
       for (final key in diskKeys(defaultCover)) {
         await CacheManager().writeCache(key, defaultBytes);
       }
+      await CacheManager().writeCache(diskKeys(listCover).first, defaultBytes);
     });
 
-    await tester.pumpWidget(fixture.page);
+    await tester.pumpWidget(
+      fixture.withHome(
+        ComicPage(
+          id: fixture.comicId,
+          sourceKey: fixture.sourceKey,
+          cover: listCover,
+        ),
+      ),
+    );
     await _waitForText(tester, 'Read');
     final folders = [
       favorites.createFolder('收藏甲'),
@@ -2014,10 +2130,12 @@ class _ComicDetailsFixture {
   ReadingCatalog get readingCatalog =>
       readingCatalogFromComicChapters(details.chapters)!;
 
-  Widget get page => MaterialApp(
+  Widget get page => withHome(ComicPage(id: comicId, sourceKey: sourceKey));
+
+  Widget withHome(Widget home) => MaterialApp(
     navigatorKey: App.rootNavigatorKey,
     builder: (context, child) => WindowFrame(child!),
-    home: ComicPage(id: comicId, sourceKey: sourceKey),
+    home: home,
   );
 }
 

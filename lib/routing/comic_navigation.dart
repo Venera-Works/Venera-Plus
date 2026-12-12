@@ -43,7 +43,9 @@ Future<void> openComic(
         id: comic.id,
         sourceKey: comic.sourceKey,
         comicType: type,
-        cover: comic.cover,
+        cover: comic is LocalComic ? null : comic.cover,
+        preferListCover:
+            comic is! LocalComic && comic is! History && comic is! FavoriteItem,
         title: comic.title,
         heroID: heroID,
       ),

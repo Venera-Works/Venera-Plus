@@ -78,7 +78,9 @@ If you kept your local download directory across a reinstall or migration but lo
 3. VeneraPlus scans the directory and registers entries without copying files or modifying favorites (existing titles, folders occupied by active/paused download tasks, and partially cleaned canceled downloads are skipped automatically).
 
 > [!TIP]
-> Changing **Storage path** in **Settings → Storage** pauses active downloads, copies your library to the new location, updates database references, and cleans up the old folder last—resuming safely on next launch if interrupted.
+> Changing **Storage path** in **Settings → Storage** pauses active downloads, copies your library to the new location, updates database references, and cleans up the old folder last. If interrupted, the migration resumes on the next launch.
+>
+> If Android cannot access the original folder, try reconnecting the storage device or granting access again. If the folder was deleted, select an **empty folder** and confirm that new comics should go there. Existing comics and unfinished downloads stay linked to the original folder. Changing the path leaves the original files untouched and cannot recover missing comics. Cancel to keep the original path.
 
 ## Comic Directory
 

@@ -48,6 +48,7 @@ class ReaderImagesState extends State<ReaderImages> {
   bool inProgress = false;
 
   bool _forceRefresh = false;
+  bool _jumpedToLastPageOnLoad = false;
 
   late ReaderState reader;
 
@@ -80,7 +81,8 @@ class ReaderImagesState extends State<ReaderImages> {
 
   /// Handle jumping to last page when jumpToLastPageOnLoad is true
   void _handleJumpToLastPage() {
-    if (reader.jumpToLastPageOnLoad) {
+    _jumpedToLastPageOnLoad = reader.jumpToLastPageOnLoad;
+    if (_jumpedToLastPageOnLoad) {
       if (!reader.mode.isContinuous || !reader.mode.isTopToBottom) {
         reader.targetLastVisualPage =
             reader.isSplitDualPageEnabled || reader.usesGallerySpread;
@@ -273,6 +275,7 @@ class ReaderImagesState extends State<ReaderImages> {
         return _ContinuousMode(
           key: Key(reader.mode.key),
           crossChapter: reader.mode.isWaterfall,
+          preserveInitialPage: !_jumpedToLastPageOnLoad,
         );
       }
     }
@@ -1026,6 +1029,10 @@ class GalleryModeState extends State<_GalleryMode>
       child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
           if (notification.depth != 0) return false;
+          context.readerScaffold.gestureDetectorState?.trackReaderScroll(
+            this,
+            notification,
+          );
           if (notification is ScrollStartNotification) {
             _preloader.setPaused(true);
             if (notification.dragDetails != null) {
@@ -1785,9 +1792,14 @@ const double _kChangeChapterOffset = 160;
 
 @visibleForTesting
 class ContinuousMode extends StatefulWidget {
-  const ContinuousMode({super.key, this.crossChapter = false});
+  const ContinuousMode({
+    super.key,
+    this.crossChapter = false,
+    this.preserveInitialPage = true,
+  });
 
   final bool crossChapter;
+  final bool preserveInitialPage;
 
   @override
   State<ContinuousMode> createState() => ContinuousModeState();
@@ -1805,6 +1817,9 @@ class ContinuousModeState extends State<_ContinuousMode>
   Timer? _userScrollEndTimer;
   late ReaderState reader;
   late final bool _initiallyAtChapterEnd;
+  WaterfallImageRef? _resumeImage;
+  bool _reserveResumeSpace = false;
+  double _resumeSpaceExtent = 0;
 
   var itemScrollController = ItemScrollController();
   var itemPositionsListener = ItemPositionsListener.create();
@@ -1842,24 +1857,39 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   int get preCacheCount => reader.readerSetting('preloadImageCount');
 
-  /// Whether the user was scrolling the page.
-  /// The gesture detector has a delay to detect tap event.
-  /// To handle the tap event, we need to know if the user was scrolling before the delay.
-  bool delayedIsScrolling = false;
-  final _delayedScrollingTimers = <Timer>{};
-
   var imageStates = <State<ComicImage>>{};
 
-  void delayedSetIsScrolling(bool value) {
-    late final Timer timer;
-    timer = Timer(const Duration(milliseconds: 300), () {
-      _delayedScrollingTimers.remove(timer);
-      delayedIsScrolling = value;
+  void _removeResumeSpace() {
+    if (_reserveResumeSpace) setState(() => _reserveResumeSpace = false);
+  }
+
+  void _releaseResumePosition() {
+    _resumeImage = null;
+    _removeResumeSpace();
+  }
+
+  void _checkResumeImages() {
+    if (!_reserveResumeSpace ||
+        _isRestoringPrependedSegmentPosition ||
+        reader.imageViewController != this) {
+      return;
+    }
+    final state = autoReadingImages.state;
+    if (state == AutoReadingImageState.ready ||
+        state == AutoReadingImageState.failed) {
+      _removeResumeSpace();
+    }
+  }
+
+  void _onResumeImageSettled() {
+    // 等图片完成布局后检查。失败或等尺寸解码也可能没有滚动位置通知。
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkResumeImages();
     });
-    _delayedScrollingTimers.add(timer);
   }
 
   void _beginUserScroll({bool endWhenIdle = false}) {
+    _releaseResumePosition();
     _isUserScrolling = true;
     _userScrollCommandId ??= reader.createNavigationCommandId(
       retainObservedProgress: true,
@@ -2148,6 +2178,7 @@ class ContinuousModeState extends State<_ContinuousMode>
         SchedulerBinding.instance.addPostFrameCallback((_) {
           if (!_isCurrentWaterfallRequest(generation)) return;
           _isRestoringPrependedSegmentPosition = false;
+          _checkResumeImages();
         });
       });
     } catch (e) {
@@ -2303,6 +2334,13 @@ class ContinuousModeState extends State<_ContinuousMode>
     reader.targetLastVisualPage = false;
     reader.imageViewController = this;
     _initSegments();
+    if (widget.preserveInitialPage &&
+        !_initiallyAtChapterEnd &&
+        reader.page > 1 &&
+        reader.page <= _flowImageCount) {
+      _resumeImage = _imageRefAt(reader.page);
+      _reserveResumeSpace = _resumeImage != null;
+    }
     itemPositionsListener.itemPositions.addListener(onPositionChanged);
     super.initState();
   }
@@ -2310,15 +2348,12 @@ class ContinuousModeState extends State<_ContinuousMode>
   @override
   void dispose() {
     _invalidateWaterfallRequests();
+    _scrollController?.removeListener(onScroll);
     if (reader.imageViewController == this) {
       reader.imageViewController = null;
     }
     itemPositionsListener.itemPositions.removeListener(onPositionChanged);
     _endUserScroll();
-    for (final timer in _delayedScrollingTimers) {
-      timer.cancel();
-    }
-    _delayedScrollingTimers.clear();
     _preloader.dispose();
     super.dispose();
   }
@@ -2337,15 +2372,26 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   void onPositionChanged() {
     _promoteVisibleImages();
-    if (itemPositionsListener.itemPositions.value.isEmpty) {
+    final positions = itemPositionsListener.itemPositions.value;
+    if (positions.isEmpty ||
+        _isRestoringPrependedSegmentPosition ||
+        _isNavigatingWaterfallLocation) {
       return;
     }
-    var page = resolveFlowCurrentImageIndex(
-      visibleIndex: itemPositionsListener.itemPositions.value.first.index,
-      imageCount: _flowImageCount,
-      isTopToBottom: reader.mode.isTopToBottom,
-      isAtScrollEnd: _isAtScrollEnd,
-    );
+    final resumeImage = _resumeImage;
+    final resumeIndex = resumeImage == null
+        ? null
+        : _waterfallIndexOfChapterPage(resumeImage.chapter, resumeImage.page);
+    // 真实章末不足一屏时，回收空间仍会触发边界校正。保留续读进度直到主动导航。
+    final page =
+        resumeIndex ??
+        resolveFlowCurrentImageIndex(
+          visibleIndex: positions.first.index,
+          imageCount: _flowImageCount,
+          isTopToBottom: reader.mode.isTopToBottom,
+          isAtScrollEnd: _isAtScrollEnd,
+        );
+    if (resumeIndex != null) _checkResumeImages();
     var imageRef = _imageRefAt(page);
     if (imageRef == null) return;
     // A scroll target near the tail can be visible even though the flow's
@@ -2357,10 +2403,11 @@ class ContinuousModeState extends State<_ContinuousMode>
         ? null
         : _waterfallIndexOfChapterPage(pendingChapter, pendingPage);
     final navigationCompleted =
+        resumeIndex == null &&
         targetIndex != null &&
         imageRef.chapter == pendingChapter &&
         _isAtScrollEnd &&
-        itemPositionsListener.itemPositions.value.any(
+        positions.any(
           (position) =>
               position.index == targetIndex &&
               position.itemLeadingEdge < 1 &&
@@ -2386,10 +2433,6 @@ class ContinuousModeState extends State<_ContinuousMode>
       _userScrollCommandId = commandId;
     }
     if (crossChapter) {
-      if (_isRestoringPrependedSegmentPosition ||
-          _isNavigatingWaterfallLocation) {
-        return;
-      }
       final chapterChanged = reader.chapter != imageRef.chapter;
       final pageChanged = reader.page != imageRef.page;
       _setReaderLocation(
@@ -2425,7 +2468,16 @@ class ContinuousModeState extends State<_ContinuousMode>
       return false;
     }
     final position = controller.position;
-    return position.pixels >= position.maxScrollExtent - 1;
+    return position.pixels >= _contentMaxScrollExtent(position) - 1;
+  }
+
+  double _contentMaxScrollExtent(ScrollPosition position) {
+    if (_resumeSpaceExtent == 0) return position.maxScrollExtent;
+    // 主动滚动可能早于预留空间回收后的首帧，仍以正文范围限制滚动目标。
+    return math.max(
+      math.min(0.0, position.minScrollExtent),
+      position.maxScrollExtent - _resumeSpaceExtent,
+    );
   }
 
   double? _futurePosition;
@@ -2434,8 +2486,10 @@ class ContinuousModeState extends State<_ContinuousMode>
     if (HardwareKeyboard.instance.isShiftPressed) {
       return;
     }
+    _beginUserScroll(endWhenIdle: true);
     _viewportTurnTarget = null;
-    var currentLocation = scrollController.position.pixels;
+    final position = scrollController.position;
+    var currentLocation = position.pixels;
     var old = _futurePosition;
     _futurePosition ??= currentLocation;
     double k = (_futurePosition! - currentLocation).abs() / 1600 + 1;
@@ -2450,8 +2504,8 @@ class ContinuousModeState extends State<_ContinuousMode>
     _futurePosition = _futurePosition! + offset * k;
     var beforeOffset = (_futurePosition! - currentLocation).abs();
     _futurePosition = _futurePosition!.clamp(
-      scrollController.position.minScrollExtent,
-      scrollController.position.maxScrollExtent,
+      position.minScrollExtent,
+      _contentMaxScrollExtent(position),
     );
     var afterOffset = (_futurePosition! - currentLocation).abs();
     if (_futurePosition == old) return;
@@ -2483,7 +2537,6 @@ class ContinuousModeState extends State<_ContinuousMode>
       if (isCTRLPressed) {
         return;
       }
-      _beginUserScroll(endWhenIdle: true);
       smoothTo(event.scrollDelta.dy);
     }
   }
@@ -2643,6 +2696,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   }
 
   void onScroll() {
+    if (fingers == 0) return;
     if (prepareToPrevChapter) {
       jumpToNextChapter = false;
       jumpToPrevChapter =
@@ -2690,7 +2744,43 @@ class ContinuousModeState extends State<_ContinuousMode>
       scrollAxis,
       reverse,
     );
+    final safeSize = _getSafeReaderViewportSize(context, reader);
+    final limitImageWidth =
+        appdata.settings.getReaderSetting(
+          reader.cid,
+          reader.type.sourceKey,
+          'limitImageWidth',
+        ) ==
+        true;
+    final rawMargin = appdata.settings.getReaderSetting(
+      reader.cid,
+      reader.type.sourceKey,
+      'readerSideMargin',
+    );
+    final readerSideMargin = rawMargin is num && rawMargin.isFinite
+        ? rawMargin
+        : 0;
+    final contentSize = calculateReaderContentSize(
+      mode: reader.mode,
+      viewportSize: safeSize,
+      limitImageWidth: limitImageWidth,
+      readerSideMargin: readerSideMargin,
+    );
+    _resumeSpaceExtent = !_reserveResumeSpace
+        ? 0
+        : scrollAxis == Axis.vertical
+        ? contentSize.height
+        : contentSize.width;
     Widget widget = ScrollablePositionedList.builder(
+      // 给短占位图后的页首留下滚动范围，尾部状态项和图片索引保持原样。
+      padding: _resumeSpaceExtent == 0
+          ? null
+          : switch (scrollDirection) {
+              AxisDirection.down => EdgeInsets.only(bottom: _resumeSpaceExtent),
+              AxisDirection.up => EdgeInsets.only(top: _resumeSpaceExtent),
+              AxisDirection.right => EdgeInsets.only(right: _resumeSpaceExtent),
+              AxisDirection.left => EdgeInsets.only(left: _resumeSpaceExtent),
+            },
       initialScrollIndex: _initiallyAtChapterEnd
           ? _flowImageCount + 1
           : reader.page,
@@ -2751,6 +2841,7 @@ class ContinuousModeState extends State<_ContinuousMode>
           splitWideImageInvert: _splitWideImagesInvert,
           onInit: (state) => imageStates.add(state),
           onDispose: (state) => imageStates.remove(state),
+          onLoadSettled: _reserveResumeSpace ? _onResumeImageSettled : null,
         );
 
         return ColoredBox(
@@ -2781,6 +2872,10 @@ class ContinuousModeState extends State<_ContinuousMode>
 
     widget = Listener(
       onPointerDown: (event) {
+        if (fingers == 0) {
+          jumpToNextChapter = false;
+          jumpToPrevChapter = false;
+        }
         fingers++;
         if (fingers > 1 && !disableScroll) {
           setState(() {
@@ -2824,7 +2919,6 @@ class ContinuousModeState extends State<_ContinuousMode>
       },
       onPointerPanZoomUpdate: (event) {
         if (event.scale == 1.0) {
-          _beginUserScroll(endWhenIdle: true);
           smoothTo(0 - event.panDelta.dy);
         }
       },
@@ -2855,14 +2949,18 @@ class ContinuousModeState extends State<_ContinuousMode>
 
     widget = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
+        if (notification.depth == 0) {
+          context.readerScaffold.gestureDetectorState?.trackReaderScroll(
+            this,
+            notification,
+          );
+        }
         if (notification is ScrollStartNotification) {
-          delayedSetIsScrolling(true);
           if (notification.dragDetails != null) {
             _viewportTurnTarget = null;
             _beginUserScroll();
           }
         } else if (notification is ScrollEndNotification) {
-          delayedSetIsScrolling(false);
           if (_userScrollEndTimer == null) {
             _finishUserScrollAfterLayout();
           }
@@ -2890,7 +2988,7 @@ class ContinuousModeState extends State<_ContinuousMode>
               });
             }
           } else if (scrollController.position.pixels >=
-                  scrollController.position.maxScrollExtent &&
+                  _contentMaxScrollExtent(scrollController.position) &&
               !reader.isLastChapterOfGroup &&
               !crossChapter) {
             if (!prepareToNextChapter) {
@@ -2917,28 +3015,6 @@ class ContinuousModeState extends State<_ContinuousMode>
         return true;
       },
       child: widget,
-    );
-    final safeSize = _getSafeReaderViewportSize(context, reader);
-    final limitImageWidth =
-        appdata.settings.getReaderSetting(
-          reader.cid,
-          reader.type.sourceKey,
-          'limitImageWidth',
-        ) ==
-        true;
-    final rawMargin = appdata.settings.getReaderSetting(
-      reader.cid,
-      reader.type.sourceKey,
-      'readerSideMargin',
-    );
-    final readerSideMargin = rawMargin is num && rawMargin.isFinite
-        ? rawMargin
-        : 0;
-    final contentSize = calculateReaderContentSize(
-      mode: reader.mode,
-      viewportSize: safeSize,
-      limitImageWidth: limitImageWidth,
-      readerSideMargin: readerSideMargin,
     );
     final width = contentSize.width;
     final height = contentSize.height;
@@ -2978,6 +3054,7 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   @override
   Future<void> animateToPage(int page) {
+    _releaseResumePosition();
     _invalidateWaterfallRequests();
     var index = _waterfallIndexOfChapterPage(reader.chapter, page) ?? page;
     return itemScrollController.scrollTo(
@@ -3012,6 +3089,7 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   @override
   void toPage(int page) {
+    _releaseResumePosition();
     _invalidateWaterfallRequests();
     var index = _waterfallIndexOfChapterPage(reader.chapter, page) ?? page;
     itemScrollController.jumpTo(index: index);
@@ -3023,6 +3101,7 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   @override
   bool toChapter(int chapter, {bool toLastPage = false}) {
+    _releaseResumePosition();
     if (!crossChapter) return false;
     _navigateToWaterfallChapter(chapter, toLastPage: toLastPage);
     return true;
@@ -3046,7 +3125,7 @@ class ContinuousModeState extends State<_ContinuousMode>
     }
 
     final min = position.minScrollExtent;
-    final max = position.maxScrollExtent;
+    final max = _contentMaxScrollExtent(position);
     final current = position.pixels.clamp(min, max);
     final direction = forward ? 1.0 : -1.0;
     final scale = (photoViewController.scale ?? 1.0).clamp(1.0, 2.5);
@@ -3184,7 +3263,7 @@ class ContinuousModeState extends State<_ContinuousMode>
         : itemPositionsListener.itemPositions.value
               .where((item) => item.index == lastIndex)
               .firstOrNull;
-    var available = position.maxScrollExtent - position.pixels;
+    var available = _contentMaxScrollExtent(position) - position.pixels;
     double? remaining;
     if (last != null) {
       remaining =
@@ -3222,6 +3301,7 @@ class ContinuousModeState extends State<_ContinuousMode>
       );
       return AutoReadingStep.advanced;
     }
+    _releaseResumePosition();
     _futurePosition = null;
     _viewportTurnTarget = null;
     reader.beginNavigationCommand(
@@ -3273,15 +3353,18 @@ class ContinuousModeState extends State<_ContinuousMode>
         event.logicalKey == LogicalKeyboardKey.arrowRight) {
       forward = false;
     }
-    if (forward == true) {
+    if (forward != null) {
+      _releaseResumePosition();
+      final position = scrollController.position;
+      var target = position.pixels + (forward ? 1 : -1) * context.height * 0.25;
+      if (_resumeSpaceExtent > 0) {
+        target = target.clamp(
+          position.minScrollExtent,
+          _contentMaxScrollExtent(position),
+        );
+      }
       scrollController.animateTo(
-        scrollController.offset + context.height * 0.25,
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.ease,
-      );
-    } else if (forward == false) {
-      scrollController.animateTo(
-        scrollController.offset - context.height * 0.25,
+        target,
         duration: const Duration(milliseconds: 200),
         curve: Curves.ease,
       );
@@ -3289,12 +3372,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   }
 
   @override
-  bool handleOnTap(Offset location) {
-    if (delayedIsScrolling && _viewportTurnTarget == null) {
-      return true;
-    }
-    return false;
-  }
+  bool handleOnTap(Offset location) => false;
 
   ReaderImageProvider? _findProviderByOffset(Offset offset) {
     final readerBox = context.findRenderObject();

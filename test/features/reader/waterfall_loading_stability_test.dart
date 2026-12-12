@@ -50,11 +50,21 @@ Future<void> _frames(WidgetTester tester) async {
 
 class _ImageStream extends ImageStreamCompleter {
   _ImageStream() {
+    complete(40, 60);
+  }
+
+  _ImageStream.pending();
+
+  void complete(int width, int height) {
     final recorder = ui.PictureRecorder();
     ui.Canvas(recorder).drawColor(Colors.grey, ui.BlendMode.src);
     final picture = recorder.endRecording();
-    setImage(ImageInfo(image: picture.toImageSync(40, 60)));
+    setImage(ImageInfo(image: picture.toImageSync(width, height)));
     picture.dispose();
+  }
+
+  void fail() {
+    reportError(exception: StateError('Decode failed'), silent: true);
   }
 }
 
@@ -177,6 +187,120 @@ void main() {
     int itemCount(WidgetTester tester) => tester
         .widget<ScrollablePositionedList>(find.byType(ScrollablePositionedList))
         .itemCount;
+
+    for (final (mode, failLastImage) in [
+      (ReaderMode.waterfallTopToBottom, false),
+      (ReaderMode.continuousTopToBottom, false),
+      (ReaderMode.continuousLeftToRight, false),
+      (ReaderMode.continuousRightToLeft, false),
+      (ReaderMode.waterfallTopToBottom, true),
+    ]) {
+      testWidgets('冷启动续读保持第 3 页，$mode，末页失败=$failLastImage', (tester) async {
+        const viewport = Size.square(800);
+        final images = _images(3).take(4).toList();
+        appdata.settings['readerMode'] = mode.key;
+        tester.view.physicalSize = viewport;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final resumeImage = _ImageStream.pending();
+        final lastImage = _ImageStream.pending();
+        for (var page = 1; page <= images.length; page++) {
+          final provider = ReaderImageProvider(
+            images[page - 1],
+            _sourceKey,
+            'waterfall-book',
+            'three',
+            page,
+            chapter: 3,
+            enableResize: true,
+            target: calculateReaderImageTarget(
+              mode: mode,
+              viewportSize: viewport,
+              devicePixelRatio: 1,
+              page: page,
+              totalImages: images.length,
+            ),
+          );
+          PaintingBinding.instance.imageCache.putIfAbsent(
+            provider,
+            () => switch (page) {
+              3 => resumeImage,
+              4 => lastImage,
+              _ => _ImageStream(),
+            },
+          );
+        }
+
+        final key = GlobalKey<_ReaderState>();
+        await tester.pumpWidget(
+          MaterialApp(home: _Reader(key: key, loadSavedPosition: true)),
+        );
+        addTearDown(() async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          source.completeAll();
+          await tester.pump(const Duration(seconds: 1));
+        });
+        await _frames(tester);
+        source.complete('three', result: Res(images));
+        await _frames(tester);
+        final reader = key.currentState!;
+        final flow = reader.imageViewController as ContinuousModeState;
+        final position = flow.scrollController.position;
+        final history = HistoryManager.cache! as _History;
+
+        double leadingEdge() {
+          final rect = tester.getRect(_image(3, 3));
+          if (mode.isTopToBottom) return rect.top;
+          return mode == ReaderMode.continuousRightToLeft
+              ? viewport.width - rect.right
+              : rect.left;
+        }
+
+        void expectSavedPage({double leading = 0}) {
+          expect(leadingEdge(), closeTo(leading, 0.5));
+          expect(reader.chapter, 3);
+          expect(reader.page, 3);
+          expect(reader.history?.page, 3);
+          expect(history.recordedPositions.map((entry) => entry.page), [3]);
+        }
+
+        expectSavedPage();
+        final resumeExtent = failLastImage ? 30 : 55;
+        resumeImage.complete(
+          mode.isTopToBottom ? 80 : resumeExtent,
+          mode.isTopToBottom ? resumeExtent : 80,
+        );
+        await _frames(tester);
+        expectSavedPage();
+        if (failLastImage) {
+          lastImage.fail();
+        } else {
+          // 末页解码后的主轴尺寸与 300 像素占位图相同。
+          lastImage.complete(
+            mode.isTopToBottom ? 80 : 30,
+            mode.isTopToBottom ? 30 : 80,
+          );
+        }
+        await _frames(tester);
+
+        final remaining = position.maxScrollExtent - position.pixels;
+        if (failLastImage) {
+          // 真实章末短于视口。列表靠齐底边时，历史仍保留续读第 3 页。
+          expectSavedPage(leading: 800 - 300 - 300 - 96);
+          expect(remaining, closeTo(0, 0.5));
+        } else {
+          expectSavedPage();
+          // 正文还剩 50 像素，瀑布流另有原有的章末提示。
+          expect(remaining, closeTo(mode.isWaterfall ? 146 : 50, 0.5));
+        }
+        expect(reader.toPage(2, animated: false), isTrue);
+        await _frames(tester);
+        expect(reader.page, 2);
+        expect(history.recordedPositions.last.page, 2);
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets('保留请求期间滚到的最新图片及部分偏移', (tester) async {
       final reader = await openReader(tester);
@@ -394,25 +518,27 @@ void main() {
 }
 
 class _Reader extends Reader {
-  _Reader({super.key})
+  _Reader({super.key, this.loadSavedPosition = false})
     : super(
         type: _type,
         cid: 'waterfall-book',
         name: 'Waterfall book',
         chapters: _chapters,
-        initialChapter: 2,
-        initialPage: 1,
+        initialChapter: loadSavedPosition ? null : 2,
+        initialPage: loadSavedPosition ? null : 1,
         history: History.fromMap({
           'id': 'waterfall-book',
           'type': _type.value,
           'time': 1000,
           'title': 'Waterfall book',
-          'ep': 2,
-          'page': 1,
+          'ep': loadSavedPosition ? 3 : 2,
+          'page': loadSavedPosition ? 3 : 1,
         }),
         author: '',
         tags: const [],
       );
+
+  final bool loadSavedPosition;
 
   @override
   ReaderState createState() => _ReaderState();
@@ -422,11 +548,12 @@ class _ReaderState extends ReaderState {
   final navigationEvents =
       <({int chapter, int page, ReadingNavigationSource source})>[];
   int _reload = 0;
+  bool get _loadSavedPosition => (widget as _Reader).loadSavedPosition;
 
   @override
   void initState() {
     super.initState();
-    images = _images(2);
+    if (!_loadSavedPosition) images = _images(2);
   }
 
   void reloadAt({required int chapter, required int page}) {
@@ -453,11 +580,20 @@ class _ReaderState extends ReaderState {
     bool recordProgress = true,
   }) {
     navigationEvents.add((chapter: chapter, page: page, source: source));
+    if (_loadSavedPosition) {
+      super.updateHistory(
+        source: source,
+        commandId: commandId,
+        recordProgress: recordProgress,
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) => _Scaffold(
-    child: ContinuousMode(key: ValueKey(_reload), crossChapter: true),
+    child: _loadSavedPosition
+        ? const ReaderImages()
+        : ContinuousMode(key: ValueKey(_reload), crossChapter: true),
   );
 }
 
@@ -527,6 +663,7 @@ class _Source extends Fake implements ComicSource {
 class _History extends HistoryManager {
   _History(this.database) : super.create();
   final Database database;
+  final recordedPositions = <ReadingPosition>[];
   @override
   Database get imageFavoritesDatabase => database;
   @override
@@ -534,6 +671,22 @@ class _History extends HistoryManager {
     History fallback,
     ReadingCatalog catalog,
   ) async => fallback;
+  @override
+  ReadingProgress recordReadingProgress(
+    History item, {
+    required ReadingPosition position,
+    required ReadingNavigationSource source,
+    String? sessionRoundId,
+    String? commandId,
+    ReadingCatalog? catalog,
+    ReadingProgress? observedProgress,
+    void Function(String commandId, ReadingProgress progress)?
+    onLocalProgressRecorded,
+  }) {
+    recordedPositions.add(position);
+    return ReadingProgress.seed(position, catalog: catalog);
+  }
+
   @override
   Future<void> addReadDuration(History history, Duration duration) async {}
   @override

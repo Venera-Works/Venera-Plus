@@ -3,6 +3,7 @@ import 'components/window_hotkey_scope.dart';
 import 'foundation/window_hotkey_controller.dart';
 import 'features/local_comics/local_comics.dart';
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flex_seed_scheme/flex_seed_scheme.dart';
@@ -436,20 +437,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
               );
             };
             if (widget != null) {
-              /// 如果无法检测到状态栏高度设定指定高度
-              /// https://github.com/flutter/flutter/issues/161086
-              var isPaddingCheckError =
-                  MediaQuery.of(context).viewPadding.top <= 0 ||
-                  MediaQuery.of(context).viewPadding.top > 200;
-
-              if (isPaddingCheckError && Platform.isAndroid) {
-                widget = MediaQuery(
-                  data: MediaQuery.of(context).copyWith(
-                    viewPadding: const EdgeInsets.only(top: 15, bottom: 15),
-                    padding: const EdgeInsets.only(top: 15, bottom: 15),
-                  ),
-                  child: widget,
-                );
+              if (App.isAndroid) {
+                final data = MediaQuery.of(context);
+                final corrected = androidStatusBarPadding(data);
+                if (!identical(corrected, data)) {
+                  widget = MediaQuery(data: corrected, child: widget);
+                }
               }
 
               widget = OverlayWidget(widget);
@@ -481,6 +474,20 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       },
     );
   }
+}
+
+@visibleForTesting
+MediaQueryData androidStatusBarPadding(MediaQueryData data) {
+  // https://github.com/flutter/flutter/issues/161086
+  final top = data.viewPadding.top;
+  if (top > 0 && top <= 200) return data;
+  const fallback = 15.0;
+  return data.copyWith(
+    viewPadding: data.viewPadding.copyWith(top: fallback),
+    padding: data.padding.copyWith(
+      top: math.max(0.0, fallback - data.viewInsets.top),
+    ),
+  );
 }
 
 class _SystemUiProvider extends StatelessWidget {

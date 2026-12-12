@@ -173,10 +173,17 @@ class NaviPaneState extends State<NaviPane>
   Widget build(BuildContext context) {
     onRebuild(context);
     final mq = MediaQuery.of(context);
-    final sideInsets = (App.isMobile && mq.orientation == Orientation.landscape)
+    final mobileLandscape =
+        App.isMobile && mq.orientation == Orientation.landscape;
+    final sideInsets = mobileLandscape
         ? EdgeInsets.only(
             left: math.max(mq.viewPadding.left, mq.systemGestureInsets.left),
             right: math.max(mq.viewPadding.right, mq.systemGestureInsets.right),
+          )
+        : targetFormContext(context) >= 2
+        ? EdgeInsets.only(
+            left: mq.viewPadding.left,
+            right: mq.viewPadding.right,
           )
         : EdgeInsets.zero;
     return _NaviPopScope(
@@ -316,9 +323,10 @@ class NaviPaneState extends State<NaviPane>
 
   Widget buildLeft() {
     final value = controller.value;
-    final topPadding = MediaQuery.paddingOf(context).top;
+    final mq = MediaQuery.of(context);
+    final topPadding = math.max(mq.viewPadding.top, mq.viewInsets.top);
+    final bottomPadding = math.max(mq.viewPadding.bottom, mq.viewInsets.bottom);
     final dividerColor = Theme.of(context).colorScheme.outlineVariant;
-    const paddingHorizontal = 12.0;
     return Material(
       child: SizedBox(
         width:
@@ -327,15 +335,17 @@ class NaviPaneState extends State<NaviPane>
         height: double.infinity,
         child: Stack(
           children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: paddingHorizontal,
-              ),
-              child: Column(
-                children: [
-                  const SizedBox(height: 16),
-                  SizedBox(height: topPadding),
-                  ...List<Widget>.generate(
+            Positioned.fill(
+              top: topPadding,
+              bottom: bottomPadding,
+              child: SingleChildScrollView(
+                primary: false,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 16,
+                ),
+                child: Column(
+                  children: List<Widget>.generate(
                     widget.paneItems.length,
                     (index) => _SideNaviWidget(
                       enabled: currentPage == index,
@@ -347,14 +357,13 @@ class NaviPaneState extends State<NaviPane>
                       key: ValueKey(index),
                     ),
                   ),
-                  const SizedBox(height: 16),
-                ],
+                ),
               ),
             ),
             Positioned(
               top: topPadding,
               right: 0,
-              bottom: 0,
+              bottom: bottomPadding,
               child: ColoredBox(
                 color: dividerColor,
                 child: const SizedBox(width: 1),
@@ -394,14 +403,24 @@ class _SideNaviWidget extends StatelessWidget {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        height: 38,
+        constraints: const BoxConstraints(minHeight: 38),
         decoration: BoxDecoration(
           color: enabled ? colorScheme.primaryContainer : null,
           borderRadius: BorderRadius.circular(12),
         ),
         child: showTitle
             ? Row(
-                children: [icon, const SizedBox(width: 12), Text(entry.label)],
+                children: [
+                  icon,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      entry.label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
               )
             : Align(alignment: Alignment.centerLeft, child: icon),
       ),

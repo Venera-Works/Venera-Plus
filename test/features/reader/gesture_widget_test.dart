@@ -43,6 +43,10 @@ void main() {
     'enableClockAndBatteryInfoInReader': false,
     'showPageNumberInReader': false,
     'showSystemStatusBar': true,
+    'autoReaderMode': false,
+    'limitImageWidth': false,
+    'readerSideMargin': 0,
+    'splitDualPage': false,
     'readerScreenPicNumberForLandscape': 2,
     'readerScreenPicNumberForPortrait': 2,
     'showSingleImageOnFirstPage': false,
@@ -79,10 +83,18 @@ void main() {
     directory.deleteSync(recursive: true);
   });
 
-  Future<_ReaderState> openReader(WidgetTester tester, ReaderMode mode) async {
+  Future<_ReaderState> openReader(
+    WidgetTester tester,
+    ReaderMode mode, {
+    bool useContinuousMode = false,
+  }) async {
     appdata.settings['readerMode'] = mode.key;
     final key = GlobalKey<_ReaderState>();
-    await tester.pumpWidget(MaterialApp(home: _Reader(key: key)));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: _Reader(key: key, useContinuousMode: useContinuousMode),
+      ),
+    );
     await tester.pump();
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox.shrink());
@@ -103,6 +115,76 @@ void main() {
           .map((image) => image.page)
           .toList() ??
       [];
+
+  testWidgets('惯性滚动中第一次点按仅截停，停稳后立即响应', (tester) async {
+    const viewport = Size(400, 600);
+    const mode = ReaderMode.continuousTopToBottom;
+    tester.view.physicalSize = viewport;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(() {
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
+      ComicImage.clear();
+    });
+    for (var page = 1; page <= 2; page++) {
+      final provider = ReaderImageProvider(
+        'page-$page',
+        null,
+        'pull-book',
+        '0',
+        page,
+        chapter: 1,
+        enableResize: true,
+        target: calculateReaderImageTarget(
+          mode: mode,
+          viewportSize: viewport,
+          devicePixelRatio: 1,
+          page: page,
+          totalImages: 2,
+        ),
+      );
+      PaintingBinding.instance.imageCache.putIfAbsent(
+        provider,
+        () => _TestImageStream(40, 360),
+      );
+    }
+    final reader = await openReader(tester, mode, useContinuousMode: true);
+    reader.onReaderContentReady();
+    final flow = reader.imageViewController as ContinuousModeState;
+    final position = flow.scrollController.position;
+    final scaffold = tester.state<ReaderScaffoldState>(
+      find.byType(ReaderScaffold),
+    );
+    final center = viewport.center(Offset.zero);
+
+    for (final tap in [center, const Offset(200, 490)]) {
+      await tester.flingFrom(center, const Offset(0, -180), 2000);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(position.isScrollingNotifier.value, isTrue);
+      final beforeTap = position.pixels;
+
+      await tester.tapAt(tap);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(position.isScrollingNotifier.value, isFalse);
+      expect(position.pixels, closeTo(beforeTap, 0.5));
+      expect(scaffold.isOpen, isFalse);
+      expect(reader.nextSources, isEmpty);
+
+      await tester.tapAt(tap);
+      await tester.pump();
+      if (tap == center) {
+        expect(scaffold.isOpen, isTrue);
+        scaffold.openOrClose();
+        await tester.pumpAndSettle();
+      } else {
+        expect(reader.nextSources, [ReadingNavigationSource.userForward]);
+        expect(scaffold.isOpen, isFalse);
+      }
+    }
+    expect(tester.takeException(), isNull);
+  });
 
   for (final mode in [
     ReaderMode.galleryLeftToRight,
@@ -692,7 +774,7 @@ class _WaterfallHitSource extends Fake implements ComicSource {
 }
 
 class _Reader extends Reader {
-  _Reader({required super.key})
+  _Reader({required super.key, this.useContinuousMode = false})
     : super(
         type: ComicType.local,
         cid: 'pull-book',
@@ -709,6 +791,8 @@ class _Reader extends Reader {
         author: '',
         tags: const [],
       );
+
+  final bool useContinuousMode;
 
   @override
   ReaderState createState() => _ReaderState();
@@ -751,10 +835,12 @@ class _ReaderState extends ReaderState {
   @override
   Widget build(BuildContext context) => ReaderScaffold(
     child: ReaderGestureDetector(
-      child: SizedBox.expand(
-        key: ValueKey(mode),
-        child: const ColoredBox(key: _comicKey, color: Colors.blue),
-      ),
+      child: (widget as _Reader).useContinuousMode
+          ? const ContinuousMode()
+          : SizedBox.expand(
+              key: ValueKey(mode),
+              child: const ColoredBox(key: _comicKey, color: Colors.blue),
+            ),
     ),
   );
 }

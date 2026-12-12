@@ -1,0 +1,102 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/components/gesture.dart';
+import 'package:venera_plus/components/navigation_bar.dart';
+import 'package:venera_plus/main.dart' show androidStatusBarPadding;
+
+void main() {
+  test('Android 状态栏兜底只修正异常的顶部边距', () {
+    const data = MediaQueryData(
+      padding: EdgeInsets.fromLTRB(18, 0, 24, 0),
+      viewPadding: EdgeInsets.fromLTRB(18, 0, 24, 48),
+      viewInsets: EdgeInsets.only(bottom: 180),
+      systemGestureInsets: EdgeInsets.fromLTRB(12, 0, 12, 28),
+    );
+    for (final top in [0.0, 240.0]) {
+      final corrected = androidStatusBarPadding(
+        data.copyWith(viewPadding: data.viewPadding.copyWith(top: top)),
+      );
+      expect(corrected.padding, const EdgeInsets.fromLTRB(18, 15, 24, 0));
+      expect(corrected.viewPadding, const EdgeInsets.fromLTRB(18, 15, 24, 48));
+      expect(corrected.viewInsets, data.viewInsets);
+      expect(corrected.systemGestureInsets, data.systemGestureInsets);
+    }
+
+    final normal = data.copyWith(
+      viewPadding: data.viewPadding.copyWith(top: 24),
+    );
+    expect(androidStatusBarPadding(normal), same(normal));
+  });
+
+  for (final width in [880.0, 1400.0]) {
+    testWidgets('矮窗口的侧栏四个入口都可在安全区内点击 ($width)', (tester) async {
+      const height = 180.0;
+      const insets = EdgeInsets.fromLTRB(30, 15, 44, 48);
+      tester.view.physicalSize = Size(width, height);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final changed = <int>[];
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final observer = NaviObserver();
+      const items = {
+        'Home': Icons.home,
+        'Library': Icons.local_library,
+        'Explore': Icons.explore,
+        'Settings': Icons.settings,
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: androidStatusBarPadding(
+              MediaQuery.of(context).copyWith(
+                padding: insets.copyWith(top: 0),
+                viewPadding: insets.copyWith(top: 0),
+                textScaler: const TextScaler.linear(2.5),
+              ),
+            ),
+            child: child!,
+          ),
+          home: NaviPane(
+            paneItems: [
+              for (final item in items.entries)
+                PaneItemEntry(
+                  label: item.key,
+                  icon: item.value,
+                  activeIcon: item.value,
+                ),
+            ],
+            paneActions: const [],
+            pageBuilder: (_) => const SizedBox.shrink(),
+            observer: observer,
+            navigatorKey: navigatorKey,
+            onPageChanged: changed.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Finder entry(IconData icon) => find.ancestor(
+        of: find.byIcon(icon),
+        matching: find.byType(ClickInkWell),
+      );
+
+      expect(entry(Icons.settings).hitTestable(), findsNothing);
+      for (final icon in items.values) {
+        final item = entry(icon);
+        await tester.ensureVisible(item);
+        await tester.pumpAndSettle();
+        final rect = tester.getRect(item);
+        expect(rect.left, greaterThanOrEqualTo(insets.left));
+        expect(rect.top, greaterThanOrEqualTo(insets.top));
+        expect(rect.bottom, lessThanOrEqualTo(height - insets.bottom));
+        expect(item.hitTestable(), findsOneWidget);
+        await tester.tap(item);
+        await tester.pumpAndSettle();
+      }
+      expect(changed, [1, 2, 3]);
+      expect(tester.takeException(), isNull);
+    });
+  }
+}

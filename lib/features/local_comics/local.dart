@@ -38,6 +38,10 @@ export 'local_comic_image.dart';
 export 'incomplete_chapter.dart';
 export 'cloud_original_local.dart';
 
+class _LocalComicStorageRoot {
+  late String path;
+}
+
 class LocalComic with HistoryMixin implements Comic {
   @override
   final String id;
@@ -53,6 +57,7 @@ class LocalComic with HistoryMixin implements Comic {
 
   /// The name of the directory where the comic is stored
   final String directory;
+  final _LocalComicStorageRoot? _storageRoot;
 
   /// 作品目录内保留的原始 ZIP、CBZ、EPUB 或 PDF 文件名。
   final String? originalFileName;
@@ -108,7 +113,7 @@ class LocalComic with HistoryMixin implements Comic {
     this.description = '',
     this.bangumiSubjectId,
     this.chapterPageCounts = const {},
-  });
+  }) : _storageRoot = null;
 
   LocalComic.fromRow(Row row)
     : id = row[0] as String,
@@ -116,6 +121,7 @@ class LocalComic with HistoryMixin implements Comic {
       subtitle = row[2] as String,
       tags = List.from(jsonDecode(row[3] as String)),
       directory = row[4] as String,
+      _storageRoot = LocalManager()._storageRoot,
       chapters = ComicChapters.fromJsonOrNull(jsonDecode(row[5] as String)),
       cover = row[6] as String,
       comicType = ComicType(row[7] as int),
@@ -171,9 +177,12 @@ class LocalComic with HistoryMixin implements Comic {
     return localComicVolumeFile(Directory(baseDir), member);
   }
 
-  String get baseDir => (directory.contains('/') || directory.contains('\\'))
-      ? directory
-      : FilePath.join(LocalManager().path, directory);
+  bool get _hasRelativeDirectory =>
+      !directory.contains('/') && !directory.contains('\\');
+
+  String get baseDir => _hasRelativeDirectory
+      ? FilePath.join(_storageRoot?.path ?? LocalManager().path, directory)
+      : directory;
 
   @override
   String get sourceKey => cloudOriginal?.sourceKey ?? comicType.sourceKey;
@@ -309,8 +318,11 @@ class LocalManager with ChangeNotifier {
 
   late Database _db;
 
-  /// path to the directory where all the comics are stored
-  late String path;
+  var _storageRoot = _LocalComicStorageRoot();
+
+  /// 新漫画使用的存储目录。
+  String get path => _storageRoot.path;
+  set path(String value) => _storageRoot.path = value;
 
   Directory get directory => Directory(path);
 
@@ -325,22 +337,58 @@ class LocalManager with ChangeNotifier {
     }
   }
 
-  // return error message if failed
-  Future<String?> setNewPath(String newPath) async {
+  // 失败时返回错误信息，用户取消确认时保留原路径。
+  Future<String?> setNewPath(
+    String newPath, {
+    Future<bool> Function()? confirmRebind,
+  }) async {
     try {
       return await LocalComicStorageGuard.instance.runExclusive(
-        () => _setNewPath(newPath),
+        () => _setNewPath(newPath, confirmRebind),
       );
     } on LocalComicStorageBusy catch (error) {
       return error.message.tl;
     }
   }
 
-  Future<String?> _setNewPath(String newPath) async {
+  Future<String?> _setNewPath(
+    String newPath,
+    Future<bool> Function()? confirmRebind,
+  ) async {
     try {
+      final source = path;
       final newDir = Directory(newPath);
       if (!await newDir.exists()) {
         return "Directory does not exist";
+      }
+      final safSource = source.startsWith('android://');
+      final safChange = safSource || newPath.startsWith('android://');
+      final rebind =
+          safSource && !await LocalStorageMigration.canReadSafRoot(source);
+      const unavailable =
+          'Local comic files are unavailable. Check the storage location or restore the files.';
+      if (safChange) {
+        final sourceKey = _storagePathKey(source);
+        final targetKey = _storagePathKey(newPath);
+        if (safSource && sourceKey == targetKey) {
+          if (rebind ||
+              (source != newPath &&
+                  !await LocalStorageMigration.canReadSafRoot(newPath))) {
+            return unavailable.tl;
+          }
+          notifyListeners();
+          return null;
+        }
+        if (_deletionPathsOverlap(sourceKey, targetKey)) {
+          throw LocalStorageMigrationConflict(
+            'Source and destination directories must not overlap',
+            newPath,
+          );
+        }
+      }
+      if (rebind) {
+        if (confirmRebind == null) return unavailable.tl;
+        if (!await confirmRebind()) return null;
       }
       for (final task in downloadingTasks.toList()) {
         task.pause();
@@ -352,7 +400,16 @@ class LocalManager with ChangeNotifier {
       try {
         await previousDownloads;
         await pendingDownloadTaskWrites;
-        await _storageMigration.move(directory, newDir);
+        if (safChange) {
+          _checkStorageDestinationReferences(newPath);
+        }
+        if (rebind) {
+          await _storageMigration.rebind(source, newDir);
+          // 已经加载的旧书继续通过原授权路径读取。
+          _storageRoot = _LocalComicStorageRoot()..path = newPath;
+        } else {
+          await _storageMigration.move(directory, newDir);
+        }
       } finally {
         _storageMove = null;
         move.complete();
@@ -367,6 +424,44 @@ class LocalManager with ChangeNotifier {
     _checkNoMedia();
     notifyListeners();
     return null;
+  }
+
+  static String _storagePathKey(String path) {
+    final key = _deletionPathKey(path);
+    const prefix = 'android://';
+    if (!key.startsWith(prefix) || key == prefix) return key;
+    final location = key.substring(prefix.length);
+    // 将旧格式的卷根与卷内目录放在同一个层级中比较。
+    final normalized = location.startsWith('tree:')
+        ? location
+        : location.replaceFirst(':', '/');
+    return '$prefix${p.posix.normalize(normalized)}';
+  }
+
+  void _checkStorageDestinationReferences(String destination) {
+    final target = _storagePathKey(destination);
+    final safTarget = destination.startsWith('android://');
+    final references = {
+      for (final row in _db.select('SELECT directory FROM comics'))
+        if (row['directory'] case final String directory
+            when directory.contains('/') || directory.contains('\\'))
+          directory,
+      for (final task in downloadsWithUnfinishedOutput)
+        if (task.path case final String output when output.isNotEmpty) output,
+      ..._cancelledDownloadOutputs,
+    };
+    if ((!safTarget &&
+            _containsDeletionPath(target, _storagePathKey(App.dataPath))) ||
+        references.any(
+          (reference) =>
+              reference.startsWith('android://') == safTarget &&
+              _deletionPathsOverlap(target, _storagePathKey(reference)),
+        )) {
+      throw LocalStorageMigrationConflict(
+        'The destination overlaps an existing comic or download location.',
+        destination,
+      );
+    }
   }
 
   LocalStorageMigration get _storageMigration => LocalStorageMigration(
@@ -598,14 +693,26 @@ class LocalManager with ChangeNotifier {
     LocalComic comic,
     String? id, {
     String? replacingOriginalPath,
+    String? downloadOutput,
   }) {
+    var directory = comic.directory;
+    if (comic._hasRelativeDirectory) {
+      if (downloadOutput != null &&
+          downloadOutput.startsWith('android://') &&
+          downloadOutput != FilePath.join(path, directory)) {
+        directory = downloadOutput;
+      } else if (comic._storageRoot != null &&
+          !identical(comic._storageRoot, _storageRoot)) {
+        directory = comic.baseDir;
+      }
+    }
     final old = find(id ?? comic.id, comic.comicType);
     final cloud = comic.cloudOriginal;
     final previousCloud = old?.cloudOriginal;
     if (old != null &&
         ((cloud == null) != (previousCloud == null) ||
             cloud != null &&
-                (old.directory != comic.directory ||
+                (old.directory != directory ||
                     old.isVolumeWork != comic.isVolumeWork ||
                     old.originalFileName != comic.originalFileName))) {
       throw StateError('Local comic storage format has changed');
@@ -678,7 +785,7 @@ class LocalManager with ChangeNotifier {
         comic.title,
         comic.subtitle,
         jsonEncode(comic.tags),
-        comic.directory,
+        directory,
         jsonEncode(catalog),
         cloud != null && comic.cover.isEmpty ? old?.cover ?? '' : comic.cover,
         comic.comicType.value,
@@ -922,7 +1029,7 @@ class LocalManager with ChangeNotifier {
   @override
   void dispose() {
     super.dispose();
-    _db.dispose();
+    _db.close();
   }
 
   List<LocalComic> getRecent() {
@@ -1320,7 +1427,7 @@ class LocalManager with ChangeNotifier {
   }
 
   Future<void> retainIncompleteTask(DownloadTask task) async {
-    _writeComic(task.toLocalComic(), null);
+    _writeComic(task.toLocalComic(), null, downloadOutput: task.path);
     _downloadTransition = task.pendingCleanup;
     _resumeCurrentDownloadTask();
     notifyListeners();
@@ -1376,7 +1483,7 @@ class LocalManager with ChangeNotifier {
   }
 
   Future<void> completeTask(DownloadTask task) async {
-    _writeComic(task.toLocalComic(), null);
+    _writeComic(task.toLocalComic(), null, downloadOutput: task.path);
     task.keepDownloadedOutput();
     notifyListeners();
     final index = downloadingTasks.indexWhere(
