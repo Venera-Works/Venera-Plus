@@ -457,6 +457,10 @@ void main() {
         final oldPageBytes = [...png, 7];
         final oldPage = File('${chapter.path}/0.png')
           ..writeAsBytesSync(oldPageBytes);
+        final firstNewPage = File('${output.path}/ch2/0.png');
+        final secondNewPage = File('${output.path}/ch2/1.png');
+        final externalPage = File('${output.path}/ch2/2.png');
+        final externalPageBytes = [...png, 8];
         const chapters = ComicChapters({'ch1': '第 1 章', 'ch2': '第 2 章'});
         final local = LocalComic(
           id: 'append-chapter',
@@ -485,12 +489,23 @@ void main() {
           onListen: streamStarted.complete,
         );
         ImageDownloader.debugLoadComicImageUnwrapped =
-            (image, _, _, _, {target}) =>
-                image == 'ch2-page-1' ? Stream.value(imageData) : stream.stream;
+            (image, _, _, _, {target}) {
+              if (image == 'ch2-page-2') return stream.stream;
+              if (image == 'ch2-conflicting-page') {
+                // 下载扫描后出现的同名文件不属于任务。
+                externalPage.writeAsBytesSync(externalPageBytes);
+              }
+              return Stream.value(imageData);
+            };
         final task = ImagesDownloadTask(
           source: _testSource(
             sourceKey,
-            loadComicPages: (_, _) async => Res(['ch2-page-1', 'ch2-page-2']),
+            loadComicPages: (_, _) async => const Res([
+              'ch2-page-1',
+              'ch2-new-page',
+              'ch2-conflicting-page',
+              'ch2-page-2',
+            ]),
           ),
           comicId: local.id,
           comic: ComicDetails.fromJson({
@@ -510,7 +525,13 @@ void main() {
             task.debugResumeFuture!,
           ]).timeout(const Duration(seconds: 5));
           expect(streamStarted.isCompleted, isTrue, reason: task.message);
-          manager.deleteComic(local, false);
+          expect(firstNewPage.readAsBytesSync(), orderedEquals(png));
+          expect(secondNewPage.readAsBytesSync(), orderedEquals(png));
+          expect(
+            externalPage.readAsBytesSync(),
+            orderedEquals(externalPageBytes),
+          );
+          await manager.deleteComic(local, false);
           expect(manager.find(local.id, local.comicType), isNull);
         } finally {
           task.cancel();
@@ -520,6 +541,12 @@ void main() {
 
         expect(cover.readAsBytesSync(), orderedEquals(png));
         expect(oldPage.readAsBytesSync(), orderedEquals(oldPageBytes));
+        expect(firstNewPage.existsSync(), isFalse);
+        expect(secondNewPage.existsSync(), isFalse);
+        expect(
+          externalPage.readAsBytesSync(),
+          orderedEquals(externalPageBytes),
+        );
       });
 
       test('无章节漫画返回空清单时保留任务，重试有图后才入库', () async {

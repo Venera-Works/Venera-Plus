@@ -122,10 +122,12 @@ abstract final class VolumeImport {
     LocalComicVolumeWork work, {
     required DocumentImportCancellation cancellation,
     DateTime? createdAt,
+    String? id,
+    Future<List<FileSystemEntity>> Function(Directory)? readEntries,
   }) async {
     cancellation.throwIfCancelled();
     final directory = work.root;
-    final files = await _listFiles(directory);
+    final files = await _listFiles(directory, readEntries);
     final sidecars = DocumentImportSession.matchSidecars(files, work.family);
     var metadata = ComicMetaData(
       title: await _fallbackTitle(work, files),
@@ -154,7 +156,7 @@ abstract final class VolumeImport {
       final original = localComicVolumeFile(directory, firstId);
       final memberFiles = original.parent.path == directory.path
           ? files
-          : await _listFiles(original.parent);
+          : await _listFiles(original.parent, readEntries);
       final memberSidecars = DocumentImportSession.matchSidecars(
         memberFiles,
         original.name,
@@ -172,7 +174,7 @@ abstract final class VolumeImport {
     }
     cancellation.throwIfCancelled();
     return LocalComic(
-      id: LocalManager().findValidId(ComicType.local),
+      id: id ?? LocalManager().findValidId(ComicType.local),
       title: metadata.title.trim(),
       subtitle: metadata.author,
       tags: metadata.tags,
@@ -204,11 +206,14 @@ abstract final class VolumeImport {
     return work.title;
   }
 
-  static Future<List<File>> _listFiles(Directory directory) async =>
-      (await directory
-            .list(followLinks: false)
-            .where((entry) => entry is File)
-            .cast<File>()
-            .toList())
-        ..sort((a, b) => compareComicFileNames(a.name, b.name));
+  static Future<List<File>> _listFiles(
+    Directory directory, [
+    Future<List<FileSystemEntity>> Function(Directory)? readEntries,
+  ]) async {
+    final entries = readEntries == null
+        ? directory.list(followLinks: false)
+        : Stream.fromIterable(await readEntries(directory));
+    return (await entries.where((entry) => entry is File).cast<File>().toList())
+      ..sort((a, b) => compareComicFileNames(a.name, b.name));
+  }
 }

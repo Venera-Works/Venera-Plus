@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
+import 'package:venera_plus/features/local_comics/local_storage_migration.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
@@ -23,6 +26,193 @@ class StorageSettings extends StatefulWidget {
 }
 
 class _StorageSettingsState extends State<StorageSettings> {
+  bool _changingStoragePath = false;
+  VoidCallback? _disposeStorageDialog;
+
+  @override
+  void dispose() {
+    final disposeDialog = _disposeStorageDialog;
+    if (disposeDialog != null) scheduleMicrotask(disposeDialog);
+    super.dispose();
+  }
+
+  Future<void> _changeStoragePath() async {
+    if (_changingStoragePath) return;
+    setState(() => _changingStoragePath = true);
+    VoidCallback? closeProgress;
+    LoadingDialogController? rebindLoading;
+    String? error;
+    var rebindDeclined = false;
+    var migrationCancelled = false;
+    try {
+      final String? path;
+      if (App.isAndroid) {
+        path = (await DirectoryPicker().pickDirectory())?.path;
+      } else if (App.isIOS) {
+        path = await selectDirectoryIOS();
+      } else {
+        path = await selectDirectory();
+      }
+      if (path == null || !mounted) return;
+
+      final cancellation = LocalStorageMigrationCancellation();
+      final status =
+          ValueNotifier<
+            ({LocalStorageMigrationProgress? progress, bool cancelling})
+          >((progress: null, cancelling: false));
+      late final DialogRoute<void> route;
+      void requestCancel() {
+        if (!mounted || !route.isActive || !cancellation.canCancel) return;
+        final progress = status.value.progress;
+        if (progress == null) return;
+        cancellation.cancel();
+        status.value = (progress: progress, cancelling: true);
+      }
+
+      route = DialogRoute<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => ValueListenableBuilder(
+          valueListenable: status,
+          builder: (context, state, _) {
+            final progress = state.progress;
+            final total = progress?.totalFiles;
+            final processed = progress?.processedFiles ?? 0;
+            final canCancel = progress != null && cancellation.canCancel;
+            final copying =
+                progress?.phase == LocalStorageMigrationPhase.copying;
+            return ContentDialog(
+              title: switch (progress?.phase) {
+                null || LocalStorageMigrationPhase.planning =>
+                  'Preparing storage migration'.tl,
+                LocalStorageMigrationPhase.copying =>
+                  'Copying and verifying files'.tl,
+                LocalStorageMigrationPhase.committing =>
+                  'Finishing storage migration'.tl,
+              },
+              dismissible: canCancel,
+              onClose: requestCancel,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  LinearProgressIndicator(
+                    value: copying && total != null && total > 0
+                        ? processed / total
+                        : null,
+                    backgroundColor: context.colorScheme.surfaceContainer,
+                  ),
+                  if (total != null) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      '@processed of @total files processed'.tlParams({
+                        'processed': processed,
+                        'total': total,
+                      }),
+                    ),
+                  ],
+                  if (state.cancelling) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Cancellation requested. Waiting for the current operation to finish safely.'
+                          .tl,
+                    ),
+                  ],
+                ],
+              ).paddingHorizontal(16).paddingVertical(16),
+              actions: [
+                FilledButton(
+                  onPressed: canCancel ? requestCancel : null,
+                  child: Text('Cancel'.tl),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      void closeMigrationDialog() {
+        if (route.isActive) route.navigator?.removeRoute(route);
+      }
+
+      void keepOpenOnBack() {
+        // 返回只移除这条内部历史，弹窗保留到操作安全结束。
+        route.addLocalHistoryEntry(
+          LocalHistoryEntry(
+            impliesAppBarDismissal: false,
+            onRemove: () {
+              keepOpenOnBack();
+              scheduleMicrotask(requestCancel);
+            },
+          ),
+        );
+      }
+
+      closeProgress = closeMigrationDialog;
+      _disposeStorageDialog = () {
+        cancellation.cancel();
+        closeMigrationDialog();
+      };
+      unawaited(Navigator.of(context, rootNavigator: true).push(route));
+      keepOpenOnBack();
+      unawaited(route.completed.then((_) => status.dispose()));
+
+      error = await LocalManager().setNewPath(
+        path,
+        migrationCancellation: cancellation,
+        onMigrationProgress: (progress) {
+          if (mounted && route.isActive) {
+            status.value = (
+              progress: progress,
+              cancelling: cancellation.isCancelled,
+            );
+          }
+        },
+        onMigrationCancelled: () => migrationCancelled = true,
+        confirmRebind: () async {
+          closeMigrationDialog();
+          _disposeStorageDialog = null;
+          if (!mounted) return false;
+          var confirmed = false;
+          await showConfirmDialog(
+            context: context,
+            title: 'Change Storage Path'.tl,
+            content:
+                'The current storage folder is unavailable. Use the selected empty folder for new comics? Existing comics and unfinished downloads will stay linked to the old folder. To move them, cancel and restore access first.'
+                    .tl,
+            onConfirm: () => confirmed = true,
+          );
+          rebindDeclined = !confirmed || !mounted;
+          if (rebindDeclined) return false;
+          final loading = rebindLoading = showLoadingDialog(
+            App.rootContext,
+            allowCancel: false,
+          );
+          _disposeStorageDialog = loading.close;
+          return true;
+        },
+      );
+    } catch (exception, stack) {
+      Log.error('Change storage path', exception, stack);
+      error = exception.toString();
+    } finally {
+      closeProgress?.call();
+      rebindLoading?.close();
+      _disposeStorageDialog = null;
+      if (mounted) setState(() => _changingStoragePath = false);
+    }
+    if (!mounted || rebindDeclined) return;
+    final message = switch ((error, migrationCancelled)) {
+      (final error?, _) => 'Failed to change storage path: @error'.tlParams({
+        'error': error,
+      }),
+      (null, true) =>
+        'Storage migration cancelled. Your library remains in its original folder. Select the same destination to resume.'
+            .tl,
+      (null, false) => 'Path set successfully'.tl,
+    };
+    context.showMessage(message: message);
+  }
+
   @override
   Widget build(BuildContext context) {
     return SmoothCustomScrollView(
@@ -44,65 +234,8 @@ class _StorageSettingsState extends State<StorageSettings> {
         CallbackSetting(
           title: 'Change Storage Path'.tl,
           actionTitle: 'Set'.tl,
-          callback: () async {
-            LoadingDialogController? loadingDialog;
-            String? error;
-            var cancelled = false;
-            try {
-              final String? path;
-              if (App.isAndroid) {
-                path = (await DirectoryPicker().pickDirectory())?.path;
-              } else if (App.isIOS) {
-                path = await selectDirectoryIOS();
-              } else {
-                path = await selectDirectory();
-              }
-              if (path == null || !context.mounted) return;
-              loadingDialog = showLoadingDialog(
-                App.rootContext,
-                allowCancel: false,
-              );
-              error = await LocalManager().setNewPath(
-                path,
-                confirmRebind: () async {
-                  loadingDialog?.close();
-                  if (!context.mounted) return false;
-                  var confirmed = false;
-                  await showConfirmDialog(
-                    context: context,
-                    title: 'Change Storage Path'.tl,
-                    content:
-                        'The current storage folder is unavailable. Use the selected empty folder for new comics? Existing comics and unfinished downloads will stay linked to the old folder. To move them, cancel and restore access first.'
-                            .tl,
-                    onConfirm: () => confirmed = true,
-                  );
-                  cancelled = !confirmed || !context.mounted;
-                  if (cancelled) return false;
-                  loadingDialog = showLoadingDialog(
-                    App.rootContext,
-                    allowCancel: false,
-                  );
-                  return true;
-                },
-              );
-            } catch (exception, stack) {
-              Log.error('Change storage path', exception, stack);
-              error = exception.toString();
-            } finally {
-              loadingDialog?.close();
-            }
-            if (!context.mounted || cancelled) return;
-            if (error != null) {
-              context.showMessage(
-                message: 'Failed to change storage path: @error'.tlParams({
-                  'error': error,
-                }),
-              );
-            } else {
-              context.showMessage(message: 'Path set successfully'.tl);
-              setState(() {});
-            }
-          },
+          isLoading: _changingStoragePath,
+          callback: _changeStoragePath,
         ).toSliver(),
         SettingPartTitle(title: 'Downloads'.tl, icon: Icons.download_outlined),
         SliderSetting(

@@ -179,45 +179,68 @@ abstract class DownloadTask with ChangeNotifier {
   static FileSystemEntityType _entryType(String path) =>
       FileSystemEntity.typeSync(path, followLinks: false);
 
-  static String? _findOutputEntry(String output, String relative) {
+  static String? _findOutputEntry(
+    String output,
+    String relative, {
+    String? checkedParent,
+  }) {
     final parts = relative.split('/');
     var parent = output;
     for (var index = 0; index < parts.length - 1; index++) {
       parent = FilePath.join(parent, parts[index]);
-      if (_entryType(parent) != FileSystemEntityType.directory) return null;
+      if (parent != checkedParent &&
+          _entryType(parent) != FileSystemEntityType.directory) {
+        return null;
+      }
     }
     return FilePath.join(parent, parts.last);
   }
 
-  bool _ensureOutputDirectory(Directory directory) {
+  bool _ensureOutputDirectory(
+    Directory directory, {
+    bool verifyCreation = false,
+  }) {
     final type = _entryType(directory.path);
     if (type == FileSystemEntityType.directory) return false;
     if (type != FileSystemEntityType.notFound) {
       throw FileSystemException('Invalid download directory', directory.path);
     }
-    if (p.equals(directory.path, path!)) {
-      directory.createSync();
-      return false;
-    }
-    final relative = _relativeOutputEntry(directory.path);
+    final relative = p.equals(directory.path, path!)
+        ? null
+        : _relativeOutputEntry(directory.path);
     directory.createSync();
-    _createdOutputDirectories.add(relative);
-    return true;
+    if (relative != null) _createdOutputDirectories.add(relative);
+    if (verifyCreation &&
+        _entryType(directory.path) != FileSystemEntityType.directory) {
+      throw FileSystemException('Invalid download directory', directory.path);
+    }
+    return relative != null;
   }
 
   Future<void> _writeOutputFile(
     File file,
     Future<void> Function() write,
-    bool Function() isActive,
-  ) async {
+    bool Function() isActive, {
+    String? checkedSafParent,
+  }) async {
     if (!isActive()) throw const DownloadCancelled();
     final output = path!;
     final relative = _relativeOutputEntry(file.path);
-    if (_entryType(output) != FileSystemEntityType.directory ||
-        _findOutputEntry(output, relative) == null) {
+    if ((output != checkedSafParent &&
+            _entryType(output) != FileSystemEntityType.directory) ||
+        _findOutputEntry(output, relative, checkedParent: checkedSafParent) ==
+            null) {
       throw FileSystemException('Invalid download directory', file.parent.path);
     }
-    final type = _entryType(file.path);
+    final FileSystemEntityType type;
+    if (checkedSafParent != null && file is AndroidFile) {
+      // 刷新写入句柄本身，避免再为同一路径创建一个仅用于检查类型的文件对象。
+      type = file.existsSync()
+          ? file.statSync().type
+          : FileSystemEntityType.notFound;
+    } else {
+      type = _entryType(file.path);
+    }
     if (type == FileSystemEntityType.file) {
       if (!_createdOutputFiles.contains(relative)) return;
     } else if (type == FileSystemEntityType.notFound) {
@@ -1106,7 +1129,9 @@ class _ImageDownloadWrapper {
           unsupportedMime = fileType.mime;
           continue;
         }
-        task._ensureOutputDirectory(saveTo);
+        final isSaf = saveTo is AndroidDirectory;
+        // 本次写入刚确认的父目录可沿用。下一页仍按路径重新确认，避免目录变动后使用旧句柄。
+        task._ensureOutputDirectory(saveTo, verifyCreation: isSaf);
         final file = saveTo.joinFile(filename);
         final outputName = task._relativeOutputEntry(file.path);
         task._pendingPageWrites[outputName] = bytes.length;
@@ -1114,6 +1139,7 @@ class _ImageDownloadWrapper {
           file,
           () => file.writeAsBytes(bytes, flush: true),
           () => !isCancelled,
+          checkedSafParent: isSaf ? saveTo.path : null,
         );
         task._pendingPageWrites.remove(outputName);
         if (isCancelled) throw const DownloadCancelled();

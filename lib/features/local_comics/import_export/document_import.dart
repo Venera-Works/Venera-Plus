@@ -234,14 +234,23 @@ class DocumentImportSession {
   static Future<LocalComic> readOriginal(
     File original, {
     required DateTime createdAt,
+    Iterable<File>? siblings,
+    String? id,
   }) async {
-    final adjacent = await findSidecars(original.parent, original.name);
+    final adjacent = siblings == null
+        ? await findSidecars(original.parent, original.name)
+        : matchSidecars(
+            siblings.toList()
+              ..sort((a, b) => compareComicFileNames(a.name, b.name)),
+            original.name,
+          );
     return _inspectOriginal(
       original,
       directory: original.parent.name,
       metadataSidecar: adjacent.metadata,
       coverSidecar: adjacent.cover,
       createdAt: createdAt,
+      id: id,
     );
   }
 
@@ -253,6 +262,7 @@ class DocumentImportSession {
     String? title,
     DateTime? createdAt,
     DocumentImportCancellation? cancellation,
+    String? id,
   }) async {
     final document = await LocalComicDocument.inspect(
       original,
@@ -268,7 +278,7 @@ class DocumentImportSession {
           cancellation: cancellation,
         );
     return LocalComic(
-      id: LocalManager().findValidId(ComicType.local),
+      id: id ?? LocalManager().findValidId(ComicType.local),
       title: title?.trim() ?? metadata.title.trim(),
       subtitle: metadata.author,
       tags: metadata.tags,

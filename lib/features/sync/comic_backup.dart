@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/res.dart';
@@ -8,6 +10,7 @@ import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/local_comics/import_export/import_export.dart';
 import 'package:venera_plus/features/local_comics/local_storage_guard.dart';
 import 'package:venera_plus/foundation/file_system.dart';
+import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/network/webdav.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
@@ -34,6 +37,11 @@ class BackupConfig {
   final WebDavEndpoint endpoint;
   final String remotePath;
   final RemoteLocation? location;
+  late final _account = location == null
+      ? null
+      : RemoteStorageAccounts.instance.account(location!.accountId);
+  late final _openListBinding = _bindingFor(_account);
+  late final _targetFingerprint = _fingerprintFor(_account, _openListBinding);
 
   String get url => endpoint.url;
 
@@ -46,6 +54,35 @@ class BackupConfig {
   String get targetIdentity => location == null
       ? '${endpoint.url}|${endpoint.user}|$remotePath'
       : '${location!.accountId}|${location!.directory}';
+
+  static OpenListBinding? _bindingFor(StorageAccount? account) =>
+      account?.backend == StorageBackend.openlist
+      ? RemoteStorageAccounts.instance.openListBinding(account!.id)
+      : null;
+
+  String _fingerprintFor(StorageAccount? account, OpenListBinding? binding) =>
+      sha256
+          .convert(
+            utf8.encode(
+              jsonEncode([
+                remotePath,
+                if (location == null) ...[
+                  url,
+                  user,
+                  pass,
+                ] else ...[
+                  location!.accountId,
+                  account?.backend.name,
+                  account?.driver,
+                  // 仅使用 OpenList 换绑版本，内核轮换令牌时版本不变。
+                  binding?.version,
+                  if (account?.backend == StorageBackend.webdav)
+                    account!.authorization,
+                ],
+              ]),
+            ),
+          )
+          .toString();
 
   static BackupConfig fromSettings() {
     final location = remoteLocation;
@@ -107,13 +144,18 @@ class BackupFile {
     required this.modified,
     this.directory,
     this.targetIdentity,
-  });
+    String? targetFingerprint,
+    String? eTag,
+  }) : _targetFingerprint = targetFingerprint,
+       _eTag = eTag;
 
   final String name;
   final int size;
   final DateTime modified;
   final String? directory;
   final String? targetIdentity;
+  final String? _targetFingerprint;
+  final String? _eTag;
 
   @override
   bool operator ==(Object other) =>
@@ -124,11 +166,20 @@ class BackupFile {
           size == other.size &&
           modified == other.modified &&
           directory == other.directory &&
-          targetIdentity == other.targetIdentity;
+          targetIdentity == other.targetIdentity &&
+          _targetFingerprint == other._targetFingerprint &&
+          _eTag == other._eTag;
 
   @override
-  int get hashCode =>
-      Object.hash(name, size, modified, directory, targetIdentity);
+  int get hashCode => Object.hash(
+    name,
+    size,
+    modified,
+    directory,
+    targetIdentity,
+    _targetFingerprint,
+    _eTag,
+  );
 }
 
 /// Abstraction over WebDAV operations to keep backup logic testable.
@@ -176,6 +227,7 @@ class _WebDavComicBackupOps implements ComicBackupWebDavOps {
             isDirectory: entry.isDir == true,
             size: entry.size,
             modifiedAt: entry.mTime?.millisecondsSinceEpoch,
+            eTag: entry.eTag?.isEmpty == true ? null : entry.eTag,
           ),
         )
         .toList();
@@ -232,16 +284,45 @@ class _RemoteComicBackupOps implements ComicBackupWebDavOps {
   }) async {
     final accounts = RemoteStorageAccounts.instance;
     final id = config.location!.accountId;
-    final account = createOnly ? accounts.account(id) : null;
-    final webdav = account?.backend == StorageBackend.webdav
+    final account = config._account;
+    final current = accounts.account(id);
+    final binding = BackupConfig._bindingFor(current);
+    if (binding?.changing == true ||
+        config._targetFingerprint != config._fingerprintFor(current, binding)) {
+      throw ComicBackupManager._targetChanged;
+    }
+    if (binding?.retry == true) {
+      throw const ArchiveTransferFailure(
+        'Cloud account change could not be confirmed. '
+        'Save the account again, then refresh the archive list.',
+        retryAllowed: false,
+      );
+    }
+    final webdav = createOnly && account?.backend == StorageBackend.webdav
         ? WebDavFileStore(account!)
         : null;
     final store = webdav ?? accounts.storeFor(id);
+    void cancelOnRebind() {
+      if (accounts.openListBinding(id) == binding) return;
+      accounts.openListBindingChanges.removeListener(cancelOnRebind);
+      unawaited(
+        store.cancelAll().catchError((Object _) {
+          Log.warning('Comic archive', '取消换绑账号上的归档请求失败');
+        }),
+      );
+    }
+
+    if (binding != null) {
+      accounts.openListBindingChanges.addListener(cancelOnRebind);
+    }
     _active.add(store);
     try {
       return await action(store);
     } finally {
       _active.remove(store);
+      if (binding != null) {
+        accounts.openListBindingChanges.removeListener(cancelOnRebind);
+      }
       if (webdav == null) {
         accounts.release(store);
       } else {
@@ -294,17 +375,22 @@ class BackupResult {
     required this.skipped,
     required this.failed,
     this.errors = const [],
+    this.archiveListOutdated = false,
   });
 
   final int success;
   final int skipped;
   final int failed;
   final List<String> errors;
+  final bool archiveListOutdated;
 
   factory BackupResult.fromBatch(ComicArchiveBatch batch) => BackupResult(
     success: batch.count(ArchiveItemState.success),
     skipped: batch.count(ArchiveItemState.skipped),
     failed: batch.count(ArchiveItemState.failed),
+    archiveListOutdated: batch.items.any(
+      (item) => identical(item.error, ComicBackupManager._archiveChanged),
+    ),
     errors: [
       for (final item in batch.items)
         if (item.error != null)
@@ -312,6 +398,8 @@ class BackupResult {
     ],
   );
 }
+
+typedef _ArchiveListKey = ({String target, ComicBackupWebDavOps operations});
 
 /// Manager for WebDAV comic archive backup and restore operations.
 class ComicBackupManager {
@@ -325,6 +413,23 @@ class ComicBackupManager {
   static const _uploadConflict = ArchiveTransferFailure(
     'Remote archive conflicts with this transfer. No file was overwritten.',
   );
+  static const _targetChanged = ArchiveTransferFailure(
+    'Backup target changed. Refresh the archive list.',
+    retryAllowed: false,
+  );
+  static const _archiveChanged = ArchiveTransferFailure(
+    'Remote original file changed',
+    retryAllowed: false,
+  );
+  static const _archiveListTtl = Duration(minutes: 2);
+  static ({_ArchiveListKey key, Stopwatch age, List<BackupFile> files})?
+  _cachedList;
+  static ({
+    _ArchiveListKey key,
+    Object id,
+    Future<Res<List<BackupFile>>> result,
+  })?
+  _pendingList;
 
   static ComicBackupWebDavOps ops = _WebDavComicBackupOps();
   static final ComicBackupWebDavOps _remoteOps = _RemoteComicBackupOps();
@@ -334,6 +439,7 @@ class ComicBackupManager {
 
   static void resetOps() {
     ops = _WebDavComicBackupOps();
+    _invalidateArchiveList();
   }
 
   static Future<void> Function(LocalComic comic, String outputPath)?
@@ -344,11 +450,28 @@ class ComicBackupManager {
   static Future<void> Function(LocalComic comic)? registerImportedComic;
 
   static BackupConfig get config => BackupConfig.fromSettings();
-  static int _taskEpoch = 0;
+  static final _taskEpoch = ValueNotifier(0);
+
+  static Listenable get archiveTaskChanges => _taskEpoch;
+  static String get archiveListTarget => _archiveListTarget(config);
+  static bool get archiveTargetChanging =>
+      config._openListBinding?.changing == true;
+
+  static String _archiveListTarget(BackupConfig config) =>
+      '${_taskEpoch.value}:${config._targetFingerprint}';
+
+  static void _invalidateArchiveList([String? target]) {
+    if (target == null || _cachedList?.key.target == target) _cachedList = null;
+    if (target == null || _pendingList?.key.target == target) {
+      _pendingList = null;
+    }
+  }
 
   static Future<void> cancelActiveTasks() async {
-    _taskEpoch++;
-    await _RemoteComicBackupOps.cancelActive();
+    _invalidateArchiveList();
+    final cancellation = _RemoteComicBackupOps.cancelActive();
+    _taskEpoch.value++;
+    await cancellation;
   }
 
   static Future<Res<bool>> testConnection(BackupConfig config) async {
@@ -363,12 +486,69 @@ class ComicBackupManager {
     }
   }
 
-  static Future<Res<List<BackupFile>>> listBackups() async {
-    final config = BackupConfig.fromSettings();
+  static Future<Res<List<BackupFile>>> listBackups() => _listBackups(config);
+
+  /// 仅归档页面复用完整列表，直接调用 listBackups 始终读取远端。
+  static Future<Res<List<BackupFile>>> listBackupsForPage({
+    bool refresh = false,
+  }) async {
+    final settings = config;
+    // OpenList 由原生内核维护账号状态，继续实时读取。
+    if (settings._account?.backend == StorageBackend.openlist) {
+      return _listBackups(settings);
+    }
+    final key = (
+      target: _archiveListTarget(settings),
+      operations: _opsFor(settings),
+    );
+    if (!refresh) {
+      final pending = _pendingList;
+      if (pending != null && pending.key == key) return pending.result;
+      final cached = _cachedList;
+      if (cached != null &&
+          cached.key == key &&
+          cached.age.elapsed < _archiveListTtl) {
+        return Res(cached.files);
+      }
+    }
+
+    _cachedList = null;
+    final id = Object();
+    final result = () async {
+      final result = await _listBackups(
+        settings,
+        isCurrent: () => _pendingList?.id == id,
+      );
+      final isPending = _pendingList?.id == id;
+      if (isPending) _pendingList = null;
+      final current = config;
+      if (key !=
+          (target: _archiveListTarget(current), operations: _opsFor(current))) {
+        return Res<List<BackupFile>>.error(_targetChanged.message);
+      }
+      // 期间若有远程修改或另一次刷新，等待当前目标的新结果。
+      if (!isPending) return listBackupsForPage();
+      if (result.success) {
+        final files = List<BackupFile>.unmodifiable(result.data);
+        _cachedList = (key: key, age: Stopwatch()..start(), files: files);
+        return Res(files);
+      }
+      return result;
+    }();
+    _pendingList = (key: key, id: id, result: result);
+    return result;
+  }
+
+  static Future<Res<List<BackupFile>>> _listBackups(
+    BackupConfig config, {
+    bool Function()? isCurrent,
+  }) async {
     if (!config.isValid) {
       return const Res.error('Invalid WebDAV archive configuration');
     }
     try {
+      final target = _archiveListTarget(config);
+      final fingerprint = config._targetFingerprint;
       final operations = _opsFor(config);
       final files = <BackupFile>[];
       void addArchive(RemoteEntry entry, {String? directory}) {
@@ -381,31 +561,79 @@ class ComicBackupManager {
             ),
             directory: directory,
             targetIdentity: config.targetIdentity,
+            targetFingerprint: fingerprint,
+            eTag: entry.eTag,
           ),
         );
       }
 
+      final directories = <RemoteEntry>[];
       for (final entry in await operations.list(config, config.remotePath)) {
         if (!_isFileName(entry.name)) continue;
         if (!entry.isDirectory) {
           if (comicFileExtension(entry.name) == 'cbz') addArchive(entry);
         } else if (_backupDirectoryPattern.hasMatch(entry.name)) {
-          final directory = config.remoteFilePath('${entry.name}/');
-          final contents = await _listArchiveDirectory(
-            operations,
-            config,
-            directory,
-          );
-          final archive = _namedEntry(contents, '${entry.name}.cbz');
+          directories.add(entry);
+        }
+      }
+      final account = config._account;
+      final scheduler = account?.backend == StorageBackend.webdav
+          ? RemoteStorageAccounts.instance.readSchedulerFor(account!)
+          : null;
+      final concurrency = account?.backend == StorageBackend.openlist ? 1 : 3;
+      for (var i = 0; i < directories.length; i += concurrency) {
+        final archives = await Future.wait(
+          directories.skip(i).take(concurrency).map((entry) async {
+            final directory = config.remoteFilePath('${entry.name}/');
+            Future<List<RemoteEntry>> listDirectory() {
+              if (isCurrent?.call() == false) throw _targetChanged;
+              _checkTarget(target);
+              return _listArchiveDirectory(operations, config, directory);
+            }
+
+            final contents =
+                await (scheduler?.run(listDirectory) ?? listDirectory());
+            return (_namedEntry(contents, '${entry.name}.cbz'), directory);
+          }),
+        );
+        for (final (archive, directory) in archives) {
           if (archive != null && !archive.isDirectory) {
             addArchive(archive, directory: directory);
           }
         }
       }
+      _checkTarget(target);
       files.sort((a, b) => b.modified.compareTo(a.modified));
       return Res(files);
     } catch (e) {
       return Res.error(e.toString());
+    }
+  }
+
+  static void _checkTarget(String target) {
+    if (target != archiveListTarget) throw _targetChanged;
+  }
+
+  static bool _matchesListedTarget(BackupFile file, BackupConfig config) =>
+      (file.targetIdentity == null ||
+          file.targetIdentity == config.targetIdentity) &&
+      (file._targetFingerprint == null ||
+          file._targetFingerprint == config._targetFingerprint);
+
+  static void _checkListedArchive(
+    BackupFile file,
+    List<RemoteEntry> entries,
+    String target,
+  ) {
+    if (file._targetFingerprint == null) return;
+    final entry = entries.firstWhereOrNull((entry) => entry.name == file.name);
+    if (entry == null ||
+        entry.isDirectory ||
+        (entry.size ?? 0) != file.size ||
+        (entry.modifiedAt ?? 0) != file.modified.millisecondsSinceEpoch ||
+        (file._eTag != null && file._eTag != entry.eTag)) {
+      _invalidateArchiveList(target);
+      throw _archiveChanged;
     }
   }
 
@@ -474,7 +702,7 @@ class ComicBackupManager {
     final targets = List<LocalComic>.of(comics);
     final config = BackupConfig.fromSettings();
     final operations = _opsFor(config);
-    final epoch = _taskEpoch;
+    final target = _archiveListTarget(config);
     final cache = App.cachePath;
     final exporter = exportComic;
     final items = [
@@ -482,11 +710,7 @@ class ComicBackupManager {
         ArchiveItem(title: comic.title, fileName: backupFileName(comic)),
     ];
     final uploadedDigests = <int, Digest>{};
-    final location = config.location;
-    final isOpenList =
-        location != null &&
-        RemoteStorageAccounts.instance.account(location.accountId)?.backend ==
-            StorageBackend.openlist;
+    final isOpenList = config._account?.backend == StorageBackend.openlist;
     Future<Map<String, RemoteEntry>>? setup;
     Future<Map<String, RemoteEntry>> initialize() async {
       if (!config.isValid) {
@@ -505,7 +729,7 @@ class ComicBackupManager {
       items: items,
       errorText: (error) => _safeError(error, config),
       action: (index, retry, cancelled) async {
-        bool stopped() => cancelled() || epoch != _taskEpoch;
+        bool stopped() => cancelled() || target != archiveListTarget;
         if (stopped()) return ArchiveItemState.cancelled;
         if (targets[index].isIncomplete) {
           throw const ArchiveTransferFailure(
@@ -612,13 +836,20 @@ class ComicBackupManager {
               uploadedDigests[index] = await sha256.bind(file.openRead()).first;
             }
             if (stopped()) return ArchiveItemState.cancelled;
-            await operations.uploadFile(
-              config,
-              component.path,
-              '$directory$name',
-            );
+            final writesArchive = component == file;
+            if (writesArchive) _invalidateArchiveList(target);
+            try {
+              await operations.uploadFile(
+                config,
+                component.path,
+                '$directory$name',
+              );
+            } finally {
+              // 上传响应丢失时，远端也可能已经保存正文。
+              if (writesArchive) _invalidateArchiveList(target);
+            }
           }
-          return epoch == _taskEpoch
+          return target == archiveListTarget
               ? ArchiveItemState.success
               : ArchiveItemState.cancelled;
         } finally {
@@ -632,7 +863,8 @@ class ComicBackupManager {
     final targets = List<BackupFile>.of(files);
     final config = BackupConfig.fromSettings();
     final operations = _opsFor(config);
-    final epoch = _taskEpoch;
+    final epoch = _taskEpoch.value;
+    final target = _archiveListTarget(config);
     final cache = App.cachePath;
     final importer = importComic;
     final register = registerImportedComic;
@@ -644,21 +876,16 @@ class ComicBackupManager {
       errorText: (error) => _safeError(error, config),
       action: (index, retry, cancelled) =>
           LocalComicStorageGuard.instance.runImport(() async {
-            bool stopped() => cancelled() || epoch != _taskEpoch;
+            bool stopped() => cancelled() || epoch != _taskEpoch.value;
             if (!config.isValid) {
               throw const ArchiveTransferFailure(
                 'Invalid WebDAV archive configuration',
               );
             }
             final backup = targets[index];
-            if (backup.targetIdentity != null &&
-                backup.targetIdentity != config.targetIdentity) {
-              throw const ArchiveTransferFailure(
-                'Backup target changed. Refresh the archive list.',
-                retryAllowed: false,
-              );
-            }
+            if (!_matchesListedTarget(backup, config)) throw _targetChanged;
             if (stopped()) return ArchiveItemState.cancelled;
+            _checkTarget(target);
             final workspace = await Directory(
               cache,
             ).createTemp('comic-restore-');
@@ -672,11 +899,16 @@ class ComicBackupManager {
               );
               File? metadataSidecar;
               File? coverSidecar;
+              if (stopped()) return ArchiveItemState.cancelled;
+              _checkTarget(target);
               final siblings = await _listArchiveDirectory(
                 operations,
                 config,
                 directory,
               );
+              if (stopped()) return ArchiveItemState.cancelled;
+              _checkTarget(target);
+              _checkListedArchive(backup, siblings, target);
               final sidecars = _archiveSidecars(siblings, backup.name).toList()
                 ..sort((a, b) => compareComicFileNames(a.name, b.name));
               final metadata = _namedEntry(
@@ -700,6 +932,7 @@ class ComicBackupManager {
               }
               if (cover != null) {
                 if (stopped()) return ArchiveItemState.cancelled;
+                _checkTarget(target);
                 validateFileNameComponent(cover.name);
                 coverSidecar = workspace.joinFile(cover.name);
                 await operations.downloadFile(
@@ -709,12 +942,14 @@ class ComicBackupManager {
                 );
               }
               if (stopped()) return ArchiveItemState.cancelled;
+              _checkTarget(target);
               await operations.downloadFile(
                 config,
                 '$directory${backup.name}',
                 file.path,
               );
               if (stopped()) return ArchiveItemState.cancelled;
+              _checkTarget(target);
 
               Future<void> registerRestored(LocalComic comic) async {
                 registering = true;
@@ -790,32 +1025,40 @@ class ComicBackupManager {
     if (!config.isValid) {
       return const Res.error('Invalid WebDAV archive configuration');
     }
-    if (file.targetIdentity != null &&
-        file.targetIdentity != config.targetIdentity) {
-      return const Res.error(
-        'Backup target changed. Refresh the archive list.',
-      );
+    if (!_matchesListedTarget(file, config)) {
+      return Res.error(_targetChanged.message);
     }
+    final target = _archiveListTarget(config);
     try {
       final operations = _opsFor(config);
       final directory = file.directory;
+      final siblings = directory != null || file._targetFingerprint != null
+          ? await operations.list(config, directory ?? config.remotePath)
+          : const <RemoteEntry>[];
+      _checkListedArchive(file, siblings, target);
       if (directory != null) {
-        final siblings = await operations.list(config, directory);
         for (final sidecar in _archiveSidecars(siblings, file.name)) {
+          _checkTarget(target);
           await operations.deleteFile(config, '$directory${sidecar.name}');
         }
       }
+      _checkTarget(target);
       await operations.deleteFile(
         config,
         config.remoteFilePath(file.name, directory: directory),
       );
-      if (directory != null &&
-          (await operations.list(config, directory)).isEmpty) {
-        await operations.deleteFile(config, directory);
+      if (directory != null) {
+        _checkTarget(target);
+        if ((await operations.list(config, directory)).isEmpty) {
+          _checkTarget(target);
+          await operations.deleteFile(config, directory);
+        }
       }
       return const Res(true);
     } catch (e) {
       return Res.error(e.toString());
+    } finally {
+      _invalidateArchiveList(target);
     }
   }
 

@@ -535,16 +535,17 @@ class ImportComic {
       isComicArchiveFileName(file.name) ||
       const {'epub', 'pdf'}.contains(comicFileExtension(file.name));
 
-  static Future<List<File>> _findOriginals(Directory directory) async =>
-      (await _visibleEntries(
-        directory,
-      )).whereType<File>().where(_isImportableOriginal).toList();
-
-  static Future<List<FileSystemEntity>> _visibleEntries(Directory directory) =>
-      directory
-          .list(followLinks: false)
-          .where((entry) => !isIgnoredComicStorageEntry(entry.name))
-          .toList();
+  static Future<List<FileSystemEntity>> _visibleEntries(
+    Directory directory, [
+    Future<List<FileSystemEntity>> Function(Directory)? readEntries,
+  ]) async {
+    final entries = readEntries == null
+        ? directory.list(followLinks: false)
+        : Stream.fromIterable(await readEntries(directory));
+    return entries
+        .where((entry) => !isIgnoredComicStorageEntry(entry.name))
+        .toList();
+  }
 
   static Set<String> _volumeMemberPaths(Iterable<LocalComicVolumeWork> works) =>
       {
@@ -558,6 +559,7 @@ class ImportComic {
     Set<String> members,
     DocumentImportCancellation cancellation, {
     bool recursive = false,
+    Future<List<FileSystemEntity>> Function(Directory)? readEntries,
   }) async* {
     for (final entry in entries) {
       cancellation.throwIfCancelled();
@@ -567,10 +569,11 @@ class ImportComic {
         yield entry;
       } else if (recursive && entry is Directory) {
         yield* _unassignedOriginals(
-          await _visibleEntries(entry),
+          await _visibleEntries(entry, readEntries),
           members,
           cancellation,
           recursive: true,
+          readEntries: readEntries,
         );
       }
     }
@@ -625,41 +628,60 @@ class ImportComic {
         }
         try {
           final stat = await entry.stat();
-          final works = await LocalComicVolumeWork.discover(entry);
+          // 各候选目录单独保留快照，继续扫描下一本时即可释放。
+          final snapshot = <String, List<FileSystemEntity>>{};
+          Future<List<FileSystemEntity>> readEntries(
+            Directory directory,
+          ) async {
+            cancellation.throwIfCancelled();
+            return snapshot[directory.path] ??= await directory
+                .list(followLinks: false)
+                .toList();
+          }
+
+          final works = await LocalComicVolumeWork.discover(
+            entry,
+            readEntries: readEntries,
+          );
           final LocalComic? comic;
           if (works.isNotEmpty) {
             if (works.length != 1 ||
                 works.single.family != null ||
                 !await _unassignedOriginals(
-                  await _visibleEntries(entry),
+                  await _visibleEntries(entry, readEntries),
                   _volumeMemberPaths(works),
                   cancellation,
                   recursive: true,
+                  readEntries: readEntries,
                 ).isEmpty) {
               continue;
             }
-            final volumeComic = await VolumeImport.read(
+            comic = await VolumeImport.read(
               works.single,
               cancellation: cancellation,
               createdAt: stat.modified,
+              id: '0',
+              readEntries: readEntries,
             );
-            if (manager.findByName(volumeComic.title) != null ||
-                manager.findByName(entry.name) != null ||
-                restored.any((other) => other.title == volumeComic.title)) {
-              continue;
-            }
-            comic = volumeComic;
           } else {
-            final layout = await ComicFileSystemLayout.inspectAsync(entry);
+            final layout = await ComicFileSystemLayout.inspectAsync(
+              entry,
+              readEntries: readEntries,
+            );
             if (layout.hasImages) {
               comic = await _checkSingleComic(
                 entry,
                 layout: layout,
                 createTime: stat.modified,
                 useRelativePath: true,
+                // 恢复候选统一在登记前判重。
+                registeredNames: const {},
               );
             } else {
-              final originals = await _findOriginals(entry);
+              final originals = (await _visibleEntries(
+                entry,
+                readEntries,
+              )).whereType<File>().where(_isImportableOriginal).toList();
               if (originals.length != 1 ||
                   const {
                     '7z',
@@ -670,6 +692,8 @@ class ImportComic {
               comic = await DocumentImportSession.readOriginal(
                 originals.single,
                 createdAt: stat.modified,
+                siblings: (await readEntries(entry)).whereType<File>(),
+                id: '0',
               );
             }
           }
@@ -686,6 +710,7 @@ class ImportComic {
       cancellation.throwIfCancelled();
       if (restored.isEmpty) {
         App.rootContext.showMessage(message: "No valid comics found".tl);
+        return false;
       }
     } on DocumentImportCancelled {
       return false;
@@ -694,6 +719,31 @@ class ImportComic {
       App.rootContext.showMessage(message: e.toString());
     } finally {
       controller.close();
+    }
+    if (restored.any((comic) => comic.originalFileName == null)) {
+      // 先检查最新书库，再按扫描顺序让分卷与已保留项判重。
+      final registeredNames = <String>{};
+      for (final comic in manager.getComics(LocalSortType.name)) {
+        registeredNames.add(comic.title);
+        registeredNames.add(comic.directory);
+      }
+      final keptTitles = <String>{};
+      restored.removeWhere((comic) {
+        if (comic.originalFileName == null &&
+            (registeredNames.contains(comic.title) ||
+                registeredNames.contains(comic.directory))) {
+          return true;
+        }
+        if (comic.isVolumeWork && keptTitles.contains(comic.title)) {
+          return true;
+        }
+        keptTitles.add(comic.title);
+        return false;
+      });
+      if (restored.isEmpty) {
+        App.rootContext.showMessage(message: "No valid comics found".tl);
+        return false;
+      }
     }
     return registerComics({null: restored}, false);
   }
@@ -708,6 +758,7 @@ class ImportComic {
     List<String>? tags,
     DateTime? createTime,
     bool useRelativePath = false,
+    Set<String>? registeredNames,
   }) async {
     if (!(await directory.exists())) return null;
     var name = title ?? directory.name;
@@ -748,9 +799,10 @@ class ImportComic {
       Log.warning('Import Comic', '读取目录元数据失败：$error');
     }
     name = title ?? metadata.title.trim();
-    if (LocalManager().findByName(name) != null ||
-        (useRelativePath &&
-            LocalManager().findByName(directory.name) != null)) {
+    bool nameExists(String name) =>
+        registeredNames?.contains(name) ??
+        LocalManager().findByName(name) != null;
+    if (nameExists(name) || (useRelativePath && nameExists(directory.name))) {
       Log.info("Import Comic", "Comic already exists: $name");
       return null;
     }
@@ -938,9 +990,10 @@ class ImportComic {
         );
       }
       int importedCount = 0;
+      final allocatedIds = <ComicType, BigInt>{};
       for (var folder in importedComics.keys) {
         for (var comic in importedComics[folder]!) {
-          await registerComic(comic, folder: folder);
+          await _registerComic(comic, folder, allocatedIds);
           ownedDirectories.remove(comic.directory);
           importedCount++;
         }
@@ -961,15 +1014,31 @@ class ImportComic {
     return true;
   }
 
-  Future<void> registerComic(LocalComic comic, {String? folder}) async {
+  Future<void> registerComic(LocalComic comic, {String? folder}) =>
+      _registerComic(comic, folder, null);
+
+  Future<void> _registerComic(
+    LocalComic comic,
+    String? folder,
+    Map<ComicType, BigInt>? allocatedIds,
+  ) async {
     final manager = LocalManager();
-    final id = manager.findValidId(comic.comicType);
+    final singleId = allocatedIds == null
+        ? manager.findValidId(comic.comicType)
+        : null;
     final favorites = folder == null ? null : LocalFavoritesManager();
     if (folder != null && !favorites!.existsFolder(folder)) {
       throw const FormatException('Favorite folder no longer exists');
     }
-    await manager.add(comic, id);
+    final String id;
+    if (allocatedIds == null) {
+      id = singleId!;
+      await manager.add(comic, id);
+    } else {
+      id = manager.addBatchImportedComic(comic, allocatedIds);
+    }
     var addingFavorite = false;
+    final favoriteGeneration = favorites?.generation;
     try {
       if (folder != null) {
         addingFavorite = true;
@@ -994,8 +1063,11 @@ class ImportComic {
       }
     } catch (_) {
       manager.remove(id, comic.comicType);
+      // 批量分配后可能恰逢其他连接写入同名收藏，不能回滚别人的记录。
       if (addingFavorite &&
           folder != null &&
+          (allocatedIds == null ||
+              favorites!.generation != favoriteGeneration) &&
           favorites!.find(id, comic.comicType).contains(folder)) {
         favorites.deleteComicWithId(folder, id, comic.comicType);
       }

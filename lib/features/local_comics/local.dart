@@ -340,14 +340,38 @@ class LocalManager with ChangeNotifier {
     }
   }
 
-  // 失败时返回错误信息，用户取消确认时保留原路径。
+  // 失败时返回错误信息，取消迁移时通知调用方并保留原路径。
   Future<String?> setNewPath(
     String newPath, {
     Future<bool> Function()? confirmRebind,
+    LocalStorageMigrationCancellation? migrationCancellation,
+    void Function(LocalStorageMigrationProgress)? onMigrationProgress,
+    VoidCallback? onMigrationCancelled,
   }) async {
+    DownloadTask? pausedDownload;
     try {
       return await LocalComicStorageGuard.instance.runExclusive(
-        () => _setNewPath(newPath, confirmRebind),
+        () => _setNewPath(
+          newPath,
+          confirmRebind: confirmRebind,
+          migrationCancellation: migrationCancellation,
+          onMigrationProgress: onMigrationProgress,
+          onMigrationCancelled: (task) {
+            pausedDownload = task;
+            onMigrationCancelled?.call();
+          },
+        ),
+        onRelease: () {
+          // 下载任务在存储独占期间会拒绝续传。
+          final task = pausedDownload;
+          if (task != null &&
+              identical(currentDownloadTask, task) &&
+              task.isPaused &&
+              !task.isPausedByUser &&
+              !task.isError) {
+            _resumeDownloadTask(task);
+          }
+        },
       );
     } on LocalComicStorageBusy catch (error) {
       return error.message.tl;
@@ -355,9 +379,12 @@ class LocalManager with ChangeNotifier {
   }
 
   Future<String?> _setNewPath(
-    String newPath,
+    String newPath, {
+    required void Function(DownloadTask?) onMigrationCancelled,
     Future<bool> Function()? confirmRebind,
-  ) async {
+    LocalStorageMigrationCancellation? migrationCancellation,
+    void Function(LocalStorageMigrationProgress)? onMigrationProgress,
+  }) async {
     try {
       final source = path;
       final newDir = Directory(newPath);
@@ -393,7 +420,18 @@ class LocalManager with ChangeNotifier {
         if (confirmRebind == null) return unavailable.tl;
         if (!await confirmRebind()) return null;
       }
+      final originalHead = !rebind && migrationCancellation != null
+          ? currentDownloadTask
+          : null;
+      DownloadTask? pausedDownload;
       for (final task in downloadingTasks.toList()) {
+        if (identical(task, originalHead) &&
+            identical(task, currentDownloadTask) &&
+            !task.isPaused &&
+            !task.isPausedByUser &&
+            !task.isError) {
+          pausedDownload = task;
+        }
         task.pause();
         await task.pendingCleanup;
       }
@@ -411,7 +449,16 @@ class LocalManager with ChangeNotifier {
           // 已经加载的旧书继续通过原授权路径读取。
           _storageRoot = _LocalComicStorageRoot()..path = newPath;
         } else {
-          await _storageMigration.move(directory, newDir);
+          final result = await _storageMigration.move(
+            directory,
+            newDir,
+            cancellation: migrationCancellation,
+            onProgress: onMigrationProgress,
+          );
+          if (result == LocalStorageMigrationResult.cancelled) {
+            onMigrationCancelled(pausedDownload);
+            return null;
+          }
         }
       } finally {
         _storageMove = null;
@@ -627,7 +674,74 @@ class LocalManager with ChangeNotifier {
     ImageDownloader.configureLocalDocumentImageReader(readLocalComicPage);
   }
 
-  String findValidId(ComicType type) {
+  String findValidId(ComicType type) => _withFavoriteIdTables(
+    (favorites, tables) =>
+        (_highestNumericId(type, favorites, tables) + BigInt.one).toString(),
+  );
+
+  /// 批次内沿用已分配的最大 ID，插入前仍检查两个库的当前记录。
+  String addBatchImportedComic(
+    LocalComic comic,
+    Map<ComicType, BigInt> allocatedIds,
+  ) {
+    final type = comic.comicType;
+    final next = _withFavoriteIdTables((favorites, tables) {
+      // 锁住本地库的写入，防止另一连接在冲突检查后占用 ID。
+      _db.execute('BEGIN IMMEDIATE');
+      try {
+        var last = allocatedIds[type];
+        if (last == null ||
+            _isImportIdTaken(
+              (last + BigInt.one).toString(),
+              type,
+              favorites,
+              tables,
+            )) {
+          last = _highestNumericId(type, favorites, tables);
+        }
+        final next = last + BigInt.one;
+        final id = next.toString();
+        _writeComic(comic, id);
+        _db.execute('COMMIT');
+        return next;
+      } catch (_) {
+        if (!_db.autocommit) _db.execute('ROLLBACK');
+        rethrow;
+      }
+    });
+    allocatedIds[type] = next;
+    notifyListeners();
+    return next.toString();
+  }
+
+  bool _isImportIdTaken(
+    String id,
+    ComicType type,
+    Database? favorites,
+    List<String> tables,
+  ) {
+    final key = [id, type.value];
+    return _db
+            .select(
+              'SELECT 1 FROM comics WHERE id = ? AND comic_type = ? LIMIT 1',
+              key,
+            )
+            .isNotEmpty ||
+        tables.any(
+          (table) => favorites!
+              .select(
+                'SELECT 1 FROM $table WHERE id = ? AND type = ? LIMIT 1',
+                key,
+              )
+              .isNotEmpty,
+        );
+  }
+
+  BigInt _highestNumericId(
+    ComicType type,
+    Database? favorites,
+    List<String> tables,
+  ) {
     var highest = BigInt.zero;
     void includeIds(ResultSet rows) {
       for (final row in rows) {
@@ -639,6 +753,17 @@ class LocalManager with ChangeNotifier {
     includeIds(
       _db.select('SELECT id FROM comics WHERE comic_type = ?', [type.value]),
     );
+    for (final table in tables) {
+      includeIds(
+        favorites!.select('SELECT id FROM $table WHERE type = ?', [type.value]),
+      );
+    }
+    return highest;
+  }
+
+  T _withFavoriteIdTables<T>(
+    T Function(Database? favorites, List<String> tables) action,
+  ) {
     final databasePath =
         _db
                 .select('PRAGMA database_list;')
@@ -649,34 +774,30 @@ class LocalManager with ChangeNotifier {
       'local_favorite.db',
     );
     final favoritesKind = FileSystemEntity.typeSync(favoritesPath);
-    if (favoritesKind != FileSystemEntityType.notFound) {
-      if (favoritesKind != FileSystemEntityType.file) {
-        throw FileSystemException(
-          'Favorites database is unavailable',
-          favoritesPath,
-        );
-      }
-      // Migrated favorites can outlive local.db and its UI index.
-      final favorites = sqlite3.open(favoritesPath, mode: OpenMode.readOnly);
-      try {
-        final tables = favorites.select(
-          "SELECT name FROM sqlite_master WHERE type = 'table';",
-        );
-        for (final row in tables) {
-          final table = row['name'] as String;
-          if (isInternalFavoriteTable(table)) continue;
-          includeIds(
-            favorites.select(
-              'SELECT id FROM ${quoteSqlIdentifier(table)} WHERE type = ?',
-              [type.value],
-            ),
-          );
-        }
-      } finally {
-        favorites.close();
-      }
+    if (favoritesKind == FileSystemEntityType.notFound) return action(null, []);
+    if (favoritesKind != FileSystemEntityType.file) {
+      throw FileSystemException(
+        'Favorites database is unavailable',
+        favoritesPath,
+      );
     }
-    return (highest + BigInt.one).toString();
+    // 收藏迁移可以先于本地索引恢复，每次读取当前磁盘上的收藏库。
+    final favorites = sqlite3.open(favoritesPath, mode: OpenMode.readOnly);
+    try {
+      favorites.execute('BEGIN');
+      final rows = favorites.select(
+        "SELECT name FROM sqlite_master WHERE type = 'table';",
+      );
+      final tables = [
+        for (final row in rows)
+          if (row['name'] case final String table
+              when !isInternalFavoriteTable(table))
+            quoteSqlIdentifier(table),
+      ];
+      return action(favorites, tables);
+    } finally {
+      favorites.close();
+    }
   }
 
   Future<void> add(LocalComic comic, [String? id]) async {

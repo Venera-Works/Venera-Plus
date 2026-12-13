@@ -130,6 +130,125 @@ void main() {
     },
   );
 
+  for (final background in [false, true]) {
+    final mode = background ? 'background' : 'inline';
+    test('cancels $mode copying and resumes at the same destination', () async {
+      const files = {'page.png': 'page', 'second.png': 'other page'};
+      File(p.join(source.path, 'second.png')).writeAsStringSync('other page');
+      final mover = background
+          ? migration()
+          : migration(
+              copyFile: (input, temporary) async {
+                await temporary.writeAsBytes(
+                  await input.readAsBytes(),
+                  flush: true,
+                );
+              },
+            );
+      final cancellation = LocalStorageMigrationCancellation();
+      final progress = <LocalStorageMigrationProgress>[];
+      final result = await mover.move(
+        source,
+        destination,
+        cancellation: cancellation,
+        onProgress: (update) {
+          progress.add(update);
+          if (update.phase == LocalStorageMigrationPhase.copying &&
+              update.processedFiles == 1) {
+            cancellation.cancel();
+          }
+        },
+      );
+
+      expect(result, LocalStorageMigrationResult.cancelled);
+      expect(progress.first.phase, LocalStorageMigrationPhase.planning);
+      expect(progress.first.totalFiles, isNull);
+      final copying = progress.skip(1);
+      expect(
+        copying.map((update) => update.phase),
+        everyElement(LocalStorageMigrationPhase.copying),
+      );
+      expect(
+        copying.map((update) => update.totalFiles),
+        everyElement(files.length),
+      );
+      expect(copying.take(2).map((update) => update.processedFiles), [0, 1]);
+      final completed = destination.listSync();
+      expect(completed, isNotEmpty);
+      if (!background) expect(completed, hasLength(1));
+      for (final output in completed) {
+        expect(
+          File(output.path).readAsStringSync(),
+          files[p.basename(output.path)],
+        );
+      }
+      for (final entry in files.entries) {
+        expect(
+          File(p.join(source.path, entry.key)).readAsStringSync(),
+          entry.value,
+        );
+      }
+      expect(pathFile.readAsStringSync(), source.path);
+      expect(published, source.path);
+      expect(db.select('SELECT * FROM local_storage_move'), isEmpty);
+      expect(db.select('SELECT * FROM local_storage_copy'), hasLength(1));
+      expect(
+        db
+            .select("SELECT directory FROM comics WHERE id = 'owned'")
+            .single['directory'],
+        '${source.path}/book',
+      );
+      expect(
+        db
+            .select("SELECT directory FROM comics WHERE id = 'relative'")
+            .single['directory'],
+        'book',
+      );
+
+      final retryCancellation = LocalStorageMigrationCancellation();
+      final retryProgress = <LocalStorageMigrationProgress>[];
+      expect(
+        await mover.move(
+          source,
+          destination,
+          cancellation: retryCancellation,
+          onProgress: (update) {
+            retryProgress.add(update);
+            if (update.phase == LocalStorageMigrationPhase.committing) {
+              expect(retryCancellation.canCancel, isFalse);
+              retryCancellation.cancel();
+              expect(retryCancellation.isCancelled, isFalse);
+            }
+          },
+        ),
+        LocalStorageMigrationResult.completed,
+      );
+      expect(retryProgress[retryProgress.length - 2], (
+        phase: LocalStorageMigrationPhase.copying,
+        processedFiles: files.length,
+        totalFiles: files.length,
+      ));
+      expect(retryProgress.last.phase, LocalStorageMigrationPhase.committing);
+      expect(pathFile.readAsStringSync(), destination.path);
+      expect(published, destination.path);
+      expect(source.listSync(), isEmpty);
+      expect(destination.listSync(), hasLength(files.length));
+      for (final entry in files.entries) {
+        expect(
+          File(p.join(destination.path, entry.key)).readAsStringSync(),
+          entry.value,
+        );
+      }
+      expect(db.select('SELECT * FROM local_storage_copy'), isEmpty);
+      expect(
+        db
+            .select("SELECT directory FROM comics WHERE id = 'owned'")
+            .single['directory'],
+        p.join(destination.path, 'book'),
+      );
+    });
+  }
+
   for (final name in ['extra.png', 'page.png']) {
     test('preserves a conflicting destination file at $name', () async {
       final conflicting = File(p.join(destination.path, name));

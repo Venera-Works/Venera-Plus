@@ -14,6 +14,37 @@ class LocalStorageMigrationConflict extends FileSystemException {
   const LocalStorageMigrationConflict(super.message, super.path);
 }
 
+enum LocalStorageMigrationResult { completed, cancelled }
+
+enum LocalStorageMigrationPhase { planning, copying, committing }
+
+/// 已处理文件数包含复制完成的文件和指纹匹配的已有文件。
+typedef LocalStorageMigrationProgress = ({
+  LocalStorageMigrationPhase phase,
+  int processedFiles,
+  int? totalFiles,
+});
+
+/// 每次迁移使用一个取消信号。提交开始后不再接受取消。
+class LocalStorageMigrationCancellation {
+  bool _requested = false;
+  bool _committing = false;
+  void Function()? _notifyWorker;
+
+  bool get isCancelled => _requested;
+  bool get canCancel => !_requested && !_committing;
+
+  void cancel() {
+    if (!canCancel) return;
+    _requested = true;
+    _notifyWorker?.call();
+  }
+}
+
+class _MigrationCancelled implements Exception {
+  const _MigrationCancelled();
+}
+
 typedef _CopyEntry = ({String relative, String source, String destination});
 typedef _Fingerprint = ({int length, Digest digest});
 
@@ -152,12 +183,25 @@ class LocalStorageMigration {
     }
   }
 
-  Future<void> move(Directory source, Directory destination) async {
+  Future<LocalStorageMigrationResult> move(
+    Directory source,
+    Directory destination, {
+    LocalStorageMigrationCancellation? cancellation,
+    void Function(LocalStorageMigrationProgress)? onProgress,
+  }) async {
+    onProgress?.call((
+      phase: LocalStorageMigrationPhase.planning,
+      processedFiles: 0,
+      totalFiles: null,
+    ));
+    bool isCancelled() => cancellation?.isCancelled == true;
+    if (isCancelled()) return LocalStorageMigrationResult.cancelled;
     if (!await recover()) {
       throw StateError(
         'Finish the previous library cleanup before moving again.',
       );
     }
+    if (isCancelled()) return LocalStorageMigrationResult.cancelled;
     final sourcePath = await _canonical(source);
     final destinationPath = await _canonical(destination);
     if (p.equals(sourcePath, destinationPath) ||
@@ -175,22 +219,39 @@ class LocalStorageMigration {
                 .singleWhere((row) => row['name'] == 'main')['file']
             as String;
     final copyFile = _copyFile;
-    if (copyFile == null && databasePath.isNotEmpty) {
-      await _copyInBackground(
-        databasePath,
-        source.path,
-        destination.path,
-        roots,
-      );
-    } else {
-      await _copyContents(
-        db,
-        source,
-        destination,
-        roots,
-        copyFile ?? _copyToCreatedFile,
-      );
+    int totalFiles;
+    try {
+      if (copyFile == null && databasePath.isNotEmpty) {
+        totalFiles = await _copyInBackground(
+          databasePath,
+          source.path,
+          destination.path,
+          roots,
+          cancellation,
+          onProgress,
+        );
+      } else {
+        totalFiles = await _copyContents(
+          db,
+          source,
+          destination,
+          roots,
+          copyFile ?? _copyToCreatedFile,
+          cancellation == null ? null : isCancelled,
+          onProgress,
+        );
+      }
+    } on _MigrationCancelled {
+      return LocalStorageMigrationResult.cancelled;
     }
+    // 即使后台刚好完成，主 isolate 上已经收到的取消请求仍优先于提交。
+    if (isCancelled()) return LocalStorageMigrationResult.cancelled;
+    cancellation?._committing = true;
+    onProgress?.call((
+      phase: LocalStorageMigrationPhase.committing,
+      processedFiles: totalFiles,
+      totalFiles: totalFiles,
+    ));
     db.execute('BEGIN IMMEDIATE');
     try {
       for (final row in db.select(
@@ -235,41 +296,125 @@ class LocalStorageMigration {
     }
     publish(source.path, destination.path);
     await recover();
+    return LocalStorageMigrationResult.completed;
   }
 
-  static Future<void> _copyInBackground(
+  static Future<int> _copyInBackground(
     String databasePath,
     String source,
     String destination,
     List<String> roots,
+    LocalStorageMigrationCancellation? cancellation,
+    void Function(LocalStorageMigrationProgress)? onProgress,
+  ) async {
+    final updates = ReceivePort();
+    SendPort? commands;
+    cancellation?._notifyWorker = () => commands?.send(true);
+    Future<void> relay() async {
+      await for (final message in updates) {
+        switch (message) {
+          case SendPort port:
+            commands = port;
+            if (cancellation?.isCancelled == true) port.send(true);
+          case LocalStorageMigrationProgress progress:
+            onProgress?.call(progress);
+          case null:
+            return;
+        }
+      }
+    }
+
+    late int totalFiles;
+    Future<void> copy() async {
+      try {
+        totalFiles = await _runCopyIsolate(
+          databasePath,
+          source,
+          destination,
+          roots,
+          updates.sendPort,
+          cancellation != null,
+          onProgress != null,
+        );
+      } catch (_) {
+        updates.close();
+        rethrow;
+      }
+    }
+
+    try {
+      // 完成标记与进度走同一个端口，确保提交前已处理最后一次进度回调。
+      await Future.wait([copy(), relay()]);
+      return totalFiles;
+    } finally {
+      cancellation?._notifyWorker = null;
+      updates.close();
+    }
+  }
+
+  static Future<int> _runCopyIsolate(
+    String databasePath,
+    String source,
+    String destination,
+    List<String> roots,
+    SendPort updates,
+    bool cancellable,
+    bool reportProgress,
   ) {
     final token = _isSaf(destination) ? ServicesBinding.rootIsolateToken : null;
-    return Isolate.run(() {
-      if (token != null) {
-        BackgroundIsolateBinaryMessenger.ensureInitialized(token);
+    return Isolate.run(() async {
+      final commands = cancellable ? ReceivePort() : null;
+      var cancelled = false;
+      if (commands != null) {
+        commands.listen((_) => cancelled = true);
+        updates.send(commands.sendPort);
       }
-      return overrideIO(
-        () => withDatabase(
-          databasePath,
-          (db) => _copyContents(
-            db,
-            Directory(source),
-            Directory(destination),
-            roots,
-            _copyToCreatedFile,
+      try {
+        if (token != null) {
+          BackgroundIsolateBinaryMessenger.ensureInitialized(token);
+        }
+        return await overrideIO(
+          () => withDatabase(
+            databasePath,
+            (db) => _copyContents(
+              db,
+              Directory(source),
+              Directory(destination),
+              roots,
+              _copyToCreatedFile,
+              cancellable ? () => cancelled : null,
+              reportProgress ? updates.send : null,
+            ),
           ),
-        ),
-      );
+        );
+      } finally {
+        commands?.close();
+        updates.send(null);
+      }
     });
   }
 
-  static Future<void> _copyContents(
+  static Future<int> _copyContents(
     Database db,
     Directory source,
     Directory destination,
     List<String> roots,
     Future<void> Function(File, File) copyFile,
+    bool Function()? isCancelled,
+    void Function(LocalStorageMigrationProgress)? onProgress,
   ) async {
+    final sinceYield = Stopwatch()..start();
+    Future<void> checkpoint() async {
+      if (isCancelled == null) return;
+      if (sinceYield.elapsedMilliseconds >= 100) {
+        // 同步文件操作之间定时让出事件循环，接收取消消息。
+        await Future<void>.delayed(Duration.zero);
+        sinceYield.reset();
+      }
+      if (isCancelled()) throw const _MigrationCancelled();
+    }
+
+    await checkpoint();
     final safDestination = _isSaf(destination.path);
     // 提交前的记录只跟踪当前文件，启动时仍通过旧的路径打开书库。
     db.execute('''
@@ -306,7 +451,9 @@ class LocalStorageMigration {
       stageExists = false;
     } else {
       stageExists = _existingFile(stage.path);
-      if (!safDestination && !stageExists) _clearClaim(db, roots);
+      if (!safDestination && !stageExists && previous['relative'] != null) {
+        _clearClaim(db, roots);
+      }
     }
     final ({List<String> directories, List<_CopyEntry> files}) plan;
     // 不同 SAF 授权可指向同一目录。独有的探针可在源目录遍历时识别该情况。
@@ -329,10 +476,11 @@ class LocalStorageMigration {
       stage.createSync(exclusive: true);
     }
     try {
-      plan = _planCopy(
+      plan = await _planCopy(
         source,
         destination,
         stageExists || nativeProbe || safProbe != null ? stagingName : null,
+        checkpoint,
       );
     } finally {
       if (nativeProbe) stage.deleteSync();
@@ -372,7 +520,26 @@ class LocalStorageMigration {
       if (pending > 0) plan.files.insert(0, plan.files.removeAt(pending));
     }
 
+    final totalFiles = plan.files.length;
+    final sinceProgress = Stopwatch()..start();
+    void report(int processedFiles) {
+      if (onProgress == null) return;
+      if (processedFiles > 1 &&
+          processedFiles < totalFiles &&
+          sinceProgress.elapsedMilliseconds < 100) {
+        return;
+      }
+      sinceProgress.reset();
+      onProgress((
+        phase: LocalStorageMigrationPhase.copying,
+        processedFiles: processedFiles,
+        totalFiles: totalFiles,
+      ));
+    }
+
+    report(0);
     for (final path in plan.directories) {
+      await checkpoint();
       if (_type(path) != FileSystemEntityType.notFound) {
         throw _typeConflict(path);
       }
@@ -382,7 +549,10 @@ class LocalStorageMigration {
         Directory(path).createSync();
       }
     }
-    for (final entry in plan.files) {
+    for (var index = 0; index < totalFiles; index++) {
+      if (index > 0) report(index);
+      await checkpoint();
+      final entry = plan.files[index];
       final input = File(entry.source);
       final output = File(entry.destination);
       if (!_existingFile(input.path)) throw _typeConflict(input.path);
@@ -442,6 +612,9 @@ class LocalStorageMigration {
       stage.renameSync(output.path);
       _clearClaim(db, roots);
     }
+    if (totalFiles > 0) report(totalFiles);
+    await checkpoint();
+    return totalFiles;
   }
 
   static void _clearClaim(Database db, List<String> roots) => db.execute('''
@@ -457,19 +630,21 @@ class LocalStorageMigration {
         stat.changed.microsecondsSinceEpoch == changed;
   }
 
-  static ({List<String> directories, List<_CopyEntry> files}) _planCopy(
+  static Future<({List<String> directories, List<_CopyEntry> files})> _planCopy(
     Directory source,
     Directory destination,
     String? stagingName,
-  ) {
+    Future<void> Function() checkpoint,
+  ) async {
     final directories = <String>[];
     final files = <_CopyEntry>[];
-    void visit(
+    Future<void> visit(
       String relative,
       Directory from,
       String targetPath,
       Directory? to,
-    ) {
+    ) async {
+      await checkpoint();
       final inputs = _entries(from);
       if (inputs.containsKey(stagingName)) {
         throw LocalStorageMigrationConflict(
@@ -499,7 +674,7 @@ class LocalStorageMigration {
         final childRelative = '$relative$name';
         if (child is Directory) {
           if (output == null) directories.add(path);
-          visit('$childRelative/', child, path, output as Directory?);
+          await visit('$childRelative/', child, path, output as Directory?);
         } else {
           files.add((
             relative: childRelative,
@@ -510,7 +685,7 @@ class LocalStorageMigration {
       }
     }
 
-    visit('', source, destination.path, destination);
+    await visit('', source, destination.path, destination);
     return (directories: directories, files: files);
   }
 

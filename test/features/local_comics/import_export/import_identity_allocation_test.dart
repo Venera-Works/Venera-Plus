@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
@@ -7,6 +9,8 @@ import 'package:venera_plus/features/local_comics/import_export/import_export.da
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+
+import '../../../widget_test_io.dart';
 
 LocalComic _comic(String id, String title) => LocalComic(
   id: id,
@@ -129,6 +133,99 @@ void main() {
 
     expect(manager.findValidId(ComicType.local), '9223372036854775809');
   });
+
+  testWidgets(
+    'batch registration skips large favorite IDs and concurrent reservations',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(navigatorKey: App.rootNavigatorKey, home: const SizedBox()),
+      );
+      final high = BigInt.parse('9223372036854775808');
+      String id(int offset) => (high + BigInt.from(offset)).toString();
+      final comics = [
+        _comic('0', 'Fresh A'),
+        _comic('0', 'Fresh B'),
+        _comic('0', 'Fresh C'),
+        _comic('0', 'Fresh D'),
+      ];
+      final page = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==',
+      );
+      for (final comic in comics) {
+        final directory = Directory(comic.baseDir)..createSync();
+        File('${directory.path}/1.png').writeAsBytesSync(page);
+      }
+      final favorites = sqlite3.open(favoritesPath);
+      final otherLocal = sqlite3.open('${root.path}/local.db');
+      const folder = 'Migrated "favorites"';
+      final table = quoteSqlIdentifier(folder);
+      var wroteLocal = false;
+      var wroteFavorite = false;
+
+      void occupyNextId() {
+        if (!wroteLocal && manager.find(id(1), ComicType.local) != null) {
+          otherLocal.execute(
+            '''
+            INSERT INTO comics (
+              id, title, subtitle, tags, directory, chapters, cover,
+              comic_type, downloadedChapters, created_at
+            )
+            SELECT ?, ?, subtitle, tags, ?, chapters, cover,
+                   comic_type, downloadedChapters, created_at
+            FROM comics WHERE id = ? AND comic_type = ?
+            ''',
+            [
+              id(2),
+              'Concurrent local',
+              'Concurrent local',
+              id(1),
+              ComicType.local.value,
+            ],
+          );
+          wroteLocal = true;
+        }
+        if (!wroteFavorite && manager.find(id(3), ComicType.local) != null) {
+          storeFavorite(favorites, folder, id(4), ComicType.local.value);
+          wroteFavorite = true;
+        }
+      }
+
+      try {
+        storeFavorite(favorites, folder, id(0), ComicType.local.value);
+        storeFavorite(favorites, folder, 'draft', ComicType.local.value);
+        manager.addListener(occupyNextId);
+        await runWidgetIo(tester, () async {
+          expect(
+            await const ImportComic().registerComics({null: comics}, false),
+            isTrue,
+          );
+        });
+        expect(wroteLocal && wroteFavorite, isTrue);
+        expect(manager.find(id(1), ComicType.local)?.title, 'Fresh A');
+        expect(manager.find(id(2), ComicType.local)?.title, 'Concurrent local');
+        expect(manager.find(id(3), ComicType.local)?.title, 'Fresh B');
+        expect(manager.find(id(5), ComicType.local)?.title, 'Fresh C');
+        expect(manager.find(id(6), ComicType.local)?.title, 'Fresh D');
+        expect(manager.find(id(0), ComicType.local), isNull);
+        expect(manager.find(id(4), ComicType.local), isNull);
+        expect(
+          {
+            for (final row in favorites.select('SELECT id, name FROM $table'))
+              row['id']: row['name'],
+          },
+          {
+            id(0): 'Original ${id(0)}',
+            id(4): 'Original ${id(4)}',
+            'draft': 'Original draft',
+          },
+        );
+      } finally {
+        manager.removeListener(occupyNextId);
+        otherLocal.close();
+        favorites.close();
+      }
+    },
+  );
 
   test(
     'unreadable favorites stop registration before the local record is written',

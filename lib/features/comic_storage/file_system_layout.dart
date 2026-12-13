@@ -72,16 +72,24 @@ class ComicFileSystemLayout {
   static Future<ComicFileSystemLayout> inspectAsync(
     Directory directory, {
     bool unwrapSingleDirectory = false,
+    Future<List<FileSystemEntity>> Function(Directory)? readEntries,
   }) async {
+    Future<List<FileSystemEntity>> visibleEntries(Directory dir) async {
+      final snapshot = await readEntries?.call(dir);
+      // 版面检查默认跟随链接，遇到链接仍让文件系统按原规则解析。
+      if (snapshot != null && !snapshot.any((entry) => entry is Link)) {
+        return _visibleEntries(snapshot);
+      }
+      return _visibleEntries(await dir.list().toList());
+    }
+
     final root = unwrapSingleDirectory
-        ? await _normalizeSingleDirectoryRootAsync(directory)
+        ? await _normalizeSingleDirectoryRootAsync(directory, visibleEntries)
         : directory;
-    final entries = _visibleEntries(await root.list().toList());
+    final entries = await visibleEntries(root);
     final chapterEntries = <String, List<FileSystemEntity>>{};
     for (final chapter in entries.whereType<Directory>()) {
-      chapterEntries[chapter.path] = _visibleEntries(
-        await chapter.list().toList(),
-      );
+      chapterEntries[chapter.path] = await visibleEntries(chapter);
     }
     return _build(root, entries, chapterEntries);
   }
@@ -156,8 +164,9 @@ Directory _normalizeSingleDirectoryRoot(Directory directory) {
 
 Future<Directory> _normalizeSingleDirectoryRootAsync(
   Directory directory,
+  Future<List<FileSystemEntity>> Function(Directory) visibleEntries,
 ) async {
-  final entries = _visibleEntries(await directory.list().toList());
+  final entries = await visibleEntries(directory);
   return entries.length == 1 && entries.first is Directory
       ? entries.first as Directory
       : directory;

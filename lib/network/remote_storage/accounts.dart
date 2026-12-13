@@ -16,6 +16,8 @@ import '../webdav.dart';
 const remoteStorageAccountsSetting = 'remoteStorageAccounts';
 const remoteLibrariesSetting = 'remoteLibraries';
 
+typedef OpenListBinding = ({int version, bool changing, bool retry});
+
 class RemoteReadPolicy {
   const RemoteReadPolicy({
     required this.maxConcurrent,
@@ -50,6 +52,37 @@ class RemoteStorageAccounts with ChangeNotifier {
   final _activeStores = <String, Set<RemoteFileStore>>{};
   final _readSchedulers = <String, RemoteReadScheduler>{};
   final _pendingNativeWrites = <String, Future<void>>{};
+  final _openListBindings = <String, ({int version, int writes, bool retry})>{};
+  final _openListBindingChanges = ChangeNotifier();
+
+  Listenable get openListBindingChanges => _openListBindingChanges;
+
+  OpenListBinding openListBinding(String id) {
+    final binding = _openListBindings[id];
+    return (
+      version: binding?.version ?? 0,
+      changing: (binding?.writes ?? 0) > 0,
+      retry: binding?.retry ?? false,
+    );
+  }
+
+  void _updateOpenListBindings(
+    Set<String> ids, {
+    required bool starting,
+    bool? retry,
+  }) {
+    if (ids.isEmpty) return;
+    for (final id in ids) {
+      final previous = _openListBindings[id];
+      final writes = (previous?.writes ?? 0) + (starting ? 1 : -1);
+      _openListBindings[id] = (
+        version: (previous?.version ?? 0) + 1,
+        writes: writes,
+        retry: retry ?? previous?.retry ?? false,
+      );
+    }
+    _openListBindingChanges.notifyListeners();
+  }
 
   RemoteReadPolicy readPolicyFor(StorageAccount account) {
     if (account.backend == StorageBackend.webdav) {
@@ -397,6 +430,7 @@ class RemoteStorageAccounts with ChangeNotifier {
     if (previous != null &&
         previous.backend == StorageBackend.openlist &&
         initializationError == null &&
+        !openListBinding(account.id).retry &&
         jsonEncode(previous.authorization) ==
             jsonEncode(account.authorization)) {
       await _refreshNativeAccounts();
@@ -412,41 +446,53 @@ class RemoteStorageAccounts with ChangeNotifier {
         );
       }
     }
-    if (previous != null &&
+    final changed =
+        previous != null &&
         (previous.driver != account.driver ||
             previous.backend != account.backend ||
             jsonEncode(previous.authorization) !=
-                jsonEncode(account.authorization))) {
-      await _cancelStores(account.id);
-    }
-    final values = accounts.where((item) => item.id != account.id).toList()
-      ..add(account);
-    appdata.settings[remoteStorageAccountsSetting] = values
-        .map((item) => item.toJson())
-        .toList();
-    await appdata.saveData();
-    final rpc = _openListRpc;
-    if (account.backend == StorageBackend.openlist && rpc != null) {
-      try {
-        if (initializationError != null) throw initializationError;
-        if (_pendingNativeAccounts.containsKey(account.id)) {
-          await _registerPendingNativeAccount(rpc, account.id);
-        } else {
-          await _saveNativeAccount(rpc, account);
+                jsonEncode(account.authorization));
+    final bindings =
+        account.backend == StorageBackend.openlist &&
+            (previous == null || changed || openListBinding(account.id).retry)
+        ? {account.id}
+        : const <String>{};
+    _updateOpenListBindings(bindings, starting: true);
+    var saved = false;
+    try {
+      if (changed) await _cancelStores(account.id);
+      final values = accounts.where((item) => item.id != account.id).toList()
+        ..add(account);
+      appdata.settings[remoteStorageAccountsSetting] = values
+          .map((item) => item.toJson())
+          .toList();
+      await appdata.saveData();
+      final rpc = _openListRpc;
+      if (account.backend == StorageBackend.openlist && rpc != null) {
+        try {
+          if (initializationError != null) throw initializationError;
+          if (_pendingNativeAccounts.containsKey(account.id)) {
+            await _registerPendingNativeAccount(rpc, account.id);
+          } else {
+            await _saveNativeAccount(rpc, account);
+          }
+        } on RemoteStorageException catch (error) {
+          final pending = (this.account(account.id) ?? account).copyWith(
+            status: error.isAuthorizationFailure
+                ? StorageAuthorizationStatus.invalid
+                : StorageAuthorizationStatus.unknown,
+            statusMessage: error.message,
+          );
+          await updateStatus(pending);
+          return pending;
         }
-      } on RemoteStorageException catch (error) {
-        final pending = (this.account(account.id) ?? account).copyWith(
-          status: error.isAuthorizationFailure
-              ? StorageAuthorizationStatus.invalid
-              : StorageAuthorizationStatus.unknown,
-          statusMessage: error.message,
-        );
-        await updateStatus(pending);
-        return pending;
       }
+      saved = rpc != null || !openListBinding(account.id).retry;
+      notifyListeners();
+      return account;
+    } finally {
+      _updateOpenListBindings(bindings, starting: false, retry: !saved);
     }
-    notifyListeners();
-    return account;
   }
 
   Future<void> remove(String id) async {
@@ -458,26 +504,34 @@ class RemoteStorageAccounts with ChangeNotifier {
         // Local removal remains possible when the native core is unavailable.
       }
     }
-    await _cancelStores(id);
-    _readSchedulers.remove('${App.dataPath}:$id');
-    final rpc = _openListRpc;
-    if (previous?.backend == StorageBackend.openlist && rpc != null) {
-      await _deleteNativeAccount(rpc, id);
-    }
-    final pending = _pendingNativeAccounts;
-    if (pending.remove(id) != null) _writePendingNativeAccounts(pending);
-    appdata.settings[remoteStorageAccountsSetting] = accounts
-        .where((item) => item.id != id)
-        .map((item) => item.toJson())
-        .toList();
-    for (final key in const ['syncRemoteLocation', 'backupRemoteLocation']) {
-      final value = appdata.settings[key];
-      if (value is Map && value['accountId'] == id) {
-        appdata.settings[key] = null;
+    final bindings = previous?.backend == StorageBackend.openlist
+        ? {id}
+        : const <String>{};
+    _updateOpenListBindings(bindings, starting: true);
+    try {
+      await _cancelStores(id);
+      _readSchedulers.remove('${App.dataPath}:$id');
+      final rpc = _openListRpc;
+      if (previous?.backend == StorageBackend.openlist && rpc != null) {
+        await _deleteNativeAccount(rpc, id);
       }
+      final pending = _pendingNativeAccounts;
+      if (pending.remove(id) != null) _writePendingNativeAccounts(pending);
+      appdata.settings[remoteStorageAccountsSetting] = accounts
+          .where((item) => item.id != id)
+          .map((item) => item.toJson())
+          .toList();
+      for (final key in const ['syncRemoteLocation', 'backupRemoteLocation']) {
+        final value = appdata.settings[key];
+        if (value is Map && value['accountId'] == id) {
+          appdata.settings[key] = null;
+        }
+      }
+      await appdata.saveData();
+      notifyListeners();
+    } finally {
+      _updateOpenListBindings(bindings, starting: false);
     }
-    await appdata.saveData();
-    notifyListeners();
   }
 
   RemoteFileStore storeFor(
@@ -675,8 +729,11 @@ class RemoteStorageAccounts with ChangeNotifier {
     final pending = _pendingNativeAccounts;
     final updated = accounts.map((account) {
       final addition = additions[account.id];
+      final binding = openListBinding(account.id);
       return addition == null ||
               account.backend != StorageBackend.openlist ||
+              binding.changing ||
+              binding.retry ||
               pending.containsKey(account.id)
           ? account
           : applyNativeAuthorization(account, addition);
@@ -754,7 +811,7 @@ class RemoteStorageAccounts with ChangeNotifier {
 
       // 内核载入旧挂载时可能已轮换 123 云盘授权，合并时仍取最新的一组。
       var registered = value;
-      if (value.driver == '123 Open') {
+      if (value.driver == '123 Open' && !openListBinding(id).retry) {
         final additions = await _readNativeAdditions();
         for (final sourceId in [id, ...pendingAliases]) {
           final latest = additions?[sourceId];
@@ -833,59 +890,76 @@ class RemoteStorageAccounts with ChangeNotifier {
       (item) => item.backend == StorageBackend.openlist,
     );
     final openListIds = openListAccounts.map((item) => item.id).toSet();
-    for (final entry in remapped) {
-      if (!openListIds.contains(entry.value)) await _cancelStores(entry.key);
-    }
-    for (final item in removed) {
-      await _cancelStores(item.id);
-      _readSchedulers.remove('${App.dataPath}:${item.id}');
-    }
-    final pending = _pendingNativeAccounts;
-    final removedNativeIds = {
-      for (final item in removed)
-        if (item.backend == StorageBackend.openlist) ...{
-          item.id,
-          ...?pending[item.id],
-        },
-    };
+    final changedBindings = <String>{};
     for (final value in openListAccounts) {
       final existing = _accountById(local, value.id);
       if (existing == null ||
           replacedIds.contains(value.id) ||
           jsonEncode(existing.authorization) !=
               jsonEncode(value.authorization)) {
-        pending.putIfAbsent(value.id, () => {});
+        changedBindings.add(value.id);
       }
     }
-    for (final entry in remapped) {
-      if (openListIds.contains(entry.value)) {
-        final oldAliases = pending.remove(entry.key);
-        pending[entry.value]!.addAll({entry.key, ...?oldAliases});
+    final bindings = {
+      ...changedBindings,
+      for (final item in removed)
+        if (item.backend == StorageBackend.openlist) item.id,
+      for (final entry in remapped)
+        if (_accountById(local, entry.key)?.backend == StorageBackend.openlist)
+          entry.key,
+    };
+    _updateOpenListBindings(bindings, starting: true);
+    try {
+      for (final entry in remapped) {
+        if (!openListIds.contains(entry.value)) await _cancelStores(entry.key);
       }
-    }
-    pending.removeWhere((id, _) => !openListIds.contains(id));
-    removedNativeIds
-      ..removeAll(openListIds)
-      ..removeAll(pending.values.expand((ids) => ids));
-    _remapAccountReferences(aliases);
-    final backupLocation = appdata.settings['backupRemoteLocation'];
-    if (backupLocation is Map &&
-        removedIds.contains(backupLocation['accountId'])) {
-      appdata.settings['backupRemoteLocation'] = null;
-    }
-    appdata.settings[remoteStorageAccountsSetting] = merged
-        .map((item) => item.toJson())
-        .toList();
-    _writePendingNativeAccounts(pending);
-    await appdata.saveData(false);
+      for (final item in removed) {
+        await _cancelStores(item.id);
+        _readSchedulers.remove('${App.dataPath}:${item.id}');
+      }
+      final pending = _pendingNativeAccounts;
+      final removedNativeIds = {
+        for (final item in removed)
+          if (item.backend == StorageBackend.openlist) ...{
+            item.id,
+            ...?pending[item.id],
+          },
+      };
+      for (final id in changedBindings) {
+        pending.putIfAbsent(id, () => {});
+      }
+      for (final entry in remapped) {
+        if (openListIds.contains(entry.value)) {
+          final oldAliases = pending.remove(entry.key);
+          pending[entry.value]!.addAll({entry.key, ...?oldAliases});
+        }
+      }
+      pending.removeWhere((id, _) => !openListIds.contains(id));
+      removedNativeIds
+        ..removeAll(openListIds)
+        ..removeAll(pending.values.expand((ids) => ids));
+      _remapAccountReferences(aliases);
+      final backupLocation = appdata.settings['backupRemoteLocation'];
+      if (backupLocation is Map &&
+          removedIds.contains(backupLocation['accountId'])) {
+        appdata.settings['backupRemoteLocation'] = null;
+      }
+      appdata.settings[remoteStorageAccountsSetting] = merged
+          .map((item) => item.toJson())
+          .toList();
+      _writePendingNativeAccounts(pending);
+      await appdata.saveData(false);
 
-    final rpc = _openListRpc;
-    if (_openListReady && rpc != null) {
-      for (final id in removedNativeIds) {
-        await _deleteNativeAccount(rpc, id);
+      final rpc = _openListRpc;
+      if (_openListReady && rpc != null) {
+        for (final id in removedNativeIds) {
+          await _deleteNativeAccount(rpc, id);
+        }
       }
+      notifyListeners();
+    } finally {
+      _updateOpenListBindings(bindings, starting: false);
     }
-    notifyListeners();
   }
 
   Set<String> _syncLocationAccountIds() {

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/appdata_sync_policy.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/sync/sync.dart';
@@ -200,6 +201,390 @@ void main() {
         '/archive/',
       );
     });
+  });
+
+  group('ComicBackupManager.listBackupsForPage', () {
+    const root = '/venera_backup/';
+
+    setUp(() {
+      appdata.settings['backupWebdav'] = ['https://example.com/dav', 'u', 'p'];
+    });
+
+    test('lists at most three WebDAV archive subdirectories at once', () async {
+      final release = Completer<void>();
+      var active = 0;
+      var peak = 0;
+      final ops = _FakeBackupOps(
+        afterList: (_, directory) async {
+          if (directory == root) return;
+          active++;
+          if (active > peak) peak = active;
+          await release.future;
+          active--;
+        },
+      );
+      final folders = [
+        for (var i = 0; i < 7; i++) 'Series${i}_2026-12-13_0123456789abcdef',
+      ];
+      for (final folder in folders) {
+        ops.directories.add('$root$folder/');
+        ops.files['$root$folder/$folder.cbz'] = [1];
+      }
+      ops.directories.add('${root}photos/');
+      ComicBackupManager.ops = ops;
+
+      final pending = ComicBackupManager.listBackupsForPage();
+      await Future<void>.delayed(Duration.zero);
+      final started = ops.listedPaths.length;
+      release.complete();
+      final result = await pending;
+
+      expect(started, 4);
+      expect(peak, 3);
+      expect(
+        ops.listedPaths,
+        unorderedEquals([root, for (final folder in folders) '$root$folder/']),
+      );
+      expect(
+        result.data.map((file) => file.name),
+        unorderedEquals([for (final folder in folders) '$folder.cbz']),
+      );
+    });
+
+    test(
+      'reuses a listing when reopening and reads fresh when forced',
+      () async {
+        final ops = _FakeBackupOps()..files['${root}old.cbz'] = [1];
+        ComicBackupManager.ops = ops;
+
+        final first = await ComicBackupManager.listBackupsForPage();
+        ops.files
+          ..clear()
+          ..['${root}new.cbz'] = [2];
+        final reopened = await ComicBackupManager.listBackupsForPage();
+
+        expect(first.data.single.name, 'old.cbz');
+        expect(reopened.data.single.name, 'old.cbz');
+        expect(ops.listedPaths, [root]);
+
+        final direct = await ComicBackupManager.listBackups();
+        final refreshed = await ComicBackupManager.listBackupsForPage(
+          refresh: true,
+        );
+        final reopenedAfterRefresh =
+            await ComicBackupManager.listBackupsForPage();
+
+        expect(direct.data.single.name, 'new.cbz');
+        expect(refreshed.data.single.name, 'new.cbz');
+        expect(reopenedAfterRefresh.data.single.name, 'new.cbz');
+        expect(ops.listedPaths, [root, root, root]);
+      },
+    );
+
+    test('isolates an in-flight listing when credentials switch', () async {
+      final release = Completer<void>();
+      final ops = _FakeBackupOps(
+        afterList: (config, _) async {
+          if (config.pass == 'p') await release.future;
+        },
+      )..files['${root}old.cbz'] = [1];
+      ComicBackupManager.ops = ops;
+
+      final oldRequest = ComicBackupManager.listBackupsForPage();
+      appdata.settings['backupWebdav'] = ['https://example.com/dav', 'u', 'p2'];
+      ops.files
+        ..clear()
+        ..['${root}new.cbz'] = [2];
+      final currentRequest = ComicBackupManager.listBackupsForPage();
+      await Future<void>.delayed(Duration.zero);
+      final issued = ops.listedPaths.length;
+      release.complete();
+
+      final current = await currentRequest;
+      final old = await oldRequest;
+      final reopened = await ComicBackupManager.listBackupsForPage();
+
+      expect(issued, 2);
+      expect(old.error, isTrue);
+      expect(current.data.single.name, 'new.cbz');
+      expect(reopened.data.single.name, 'new.cbz');
+      expect(ops.listedPaths, [root, root]);
+    });
+
+    test(
+      'a forced refresh supersedes a delayed listing for the same target',
+      () async {
+        final release = Completer<void>();
+        var starts = 0;
+        final ops = _FakeBackupOps(
+          afterList: (_, _) async {
+            if (++starts == 1) await release.future;
+          },
+        )..files['${root}old.cbz'] = [1];
+        ComicBackupManager.ops = ops;
+
+        final delayedRequest = ComicBackupManager.listBackupsForPage();
+        ops.files
+          ..clear()
+          ..['${root}new.cbz'] = [2];
+        final refreshRequest = ComicBackupManager.listBackupsForPage(
+          refresh: true,
+        );
+        await Future<void>.delayed(Duration.zero);
+        final issued = ops.listedPaths.length;
+        release.complete();
+
+        final refreshed = await refreshRequest;
+        final delayed = await delayedRequest;
+        final reopened = await ComicBackupManager.listBackupsForPage();
+
+        expect(issued, 2);
+        expect(refreshed.data.single.name, 'new.cbz');
+        expect(delayed.data.single.name, 'new.cbz');
+        expect(reopened.data.single.name, 'new.cbz');
+        expect(ops.listedPaths, [root, root]);
+      },
+    );
+
+    test(
+      'reopening reads fresh after restore detects a changed file',
+      () async {
+        final path = '${root}archive.cbz';
+        final ops = _FakeBackupOps()..files[path] = [1];
+        ComicBackupManager.ops = ops;
+        final loaded = await ComicBackupManager.listBackupsForPage();
+
+        ops.files[path] = [1, 2];
+        final restored = await ComicBackupManager.restore(loaded.data);
+        final reopened = await ComicBackupManager.listBackupsForPage();
+
+        expect(restored.failed, 1);
+        expect(restored.archiveListOutdated, isTrue);
+        expect(ops.downloadedRemotePaths, isEmpty);
+        expect(reopened.data.single.size, 2);
+        expect(ops.listedPaths, [root, root, root]);
+      },
+    );
+
+    test(
+      'OpenList keeps reading its target after native token rotation',
+      () async {
+        const directory = '/backup/';
+        const name = 'Series_2026-12-13_0123456789abcdef';
+        const child = '$directory$name/';
+        final listedPaths = <String>[];
+        var registrations = 0;
+        final rpc = _CloudBackupRpc(
+          handleRequest: (method, request) {
+            switch (method) {
+              case 'saveAccount':
+                registrations++;
+              case 'accounts':
+                return {
+                  'data': {
+                    'accounts': [
+                      {
+                        'id': _cloudAccountId,
+                        'addition': {'refresh_token': 'rotated'},
+                      },
+                    ],
+                  },
+                };
+              case 'list':
+                final path = request['path'] as String;
+                listedPaths.add(path);
+                return {
+                  'data': {
+                    'entries': [
+                      if (path == directory)
+                        {'name': name, 'path': child, 'isDirectory': true}
+                      else if (path == child)
+                        {'name': '$name.cbz', 'path': '$child$name.cbz'},
+                    ],
+                  },
+                };
+            }
+            return null;
+          },
+        );
+        _configureCloudBackup(rpc, directory: directory);
+        appdata.settings[appdataPendingOpenListAccountsKey] = {
+          _cloudAccountId: <String>[],
+        };
+        addTearDown(
+          () => appdata.settings.remove(appdataPendingOpenListAccountsKey),
+        );
+
+        final first = await ComicBackupManager.listBackupsForPage();
+        final reopened = await ComicBackupManager.listBackupsForPage();
+
+        expect(registrations, 1);
+        expect(first.data.single.name, '$name.cbz');
+        expect(reopened.data.single.name, '$name.cbz');
+        expect(listedPaths, [directory, child, directory, child]);
+      },
+    );
+
+    test(
+      'same-ID OpenList rebind rejects old listings and selections',
+      () async {
+        const directory = '/backup/';
+        final started = Completer<void>();
+        final releaseList = Completer<void>();
+        final rebinding = Completer<void>();
+        final releaseRebind = Completer<void>();
+        var lists = 0;
+        final rpc = _CloudBackupRpc(
+          handleRequest: (method, request) async {
+            if (method == 'list' && ++lists == 2) {
+              started.complete();
+              await releaseList.future;
+            }
+            if (method == 'saveAccount') {
+              rebinding.complete();
+              await releaseRebind.future;
+            }
+            return null;
+          },
+        )..files.add(_CloudFile('${directory}shared.cbz', DateTime(2024)));
+        _configureCloudBackup(rpc, directory: directory);
+        final storage = RemoteStorageAccounts.instance;
+        final old = await ComicBackupManager.listBackupsForPage();
+        final oldFile = old.data.single;
+        final oldTarget = ComicBackupManager.archiveListTarget;
+
+        final pending = ComicBackupManager.listBackupsForPage();
+        await started.future;
+        final save = storage.save(
+          storage
+              .account(_cloudAccountId)!
+              .copyWith(
+                authorization: const {'refresh_token': 'different-user'},
+              ),
+        );
+        await rebinding.future;
+        final duringRebind = await ComicBackupManager.listBackupsForPage();
+        releaseRebind.complete();
+        await save;
+        releaseList.complete();
+
+        expect(duringRebind.error, isTrue);
+        expect((await pending).error, isTrue);
+        expect(ComicBackupManager.archiveListTarget, isNot(oldTarget));
+        final current = await ComicBackupManager.listBackupsForPage();
+        expect(current.data.single.name, oldFile.name);
+        expect(current.data.single.size, oldFile.size);
+        expect(current.data.single.modified, oldFile.modified);
+        expect((await ComicBackupManager.restore([oldFile])).failed, 1);
+        expect((await ComicBackupManager.deleteBackup(oldFile)).error, isTrue);
+        expect(rpc.downloaded, isEmpty);
+        expect(rpc.deleted, isEmpty);
+        expect(lists, 3);
+      },
+    );
+
+    for (final failsOnDisk in [true, false]) {
+      final failure = failsOnDisk ? 'local write' : 'native save';
+      test(
+        'failed OpenList rebind stays blocked until retry after $failure',
+        () async {
+          const directory = '/backup/';
+          final id = 'backup-$failure';
+          var nativeUser = 'old-user';
+          var rejectNativeSave = !failsOnDisk;
+          var lists = 0;
+          final savedUsers = <String>[];
+          final rpc = _CloudBackupRpc(
+            handleRequest: (method, request) {
+              switch (method) {
+                case 'accounts':
+                  return {
+                    'data': {
+                      'accounts': [
+                        {
+                          'id': id,
+                          'addition': {'refresh_token': nativeUser},
+                        },
+                      ],
+                    },
+                  };
+                case 'saveAccount':
+                  final addition = request['addition'] as Map;
+                  final user = addition['refresh_token'] as String;
+                  savedUsers.add(user);
+                  if (rejectNativeSave) {
+                    return {
+                      'error': {'message': 'simulated mount failure'},
+                    };
+                  }
+                  nativeUser = user;
+                case 'list':
+                  lists++;
+                  return {
+                    'data': {
+                      'entries': [
+                        {
+                          'name': '$nativeUser.cbz',
+                          'path': '$directory$nativeUser.cbz',
+                        },
+                      ],
+                    },
+                  };
+              }
+              return null;
+            },
+          );
+          _configureCloudBackup(rpc, directory: directory, accountId: id);
+          final storage = RemoteStorageAccounts.instance;
+          final listed = await ComicBackupManager.listBackupsForPage();
+          final oldFile = listed.data.single;
+          final replacement = storage
+              .account(id)!
+              .copyWith(authorization: const {'refresh_token': 'new-user'});
+
+          if (failsOnDisk) {
+            final blocked = await Directory(
+              '${App.dataPath}/appdata.json.tmp',
+            ).create();
+            try {
+              await expectLater(
+                storage.save(replacement),
+                throwsA(isA<FileSystemException>()),
+              );
+            } finally {
+              await blocked.delete();
+            }
+            expect(savedUsers, isEmpty);
+          } else {
+            final failed = await storage.save(replacement);
+            expect(failed.statusMessage, 'simulated mount failure');
+            expect(savedUsers, ['new-user']);
+          }
+          expect(ComicBackupManager.archiveTargetChanging, isFalse);
+          final blocked = await ComicBackupManager.listBackupsForPage();
+          expect(
+            blocked.errorMessage,
+            contains('Save the account again, then refresh the archive list.'),
+          );
+          expect((await ComicBackupManager.restore([oldFile])).failed, 1);
+          expect(
+            (await ComicBackupManager.deleteBackup(oldFile)).error,
+            isTrue,
+          );
+          expect(rpc.downloaded, isEmpty);
+          expect(rpc.deleted, isEmpty);
+          expect(lists, 1);
+
+          rejectNativeSave = false;
+          await storage.save(storage.account(id)!);
+          final current = await ComicBackupManager.listBackupsForPage();
+          expect(savedUsers, [if (!failsOnDisk) 'new-user', 'new-user']);
+          expect(oldFile.name, 'old-user.cbz');
+          expect(current.data.single.name, 'new-user.cbz');
+          expect(lists, 2);
+        },
+      );
+    }
   });
 
   group('ComicBackupManager.backup', () {
@@ -495,11 +880,12 @@ const _cloudAccountId = 'backup-cloud';
 void _configureCloudBackup(
   _CloudBackupRpc rpc, {
   String directory = '/backup/',
+  String accountId = _cloudAccountId,
 }) {
   RemoteStorageAccounts.instance.configureOpenList(rpc);
-  appdata.settings[remoteStorageAccountsSetting] = const [
+  appdata.settings[remoteStorageAccountsSetting] = [
     {
-      'id': _cloudAccountId,
+      'id': accountId,
       'backend': 'openlist',
       'driver': 'GoogleDrive',
       'name': 'Backup cloud',
@@ -507,7 +893,7 @@ void _configureCloudBackup(
     },
   ];
   appdata.settings['backupRemoteLocation'] = RemoteLocation(
-    accountId: _cloudAccountId,
+    accountId: accountId,
     directory: directory,
   ).toJson();
 }
@@ -520,6 +906,10 @@ class _CloudFile {
 }
 
 class _CloudBackupRpc implements OpenListRpcClient {
+  _CloudBackupRpc({this.handleRequest});
+
+  final FutureOr<Map<String, dynamic>?> Function(String, Map<String, dynamic>)?
+  handleRequest;
   final files = <_CloudFile>[];
   final uploaded = <String>[];
   final downloaded = <String>[];
@@ -532,6 +922,10 @@ class _CloudBackupRpc implements OpenListRpcClient {
     String method,
     Map<String, dynamic> request,
   ) async {
+    if (handleRequest case final handleRequest?) {
+      final handled = await handleRequest(method, request);
+      if (handled != null) return handled;
+    }
     switch (method) {
       case 'list':
         return {
@@ -578,13 +972,15 @@ class _CloudBackupRpc implements OpenListRpcClient {
 }
 
 class _FakeBackupOps implements ComicBackupWebDavOps {
-  _FakeBackupOps({this.listResult = const [], this.onUpload});
+  _FakeBackupOps({this.listResult = const [], this.afterList, this.onUpload});
 
   final List<RemoteEntry> listResult;
+  final Future<void> Function(BackupConfig config, String directory)? afterList;
   final void Function()? onUpload;
   final directories = <String>{};
   final files = <String, List<int>>{};
-  String? listedPath;
+  final listedPaths = <String>[];
+  String? get listedPath => listedPaths.isEmpty ? null : listedPaths.last;
   String? testedPath;
   final uploadedRemotePaths = <String>[];
   final downloadedRemotePaths = <String>[];
@@ -597,12 +993,12 @@ class _FakeBackupOps implements ComicBackupWebDavOps {
 
   @override
   Future<List<RemoteEntry>> list(BackupConfig config, String directory) async {
-    listedPath = directory;
+    listedPaths.add(directory);
     bool isChild(String path) =>
         path.startsWith(directory) &&
         path.length > directory.length &&
         !path.substring(directory.length).contains('/');
-    return [
+    final entries = [
       for (final entry in listResult)
         if (isChild(entry.path)) entry,
       for (final path in directories)
@@ -611,6 +1007,8 @@ class _FakeBackupOps implements ComicBackupWebDavOps {
       for (final path in files.keys)
         if (isChild(path)) _entry(path, size: files[path]!.length),
     ];
+    if (afterList case final afterList?) await afterList(config, directory);
+    return entries;
   }
 
   @override

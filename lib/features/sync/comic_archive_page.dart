@@ -4,11 +4,13 @@ import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/features/sync/comic_backup.dart';
 import 'comic_archive_transfer_dialog.dart';
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
+import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 class ComicArchivePage extends StatefulWidget {
   const ComicArchivePage({super.key});
@@ -23,21 +25,64 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
   bool isLoading = true;
   bool isWorking = false;
   String? error;
+  String? _target;
+  int _refreshId = 0;
 
   @override
   void initState() {
     super.initState();
-    refresh();
+    appdata.settings.addListener(_onTargetChanged);
+    ComicBackupManager.archiveTaskChanges.addListener(_onTargetChanged);
+    RemoteStorageAccounts.instance.openListBindingChanges.addListener(
+      _onTargetChanged,
+    );
+    refresh(useCache: true);
   }
 
-  Future<void> refresh() async {
+  @override
+  void dispose() {
+    appdata.settings.removeListener(_onTargetChanged);
+    ComicBackupManager.archiveTaskChanges.removeListener(_onTargetChanged);
+    RemoteStorageAccounts.instance.openListBindingChanges.removeListener(
+      _onTargetChanged,
+    );
+    super.dispose();
+  }
+
+  void _onTargetChanged() {
+    if (_target != ComicBackupManager.archiveListTarget) {
+      refresh(useCache: true);
+    }
+  }
+
+  bool _isCurrent(int refreshId, String? target) =>
+      refreshId == _refreshId && target == ComicBackupManager.archiveListTarget;
+
+  Future<void> refresh({bool useCache = false}) async {
+    final target = ComicBackupManager.archiveListTarget;
+    final id = ++_refreshId;
     setState(() {
+      if (_target != target) files = [];
+      _target = target;
       isLoading = true;
       error = null;
       selected.clear();
     });
-    final result = await ComicBackupManager.listBackups();
-    if (!mounted) return;
+    // 同一次设置保存可能连续更新账户和目录，等它写完再开始读取。
+    await Future<void>.value();
+    if (!mounted ||
+        id != _refreshId ||
+        ComicBackupManager.archiveTargetChanging) {
+      return;
+    }
+    final result = await ComicBackupManager.listBackupsForPage(
+      refresh: !useCache,
+    );
+    if (!mounted || id != _refreshId) return;
+    if (target != ComicBackupManager.archiveListTarget) {
+      _onTargetChanged();
+      return;
+    }
     setState(() {
       isLoading = false;
       if (result.error) {
@@ -56,13 +101,23 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
         actions: [
           IconButton(
             tooltip: "Refresh".tl,
-            onPressed: isLoading || isWorking ? null : refresh,
+            onPressed: _refreshAction,
             icon: const Icon(Icons.refresh),
           ),
         ],
       ),
       body: Column(
         children: [
+          if (error != null && files.isNotEmpty)
+            MaterialBanner(
+              content: Text(error!.tl),
+              actions: [
+                TextButton(
+                  onPressed: _refreshAction,
+                  child: Text('Refresh list'.tl),
+                ),
+              ],
+            ),
           Expanded(child: buildBody()),
           if (selected.isNotEmpty) buildActions(),
         ],
@@ -70,17 +125,19 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
     );
   }
 
+  VoidCallback? get _refreshAction => isLoading || isWorking ? null : refresh;
+
   Widget buildBody() {
     if (isLoading) {
       return const ListLoadingIndicator().toCenter();
     }
-    if (error != null) {
+    if (error != null && files.isEmpty) {
       return Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Text(error!, textAlign: TextAlign.center),
+          Text(error!.tl, textAlign: TextAlign.center),
           const SizedBox(height: 12),
-          FilledButton(onPressed: refresh, child: Text("Retry".tl)),
+          FilledButton(onPressed: _refreshAction, child: Text("Retry".tl)),
         ],
       ).paddingHorizontal(16);
     }
@@ -93,7 +150,7 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
         final file = files[index];
         return CheckboxListTile(
           value: selected.contains(file),
-          onChanged: isWorking
+          onChanged: isWorking || error != null
               ? null
               : (value) {
                   setState(() {
@@ -142,16 +199,29 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
   }
 
   Future<void> restoreSelected() async {
+    final target = _target;
+    final refreshId = _refreshId;
+    if (!_isCurrent(refreshId, target)) {
+      _onTargetChanged();
+      return;
+    }
     final targets = selected.toList();
     if (targets.isEmpty) return;
-    final result = await showComicArchiveTransferDialog(
-      context,
-      title: "Download and Import".tl,
-      batch: ComicBackupManager.createRestoreBatch(targets),
-    );
-    if (!mounted) return;
+    setState(() => isWorking = true);
+    final BackupResult result;
+    try {
+      result = await showComicArchiveTransferDialog(
+        context,
+        title: "Download and Import".tl,
+        batch: ComicBackupManager.createRestoreBatch(targets),
+      );
+    } finally {
+      if (mounted) setState(() => isWorking = false);
+    }
+    if (!mounted || !_isCurrent(refreshId, target)) return;
     setState(() {
       selected.clear();
+      if (result.archiveListOutdated) error = 'Remote original file changed';
     });
     context.showMessage(
       message: 'Success: @a, Failed: @b'.tlParams({
@@ -162,6 +232,12 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
   }
 
   Future<void> deleteSelected() async {
+    final target = _target;
+    final refreshId = _refreshId;
+    if (!_isCurrent(refreshId, target)) {
+      _onTargetChanged();
+      return;
+    }
     final targets = selected.toList();
     if (targets.isEmpty) return;
     final confirmed = await showDialog<bool>(
@@ -187,7 +263,7 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || !_isCurrent(refreshId, target)) return;
     setState(() => isWorking = true);
     var cancelled = false;
     var deleted = 0;
@@ -211,7 +287,7 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
     );
     try {
       for (final file in targets) {
-        if (cancelled) break;
+        if (cancelled || !_isCurrent(refreshId, target)) break;
         currentTitle = file.name;
         controller.setProgress((deleted + failed) / targets.length);
         try {
@@ -230,7 +306,7 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
       controller.close();
       if (mounted) setState(() => isWorking = false);
     }
-    if (!mounted) return;
+    if (!mounted || !_isCurrent(refreshId, target)) return;
     context.showMessage(
       message: 'Deleted: @a, Failed: @b, Not started: @c'.tlParams({
         'a': deleted,

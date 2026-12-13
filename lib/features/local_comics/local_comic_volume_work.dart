@@ -20,19 +20,20 @@ class LocalComicVolumeWork {
   static Future<List<LocalComicVolumeWork>> discover(
     Directory root, {
     bool libraryRoot = false,
+    Future<List<FileSystemEntity>> Function(Directory)? readEntries,
   }) async {
     if (!root.path.startsWith(_safPathPrefix) &&
         await FileSystemEntity.isLink(p.normalize(root.path))) {
       return [];
     }
-    final entries = await _VolumeDirectory.read(root);
+    final entries = await _VolumeDirectory.read(root, readEntries);
     if (entries.hasPages) return [];
     final editions = <_LocalVolume>[];
     final childEntries = <String, _VolumeDirectory>{};
     for (final directory in entries.directories) {
       final name = _entryName(directory);
       if (!entries.hasMetadata && !isComicEditionDirectory(name)) continue;
-      final child = await _VolumeDirectory.read(directory);
+      final child = await _VolumeDirectory.read(directory, readEntries);
       childEntries[directory.path] = child;
       if (child.hasPages || child.directories.isNotEmpty || child.hasMetadata) {
         continue;
@@ -48,7 +49,7 @@ class LocalComicVolumeWork {
       for (final directory in entries.directories) {
         final child =
             childEntries[directory.path] ??
-            await _VolumeDirectory.read(directory);
+            await _VolumeDirectory.read(directory, readEntries);
         if (child.hasPages) return [];
       }
     }
@@ -162,9 +163,15 @@ class _VolumeDirectory {
   bool hasMetadata = false;
   bool hasPages = false;
 
-  static Future<_VolumeDirectory> read(Directory root) async {
+  static Future<_VolumeDirectory> read(
+    Directory root,
+    Future<List<FileSystemEntity>> Function(Directory)? readEntries,
+  ) async {
     final result = _VolumeDirectory();
-    await for (final entity in root.list(followLinks: false)) {
+    final entries = readEntries == null
+        ? root.list(followLinks: false)
+        : Stream.fromIterable(await readEntries(root));
+    await for (final entity in entries) {
       if (entity is! File && entity is! Directory) continue;
       final name = _entryName(entity);
       if (isIgnoredComicStorageEntry(name) || !_isPathComponent(name)) continue;
