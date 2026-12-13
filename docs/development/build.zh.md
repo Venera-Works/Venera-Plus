@@ -56,7 +56,7 @@ fvm flutter pub get --enforce-lockfile
 ### 3. `rhttp` 签名预编译库
 
 - **维护仓库与一致性文件**：由 `Venera-Works/Venera-rhttp` 独立编译并附 Ed25519 签名发布（本地参考副本位于 `cache/Venera-rhttp`）。主仓库 `native/prebuilts/rhttp/` 下的 `lock.json`、`cargokit.yaml`、`Cargo.toml`、`Cargo.lock` 四份文件必须与资源仓库严格同步。
-- **当前锁定基线**：使用 Rust `1.88.0` 与安全加固依赖版本 [`precompiled_a75ea2c9d25abac35a14b40d2261964a`](https://github.com/Venera-Works/Venera-rhttp/releases/tag/precompiled_a75ea2c9d25abac35a14b40d2261964a)（注：`cargokit.yaml` 保留原下载前缀以维持源码 hash 稳定，由 GitHub 自动重定向；桥接运行库与宏固定至上游提交 [`d59f05b6`](https://github.com/fzyzcjy/flutter_rust_bridge/commit/d59f05b6b0da3606933385f80cbd9e21cc35b59c) 以修复取消请求后迟到回调触发 `unwrap()` 崩溃，详见[依赖治理](dependencies.zh.md#关键原生与平台依赖边界)）。
+- **当前锁定基线**：[`precompiled_0e7b70128a35aba34bb796ae014a5924`](https://github.com/Venera-Works/Venera-rhttp/releases/tag/precompiled_0e7b70128a35aba34bb796ae014a5924) 使用 Rust `1.88.0`，并将 `serde_json` 锁定到 `1.0.157`（[RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html)）。`cargokit.yaml` 保留原下载前缀以维持源码 hash 稳定，由 GitHub 自动重定向。桥接运行库与宏固定至上游提交 [`d59f05b6`](https://github.com/fzyzcjy/flutter_rust_bridge/commit/d59f05b6b0da3606933385f80cbd9e21cc35b59c) 以修复取消请求后迟到回调触发 `unwrap()` 崩溃，详见[依赖治理](dependencies.zh.md#关键原生与平台依赖边界)。
 - **准备脚本机制**：各平台 CI 在拉取依赖后运行 `dart tool/prepare_rhttp_prebuilt.dart` 校验 `pubspec.lock`，应用原生锁文件并将 Cargokit 设为**仅接受预编译产物**（缺失目标文件或 Ed25519 验签失败即刻报错中止，绝不回退本地 Cargo 编译）。
 - **本地隔离准备命令**（不污染全局 Pub 缓存，不影响 FVM 启动）：
 
