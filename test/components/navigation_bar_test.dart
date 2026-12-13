@@ -28,6 +28,57 @@ void main() {
     expect(androidStatusBarPadding(normal), same(normal));
   });
 
+  testWidgets('桌面侧栏首项避开标题栏，隐藏标题栏后收回留白', (tester) async {
+    const titleBarHeight = 36.0;
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: titleBarHeight);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPadding);
+
+    final changed = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: NaviPane(
+          initialPage: 1,
+          paneItems: [
+            PaneItemEntry(
+              label: 'Home',
+              icon: Icons.home_outlined,
+              activeIcon: Icons.home,
+            ),
+            PaneItemEntry(
+              label: 'Library',
+              icon: Icons.local_library_outlined,
+              activeIcon: Icons.local_library,
+            ),
+          ],
+          paneActions: const [],
+          pageBuilder: (_) => const SizedBox.shrink(),
+          observer: NaviObserver(),
+          navigatorKey: GlobalKey<NavigatorState>(),
+          onPageChanged: changed.add,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final home = find.ancestor(
+      of: find.text('Home'),
+      matching: find.byType(ClickInkWell),
+    );
+    await tester.tap(home);
+    await tester.pumpAndSettle();
+    expect(changed, [0]);
+    final top = tester.getTopLeft(home).dy;
+    expect(top, greaterThanOrEqualTo(titleBarHeight));
+
+    tester.view.resetPadding();
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(home).dy, top - titleBarHeight);
+  });
+
   for (final width in [880.0, 1400.0]) {
     testWidgets('矮窗口的侧栏四个入口都可在安全区内点击 ($width)', (tester) async {
       const height = 180.0;

@@ -324,7 +324,11 @@ class NaviPaneState extends State<NaviPane>
   Widget buildLeft() {
     final value = controller.value;
     final mq = MediaQuery.of(context);
-    final topPadding = math.max(mq.viewPadding.top, mq.viewInsets.top);
+    // 桌面窗口的自定义标题栏只在 padding.top 中预留高度。
+    final topPadding = math.max(
+      mq.padding.top,
+      math.max(mq.viewPadding.top, mq.viewInsets.top),
+    );
     final bottomPadding = math.max(mq.viewPadding.bottom, mq.viewInsets.bottom);
     final dividerColor = Theme.of(context).colorScheme.outlineVariant;
     return Material(
