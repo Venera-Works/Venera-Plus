@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:venera_plus/app_runtime/app_runtime.dart';
 import 'package:venera_plus/app_shell/app_shell.dart';
+import 'package:venera_plus/features/app_update/app_update.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/routing/app_links.dart';
@@ -112,6 +113,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   late final bool _startupAuthRequired;
   late bool _awaitingAppAuth;
   int _appLockGeneration = 0;
+  int? _unlockedAppLockGeneration;
+  ModalRoute<dynamic>? _mainRoute;
   AppLifecycleState? _lastLifecycleState;
 
   @override
@@ -134,6 +137,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     App.registerForceRebuild(forceRebuild);
     _startupAuthRequired = appdata.settings['authorizationRequired'] == true;
     _awaitingAppAuth = _startupAuthRequired;
+    if (!_awaitingAppAuth) _unlockedAppLockGeneration = _appLockGeneration;
+    appUpdatePrompt.canShowManualUpdate = _canShowManualUpdate;
     setAppLinkNavigationUnlocked(!_awaitingAppAuth);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _lastLifecycleState = WidgetsBinding.instance.lifecycleState;
@@ -142,7 +147,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       if (!mounted) return;
       StartupTiming.mark('Local app ready');
       startBackgroundTasks();
-      checkUpdates();
+      checkUpdates(canShowAppUpdate: _canShowStartupUpdate);
     });
     super.initState();
   }
@@ -167,6 +172,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       DataSync().checkForAutomaticSync();
       checkRemoteComicLibrariesForAutomaticSync();
+      _scheduleStartupUpdate();
     }
     if (!App.isMobile || !appdata.settings['authorizationRequired']) {
       return;
@@ -205,6 +211,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     setAppLinkNavigationUnlocked(false);
+    appUpdatePrompt.cancelStartupCheck();
+    appUpdatePrompt.canShowManualUpdate = null;
     unawaited(_downloads?.close());
     unawaited(_windowHotkey?.close());
     WidgetsBinding.instance.removeObserver(this);
@@ -235,7 +243,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     }
     _awaitingAppAuth = false;
     if (replaceHome) {
-      unawaited(route.navigator!.context.toReplacement(() => const MainPage()));
+      unawaited(
+        route.navigator!.context.toReplacement(
+          () => Builder(builder: _buildMainPage),
+        ),
+      );
     } else {
       route.navigator!.pop();
     }
@@ -243,7 +255,35 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     // A new background transition can relock during route dismissal.
     if (mounted && generation == _appLockGeneration) {
       setAppLinkNavigationUnlocked(true);
+      _unlockedAppLockGeneration = generation;
+      _scheduleStartupUpdate();
     }
+  }
+
+  bool _canShowManualUpdate() =>
+      mounted && _unlockedAppLockGeneration == _appLockGeneration;
+
+  bool _canShowStartupUpdate() =>
+      _canShowManualUpdate() &&
+      _lastLifecycleState == AppLifecycleState.resumed &&
+      _mainRoute?.isCurrent == true;
+
+  void _scheduleStartupUpdate() {
+    scheduleMicrotask(() {
+      if (mounted) unawaited(appUpdatePrompt.showStartupUpdateIfReady());
+    });
+  }
+
+  Widget _buildMainPage(BuildContext context) {
+    if (ModalRoute.isCurrentOf(context) == true) {
+      final route = ModalRoute.of(context)!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !context.mounted) return;
+        _mainRoute = route;
+        unawaited(appUpdatePrompt.showStartupUpdateIfReady());
+      });
+    }
+    return const MainPage();
   }
 
   void forceRebuild() {
@@ -383,7 +423,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final home = _startupAuthRequired
         ? _authPage(0, replaceHome: true)
-        : const MainPage();
+        : Builder(builder: _buildMainPage);
     return DynamicColorBuilder(
       builder: (light, dark) {
         Color? primary, secondary, tertiary;

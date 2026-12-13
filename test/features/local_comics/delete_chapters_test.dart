@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -8,11 +9,14 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
+import '../../widget_test_io.dart';
+
 LocalComic _createComic({
   required String id,
   required ComicChapters chapters,
   required List<String> downloadedChapters,
   Map<String, IncompleteChapter> incompleteChapters = const {},
+  Map<String, int> chapterPageCounts = const {},
 }) {
   return LocalComic(
     id: id,
@@ -25,6 +29,7 @@ LocalComic _createComic({
     comicType: ComicType.local,
     downloadedChapters: downloadedChapters,
     incompleteChapters: incompleteChapters,
+    chapterPageCounts: chapterPageCounts,
     createdAt: DateTime(2026, 1, 1),
   );
 }
@@ -34,6 +39,24 @@ void main() {
 
   late Directory root;
   late LocalManager manager;
+
+  Future<void> submitAndWait(WidgetTester tester) async {
+    await tester.runAsync(() async {
+      final committed = Completer<void>();
+      void onChanged() {
+        if (!committed.isCompleted) committed.complete();
+      }
+
+      manager.addListener(onChanged);
+      try {
+        await tester.tap(find.text('Submit'.tl));
+        await committed.future.timeout(const Duration(seconds: 10));
+      } finally {
+        manager.removeListener(onChanged);
+      }
+    });
+    await tester.pumpAndSettle();
+  }
 
   setUp(() async {
     root = Directory.systemTemp.createTempSync('venera-delete-chapters-');
@@ -115,9 +138,7 @@ void main() {
       await tester.tap(find.text('Chapter 2'));
       await tester.pump();
 
-      await tester.tap(find.text('Submit'.tl));
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.pumpAndSettle();
+      await submitAndWait(tester);
 
       final updated = manager.find(comic.id, comic.comicType);
       expect(updated, isNotNull);
@@ -172,9 +193,7 @@ void main() {
 
       await tester.tap(find.text('Chapter 2'));
       await tester.pump();
-      await tester.tap(find.text('Submit'.tl));
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.pumpAndSettle();
+      await submitAndWait(tester);
 
       final deleted = manager.find(comic.id, comic.comicType);
       expect(deleted, isNull);
@@ -233,6 +252,81 @@ void main() {
         tester.getRect(find.text('Second')).top,
         lessThan(tester.getRect(find.text('Third')).top),
       );
+    },
+  );
+
+  testWidgets(
+    'chapter deletion commits only successful items and keeps the last failure selected for retry',
+    (tester) async {
+      final comic = _createComic(
+        id: 'mixed_result',
+        chapters: const ComicChapters({
+          'ok': 'Removable',
+          'blocked': 'Blocked',
+        }),
+        downloadedChapters: ['ok'],
+        incompleteChapters: {
+          'blocked': IncompleteChapter(pageCount: 6, missing: [1, 4]),
+        },
+        chapterPageCounts: {'ok': 3, 'blocked': 6},
+      );
+      final comicDir = Directory(comic.baseDir)..createSync();
+      final removable = Directory('${comicDir.path}/ok')..createSync();
+      final blocked = File('${comicDir.path}/blocked')
+        ..writeAsStringSync('keep');
+      await manager.add(comic);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: App.rootNavigatorKey,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showDeleteChaptersPopWindow(context, comic),
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Removable'));
+      await tester.tap(find.text('Blocked'));
+      await tester.pump();
+
+      await submitAndWait(tester);
+      final remaining = manager.find(comic.id, comic.comicType)!;
+      expect(remaining.downloadedChapters, isEmpty);
+      expect(remaining.incompleteChapters.keys, ['blocked']);
+      expect(remaining.incompleteChapters['blocked']!.missing, [1, 4]);
+      expect(remaining.chapterPageCounts, {'blocked': 6});
+      expect(removable.existsSync(), isFalse);
+      expect(blocked.readAsStringSync(), 'keep');
+      expect(find.text('Removable'), findsNothing);
+      expect(
+        find.text('Success: @a, Failed: @b'.tlParams({'a': 1, 'b': 1})),
+        findsOneWidget,
+      );
+      final kept = tester.widget<CheckboxListTile>(
+        find.byType(CheckboxListTile),
+      );
+      expect(kept.value, isTrue);
+
+      await runWidgetIo(tester, () async {
+        final again = await manager.deleteComicChapters(remaining, ['blocked']);
+        expect(again.deleted, 0);
+        expect(again.failures.keys, ['blocked']);
+      });
+      expect(manager.find(comic.id, comic.comicType), isNotNull);
+      expect(blocked.readAsStringSync(), 'keep');
+
+      blocked.deleteSync();
+      final restored = Directory(blocked.path)..createSync();
+      await submitAndWait(tester);
+      expect(restored.existsSync(), isFalse);
+      expect(manager.find(comic.id, comic.comicType), isNull);
+      expect(find.text('Delete Chapters'.tl), findsNothing);
     },
   );
 }

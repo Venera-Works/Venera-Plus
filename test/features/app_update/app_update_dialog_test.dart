@@ -384,6 +384,76 @@ void main() {
   );
 
   testWidgets(
+    '锁定时发现的启动更新在解锁且主路由回到前台后只提示一次',
+    (tester) async {
+      await tester.pumpWidget(harness());
+      final prompt = AppUpdatePrompt(service: updater);
+      addTearDown(prompt.cancelStartupCheck);
+      var unlocked = false;
+      var mainReady = false;
+      var foreground = false;
+      updater.checkResult = Completer<AppRelease?>();
+
+      final automatic = prompt.checkOnStartup(
+        canShow: () => unlocked && mainReady && foreground,
+      );
+      expect(updater.checks, 1);
+      updater.checkResult!.complete(release());
+      await tester.pumpAndSettle();
+      expect(find.byType(AppUpdateDialog), findsNothing);
+
+      unlocked = true;
+      await prompt.showStartupUpdateIfReady();
+      mainReady = true;
+      await prompt.showStartupUpdateIfReady();
+      await tester.pumpAndSettle();
+      expect(find.byType(AppUpdateDialog), findsNothing);
+
+      foreground = true;
+      final showing = prompt.showStartupUpdateIfReady();
+      await prompt.showStartupUpdateIfReady();
+      await tester.pumpAndSettle();
+      expect(find.byType(AppUpdateDialog), findsOneWidget);
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+      await Future.wait([automatic, showing]);
+
+      await prompt.showStartupUpdateIfReady();
+      await tester.pumpAndSettle();
+      expect(find.byType(AppUpdateDialog), findsNothing);
+      expect(updater.checks, 1);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    '手动检查可以在启动更新等待时完成，随后解锁不会重复提示',
+    (tester) async {
+      await tester.pumpWidget(harness());
+      final prompt = AppUpdatePrompt(service: updater);
+      addTearDown(prompt.cancelStartupCheck);
+      var mainReady = false;
+      updater.checkResult = Completer<AppRelease?>()..complete(release());
+      final automatic = prompt.checkOnStartup(canShow: () => mainReady);
+      await tester.pumpAndSettle();
+      expect(find.byType(AppUpdateDialog), findsNothing);
+
+      final manual = prompt.check();
+      await tester.pumpAndSettle();
+      expect(find.byType(AppUpdateDialog), findsOneWidget);
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+      await Future.wait([automatic, manual]);
+
+      mainReady = true;
+      await prompt.showStartupUpdateIfReady();
+      await tester.pumpAndSettle();
+      expect(find.byType(AppUpdateDialog), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
     'check failures stay quiet automatically and show an error for a manual check',
     (tester) async {
       updater.checkError = StateError('Network unavailable');

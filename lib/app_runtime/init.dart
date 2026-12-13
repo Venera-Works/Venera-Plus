@@ -603,10 +603,10 @@ Future<void> _checkComicSourceUpdates() async {
   await ComicSourcePage.checkComicSourceUpdate();
 }
 
-void checkUpdates() {
+void checkUpdates({required bool Function() canShowAppUpdate}) {
   unawaited(_checkComicSourceUpdates().wait());
   if (appdata.settings['checkUpdateOnStart']) {
-    unawaited(appUpdatePrompt.check(manual: false, delay: true));
+    unawaited(appUpdatePrompt.checkOnStartup(canShow: canShowAppUpdate));
   }
   unawaited(
     () async {

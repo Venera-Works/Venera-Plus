@@ -30,7 +30,10 @@ class LocalComicStorageGuard {
     }
   }
 
-  Future<T> runExclusive<T>(Future<T> Function() action) async {
+  Future<T> runExclusive<T>(
+    Future<T> Function() action, {
+    void Function()? onRelease,
+  }) async {
     if (_imports > 0) {
       throw const LocalComicStorageBusy(
         'Wait for PDF imports to finish or cancel them before changing the local library.',
@@ -47,6 +50,7 @@ class LocalComicStorageGuard {
     } finally {
       _exclusive = null;
       done.complete();
+      onRelease?.call();
     }
   }
 }

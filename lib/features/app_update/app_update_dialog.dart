@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 
 import 'package:flutter/foundation.dart';
@@ -20,16 +21,30 @@ import 'app_update_service.dart';
 final appUpdatePrompt = AppUpdatePrompt();
 const _ignoredAppReleaseTag = 'ignoredAppReleaseTag';
 
+class _StartupUpdateCheck {
+  _StartupUpdateCheck(this.includePrerelease, this.canShow);
+
+  final bool includePrerelease;
+  final bool Function() canShow;
+  AppRelease? release;
+}
+
 class AppUpdatePrompt {
   AppUpdatePrompt({AppUpdateService? service})
     : service = service ?? AppUpdateService();
 
   final AppUpdateService service;
+  bool Function()? canShowManualUpdate;
+  _StartupUpdateCheck? _startupCheck;
   ({bool includePrerelease, Future<AppRelease?> result})? _checking;
   ({bool includePrerelease, Future<void> result})? _dialog;
 
-  Future<void> check({bool manual = true, bool delay = false}) async {
-    final includePrerelease = appdata.settings['appUpdateChannel'] == 'beta';
+  bool get _includePrerelease => appdata.settings['appUpdateChannel'] == 'beta';
+
+  bool _isIgnored(AppRelease release) =>
+      appdata.implicitData[_ignoredAppReleaseTag] == release.tag;
+
+  Future<AppRelease?> _checkRelease(bool includePrerelease) async {
     if (_checking?.includePrerelease != includePrerelease) {
       _checking = (
         includePrerelease: includePrerelease,
@@ -41,39 +56,93 @@ class AppUpdatePrompt {
     }
     final checking = _checking!;
     try {
-      final release = await checking.result;
-      if (includePrerelease !=
-          (appdata.settings['appUpdateChannel'] == 'beta')) {
+      return await checking.result;
+    } finally {
+      if (identical(_checking?.result, checking.result)) _checking = null;
+    }
+  }
+
+  Future<void> checkOnStartup({required bool Function() canShow}) async {
+    cancelStartupCheck();
+    final startup = _StartupUpdateCheck(_includePrerelease, canShow);
+    _startupCheck = startup;
+    appdata.settings.addListener(_onStartupSettingsChanged);
+    try {
+      final release = await _checkRelease(startup.includePrerelease);
+      if (!identical(_startupCheck, startup)) return;
+      if (release == null) {
+        cancelStartupCheck();
+        return;
+      }
+      startup.release = release;
+      await showStartupUpdateIfReady();
+    } catch (error, stack) {
+      if (identical(_startupCheck, startup)) cancelStartupCheck();
+      Log.error('Check Update', error.toString(), stack);
+    }
+  }
+
+  void _onStartupSettingsChanged() {
+    if (_startupCheck?.includePrerelease != _includePrerelease ||
+        appdata.settings['checkUpdateOnStart'] != true) {
+      cancelStartupCheck();
+    }
+  }
+
+  void cancelStartupCheck() {
+    if (_startupCheck == null) return;
+    _startupCheck = null;
+    appdata.settings.removeListener(_onStartupSettingsChanged);
+  }
+
+  Future<void> showStartupUpdateIfReady() async {
+    final startup = _startupCheck;
+    final release = startup?.release;
+    if (startup == null || release == null) return;
+    if (_isIgnored(release)) {
+      cancelStartupCheck();
+      return;
+    }
+    if (_dialog != null || !startup.canShow()) return;
+
+    cancelStartupCheck();
+    try {
+      await _showOnce(release, startup.includePrerelease, manual: false);
+    } catch (error, stack) {
+      Log.error('Check Update', error.toString(), stack);
+    }
+  }
+
+  Future<void> check({bool manual = true, bool delay = false}) async {
+    final includePrerelease = _includePrerelease;
+    final canShow = manual ? canShowManualUpdate : null;
+    try {
+      final dialog = _dialog;
+      if (dialog != null && dialog.includePrerelease == includePrerelease) {
+        await dialog.result;
+        return;
+      }
+      final release = await _checkRelease(includePrerelease);
+      if (includePrerelease != _includePrerelease || canShow?.call() == false) {
         return;
       }
       if (release == null) {
         if (manual) _message('No new version available'.tl);
         return;
       }
-      if (!manual &&
-          appdata.implicitData[_ignoredAppReleaseTag] == release.tag) {
-        return;
-      }
-      while (_dialog != null) {
-        final existing = _dialog!;
-        await existing.result;
-        if (existing.includePrerelease == includePrerelease) return;
-      }
-      final dialog = (
-        includePrerelease: includePrerelease,
-        result: _show(release, delay, includePrerelease),
+      if (!manual && _isIgnored(release)) return;
+      await _showOnce(
+        release,
+        includePrerelease,
+        manual: manual,
+        delay: delay,
+        canShow: canShow,
       );
-      _dialog = dialog;
-      try {
-        await dialog.result;
-      } finally {
-        if (identical(_dialog?.result, dialog.result)) _dialog = null;
-      }
     } catch (error, stack) {
       Log.error('Check Update', error.toString(), stack);
-      if (manual) _message('Failed to check for updates'.tl);
-    } finally {
-      if (identical(_checking?.result, checking.result)) _checking = null;
+      if (manual && canShow?.call() != false) {
+        _message('Failed to check for updates'.tl);
+      }
     }
   }
 
@@ -84,25 +153,52 @@ class AppUpdatePrompt {
     }
   }
 
-  Future<void> _show(
+  Future<void> _showOnce(
     AppRelease release,
-    bool delay,
-    bool includePrerelease,
-  ) async {
-    if (delay) await Future<void>.delayed(const Duration(seconds: 2));
-    if (includePrerelease != (appdata.settings['appUpdateChannel'] == 'beta')) {
-      return;
+    bool includePrerelease, {
+    required bool manual,
+    bool delay = false,
+    bool Function()? canShow,
+  }) async {
+    while (_dialog != null) {
+      final existing = _dialog!;
+      await existing.result;
+      if (existing.includePrerelease == includePrerelease) return;
     }
-    final context = App.rootNavigatorKey.currentContext;
-    if (context == null || !context.mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (_) => AppUpdateDialog(
-        release: release,
-        currentVersion: App.version,
-        service: service,
-      ),
-    );
+
+    Future<void> show() async {
+      if (delay) await Future<void>.delayed(const Duration(seconds: 2));
+      if (includePrerelease != _includePrerelease ||
+          canShow?.call() == false ||
+          (!manual && _isIgnored(release))) {
+        return;
+      }
+      final context = App.rootNavigatorKey.currentContext;
+      if (context == null || !context.mounted) return;
+      final closed = showDialog<void>(
+        context: context,
+        builder: (_) => AppUpdateDialog(
+          release: release,
+          currentVersion: App.version,
+          service: service,
+        ),
+      );
+      if (manual && _startupCheck?.includePrerelease == includePrerelease) {
+        cancelStartupCheck();
+      }
+      await closed;
+    }
+
+    final dialog = (includePrerelease: includePrerelease, result: show());
+    _dialog = dialog;
+    try {
+      await dialog.result;
+    } finally {
+      if (identical(_dialog?.result, dialog.result)) {
+        _dialog = null;
+        unawaited(showStartupUpdateIfReady());
+      }
+    }
   }
 }
 

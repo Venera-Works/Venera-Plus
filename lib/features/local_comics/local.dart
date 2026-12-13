@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_saf/flutter_saf.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -285,6 +284,10 @@ typedef LocalComicDeleteResult = ({
   int deleted,
   Map<LocalComic, String> failures,
   bool relatedDataFailed,
+});
+typedef LocalChapterDeleteResult = ({
+  int deleted,
+  Map<String, String> failures,
 });
 
 class LocalManager with ChangeNotifier {
@@ -1412,13 +1415,40 @@ class LocalManager with ChangeNotifier {
   }
 
   int _downloadCommand = 0;
+  Map<DownloadTask, bool>? _resumesBlockedByChapterDeletion;
   DownloadTask? get currentDownloadTask => downloadingTasks
       .where((task) => !task.isAwaitingMissingPages)
       .firstOrNull;
 
   void _resumeCurrentDownloadTask() {
     final task = currentDownloadTask;
-    if (task != null && !task.isPausedByUser) task.resume();
+    if (task != null && !task.isPausedByUser) _resumeDownloadTask(task);
+  }
+
+  void _resumeDownloadTask(DownloadTask task, {bool requestedByUser = false}) {
+    final blocked = _resumesBlockedByChapterDeletion;
+    if (blocked == null) {
+      task.resume();
+    } else if (task.isPaused && (requestedByUser || !task.isError)) {
+      blocked[task] = requestedByUser || blocked[task] == true;
+    }
+  }
+
+  void _resumeAfterChapterDeletion() {
+    final blocked = _resumesBlockedByChapterDeletion!;
+    _resumesBlockedByChapterDeletion = null;
+    // 显式重试缺页会把任务移到最前面，但开始续传前它仍被自动队首跳过。
+    final first = downloadingTasks.firstOrNull;
+    final task = first?.isPausedByUser == false && blocked[first] == true
+        ? first
+        : currentDownloadTask;
+    if (task != null &&
+        blocked.containsKey(task) &&
+        task.isPaused &&
+        !task.isPausedByUser &&
+        (blocked[task] == true || !task.isError)) {
+      task.resume();
+    }
   }
 
   void pauseTask(DownloadTask task) {
@@ -1447,7 +1477,7 @@ class LocalManager with ChangeNotifier {
     downloadingTasks.remove(task);
     downloadingTasks.insert(0, task);
     task.isPausedByUser = false;
-    task.resume();
+    _resumeDownloadTask(task, requestedByUser: true);
     notifyListeners();
   }
 
@@ -1646,25 +1676,154 @@ class LocalManager with ChangeNotifier {
     comic.comicType == ComicType.local,
   );
 
-  void deleteComicChapters(LocalComic comic, List<String> chapters) {
-    if (chapters.isEmpty) return;
-    final current = find(comic.id, comic.comicType);
-    if (current == null ||
-        current.originalFileName != null ||
-        current.cloudOriginal != null ||
-        current.isVolumeWork) {
-      return;
-    }
+  Future<LocalChapterDeleteResult> deleteComicChapters(
+    LocalComic comic,
+    List<String> chapters,
+  ) async {
+    final requested = chapters.toSet();
+    if (requested.isEmpty) return (deleted: 0, failures: <String, String>{});
 
-    final selected = {
-      ...current.downloadedChapters,
-      ...current.incompleteChapters.keys,
-    }..retainAll(chapters);
-    if (current.comicType == ComicType.local) {
-      selected.removeWhere((id) => id.startsWith(localComicRangeChapterPrefix));
-    }
-    if (selected.isEmpty) return;
+    LocalChapterDeleteResult failed(String reason) => (
+      deleted: 0,
+      failures: {for (final chapter in requested) chapter: reason},
+    );
+    const changed = 'This comic has changed. Reopen it and try again.';
+    final baseDir = comic.baseDir;
+    bool matches(LocalComic current) =>
+        current.createdAt.millisecondsSinceEpoch ==
+            comic.createdAt.millisecondsSinceEpoch &&
+        current.directory == comic.directory &&
+        current.baseDir == baseDir &&
+        current.hasChapters &&
+        current.originalFileName == null &&
+        current.cloudOriginal == null &&
+        !current.isVolumeWork;
 
+    try {
+      return await LocalComicStorageGuard.instance.runExclusive(() async {
+        _resumesBlockedByChapterDeletion = Map<DownloadTask, bool>.identity();
+        final current = find(comic.id, comic.comicType);
+        if (current == null || !matches(current)) return failed(changed);
+        final downloads = downloadsWithUnfinishedOutput.toList();
+        if (downloads.any(
+          (task) => task.id == comic.id && task.comicType == comic.comicType,
+        )) {
+          return failed('The comic is downloading');
+        }
+
+        final libraryRoot = path;
+        final indexed = {
+          ...current.downloadedChapters,
+          ...current.incompleteChapters.keys,
+        };
+        final unchangedSinceSelection = _matchIndexedChapters(comic, current);
+        final selected = requested
+            .where(
+              (id) =>
+                  indexed.contains(id) &&
+                  (current.comicType != ComicType.local ||
+                      !id.startsWith(localComicRangeChapterPrefix)) &&
+                  unchangedSinceSelection(id),
+            )
+            .toSet();
+        final failures = {
+          for (final id in requested)
+            if (!selected.contains(id)) id: changed,
+        };
+        if (selected.isEmpty) return (deleted: 0, failures: failures);
+
+        final otherDirectories = [
+          for (final other in getComics(LocalSortType.name))
+            if (other.id != current.id ||
+                other.comicType != current.comicType) ...[
+              other.baseDir,
+              if (other.cloudOriginal != null)
+                cloudOriginalDownloadDirectory(other.sourceKey, other.id).path,
+            ],
+        ];
+        try {
+          final disk = await _deleteChapterDirectories(
+            baseDir,
+            current._hasRelativeDirectory ? current.directory : null,
+            current.comicType == ComicType.local,
+            indexed,
+            selected,
+            otherDirectories,
+            [for (final task in downloads) ?task.path],
+            libraryRoot,
+            App.dataPath,
+          );
+          failures.addAll(disk.failures);
+          for (final error in disk.errors) {
+            Log.error('LocalManager', error);
+          }
+        } catch (error, stack) {
+          Log.error(
+            'LocalManager',
+            'Chapter directory cleanup failed: $error',
+            stack,
+          );
+          return failed(
+            'Some local files may already be gone. Check storage access and try again.',
+          );
+        }
+        selected.removeAll(failures.keys);
+        if (selected.isEmpty) return (deleted: 0, failures: failures);
+
+        // 文件操作期间书库可能变更，只从最新记录移除仍匹配的章节。
+        final latest = find(comic.id, comic.comicType);
+        if (latest == null || !matches(latest) || path != libraryRoot) {
+          failures.addAll({for (final id in selected) id: changed});
+          return (deleted: 0, failures: failures);
+        }
+        final unchangedSinceDeletion = _matchIndexedChapters(current, latest);
+        selected.removeWhere((id) {
+          if (unchangedSinceDeletion(id)) return false;
+          failures[id] = changed;
+          return true;
+        });
+        if (selected.isEmpty) return (deleted: 0, failures: failures);
+
+        try {
+          _commitChapterDeletion(latest, selected);
+        } catch (error, stack) {
+          if (!_db.autocommit) _db.execute('ROLLBACK;');
+          Log.error(
+            'LocalManager',
+            'Failed to update the local library: $error',
+            stack,
+          );
+          for (final id in selected) {
+            failures[id] =
+                'Files may already be gone, but the library could not be updated. Try again.';
+          }
+          return (deleted: 0, failures: failures);
+        }
+        notifyListeners();
+        return (deleted: selected.length, failures: failures);
+      }, onRelease: _resumeAfterChapterDeletion);
+    } on LocalComicStorageBusy catch (error) {
+      return failed(error.message);
+    }
+  }
+
+  static bool Function(String) _matchIndexedChapters(
+    LocalComic first,
+    LocalComic second,
+  ) {
+    final firstDownloaded = first.downloadedChapters.toSet();
+    final secondDownloaded = second.downloadedChapters.toSet();
+    return (id) {
+      final left = first.incompleteChapters[id];
+      final right = second.incompleteChapters[id];
+      return firstDownloaded.contains(id) == secondDownloaded.contains(id) &&
+          first.chapterPageCounts[id] == second.chapterPageCounts[id] &&
+          left?.pageCount == right?.pageCount &&
+          listEquals(left?.missing, right?.missing);
+    };
+  }
+
+  void _commitChapterDeletion(LocalComic current, Set<String> selected) {
     final newDownloadedChapters = current.downloadedChapters
         .where((chapter) => !selected.contains(chapter))
         .toList();
@@ -1688,24 +1847,10 @@ class LocalManager with ChangeNotifier {
         ],
       );
     } else {
-      _db.execute('DELETE FROM comics WHERE id = ? AND comic_type = ?;', [
-        current.id,
-        current.comicType.value,
-      ]);
+      _db.execute('BEGIN IMMEDIATE;');
+      remove(current.id, current.comicType, notify: false);
+      _db.execute('COMMIT;');
     }
-    var shouldRemovedDirs = <String>[];
-    for (final chapter in selected) {
-      var dir = Directory(
-        FilePath.join(current.baseDir, getChapterDirectoryName(chapter)),
-      );
-      if (dir.existsSync()) {
-        shouldRemovedDirs.add(dir.path);
-      }
-    }
-    if (shouldRemovedDirs.isNotEmpty) {
-      _deleteDirectories(shouldRemovedDirs);
-    }
-    notifyListeners();
   }
 
   Future<LocalComicDeleteResult> batchDeleteComics(
@@ -2021,23 +2166,38 @@ class LocalManager with ChangeNotifier {
     return separator == -1 ? path : path.substring(0, separator);
   }
 
-  static Directory? _findDirectoryToDelete(String target, String storageRoot) {
+  static Iterable<String> _safGrantRoots() => Directory('android://')
+      .listSync(followLinks: false)
+      .whereType<Directory>()
+      .map(
+        (grant) => 'android://${grant.path.substring('android:///'.length)}',
+      );
+
+  static String? _matchingSafGrant(String target, Iterable<String> grants) {
+    String? root;
+    for (final grant in grants) {
+      if ((root == null || grant.length > root.length) &&
+          (target == grant || _isSafChildPath(grant, target))) {
+        root = grant;
+      }
+    }
+    return root;
+  }
+
+  static Directory? _findDirectoryToDelete(
+    String target,
+    String storageRoot, {
+    bool allowSafRoot = false,
+  }) {
     if (target.startsWith('android://')) {
       var root = _safTreeRoot(target);
       if (storageRoot.startsWith('android://')) {
         root = storageRoot;
       } else if (!target.startsWith('android://tree:')) {
         // 旧版外置存储授权 ID 可包含子目录，沿用插件的最长授权根规则。
-        final grants = Directory('android://').listSync(followLinks: false);
-        for (final grant in grants.whereType<Directory>()) {
-          final grantedRoot =
-              'android://${grant.path.substring('android:///'.length)}';
-          if (grantedRoot.length > root.length &&
-              (target == grantedRoot || _isSafChildPath(grantedRoot, target))) {
-            root = grantedRoot;
-          }
-        }
+        root = _matchingSafGrant(target, _safGrantRoots()) ?? root;
       }
+      if (target == root && allowSafRoot) return Directory(root);
       if (!_isSafChildPath(root, target)) {
         throw FileSystemException(
           'Refusing to delete the SAF storage root',
@@ -2105,43 +2265,178 @@ class LocalManager with ChangeNotifier {
         );
   }
 
-  /// Deletes the directories in a separate isolate to avoid blocking the UI thread.
-  static void _deleteDirectories(List<String> paths) {
-    if (paths.isEmpty) return;
-    final root = LocalManager().path;
-    Isolate.run(() async {
+  static Future<({Map<String, String> failures, List<String> errors})>
+  _deleteChapterDirectories(
+    String baseDir,
+    String? relativeDirectory,
+    bool useOriginalNames,
+    Set<String> indexed,
+    Set<String> selected,
+    List<String> otherDirectories,
+    List<String> downloads,
+    String libraryRoot,
+    String dataRoot,
+  ) => Isolate.run(
+    () => overrideIO(() {
+      const unsafe = 'This comic folder cannot be safely removed.';
+      const inaccessible =
+          'Could not access the comic folder. Check storage access and try again.';
+      final failures = <String, String>{};
       final errors = <String>[];
-      await SAFTaskWorker().init();
-      await overrideIO(() async {
-        for (final path in paths) {
-          try {
-            if (root.startsWith('android://') &&
-                path.startsWith('android://') &&
-                !_isSafChildPath(root, path)) {
+      final result = (failures: failures, errors: errors);
+      void rejectAll(String reason) =>
+          failures.addAll({for (final id in selected) id: reason});
+
+      final isSaf = baseDir.startsWith('android://');
+      if (isSaf && !App.isAndroid) {
+        rejectAll(unsafe);
+        return result;
+      }
+      final base = _storagePathKey(baseDir);
+      final library = _storagePathKey(libraryRoot);
+      final data = _storagePathKey(dataRoot);
+      try {
+        if (relativeDirectory != null) {
+          validateFileNameComponent(relativeDirectory);
+        }
+      } on FormatException {
+        rejectAll(unsafe);
+        return result;
+      }
+      if (!isSaf &&
+          (!p.isAbsolute(baseDir) ||
+              ((relativeDirectory != null ||
+                      p.isWithin(libraryRoot, baseDir)) &&
+                  !p.isWithin(library, base)))) {
+        rejectAll(unsafe);
+        return result;
+      }
+
+      final directories = <String, ({String name, String path, String key})>{};
+      final owners = <String, int>{};
+      for (final id in indexed) {
+        final downloadName = getChapterDirectoryName(id);
+        final name = useOriginalNames ? id : downloadName;
+        if (useOriginalNames && Platform.isWindows && name != downloadName) {
+          continue;
+        }
+        try {
+          validateFileNameComponent(name);
+        } on FormatException {
+          continue;
+        }
+        final target = FilePath.join(baseDir, name);
+        final key = _storagePathKey(target);
+        directories[id] = (name: name, path: target, key: key);
+        owners.update(key, (count) => count + 1, ifAbsent: () => 1);
+      }
+
+      final Directory? comicDirectory;
+      final childrenByName = <String, List<FileSystemEntity>>{};
+      var storageRoot = libraryRoot;
+      Set<String> safGrantKeys = const {};
+      try {
+        if (isSaf) {
+          final grants = _safGrantRoots();
+          safGrantKeys = grants.map(_storagePathKey).toSet();
+          if (relativeDirectory == null) {
+            // 重绑后，绝对路径仍属于旧授权，按实际持久授权根枚举。
+            final grant = _matchingSafGrant(baseDir, grants);
+            if (grant == null) {
               throw FileSystemException(
-                'Refusing to delete outside the SAF library',
-                path,
+                'No SAF grant for comic directory',
+                baseDir,
               );
             }
-            final directory = Directory(path);
-            if (directory.existsSync()) await directory.delete(recursive: true);
-          } catch (error) {
-            errors.add('Failed to delete $path: $error');
+            storageRoot = grant;
           }
         }
-      });
-      return errors;
-    }).then<void>(
-      (errors) {
-        for (final error in errors) {
-          Log.error('LocalManager', error);
+        comicDirectory = _findDirectoryToDelete(
+          baseDir,
+          storageRoot,
+          allowSafRoot: true,
+        );
+        if ((isSaf || useOriginalNames) && comicDirectory != null) {
+          // 按原名精确匹配；SAF 还需要复用枚举返回的句柄。
+          for (final child in comicDirectory.listSync(followLinks: false)) {
+            (childrenByName[child.name] ??= []).add(child);
+          }
         }
-      },
-      onError: (Object error, StackTrace stack) {
-        Log.error('LocalManager', 'Directory cleanup failed: $error', stack);
-      },
-    );
-  }
+      } on FileSystemException catch (error) {
+        errors.add('Could not open chapter directory: $error');
+        rejectAll(inaccessible);
+        return result;
+      }
+
+      final otherKeys = otherDirectories.map(_storagePathKey).toSet();
+      final downloadKeys = downloads.map(_storagePathKey).toSet();
+      for (final id in selected) {
+        final target = directories[id];
+        if (target == null ||
+            !_canDeleteDirectory(target.path, storageRoot) ||
+            (isSaf
+                ? !_isSafChildPath(base, target.key)
+                : !p.equals(p.dirname(target.key), base)) ||
+            _containsDeletionPath(target.key, library) ||
+            _containsDeletionPath(target.key, data) ||
+            safGrantKeys.any(
+              (grant) => _containsDeletionPath(target.key, grant),
+            ) ||
+            owners[target.key] != 1) {
+          failures[id] = unsafe;
+          continue;
+        }
+        if (downloadKeys.any((key) => _deletionPathsOverlap(target.key, key))) {
+          failures[id] = 'The comic is downloading';
+          continue;
+        }
+        if (otherKeys.any((key) => _deletionPathsOverlap(target.key, key))) {
+          failures[id] = 'Another comic uses this folder.';
+          continue;
+        }
+        if (comicDirectory == null) continue;
+
+        var attemptedDeletion = false;
+        try {
+          final Directory? directory;
+          if (isSaf || useOriginalNames) {
+            final entries = childrenByName[target.name];
+            if (entries == null) {
+              if (useOriginalNames &&
+                  (childrenByName.containsKey(getChapterDirectoryName(id)) ||
+                      (!isSaf &&
+                          FileSystemEntity.typeSync(
+                                target.path,
+                                followLinks: false,
+                              ) !=
+                              FileSystemEntityType.notFound))) {
+                failures[id] = unsafe;
+              }
+              continue;
+            }
+            if (entries.length != 1 || entries.single is! Directory) {
+              throw FileSystemException(
+                'Invalid chapter directory',
+                target.path,
+              );
+            }
+            directory = entries.single as Directory;
+          } else {
+            directory = _findDirectoryToDelete(target.path, baseDir);
+          }
+          if (directory == null) continue;
+          attemptedDeletion = true;
+          directory.deleteSync(recursive: true);
+        } on FileSystemException catch (error) {
+          errors.add('Chapter directory cleanup failed: $error');
+          failures[id] = attemptedDeletion
+              ? 'Some local files may already be gone. Check storage access and try again.'
+              : inaccessible;
+        }
+      }
+      return result;
+    }),
+  );
 
   static String getChapterDirectoryName(String name) {
     var builder = StringBuffer();

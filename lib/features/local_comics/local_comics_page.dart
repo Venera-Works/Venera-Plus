@@ -1108,7 +1108,7 @@ void showDeleteChaptersPopWindow(
   final comic = manager.find(selectedComic.id, selectedComic.comicType);
   if (comic == null) return;
 
-  var selectedChapters = <String>[];
+  final selectedChapters = <String>{};
   final available = _deletableChapterIds(comic);
   if (available.isEmpty) return;
   final chapterIds = <String>[];
@@ -1120,9 +1120,11 @@ void showDeleteChaptersPopWindow(
     }
   }
   chapterIds.addAll(available);
+  var deleting = false;
+  LocalChapterDeleteResult? lastResult;
 
-  showPopUpWidget(
-    context,
+  late final PopUpWidget<void> route;
+  route = PopUpWidget<void>(
     PopUpWidgetScaffold(
       title: "Delete Chapters".tl,
       body: StatefulBuilder(
@@ -1138,39 +1140,83 @@ void showDeleteChaptersPopWindow(
                     return CheckboxListTile(
                       title: Text(chapter),
                       value: selectedChapters.contains(id),
-                      onChanged: (v) {
-                        setState(() {
-                          if (v == true) {
-                            selectedChapters.add(id);
-                          } else {
-                            selectedChapters.remove(id);
-                          }
-                        });
+                      subtitle: switch (lastResult?.failures[id]) {
+                        final reason? => Text(reason.tl),
+                        null => null,
                       },
+                      onChanged: deleting
+                          ? null
+                          : (v) {
+                              setState(() {
+                                if (v == true) {
+                                  selectedChapters.add(id);
+                                } else {
+                                  selectedChapters.remove(id);
+                                }
+                              });
+                            },
                     );
                   },
                 ),
               ),
+              if (lastResult case final result?)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    'Success: @a, Failed: @b'.tlParams({
+                      'a': result.deleted,
+                      'b': result.failures.length,
+                    }),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.all(8.0),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
                     FilledButton(
-                      onPressed: () {
-                        Navigator.of(context, rootNavigator: true).pop();
-                        final current = manager.find(comic.id, comic.comicType);
-                        if (current == null ||
-                            current.createdAt != comic.createdAt ||
-                            current.directory != comic.directory) {
-                          return;
-                        }
-                        final deletable = _deletableChapterIds(current);
-                        manager.deleteComicChapters(
-                          current,
-                          selectedChapters.where(deletable.contains).toList(),
-                        );
-                      },
+                      onPressed: deleting || selectedChapters.isEmpty
+                          ? null
+                          : () async {
+                              if (deleting) return;
+                              setState(() => deleting = true);
+                              final loading = showLoadingDialog(
+                                context,
+                                allowCancel: false,
+                              );
+                              final LocalChapterDeleteResult result;
+                              try {
+                                result = await manager.deleteComicChapters(
+                                  comic,
+                                  selectedChapters.toList(),
+                                );
+                              } finally {
+                                loading.close();
+                                if (context.mounted) {
+                                  setState(() => deleting = false);
+                                }
+                              }
+                              if (!context.mounted) return;
+                              if (result.failures.isEmpty) {
+                                if (route.isCurrent) {
+                                  route.navigator?.pop();
+                                } else if (route.isActive) {
+                                  route.navigator?.removeRoute(route);
+                                }
+                                return;
+                              }
+                              setState(() {
+                                chapterIds.removeWhere(
+                                  (id) =>
+                                      selectedChapters.contains(id) &&
+                                      !result.failures.containsKey(id),
+                                );
+                                selectedChapters.retainAll(
+                                  result.failures.keys,
+                                );
+                                lastResult = result;
+                              });
+                            },
                       child: Text("Submit".tl),
                     ),
                   ],
@@ -1182,4 +1228,5 @@ void showDeleteChaptersPopWindow(
       ),
     ),
   );
+  unawaited(Navigator.of(context, rootNavigator: true).push(route));
 }
