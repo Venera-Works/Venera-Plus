@@ -27,13 +27,13 @@ void main() {
       return null;
     });
 
-    final oldReader = ReaderSystemBarsController();
-    final newReader = ReaderSystemBarsController();
-    final oldEnter = oldReader.enter(hidden: false);
+    final oldReader = ReaderSystemBarsController(shouldHide: () => false);
+    final newReader = ReaderSystemBarsController(shouldHide: () => true);
+    final oldEnter = oldReader.attach(null);
     await tester.pump();
     expect(requests, [false]);
 
-    final newEnter = newReader.enter(hidden: true);
+    final newEnter = newReader.attach(null);
     final oldExit = oldReader.dispose();
     await tester.pump();
     expect(requests, [false]);
@@ -53,10 +53,10 @@ void main() {
       requests.add((call.arguments as Map)['hidden'] as bool);
       return null;
     });
-    final first = ReaderSystemBarsController();
-    final second = ReaderSystemBarsController();
-    await first.enter(hidden: true);
-    await second.enter(hidden: false);
+    final first = ReaderSystemBarsController(shouldHide: () => true);
+    final second = ReaderSystemBarsController(shouldHide: () => false);
+    await first.attach(null);
+    await second.attach(null);
     await second.dispose();
     expect(requests, [true, false, true]);
     await first.dispose();
@@ -84,8 +84,8 @@ void main() {
           return null;
         });
 
-        final controller = ReaderSystemBarsController();
-        await controller.enter(hidden: true);
+        final controller = ReaderSystemBarsController(shouldHide: () => true);
+        await controller.attach(null);
         await controller.dispose();
         expect(nativeMethods, everyElement('setReaderSystemBarsHidden'));
         expect(
@@ -99,5 +99,55 @@ void main() {
       },
       variant: TargetPlatformVariant.only(platform),
     );
+  }
+
+  for (final sdkInt in [28, 29]) {
+    for (final exit in [false, true]) {
+      testWidgets(
+        'Android API $sdkInt clears Flutter immersion on ${exit ? 'exit' : 'show'}',
+        (tester) async {
+          final requests = <Object?>[];
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            final hidden = (call.arguments as Map)['hidden'] as bool;
+            requests.add('native $hidden');
+            if (hidden) throw PlatformException(code: 'SYSTEM_BARS_ERROR');
+            return null;
+          });
+          messenger.setMockMethodCallHandler(SystemChannels.platform, (
+            call,
+          ) async {
+            if (call.method == 'SystemChrome.setEnabledSystemUIMode' ||
+                call.method == 'SystemChrome.setEnabledSystemUIOverlays') {
+              requests.add(call.arguments);
+            }
+            return null;
+          });
+
+          var hidden = true;
+          final controller = ReaderSystemBarsController(
+            shouldHide: () => hidden,
+            readSdkInt: () async => sdkInt,
+          );
+          await controller.attach(null);
+          expect(requests, ['native true', 'SystemUiMode.immersive']);
+          if (exit) {
+            await controller.dispose();
+          } else {
+            hidden = false;
+            await controller.update();
+          }
+          expect(requests, [
+            'native true',
+            'SystemUiMode.immersive',
+            'native false',
+            sdkInt == 28
+                ? ['SystemUiOverlay.top', 'SystemUiOverlay.bottom']
+                : 'SystemUiMode.edgeToEdge',
+          ]);
+          if (!exit) await controller.dispose();
+        },
+        variant: android,
+      );
+    }
   }
 }

@@ -10,6 +10,10 @@ import 'package:flutter/widgets.dart';
 
 Future<int?>? _androidSdkInt;
 
+Future<int?> loadReaderAndroidSdkInt() => Platform.isAndroid
+    ? (_androidSdkInt ??= _readAndroidSdkInt())
+    : Future.value();
+
 Future<int?> _readAndroidSdkInt() async {
   try {
     return (await DeviceInfoPlugin().androidInfo).version.sdkInt;
@@ -62,9 +66,7 @@ mixin ReaderOrientationState<T extends StatefulWidget> on State<T> {
   }
 
   @protected
-  Future<int?> readReaderAndroidSdkInt() => Platform.isAndroid
-      ? (_androidSdkInt ??= _readAndroidSdkInt())
-      : Future.value();
+  Future<int?> readReaderAndroidSdkInt() => loadReaderAndroidSdkInt();
 
   Future<void> _checkOrientationRestriction() async {
     final sdkInt = await readReaderAndroidSdkInt();

@@ -900,12 +900,13 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         comicId: context.reader.cid,
         comicSource: context.reader.type.sourceKey,
         onChanged: (key) {
-          if (key == "readerMode") {
+          final scopeChanged = key == 'comicSpecificSettings';
+          if (key == "readerMode" || scopeChanged) {
             context.reader.mode = ReaderMode.fromKey(
               appdata.settings.getReaderSetting(
                 context.reader.cid,
                 context.reader.type.sourceKey,
-                key,
+                'readerMode',
               ),
             );
           }
@@ -932,7 +933,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
               key == "splitDualPageInvert") {
             update();
           }
-          if (key == "showSystemStatusBar") {
+          if (key == "showSystemStatusBar" || scopeChanged) {
             _applySystemUiMode();
             update();
           }

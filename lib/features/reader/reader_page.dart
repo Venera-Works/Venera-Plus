@@ -182,7 +182,10 @@ class ReaderState extends State<Reader>
   late final AutoReadingController autoReadingController;
   AutoReadingController get autoReading => autoReadingController;
   final _screenAwake = ReaderScreenAwakeController(supported: App.isMobile);
-  final _systemBars = ReaderSystemBarsController();
+  late final _systemBars = ReaderSystemBarsController(
+    shouldHide: () => !_toolbarOpen && !_showSystemStatusBar,
+  );
+  bool _toolbarOpen = false;
   bool _foreground = true;
   final diagnostics = ReaderDiagnostics();
   int _diagnosticGeneration = 0;
@@ -234,8 +237,10 @@ class ReaderState extends State<Reader>
 
   bool get _showSystemStatusBar => readerSetting('showSystemStatusBar') == true;
 
-  Future<void> applyReaderSystemUiMode({required bool toolbarOpen}) =>
-      _systemBars.setHidden(!toolbarOpen && !_showSystemStatusBar);
+  Future<void> applyReaderSystemUiMode({required bool toolbarOpen}) {
+    _toolbarOpen = toolbarOpen;
+    return _systemBars.update();
+  }
 
   @override
   void update() {
@@ -454,7 +459,6 @@ class ReaderState extends State<Reader>
       unawaited(_resolveInitialReadingProgress(catalog));
     }
     _readingSession = createReadingSessionTracker();
-    unawaited(_systemBars.enter(hidden: !_showSystemStatusBar));
     if (appdata.settings.getReaderSetting(
       cid,
       type.sourceKey,
@@ -484,6 +488,10 @@ class ReaderState extends State<Reader>
     }
 
     super.initState();
+    final lifecycleState = WidgetsBinding.instance.lifecycleState;
+    _systemBars.setForeground(
+      lifecycleState == null || lifecycleState == AppLifecycleState.resumed,
+    );
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -624,6 +632,8 @@ class ReaderState extends State<Reader>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    unawaited(_systemBars.attach(ModalRoute.of(context)));
+    _systemBars.imeVisibilityChanged(View.of(context).viewInsets.bottom > 0);
     if (!_isInitialized) {
       initImagesPerPage(pageValue);
       _isInitialized = true;
@@ -749,8 +759,14 @@ class ReaderState extends State<Reader>
   }
 
   @override
+  void didChangeMetrics() {
+    _systemBars.imeVisibilityChanged(View.of(context).viewInsets.bottom > 0);
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    _systemBars.setForeground(_foreground);
     if (!_foreground) stopDiagnostics(ReaderDiagnosticStop.background);
     autoReadingController.pause(
       'lifecycle',

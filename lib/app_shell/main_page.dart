@@ -3,6 +3,7 @@ import 'package:venera_plus/app_shell/home_page.dart';
 import 'package:venera_plus/app_shell/library_page.dart';
 import 'package:venera_plus/features/discovery/discovery.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
+import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/search/search.dart';
 import 'package:venera_plus/features/settings/settings.dart';
 import 'package:venera_plus/features/sync/sync.dart';
@@ -24,6 +25,7 @@ class MainPage extends StatefulWidget {
 
 class _MainPageState extends State<MainPage> {
   late final NaviObserver _observer;
+  final _readerSystemBarsObserver = ReaderSystemBarsNavigatorObserver();
   GlobalKey<NavigatorState>? _navigatorKey;
   final _naviPaneKey = GlobalKey<NaviPaneState>();
   final _libraryKey = GlobalKey<LibraryPageState>();
@@ -112,6 +114,7 @@ class _MainPageState extends State<MainPage> {
       key: _naviPaneKey,
       initialPage: index,
       observer: _observer,
+      additionalNavigatorObservers: [_readerSystemBarsObserver],
       navigatorKey: _navigatorKey!,
       paneItems: [
         PaneItemEntry(

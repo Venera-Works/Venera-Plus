@@ -46,6 +46,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var appUpdateChannel: MethodChannel? = null
     private var installPermissionRequest: MethodChannel.Result? = null
     private var readerSystemBarsHidden = false
+    private var pendingReaderSystemBarsHidden: Boolean? = null
 
     var volumeListen = VolumeListen()
     var listening = false
@@ -86,18 +87,29 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onPostResume() {
         super.onPostResume()
         // Flutter 会在 onPostResume 中恢复系统栏配置。
-        if (readerSystemBarsHidden) applyReaderSystemBars()
+        restoreReaderSystemBars()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && readerSystemBarsHidden) applyReaderSystemBars()
+        if (hasFocus) restoreReaderSystemBars()
     }
 
-    private fun applyReaderSystemBars() {
+    private fun restoreReaderSystemBars() {
+        val hidden = pendingReaderSystemBarsHidden ?: readerSystemBarsHidden.takeIf { it } ?: return
+        try {
+            applyReaderSystemBars(hidden)
+        } catch (error: Exception) {
+            Log.w("ReaderSystemBars", "Failed to restore system bars", error)
+        }
+    }
+
+    private fun applyReaderSystemBars(hidden: Boolean) {
+        // 窗口暂时不可用时保留最新有效请求，重新获得焦点后重试。
+        pendingReaderSystemBarsHidden = hidden
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        if (readerSystemBarsHidden) {
+        if (hidden) {
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -105,6 +117,8 @@ class MainActivity : FlutterFragmentActivity() {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
+        readerSystemBarsHidden = hidden
+        pendingReaderSystemBarsHidden = null
     }
 
     private fun handleSharedText(text: String) {
@@ -334,8 +348,22 @@ class MainActivity : FlutterFragmentActivity() {
                 }
 
                 "setReaderSystemBarsHidden" -> {
-                    readerSystemBarsHidden = call.argument<Boolean>("hidden") ?: false
-                    applyReaderSystemBars()
+                    val hidden = if (call.arguments is Map<*, *>) {
+                        call.argument<Any?>("hidden") as? Boolean
+                    } else {
+                        null
+                    }
+                    if (hidden == null) {
+                        res.error("INVALID_ARGUMENTS", "hidden must be a boolean", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        applyReaderSystemBars(hidden)
+                    } catch (error: Exception) {
+                        Log.w("ReaderSystemBars", "Failed to change system bars", error)
+                        res.error("SYSTEM_BARS_ERROR", error.message, null)
+                        return@setMethodCallHandler
+                    }
                     res.success(null)
                 }
 

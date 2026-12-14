@@ -24,6 +24,7 @@ import 'package:venera_plus/features/reader/scaffold.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/image_provider/reader_image.dart';
@@ -43,6 +44,7 @@ void main() {
   const settings = {
     'comicSpecificSettings': <String, dynamic>{},
     'deviceSpecificSettings': <String, dynamic>{},
+    'deviceId': 'reader-widget-test',
     'readerMode': 'galleryLeftToRight',
     'enableTurnPageByVolumeKey': false,
     'enableClockAndBatteryInfoInReader': false,
@@ -77,6 +79,8 @@ void main() {
     LocalFavoritesManager.cache = _Favorites();
     DataSync.instance = _Sync();
     settings.forEach((key, value) => appdata.settings[key] = value);
+    appdata.settings['comicSpecificSettings'] = <String, dynamic>{};
+    appdata.settings['deviceSpecificSettings'] = <String, dynamic>{};
   });
 
   tearDown(() {
@@ -97,6 +101,7 @@ void main() {
     final key = GlobalKey<_ReaderState>();
     await tester.pumpWidget(
       MaterialApp(
+        navigatorObservers: [ReaderSystemBarsNavigatorObserver()],
         home: _Reader(key: key, useContinuousMode: useContinuousMode),
       ),
     );
@@ -121,96 +126,349 @@ void main() {
           .toList() ??
       [];
 
-  testWidgets(
-    '阅读器在工具栏、设置切换、转场和退出时更新 Android 系统栏',
-    (tester) async {
-      const channel = MethodChannel('venera/method_channel');
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      final requests = <bool>[];
-      final nativeMethods = <String>[];
-      final flutterModes = <String>[];
-      messenger.setMockMethodCallHandler(channel, (call) async {
-        nativeMethods.add(call.method);
+  ({List<bool> requests, List<String> flutterModes}) recordSystemBars() {
+    const channel = MethodChannel('venera/method_channel');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final requests = <bool>[];
+    final flutterModes = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'setReaderSystemBarsHidden') {
         requests.add((call.arguments as Map)['hidden'] as bool);
-        return null;
-      });
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-        if (call.method == 'SystemChrome.setEnabledSystemUIMode') {
-          flutterModes.add(call.arguments as String);
-        }
-        return null;
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-      );
-      appdata.settings['showSystemStatusBar'] = false;
-      final oldReader = await openReader(tester, ReaderMode.galleryLeftToRight);
-      expect(requests, [true]);
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setEnabledSystemUIMode') {
+        flutterModes.add(call.arguments as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    return (requests: requests, flutterModes: flutterModes);
+  }
 
-      final scaffold = tester.state<ReaderScaffoldState>(
-        find.byType(ReaderScaffold),
+  Future<void> openReaderSettings(WidgetTester tester) async {
+    tester
+        .state<ReaderScaffoldState>(find.byType(ReaderScaffold))
+        .openSetting();
+    tester.binding.scheduleFrame();
+    await tester.pumpAndSettle();
+  }
+
+  Future<Finder> statusBarToggle(WidgetTester tester) async {
+    final setting = find.byWidgetPredicate(
+      (widget) =>
+          widget is SwitchSetting && widget.settingKey == 'showSystemStatusBar',
+    );
+    await tester.scrollUntilVisible(setting, 300, maxScrolls: 40);
+    return find.descendant(of: setting, matching: find.byType(Switch));
+  }
+
+  Future<void> waitForSettingsSave(WidgetTester tester) async {
+    bool? saved;
+    await runWidgetIo(tester, () async {
+      saved = await appdata.waitForQueuedDataSaves();
+    });
+    expect(saved, isTrue);
+  }
+
+  Future<void> tapSetting(WidgetTester tester, Finder target) async {
+    // 设置的共享写队列需要跨测试使用同一个真实调度器。
+    await tester.runAsync(() => tester.tap(target));
+  }
+
+  final android = TargetPlatformVariant.only(TargetPlatform.android);
+
+  testWidgets('阅读器在工具栏、设置切换、转场和退出时更新 Android 系统栏', (tester) async {
+    final (:requests, :flutterModes) = recordSystemBars();
+    appdata.settings['showSystemStatusBar'] = false;
+    final oldReader = await openReader(tester, ReaderMode.galleryLeftToRight);
+    expect(requests, [true]);
+
+    final scaffold = tester.state<ReaderScaffoldState>(
+      find.byType(ReaderScaffold),
+    );
+    scaffold.openOrClose();
+    await tester.pumpAndSettle();
+    expect(requests, [true, false]);
+    scaffold.openOrClose();
+    await tester.pumpAndSettle();
+    expect(requests, [true, false, true]);
+
+    await openReaderSettings(tester);
+    final toggle = await statusBarToggle(tester);
+    expect(tester.widget<Switch>(toggle).onChanged, isNotNull);
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    await tapSetting(tester, toggle);
+    await tester.pump();
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+    expect(appdata.settings['showSystemStatusBar'], isTrue);
+    expect(requests.last, isFalse);
+    await tapSetting(tester, toggle);
+    await tester.pump();
+    expect(appdata.settings['showSystemStatusBar'], isFalse);
+    expect(requests, [true, false, true, false, true]);
+    await waitForSettingsSave(tester);
+
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    navigator.pop();
+    await tester.pumpAndSettle();
+    final newReaderKey = GlobalKey<_ReaderState>();
+    final beforeReplacement = requests.length;
+    unawaited(
+      navigator.pushReplacement(
+        MaterialPageRoute<void>(builder: (_) => _Reader(key: newReaderKey)),
+      ),
+    );
+    await tester.pump();
+    expect(newReaderKey.currentState, isNotNull);
+    expect(requests.last, isTrue);
+    final countAfterNewReader = requests.length;
+    await tester.pumpAndSettle();
+    expect(oldReader.mounted, isFalse);
+    expect(requests.length, countAfterNewReader);
+    expect(requests.skip(beforeReplacement), [true]);
+
+    final beforePush = requests.length;
+    final pushedReaderKey = GlobalKey<_ReaderState>();
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(builder: (_) => _Reader(key: pushedReaderKey)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(pushedReaderKey.currentState, isNotNull);
+    expect(requests.skip(beforePush), [true]);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    expect(requests.skip(beforePush), [true, false]);
+    expect(flutterModes, isEmpty);
+  }, variant: android);
+
+  testWidgets('根导航锁页覆盖内层阅读器，弹层保留阅读器系统栏状态', (tester) async {
+    final (:requests, flutterModes: _) = recordSystemBars();
+    appdata.settings['showSystemStatusBar'] = false;
+    final root = GlobalKey<NavigatorState>();
+    final reader = GlobalKey<_ReaderState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: root,
+        navigatorObservers: [ReaderSystemBarsNavigatorObserver()],
+        home: Navigator(
+          observers: [ReaderSystemBarsNavigatorObserver()],
+          onGenerateRoute: (_) =>
+              AppPageRoute<void>(builder: (_) => _Reader(key: reader)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, [true]);
+    unawaited(
+      showModalBottomSheet<void>(
+        context: reader.currentContext!,
+        useRootNavigator: true,
+        builder: (_) => const Text('阅读器弹层'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('阅读器弹层'), findsOneWidget);
+    expect(requests, [true]);
+
+    unawaited(
+      root.currentState!.push(
+        AppPageRoute<void>(builder: (_) => const Scaffold(body: Text('锁页'))),
+      ),
+    );
+    await tester.pump();
+    expect(requests, [true, false]);
+    await tester.pumpAndSettle();
+    expect(find.text('锁页'), findsOneWidget);
+    root.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('阅读器弹层'), findsOneWidget);
+    expect(requests, [true, false, true]);
+    root.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(requests, [true, false, true]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(requests, [true, false, true, false]);
+  }, variant: android);
+
+  testWidgets('从新阅读器经详情页返回，旧阅读器读取最新设备偏好', (tester) async {
+    final (:requests, flutterModes: _) = recordSystemBars();
+    appdata.settings['showSystemStatusBar'] = false;
+    appdata.settings.setEnabledDeviceSpecificSettings(true);
+    appdata.settings.setDeviceReaderSetting('showSystemStatusBar', false);
+    final firstReader = await openReader(tester, ReaderMode.galleryLeftToRight);
+    expect(requests, [true]);
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      navigator.push(
+        AppPageRoute<void>(builder: (_) => const Scaffold(body: Text('详情'))),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, [true, false]);
+    final secondReader = GlobalKey<_ReaderState>();
+    unawaited(
+      navigator.push(
+        AppPageRoute<void>(
+          builder: (_) => _Reader(key: secondReader, comicId: 'second-book'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(secondReader.currentState, isNotNull);
+    expect(requests, [true, false, true]);
+
+    await openReaderSettings(tester);
+    await tapSetting(tester, await statusBarToggle(tester));
+    await tester.pump();
+    expect(requests, [true, false, true, false]);
+    expect(
+      appdata.settings.getDeviceReaderSetting('showSystemStatusBar'),
+      isTrue,
+    );
+    expect(appdata.settings['showSystemStatusBar'], isFalse);
+    await waitForSettingsSave(tester);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('详情'), findsOneWidget);
+    expect(requests.last, isFalse);
+    final beforeReturn = requests.length;
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(firstReader.mounted, isTrue);
+    expect(find.byKey(_comicKey), findsOneWidget);
+    expect(requests.skip(beforeReturn), [false]);
+  }, variant: android);
+
+  for (final clear in [false, true]) {
+    testWidgets('${clear ? '清除' : '禁用'}单本设置后即时应用并保存系统栏偏好', (tester) async {
+      final (:requests, flutterModes: _) = recordSystemBars();
+      const comicId = 'pull-book';
+      const source = 'local';
+      appdata.settings['showSystemStatusBar'] = !clear;
+      if (clear) {
+        appdata.settings.setEnabledDeviceSpecificSettings(true);
+        appdata.settings.setDeviceReaderSetting('showSystemStatusBar', true);
+      }
+      appdata.settings.setEnabledComicSpecificSettings(comicId, source, true);
+      appdata.settings.setReaderSetting(
+        comicId,
+        source,
+        'showSystemStatusBar',
+        false,
       );
-      scaffold.openOrClose();
+      await openReader(tester, ReaderMode.galleryLeftToRight);
+      expect(requests, [true]);
+      await openReaderSettings(tester);
+
+      if (clear) {
+        await tester.tap(
+          find.text('Clear specific reader settings for this comic'),
+        );
+        await tester.pumpAndSettle();
+        await tapSetting(tester, find.widgetWithText(FilledButton, 'Reset'));
+      } else {
+        await tapSetting(
+          tester,
+          find.widgetWithText(SwitchListTile, 'Enable comic specific settings'),
+        );
+      }
       await tester.pumpAndSettle();
       expect(requests, [true, false]);
-      scaffold.openOrClose();
-      await tester.pumpAndSettle();
-      expect(requests, [true, false, true]);
-
-      scaffold.openSetting();
-      tester.binding.scheduleFrame();
-      await tester.pumpAndSettle();
-      final setting = find.byWidgetPredicate(
-        (widget) =>
-            widget is SwitchSetting &&
-            widget.settingKey == 'showSystemStatusBar',
-      );
-      await tester.scrollUntilVisible(setting, 300, maxScrolls: 40);
-      final toggle = find.descendant(
-        of: setting,
-        matching: find.byType(Switch),
-      );
-      expect(tester.widget<Switch>(toggle).onChanged, isNotNull);
-      expect(tester.widget<Switch>(toggle).value, isFalse);
-      await tester.tap(toggle);
-      await tester.pump();
-      expect(tester.widget<Switch>(toggle).value, isTrue);
-      expect(appdata.settings['showSystemStatusBar'], isTrue);
-      expect(requests.last, isFalse);
-      await tester.tap(toggle);
-      await tester.pump();
-      expect(appdata.settings['showSystemStatusBar'], isFalse);
-      expect(requests, [true, false, true, false, true]);
-      bool? saved;
-      await runWidgetIo(tester, () async {
-        saved = await appdata.waitForQueuedDataSaves();
-      });
-      expect(saved, isTrue);
-
-      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
-      navigator.pop();
-      await tester.pumpAndSettle();
-      final newReaderKey = GlobalKey<_ReaderState>();
-      unawaited(
-        navigator.pushReplacement(
-          MaterialPageRoute<void>(builder: (_) => _Reader(key: newReaderKey)),
+      expect(
+        appdata.settings.getReaderSetting(
+          comicId,
+          source,
+          'showSystemStatusBar',
         ),
+        isTrue,
       );
-      await tester.pumpAndSettle();
-      expect(oldReader.mounted, isFalse);
-      expect(newReaderKey.currentState, isNotNull);
-      expect(requests, [true, false, true, false, true, true]);
+      await waitForSettingsSave(tester);
+      final saved =
+          jsonDecode(File('${directory.path}/appdata.json').readAsStringSync())
+              as Map;
+      final comicSettings =
+          saved['settings']['comicSpecificSettings']['$comicId@$source'];
+      if (clear) {
+        expect(comicSettings, isNull);
+      } else {
+        expect(comicSettings['enabled'], isFalse);
+        expect(comicSettings['showSystemStatusBar'], isFalse);
+      }
+    }, variant: android);
+  }
 
-      await tester.pumpWidget(const SizedBox.shrink());
+  testWidgets('IME 收起重申沉浸模式，打开工具栏或退出会取消重申', (tester) async {
+    final (:requests, flutterModes: _) = recordSystemBars();
+    appdata.settings['showSystemStatusBar'] = false;
+    addTearDown(tester.view.resetViewInsets);
+    await openReader(tester, ReaderMode.galleryLeftToRight);
+    expect(requests, [true]);
+
+    Future<void> closeKeyboard() async {
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
       await tester.pump();
-      expect(requests, [true, false, true, false, true, true, false]);
-      expect(nativeMethods, everyElement('setReaderSystemBarsHidden'));
-      expect(flutterModes, isEmpty);
-    },
-    variant: TargetPlatformVariant.only(TargetPlatform.android),
-  );
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pump();
+    }
+
+    await closeKeyboard();
+    await tester.pump(const Duration(seconds: 1));
+    expect(requests, [true, true]);
+
+    final scaffold = tester.state<ReaderScaffoldState>(
+      find.byType(ReaderScaffold),
+    );
+    for (final alreadyOpen in [false, true]) {
+      final beforeClose = requests.length;
+      if (alreadyOpen) {
+        scaffold.openOrClose();
+        await tester.pump();
+      }
+      await closeKeyboard();
+      if (!alreadyOpen) {
+        scaffold.openOrClose();
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(requests.skip(beforeClose), [false]);
+      scaffold.openOrClose();
+      await tester.pump();
+      expect(requests.skip(beforeClose), [false, true]);
+      await tester.pump(const Duration(milliseconds: 799));
+      expect(requests.skip(beforeClose), [false, true]);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(requests.skip(beforeClose), [false, true, true]);
+      await tester.pump(const Duration(seconds: 1));
+      expect(requests.skip(beforeClose), [false, true, true]);
+    }
+
+    final beforeOpen = requests.length;
+    scaffold.openOrClose();
+    await tester.pump();
+    await closeKeyboard();
+    await tester.pump(const Duration(seconds: 1));
+    expect(requests.skip(beforeOpen), [false]);
+    scaffold.openOrClose();
+    await tester.pump();
+
+    await closeKeyboard();
+    final beforeExit = requests.length;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+    expect(requests.skip(beforeExit), [false]);
+  }, variant: android);
 
   testWidgets('惯性滚动中第一次点按仅截停，停稳后立即响应', (tester) async {
     const viewport = Size(400, 600);
@@ -870,23 +1128,26 @@ class _WaterfallHitSource extends Fake implements ComicSource {
 }
 
 class _Reader extends Reader {
-  _Reader({required super.key, this.useContinuousMode = false})
-    : super(
-        type: ComicType.local,
-        cid: 'pull-book',
-        name: 'Pull book',
-        chapters: null,
-        history: History.fromMap({
-          'id': 'pull-book',
-          'type': 0,
-          'time': 1000,
-          'title': 'Pull book',
-          'ep': 1,
-          'page': 1,
-        }),
-        author: '',
-        tags: const [],
-      );
+  _Reader({
+    required super.key,
+    this.useContinuousMode = false,
+    String comicId = 'pull-book',
+  }) : super(
+         type: ComicType.local,
+         cid: comicId,
+         name: 'Pull book',
+         chapters: null,
+         history: History.fromMap({
+           'id': comicId,
+           'type': 0,
+           'time': 1000,
+           'title': 'Pull book',
+           'ep': 1,
+           'page': 1,
+         }),
+         author: '',
+         tags: const [],
+       );
 
   final bool useContinuousMode;
 

@@ -13,6 +13,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:venera_plus/app_runtime/app_runtime.dart';
 import 'package:venera_plus/app_shell/app_shell.dart';
 import 'package:venera_plus/features/app_update/app_update.dart';
+import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/routing/app_links.dart';
@@ -108,6 +109,7 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  final _readerSystemBarsObserver = ReaderSystemBarsNavigatorObserver();
   AndroidDownloads? _downloads;
   WindowHotkeyController? _windowHotkey;
   late final bool _startupAuthRequired;
@@ -442,6 +444,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           debugShowCheckedModeBanner: false,
           theme: getTheme(primary, secondary, tertiary, Brightness.light),
           navigatorKey: App.rootNavigatorKey,
+          navigatorObservers: [_readerSystemBarsObserver],
           darkTheme: getTheme(primary, secondary, tertiary, Brightness.dark),
           themeMode: switch (appdata.settings['theme_mode']) {
             'light' => ThemeMode.light,

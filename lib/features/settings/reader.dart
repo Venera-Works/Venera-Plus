@@ -83,7 +83,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
               SwitchListTile(
                 title: Text("Enable comic specific settings".tl),
                 value: isEnabledSpecificSettings,
-                onChanged: (b) {
+                onChanged: (b) async {
                   setState(() {
                     appdata.settings.setEnabledComicSpecificSettings(
                       comicId,
@@ -91,6 +91,9 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                       b,
                     );
                   });
+                  final saved = appdata.saveData();
+                  widget.onChanged?.call('comicSpecificSettings');
+                  await saved;
                 },
               ).toSliver(),
               if (isEnabledSpecificSettings)
@@ -108,7 +111,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                           appdata.settings.resetComicReaderSettings(key);
                         });
                         final saved = appdata.saveData();
-                        widget.onChanged?.call('readerMode');
+                        widget.onChanged?.call('comicSpecificSettings');
                         await saved;
                       },
                     ),
