@@ -10,12 +10,6 @@ import 'package:flutter/widgets.dart';
 
 Future<int?>? _androidSdkInt;
 
-Future<int?> get readerAndroidSdkInt {
-  return Platform.isAndroid
-      ? (_androidSdkInt ??= _readAndroidSdkInt())
-      : Future.value();
-}
-
 Future<int?> _readAndroidSdkInt() async {
   try {
     return (await DeviceInfoPlugin().androidInfo).version.sdkInt;
@@ -24,7 +18,8 @@ Future<int?> _readAndroidSdkInt() async {
   }
 }
 
-bool readerRequiresEdgeToEdge(int? sdkInt) => (sdkInt ?? 0) >= 36;
+bool readerHasLargeScreenOrientationRestriction(int? sdkInt) =>
+    (sdkInt ?? 0) >= 36;
 
 enum ReaderOrientation {
   system([]),
@@ -62,13 +57,18 @@ mixin ReaderOrientationState<T extends StatefulWidget> on State<T> {
     if (_orientationEnabled) {
       _activeReaders.add(this);
       _applyOrientation(ReaderOrientation.system);
-      if (Platform.isAndroid) unawaited(_checkOrientationRestriction());
+      unawaited(_checkOrientationRestriction());
     }
   }
 
+  @protected
+  Future<int?> readReaderAndroidSdkInt() => Platform.isAndroid
+      ? (_androidSdkInt ??= _readAndroidSdkInt())
+      : Future.value();
+
   Future<void> _checkOrientationRestriction() async {
-    final sdkInt = await readerAndroidSdkInt;
-    if (!mounted || !readerRequiresEdgeToEdge(sdkInt)) return;
+    final sdkInt = await readReaderAndroidSdkInt();
+    if (!mounted || !readerHasLargeScreenOrientationRestriction(sdkInt)) return;
     final observer = _ReaderDisplayObserver(_updateOrientationRestriction);
     _displayObserver = observer;
     WidgetsBinding.instance.addObserver(observer);

@@ -20,6 +20,7 @@ class SwitchSetting extends StatefulWidget {
     required this.title,
     required this.settingKey,
     this.onChanged,
+    this.onChangedImmediately,
     this.help,
     this.comicId,
     this.comicSource,
@@ -32,6 +33,9 @@ class SwitchSetting extends StatefulWidget {
   final String settingKey;
 
   final VoidCallback? onChanged;
+
+  /// 内存设置更新后立即通知，写盘继续异步执行。
+  final VoidCallback? onChangedImmediately;
 
   final String? help;
 
@@ -90,6 +94,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
     appdata.saveData().then((_) {
       widget.onChanged?.call();
     });
+    widget.onChangedImmediately?.call();
   }
 }
 

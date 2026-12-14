@@ -1,4 +1,5 @@
 import 'screen_awake.dart';
+import 'system_bars.dart';
 import 'diagnostics_dialog.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
 import 'dart:async';
@@ -25,7 +26,6 @@ import 'package:venera_plus/features/reader/comic_image.dart';
 import 'package:venera_plus/features/reader/gallery_page_plan.dart';
 import 'package:venera_plus/features/reader/gesture.dart';
 import 'package:venera_plus/features/reader/images.dart';
-import 'package:venera_plus/features/reader/orientation.dart';
 import 'package:venera_plus/features/reader/reading_session.dart';
 import 'package:venera_plus/features/reader/remote_progress.dart';
 import 'package:venera_plus/features/reader/scaffold.dart';
@@ -182,10 +182,10 @@ class ReaderState extends State<Reader>
   late final AutoReadingController autoReadingController;
   AutoReadingController get autoReading => autoReadingController;
   final _screenAwake = ReaderScreenAwakeController(supported: App.isMobile);
+  final _systemBars = ReaderSystemBarsController();
   bool _foreground = true;
   final diagnostics = ReaderDiagnostics();
   int _diagnosticGeneration = 0;
-  int _systemUiRequest = 0;
 
   void stopDiagnostics(ReaderDiagnosticStop reason) {
     _diagnosticGeneration++;
@@ -232,22 +232,10 @@ class ReaderState extends State<Reader>
   dynamic readerSetting(String key) =>
       appdata.settings.getReaderSetting(cid, type.sourceKey, key);
 
-  Future<void> applyReaderSystemUiMode({
-    bool toolbarOpen = false,
-    bool entering = false,
-  }) async {
-    final request = ++_systemUiRequest;
-    final restricted =
-        App.isAndroid && readerRequiresEdgeToEdge(await readerAndroidSdkInt);
-    if (!mounted || request != _systemUiRequest) return;
-    final showStatusBar = readerSetting('showSystemStatusBar') == true;
-    if (entering && !restricted && showStatusBar) return;
-    await SystemChrome.setEnabledSystemUIMode(
-      restricted || toolbarOpen || showStatusBar
-          ? SystemUiMode.edgeToEdge
-          : SystemUiMode.immersive,
-    );
-  }
+  bool get _showSystemStatusBar => readerSetting('showSystemStatusBar') == true;
+
+  Future<void> applyReaderSystemUiMode({required bool toolbarOpen}) =>
+      _systemBars.setHidden(!toolbarOpen && !_showSystemStatusBar);
 
   @override
   void update() {
@@ -466,7 +454,7 @@ class ReaderState extends State<Reader>
       unawaited(_resolveInitialReadingProgress(catalog));
     }
     _readingSession = createReadingSessionTracker();
-    unawaited(applyReaderSystemUiMode(entering: true));
+    unawaited(_systemBars.enter(hidden: !_showSystemStatusBar));
     if (appdata.settings.getReaderSetting(
       cid,
       type.sourceKey,
@@ -724,7 +712,7 @@ class ReaderState extends State<Reader>
       }),
     );
     focusNode.dispose();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    unawaited(_systemBars.dispose());
     stopVolumeEvent();
     PaintingBinding.instance.imageCache.maximumSizeBytes = 100 << 20;
     disposeReaderWindow();

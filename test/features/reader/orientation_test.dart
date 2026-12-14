@@ -124,6 +124,49 @@ void main() {
     expect(orientationRequests.last, isEmpty);
   }, variant: android);
 
+  testWidgets('Android 16 releases the lock at a display width of 600dp', (
+    tester,
+  ) async {
+    final display = tester.view.display;
+    addTearDown(display.reset);
+    display
+      ..devicePixelRatio = 2
+      ..size = const Size(1198, 1600);
+    await _openReader(tester, sdkInt: 36);
+    final rotate = find.widgetWithText(TextButton, 'Rotate');
+    await tester.tap(rotate);
+    await tester.pump();
+    expect(find.text('portrait'), findsOneWidget);
+    expect(orientationRequests, [<String>[], _portrait]);
+
+    display.size = const Size(1600, 1200);
+    await tester.pumpAndSettle();
+    expect(find.text('system'), findsOneWidget);
+    expect(tester.widget<TextButton>(rotate).onPressed, isNull);
+    expect(orientationRequests, [<String>[], _portrait, <String>[]]);
+
+    display.size = const Size(1198, 1600);
+    await tester.pumpAndSettle();
+    await tester.tap(rotate);
+    await tester.pump();
+    expect(orientationRequests.last, _portrait);
+  }, variant: android);
+
+  testWidgets('Android 15 still locks orientation on a 600dp display', (
+    tester,
+  ) async {
+    final display = tester.view.display;
+    addTearDown(display.reset);
+    display
+      ..devicePixelRatio = 2
+      ..size = const Size(1200, 1600);
+    await _openReader(tester, sdkInt: 35);
+    await tester.tap(find.text('Rotate'));
+    await tester.pump();
+    expect(find.text('portrait'), findsOneWidget);
+    expect(orientationRequests, [<String>[], _portrait]);
+  }, variant: android);
+
   testWidgets('replacing a reader does not clear the new reader lock', (
     tester,
   ) async {
@@ -240,14 +283,16 @@ void main() {
   }
 }
 
-Future<void> _openReader(WidgetTester tester) async {
+Future<void> _openReader(WidgetTester tester, {int? sdkInt}) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Builder(
         builder: (context) => Scaffold(
           body: TextButton(
             onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const _TestReader()),
+              MaterialPageRoute<void>(
+                builder: (_) => _TestReader(sdkInt: sdkInt),
+              ),
             ),
             child: const Text('Open reader'),
           ),
@@ -260,13 +305,18 @@ Future<void> _openReader(WidgetTester tester) async {
 }
 
 class _TestReader extends StatefulWidget {
-  const _TestReader({super.key});
+  const _TestReader({super.key, this.sdkInt});
+
+  final int? sdkInt;
 
   @override
   State<_TestReader> createState() => _TestReaderState();
 }
 
 class _TestReaderState extends State<_TestReader> with ReaderOrientationState {
+  @override
+  Future<int?> readReaderAndroidSdkInt() async => widget.sdkInt;
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -275,7 +325,9 @@ class _TestReaderState extends State<_TestReader> with ReaderOrientationState {
         children: [
           Text(readerOrientation.name),
           TextButton(
-            onPressed: cycleReaderOrientation,
+            onPressed: readerOrientationLockEnabled
+                ? cycleReaderOrientation
+                : null,
             child: const Text('Rotate'),
           ),
         ],

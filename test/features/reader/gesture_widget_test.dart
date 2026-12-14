@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -5,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:photo_view/photo_view.dart';
@@ -19,12 +21,15 @@ import 'package:venera_plus/features/reader/images.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
 import 'package:venera_plus/features/reader/scaffold.dart';
+import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/image_provider/reader_image.dart';
 import 'package:venera_plus/foundation/res.dart';
+
+import '../../widget_test_io.dart';
 
 const _comicKey = ValueKey('comic-content');
 
@@ -65,7 +70,7 @@ void main() {
     previousFavorites = LocalFavoritesManager.cache;
     previousSync = DataSync.instance;
     directory = Directory.systemTemp.createTempSync('pull-to-collect-');
-    App.cachePath = directory.path;
+    App.dataPath = App.cachePath = directory.path;
     database = sqlite3.openInMemory();
     HistoryManager.cache = _History(database);
     ImageFavoriteManager().init();
@@ -115,6 +120,97 @@ void main() {
           .map((image) => image.page)
           .toList() ??
       [];
+
+  testWidgets(
+    '阅读器在工具栏、设置切换、转场和退出时更新 Android 系统栏',
+    (tester) async {
+      const channel = MethodChannel('venera/method_channel');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final requests = <bool>[];
+      final nativeMethods = <String>[];
+      final flutterModes = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        nativeMethods.add(call.method);
+        requests.add((call.arguments as Map)['hidden'] as bool);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'SystemChrome.setEnabledSystemUIMode') {
+          flutterModes.add(call.arguments as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      appdata.settings['showSystemStatusBar'] = false;
+      final oldReader = await openReader(tester, ReaderMode.galleryLeftToRight);
+      expect(requests, [true]);
+
+      final scaffold = tester.state<ReaderScaffoldState>(
+        find.byType(ReaderScaffold),
+      );
+      scaffold.openOrClose();
+      await tester.pumpAndSettle();
+      expect(requests, [true, false]);
+      scaffold.openOrClose();
+      await tester.pumpAndSettle();
+      expect(requests, [true, false, true]);
+
+      scaffold.openSetting();
+      tester.binding.scheduleFrame();
+      await tester.pumpAndSettle();
+      final setting = find.byWidgetPredicate(
+        (widget) =>
+            widget is SwitchSetting &&
+            widget.settingKey == 'showSystemStatusBar',
+      );
+      await tester.scrollUntilVisible(setting, 300, maxScrolls: 40);
+      final toggle = find.descendant(
+        of: setting,
+        matching: find.byType(Switch),
+      );
+      expect(tester.widget<Switch>(toggle).onChanged, isNotNull);
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      expect(appdata.settings['showSystemStatusBar'], isTrue);
+      expect(requests.last, isFalse);
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(appdata.settings['showSystemStatusBar'], isFalse);
+      expect(requests, [true, false, true, false, true]);
+      bool? saved;
+      await runWidgetIo(tester, () async {
+        saved = await appdata.waitForQueuedDataSaves();
+      });
+      expect(saved, isTrue);
+
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      navigator.pop();
+      await tester.pumpAndSettle();
+      final newReaderKey = GlobalKey<_ReaderState>();
+      unawaited(
+        navigator.pushReplacement(
+          MaterialPageRoute<void>(builder: (_) => _Reader(key: newReaderKey)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(oldReader.mounted, isFalse);
+      expect(newReaderKey.currentState, isNotNull);
+      expect(requests, [true, false, true, false, true, true]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(requests, [true, false, true, false, true, true, false]);
+      expect(nativeMethods, everyElement('setReaderSystemBarsHidden'));
+      expect(flutterModes, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets('惯性滚动中第一次点按仅截停，停稳后立即响应', (tester) async {
     const viewport = Size(400, 600);
