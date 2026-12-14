@@ -5,7 +5,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
-import 'package:venera_plus/features/favorites/favorite_actions.dart';
+import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
