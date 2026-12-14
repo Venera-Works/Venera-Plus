@@ -35,6 +35,15 @@ class ExploreSettings extends StatelessWidget {
           title: "Search Sources".tl,
           builder: setSearchSourcesWidget,
         ).toSliver(),
+        SelectSetting(
+          title: 'Aggregated search scope'.tl,
+          settingKey: 'aggregateSearchMode',
+          optionTranslation: {
+            'all': 'All sources'.tl,
+            'subset': 'Custom sources'.tl,
+          },
+          onChanged: initializeAggregateSearchSources,
+        ).toSliver(),
         ListenableBuilder(
           listenable: Listenable.merge([
             appdata.settings,

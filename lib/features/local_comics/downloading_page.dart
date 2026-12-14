@@ -23,16 +23,12 @@ class _DownloadingPageState extends State<DownloadingPage> {
   DownloadTask? firstTask;
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    firstTask = LocalManager().currentDownloadTask;
-    firstTask?.addListener(update);
-  }
-
-  @override
   void initState() {
-    LocalManager().addListener(update);
     super.initState();
+    final manager = LocalManager();
+    firstTask = manager.currentDownloadTask;
+    firstTask?.addListener(update);
+    manager.addListener(update);
   }
 
   @override
@@ -44,7 +40,7 @@ class _DownloadingPageState extends State<DownloadingPage> {
 
   void update() {
     var currentFirstTask = LocalManager().currentDownloadTask;
-    if (currentFirstTask != firstTask) {
+    if (!identical(currentFirstTask, firstTask)) {
       firstTask?.removeListener(update);
       firstTask = currentFirstTask;
       firstTask?.addListener(update);
@@ -67,7 +63,7 @@ class _DownloadingPageState extends State<DownloadingPage> {
           }
           final task = tasks[i - 1];
           return Card(
-            key: ValueKey(task),
+            key: ObjectKey(task),
             elevation: 0,
             color: context.colorScheme.surfaceContainerLow,
             margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -162,7 +158,7 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
   @override
   void didUpdateWidget(covariant _DownloadTaskTile oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.task != widget.task) {
+    if (!identical(oldWidget.task, widget.task)) {
       task.removeListener(update);
       task = widget.task;
       task.addListener(update);
@@ -199,6 +195,15 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
 
   @override
   Widget build(BuildContext context) {
+    final task = widget.task;
+    final manager = LocalManager();
+    final isCurrent = identical(task, manager.currentDownloadTask);
+    final images = task is ImagesDownloadTask ? task : null;
+    final chapter = images?.chapterProgress;
+    final hasOwnAction =
+        (task.isError || task.isPausedByUser) &&
+        !task.isAwaitingMissingPages &&
+        !isCurrent;
     return Container(
       constraints: const BoxConstraints(minHeight: 136),
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
@@ -261,7 +266,11 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                             text: 'Retry missing images'.tl,
                             onClick: () => LocalManager().resumeTask(task),
                           )
-                        else if (task != LocalManager().currentDownloadTask)
+                        else if (!isCurrent &&
+                            !identical(
+                              task,
+                              manager.downloadingTasks.firstOrNull,
+                            ))
                           MenuEntry(
                             icon: Icons.vertical_align_top,
                             text: 'Move To First'.tl,
@@ -305,8 +314,34 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
+                if (task.isPausedByUser &&
+                    !task.isError &&
+                    !task.isAwaitingMissingPages &&
+                    task is! CloudOriginalDownloadTask)
+                  Text('Paused'.tl, style: ts.s12),
+                if (chapter != null)
+                  Text(
+                    [
+                      '${'Chapter'.tl} ${chapter.number}/${chapter.total}',
+                      if (chapter.pages != null &&
+                          chapter.downloadedPages != null)
+                        '${'Page'.tl} ${chapter.downloadedPages}/${chapter.pages}',
+                    ].join(' · '),
+                    style: ts.s12,
+                  ),
                 const SizedBox(height: 4),
-                LinearProgressIndicator(value: widget.task.progress),
+                LinearProgressIndicator(
+                  value:
+                      images?.hasKnownTotalPageCount == false && !task.isPaused
+                      ? null
+                      : task.progress,
+                ),
+                if (hasOwnAction)
+                  TextButton.icon(
+                    icon: Icon(task.isError ? Icons.refresh : Icons.play_arrow),
+                    label: Text(task.isError ? 'Retry'.tl : 'Start'.tl),
+                    onPressed: () => LocalManager().resumeTask(task),
+                  ),
                 const SizedBox(height: 8),
               ],
             ),

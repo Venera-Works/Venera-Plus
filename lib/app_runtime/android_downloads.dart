@@ -49,7 +49,7 @@ class AndroidDownloads with WidgetsBindingObserver {
 
   void _changed() {
     if (!_ownsChannel) return;
-    final first = manager.currentDownloadTask;
+    final first = manager.foregroundDownloadTask ?? manager.currentDownloadTask;
     if (!identical(first, _task)) {
       _task?.removeListener(_changed);
       _task = first;
@@ -83,10 +83,7 @@ class AndroidDownloads with WidgetsBindingObserver {
     }
     while (_ownsChannel && _handledRevision != _revision) {
       _handledRevision = _revision;
-      // Coalesce completion -> next task -> resume in the same synchronous
-      // turn, so a queue advancing in the background keeps its existing lease.
-      final active = _task != null && !_task!.isPaused;
-      if (!active) {
+      if (manager.foregroundDownloadTask == null) {
         final native = _nativeSession;
         _session = _nativeSession = _attemptedSession = null;
         if (native != null) {
@@ -94,6 +91,8 @@ class AndroidDownloads with WidgetsBindingObserver {
         }
         continue;
       }
+      // 交接时仅续用已有会话，等下一项真正启动后再尝试申请新会话。
+      if (_session == null && manager.activeDownloadTask == null) continue;
       final session = _session ??= ++_nextSession;
       if (_nativeSession == session) {
         await channel.invokeMethod<void>('update', _arguments(session));
@@ -133,18 +132,14 @@ class AndroidDownloads with WidgetsBindingObserver {
     if (data is! Map || data['owner'] != _owner) return;
     if (call.method == 'networkAvailable') {
       _task?.retryNow();
-    } else if (call.method == 'stopped' && data['session'] == _session) {
+    } else if (call.method == 'stopped' &&
+        _session != null &&
+        data['session'] == _session) {
       _session = _nativeSession = _attemptedSession = null;
-      final task = _task;
-      if (task == null) return;
-      Log.warning(
-        'Download background',
-        'Download service stopped: ${data['reason']}',
-      );
+      final reason = data['reason']?.toString() ?? 'unknown';
+      Log.warning('Download background', 'Download service stopped: $reason');
       try {
-        // pause is synchronous; queued network events cannot revive this task.
-        task.pause();
-        await manager.saveCurrentDownloadingTasks();
+        await manager.stopForegroundDownload(reason);
       } catch (error, stack) {
         _reportError(error, stack);
       }

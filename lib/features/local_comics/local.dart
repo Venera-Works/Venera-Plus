@@ -290,6 +290,13 @@ typedef LocalChapterDeleteResult = ({
   Map<String, String> failures,
 });
 
+class _DownloadHandoff {
+  _DownloadHandoff(this.completedTask);
+
+  final DownloadTask completedTask;
+  String? stopReason;
+}
+
 class LocalManager with ChangeNotifier {
   static const allCategories = -1;
   static const uncategorized = 0;
@@ -365,10 +372,8 @@ class LocalManager with ChangeNotifier {
           // 下载任务在存储独占期间会拒绝续传。
           final task = pausedDownload;
           if (task != null &&
-              identical(currentDownloadTask, task) &&
-              task.isPaused &&
-              !task.isPausedByUser &&
-              !task.isError) {
+              activeDownloadTask == null &&
+              identical(_nextDownloadTask, task)) {
             _resumeDownloadTask(task);
           }
         },
@@ -421,15 +426,11 @@ class LocalManager with ChangeNotifier {
         if (!await confirmRebind()) return null;
       }
       final originalHead = !rebind && migrationCancellation != null
-          ? currentDownloadTask
+          ? activeDownloadTask
           : null;
       DownloadTask? pausedDownload;
       for (final task in downloadingTasks.toList()) {
-        if (identical(task, originalHead) &&
-            identical(task, currentDownloadTask) &&
-            !task.isPaused &&
-            !task.isPausedByUser &&
-            !task.isError) {
+        if (identical(task, originalHead) && !task.isPaused) {
           pausedDownload = task;
         }
         task.pause();
@@ -1520,6 +1521,8 @@ class LocalManager with ChangeNotifier {
   static const _cancelledDownloadOutputType = 'CancelledDownloadOutput';
   final _cancelledDownloadOutputs = <String>{};
   Future<void>? _downloadTransition;
+  _DownloadHandoff? _downloadHandoff;
+  DownloadTask? _rolledBackDownload;
 
   Iterable<DownloadTask> get downloadsWithUnfinishedOutput =>
       downloadingTasks.followedBy(_cancellingDownloads.keys);
@@ -1535,22 +1538,52 @@ class LocalManager with ChangeNotifier {
     ]).then<void>((_) {});
   }
 
-  int _downloadCommand = 0;
   Map<DownloadTask, bool>? _resumesBlockedByChapterDeletion;
-  DownloadTask? get currentDownloadTask => downloadingTasks
-      .where((task) => !task.isAwaitingMissingPages)
-      .firstOrNull;
 
-  void _resumeCurrentDownloadTask() {
-    final task = currentDownloadTask;
-    if (task != null && !task.isPausedByUser) _resumeDownloadTask(task);
+  DownloadTask? get activeDownloadTask =>
+      downloadingTasks.where((task) => !task.isPaused).firstOrNull;
+
+  // 页面在没有活跃任务时仍能展示队首的暂停或错误状态。
+  DownloadTask? get currentDownloadTask =>
+      activeDownloadTask ??
+      downloadingTasks
+          .where((task) => !task.isAwaitingMissingPages)
+          .firstOrNull;
+
+  bool _canAutoResume(DownloadTask task) =>
+      !task.isError && !task.isPausedByUser && !task.isAwaitingMissingPages;
+
+  DownloadTask? get _nextDownloadTask =>
+      downloadingTasks.where(_canAutoResume).firstOrNull;
+
+  // 完成项退出队列后仍保留前台会话，直到队列落盘并交给下一项。
+  DownloadTask? get foregroundDownloadTask {
+    // 完成项回滚后仍在收尾，过滤它尚未清除的运行标记。
+    if (activeDownloadTask case final task?
+        when !identical(task, _rolledBackDownload)) {
+      return task;
+    }
+    final handoff = _downloadHandoff;
+    if (handoff == null ||
+        handoff.stopReason != null ||
+        _nextDownloadTask == null) {
+      return null;
+    }
+    return handoff.completedTask;
+  }
+
+  void _resumeNextDownloadTask() {
+    if (_downloadHandoff != null || activeDownloadTask != null) return;
+    final task = _nextDownloadTask;
+    if (task != null) _resumeDownloadTask(task);
   }
 
   void _resumeDownloadTask(DownloadTask task, {bool requestedByUser = false}) {
     final blocked = _resumesBlockedByChapterDeletion;
     if (blocked == null) {
       task.resume();
-    } else if (task.isPaused && (requestedByUser || !task.isError)) {
+      notifyListeners();
+    } else if (requestedByUser || _canAutoResume(task)) {
       blocked[task] = requestedByUser || blocked[task] == true;
     }
   }
@@ -1558,49 +1591,92 @@ class LocalManager with ChangeNotifier {
   void _resumeAfterChapterDeletion() {
     final blocked = _resumesBlockedByChapterDeletion!;
     _resumesBlockedByChapterDeletion = null;
-    // 显式重试缺页会把任务移到最前面，但开始续传前它仍被自动队首跳过。
+    if (activeDownloadTask != null) return;
     final first = downloadingTasks.firstOrNull;
-    final task = first?.isPausedByUser == false && blocked[first] == true
+    // 显式重试缺页会把任务移到最前面，但开始续传前它仍被自动队列跳过。
+    final task =
+        first != null && !first.isPausedByUser && blocked[first] == true
         ? first
-        : currentDownloadTask;
-    if (task != null &&
-        blocked.containsKey(task) &&
-        task.isPaused &&
-        !task.isPausedByUser &&
-        (blocked[task] == true || !task.isError)) {
-      task.resume();
-    }
+        : _nextDownloadTask;
+    if (task != null && blocked.containsKey(task)) _resumeDownloadTask(task);
   }
 
-  void pauseTask(DownloadTask task) {
-    task.isPausedByUser = true;
+  Future<void> pauseTask(DownloadTask task, {bool byUser = true}) {
+    final wasActive = identical(activeDownloadTask, task);
+    if (byUser) task.isPausedByUser = true;
     task.pause();
+    if (wasActive) _downloadTransition = task.pendingCleanup;
+    return saveCurrentDownloadingTasks();
+  }
+
+  Future<void> stopForegroundDownload(String reason) async {
+    final byUser = reason == 'notification_pause';
+    final handoff = _downloadHandoff;
+    final stoppingHandoff = handoff != null && handoff.stopReason == null;
+    // Retry 可能已切换活跃项，停止回调仍须同时终止原交接。
+    if (stoppingHandoff) handoff.stopReason = reason;
+    if (activeDownloadTask case final task?) {
+      await pauseTask(task, byUser: byUser);
+      return;
+    }
+    if (!stoppingHandoff) return;
+
+    final next = _nextDownloadTask;
+    if (byUser && next != null) next.isPausedByUser = true;
+    notifyListeners();
+    if (byUser && next != null) await saveCurrentDownloadingTasks();
+  }
+
+  void downloadTaskFailed(DownloadTask task) {
+    if (!downloadingTasks.any((entry) => identical(entry, task))) return;
+    unawaited(
+      saveCurrentDownloadingTasks().catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        Log.error('Download checkpoint', error, stack);
+      }),
+    );
+    if (identical(_rolledBackDownload, task)) {
+      // 完成落盘失败时保留原队列，由下一次明确的调度操作继续。
+      _rolledBackDownload = null;
+      return;
+    }
+    if (activeDownloadTask == null) {
+      _downloadTransition = task.pendingCleanup;
+      _resumeNextDownloadTask();
+    }
   }
 
   Future<void> retainIncompleteTask(DownloadTask task) async {
     _writeComic(task.toLocalComic(), null, downloadOutput: task.path);
     _downloadTransition = task.pendingCleanup;
-    _resumeCurrentDownloadTask();
+    _resumeNextDownloadTask();
     notifyListeners();
     await saveCurrentDownloadingTasks();
   }
 
   Future<void> resumeTask(DownloadTask task) async {
-    final command = ++_downloadCommand;
-    for (final other in downloadingTasks.toList()) {
-      if (!identical(other, task) && !other.isPaused) {
-        other.pause();
-        await other.pendingCleanup;
-        if (command != _downloadCommand) return;
-      }
+    final index = downloadingTasks.indexWhere(
+      (entry) => identical(entry, task),
+    );
+    if (index < 0) return;
+    final active = activeDownloadTask;
+    if (active != null && !identical(active, task)) {
+      active.pause();
+      _downloadTransition = active.pendingCleanup;
     }
-    if (!downloadingTasks.contains(task)) return;
-    downloadingTasks.remove(task);
+    downloadingTasks.removeAt(index);
     downloadingTasks.insert(0, task);
+    if (identical(_rolledBackDownload, task)) _rolledBackDownload = null;
     task.isPausedByUser = false;
     _resumeDownloadTask(task, requestedByUser: true);
-    notifyListeners();
+    await saveCurrentDownloadingTasks();
   }
+
+  bool mayRunDownloadTask(DownloadTask task) =>
+      identical(activeDownloadTask, task) ||
+      !downloadingTasks.any((entry) => identical(entry, task));
 
   bool isDownloading(String id, ComicType type) {
     return downloadingTasks.any(
@@ -1635,45 +1711,57 @@ class LocalManager with ChangeNotifier {
 
   Future<void> completeTask(DownloadTask task) async {
     _writeComic(task.toLocalComic(), null, downloadOutput: task.path);
+    await dequeueCompletedTask(task);
+  }
+
+  Future<void> dequeueCompletedTask(DownloadTask task) async {
     task.keepDownloadedOutput();
-    notifyListeners();
     final index = downloadingTasks.indexWhere(
       (entry) => identical(entry, task),
     );
-    if (index < 0) return;
+    if (index < 0) {
+      notifyListeners();
+      return;
+    }
+    final handoff = _downloadHandoff = _DownloadHandoff(task);
     downloadingTasks.removeAt(index);
+    _downloadTransition = task.pendingCleanup;
     notifyListeners();
     try {
       await saveCurrentDownloadingTasks();
     } catch (_) {
-      downloadingTasks.insert(index, task);
-      notifyListeners();
+      downloadingTasks.insert(index.clamp(0, downloadingTasks.length), task);
+      if (identical(_downloadHandoff, handoff)) _rolledBackDownload = task;
       rethrow;
+    } finally {
+      if (identical(_downloadHandoff, handoff)) _downloadHandoff = null;
+      notifyListeners();
     }
-    _downloadTransition = task.pendingCleanup;
-    _resumeCurrentDownloadTask();
+    if (handoff.stopReason == null) _resumeNextDownloadTask();
   }
 
-  void removeTask(DownloadTask task) {
+  bool removeTask(DownloadTask task) {
     final index = downloadingTasks.indexWhere(
       (entry) => identical(entry, task),
     );
-    if (index < 0) return;
-    _downloadCommand++;
+    if (index < 0) return false;
     downloadingTasks.removeAt(index);
+    if (identical(_rolledBackDownload, task)) _rolledBackDownload = null;
     notifyListeners();
     if (!_cancellingDownloads.containsKey(task)) saveCurrentDownloadingTasks();
+    return true;
   }
 
   Future<void> cancelTask(
     DownloadTask task, {
+    required bool wasActive,
     required Future<void>? stopped,
     required Future<void> Function(String output) cleanOutput,
   }) {
     final done = Completer<void>();
     final moving = _storageMove;
     _cancellingDownloads[task] = done.future;
-    removeTask(task);
+    final wasQueued = removeTask(task);
     done.complete(() async {
       var checkpointSaved = false;
       try {
@@ -1709,22 +1797,23 @@ class LocalManager with ChangeNotifier {
         }
       }
     }());
+    if (wasQueued && wasActive) _resumeNextDownloadTask();
     return done.future;
   }
 
   void moveToFirst(DownloadTask task) {
-    final current = currentDownloadTask;
-    if (current != task && downloadingTasks.contains(task)) {
-      var shouldResume = current != null && !current.isPaused;
-      current?.pause();
-      downloadingTasks.remove(task);
-      downloadingTasks.insert(0, task);
-      notifyListeners();
-      saveCurrentDownloadingTasks();
-      if (shouldResume && !task.isPausedByUser) {
-        resumeTask(task);
-      }
+    final index = downloadingTasks.indexWhere(
+      (entry) => identical(entry, task),
+    );
+    if (index <= 0) return;
+    if (activeDownloadTask != null && _canAutoResume(task)) {
+      unawaited(resumeTask(task));
+      return;
     }
+    downloadingTasks.removeAt(index);
+    downloadingTasks.insert(0, task);
+    notifyListeners();
+    unawaited(saveCurrentDownloadingTasks());
   }
 
   Future<void> _downloadTaskWrites = Future.value();
@@ -1781,11 +1870,10 @@ class LocalManager with ChangeNotifier {
   }
 
   void addTask(DownloadTask task) {
-    final keepPaused = currentDownloadTask?.isPausedByUser == true;
     downloadingTasks.add(task);
     notifyListeners();
     saveCurrentDownloadingTasks();
-    if (!keepPaused) _resumeCurrentDownloadTask();
+    _resumeNextDownloadTask();
   }
 
   Future<LocalComicDeleteResult> deleteComic(
@@ -2008,7 +2096,7 @@ class LocalManager with ChangeNotifier {
       );
     }
 
-    final previousDownload = currentDownloadTask;
+    final previousDownload = _nextDownloadTask;
     var enteredStorageGuard = false;
     try {
       return await LocalComicStorageGuard.instance.runExclusive(() async {
@@ -2070,8 +2158,9 @@ class LocalManager with ChangeNotifier {
       }
       return (deleted: 0, failures: failures, relatedDataFailed: false);
     } finally {
-      if (enteredStorageGuard && currentDownloadTask != previousDownload) {
-        _resumeCurrentDownloadTask();
+      if (enteredStorageGuard &&
+          !identical(_nextDownloadTask, previousDownload)) {
+        _resumeNextDownloadTask();
       }
     }
   }

@@ -5,6 +5,7 @@ import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorite_actions.dart';
+import 'package:venera_plus/features/favorites/favorite_folder_title.dart';
 import 'package:venera_plus/features/favorites/favorites_constants.dart';
 import 'package:venera_plus/features/favorites/favorites_manager.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -270,6 +271,12 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
     var folderName = name == localAllFolderLabel
         ? "All".tl
         : displayName ?? name;
+    final fontSize = DefaultTextStyle.of(context).style.fontSize ?? 14;
+    final rowHeight = FavoriteFolderTitle.rowHeight(
+      context,
+      fontSize: fontSize,
+      minimum: 50,
+    );
     return ClickInkWell(
       onTap: () {
         if (isSelected) {
@@ -279,7 +286,7 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
         widget.onSelected?.call();
       },
       child: Container(
-        height: 42,
+        height: rowHeight,
         alignment: Alignment.centerLeft,
         decoration: BoxDecoration(
           color: isSelected
@@ -300,11 +307,7 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
             Expanded(
               child: Tooltip(
                 message: folderName,
-                child: Text(
-                  folderName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                child: FavoriteFolderTitle(folderName, fontSize: fontSize),
               ),
             ),
             if (expandableId != null)

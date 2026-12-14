@@ -12,7 +12,8 @@ import 'import_export/cbz.dart';
 import 'local_storage_guard.dart';
 import 'package:path/path.dart' as p;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show listEquals, mapEquals, visibleForTesting;
 import 'package:flutter/widgets.dart' show ChangeNotifier;
 import 'package:flutter_saf/flutter_saf.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
@@ -84,7 +85,8 @@ abstract class DownloadTask with ChangeNotifier {
   /// 0-1
   double get progress;
 
-  bool get isError;
+  String? _errorMessage;
+  bool get isError => _errorMessage != null;
 
   bool get isPaused;
   bool isPausedByUser = false;
@@ -128,7 +130,9 @@ abstract class DownloadTask with ChangeNotifier {
     return local;
   }
 
-  Map<String, Object> _outputToJson() => {
+  Map<String, Object> _checkpointToJson() => {
+    'pausedByUser': isPausedByUser,
+    'errorMessage': ?_errorMessage,
     'keepDownloadedFiles': _keepDownloadedFiles || _publishingOutput,
     'outputOwnership': {
       'createdDirectory': _createdOutputDirectory,
@@ -137,7 +141,9 @@ abstract class DownloadTask with ChangeNotifier {
     },
   };
 
-  void _restoreOutput(Map<String, dynamic> json) {
+  void _restoreCheckpoint(Map<String, dynamic> json) {
+    isPausedByUser = json['pausedByUser'] == true;
+    _errorMessage = json['errorMessage'] as String?;
     _keepDownloadedFiles = json['keepDownloadedFiles'] == true;
     final ownership = json['outputOwnership'];
     if (path == null || ownership is! Map) return;
@@ -336,6 +342,13 @@ abstract class DownloadTask with ChangeNotifier {
   int get hashCode => Object.hash(id, comicType);
 }
 
+typedef _RepairCompletion = ({
+  int createdAt,
+  Map<String, int> pageCounts,
+  Map<String, int> pageLengths,
+  Map<String, List<int>> missingPages,
+});
+
 class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   final ComicSource source;
 
@@ -345,7 +358,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   ComicDetails? comic;
 
   /// chapters to download. If null, all chapters will be downloaded.
-  final List<String>? chapters;
+  List<String>? _requestedChapters;
+  List<String>? get chapters => _requestedChapters;
 
   @override
   String get id => comicId;
@@ -359,10 +373,11 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     required this.source,
     required this.comicId,
     this.comic,
-    this.chapters,
+    List<String>? chapters,
     this.comicTitle,
     bool? skipUnavailableImages,
-  }) : skipUnavailableImages =
+  }) : _requestedChapters = chapters,
+       skipUnavailableImages =
            skipUnavailableImages ??
            appdata.settings['skipUnavailableDownloadImages'] == true;
 
@@ -374,6 +389,9 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   bool _cancelled = false;
   bool _awaitingMissingPages = false;
   bool _repairExisting = false;
+  _RepairCompletion? _repairCompletion;
+  static const _repairMismatch =
+      'The chapter page list changed. Download this chapter again instead of repairing it.';
   @override
   bool get isAwaitingMissingPages => _awaitingMissingPages;
 
@@ -424,13 +442,22 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     await LocalManager().saveCurrentDownloadingTasks();
   }
 
-  String get _progressMessage => missingImageCount == 0
-      ? '$_downloadedCount/$_totalCount'
-      : 'Downloaded @a/@b; missing @c images'.tlParams({
-          'a': _downloadedCount,
-          'b': _totalCount,
-          'c': missingImageCount,
-        });
+  String get _progressMessage {
+    final missing = missingImageCount;
+    if (!hasKnownTotalPageCount) {
+      final downloaded = '${'Downloaded'.tl} $_downloadedCount';
+      return missing == 0
+          ? downloaded
+          : '$downloaded\n${'Incomplete: @a missing pages'.tlParams({'a': missing})}';
+    }
+    return missing == 0
+        ? '$_downloadedCount/$_totalCount'
+        : 'Downloaded @a/@b; missing @c images'.tlParams({
+            'a': _downloadedCount,
+            'b': _totalCount,
+            'c': missing,
+          });
+  }
 
   @override
   bool get _keepsOutput {
@@ -446,10 +473,13 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   @override
   void cancel() {
     if (_cancelled) return;
+    final manager = LocalManager();
+    final wasActive = identical(manager.activeDownloadTask, this);
     _cancelled = true;
     pause();
-    _cancellation = LocalManager().cancelTask(
+    _cancellation = manager.cancelTask(
       this,
+      wasActive: wasActive,
       stopped: _resumeFuture,
       cleanOutput: _cleanOutput,
     );
@@ -463,7 +493,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       ? '${'Waiting for missing pages'.tl}\n$_progressMessage'
       : isWaitingToRetry
       ? 'Connection interrupted. Waiting to retry...'.tl
-      : _message;
+      : _errorMessage ?? _message ?? _progressMessage;
 
   @override
   void pause() {
@@ -476,6 +506,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     _currentSpeed = 0;
     _retry?.cancel();
     _generation++;
+    _chapterListWait?.complete();
+    _chapterListWait = null;
     for (var entry in tasks.entries) {
       if (!entry.value.isComplete) {
         entry.value.cancel();
@@ -486,18 +518,35 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   }
 
   @override
-  double get progress => _totalCount == 0 ? 0 : _downloadedCount / _totalCount;
+  double get progress =>
+      hasKnownTotalPageCount ? _downloadedCount / _totalCount : 0;
+
+  bool get hasKnownTotalPageCount =>
+      _chapterIds.isNotEmpty && _images.length == _chapterIds.length;
+
+  ({int number, int total, int? downloadedPages, int? pages})?
+  get chapterProgress {
+    final chapter = _chapterIds.elementAtOrNull(_chapter);
+    if (chapter == null) return null;
+    return (
+      number: _chapter + 1,
+      total: _chapterIds.length,
+      downloadedPages: _chapterDownloadedCount,
+      pages: _images[chapter]?.length,
+    );
+  }
 
   bool _isRunning = false;
 
-  bool _isError = false;
-
-  String _message = "Fetching comic info...".tl;
+  String? _message = "Fetching comic info...".tl;
 
   String? _cover;
 
-  /// All images to download, key is chapter name
-  Map<String, List<String>>? _images;
+  static const _chapterPrefetchWindow = 2;
+  final _images = <String, List<String>>{};
+  List<String> _chapterIds = const [];
+  Future<void>? _chapterListRequest;
+  Completer<void>? _chapterListWait;
 
   // 归属落盘时记录预期长度，以便恢复时区分已写完的页面和残留半文件。
   final _pendingPageWrites = <String, int>{};
@@ -505,13 +554,9 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   /// Downloaded image count
   int _downloadedCount = 0;
 
-  /// Total image count
+  // 仅统计已经取得的图集，全部就绪前不把已知页数当作整本总页数。
   int _totalCount = 0;
-
-  /// Current downloading image index
-  int _index = 0;
-
-  /// Current downloading chapter, index of [_images]
+  int? _chapterDownloadedCount;
   int _chapter = 0;
 
   var tasks = <int, _ImageDownloadWrapper>{};
@@ -543,25 +588,33 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     final transition = LocalManager().downloadTransition;
     final generation = ++_generation;
     _isRunning = true;
-    _awaitingMissingPages = false;
-    _isError = false;
+    if (_awaitingMissingPages) {
+      _repairExisting = true;
+      _awaitingMissingPages = false;
+      // 有发布凭据时，先按原范围核对磁盘和书库，再缩小补页范围。
+      if (_repairCompletion == null) {
+        _requestedChapters = _missingImages.keys.toList();
+        _prepareChapterLists();
+        _resetChapterProgress();
+      }
+    }
+    _errorMessage = null;
     _message = 'Resuming...'.tl;
     notifyListeners();
     _resumeFuture = () async {
-      await previous;
-      await transition;
-      if (!_isCurrentRun(generation)) return;
-      if (LocalManager().downloadingTasks.contains(this) &&
-          LocalManager().currentDownloadTask != this) {
-        _isRunning = false;
-        notifyListeners();
-        return;
-      }
-      _retry = DownloadRetry(
-        isActive: () => _isCurrentRun(generation),
-        onWaitingChanged: notifyListeners,
-      );
       try {
+        await previous;
+        await transition;
+        if (!_isCurrentRun(generation)) return;
+        if (!LocalManager().mayRunDownloadTask(this)) {
+          _isRunning = false;
+          notifyListeners();
+          return;
+        }
+        _retry = DownloadRetry(
+          isActive: () => _isCurrentRun(generation),
+          onWaitingChanged: notifyListeners,
+        );
         await _download(generation);
       } catch (error, stack) {
         if (_isCurrentRun(generation)) {
@@ -580,52 +633,264 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     }();
   }
 
-  Future<bool> _loadImageLists(int generation) async {
-    final sourceChapters = comic!.chapters;
-    final selected = sourceChapters == null
-        ? {''}
+  void _prepareChapterLists() {
+    final catalog = comic?.chapters;
+    final selected = chapters?.toSet();
+    final ordered = comic == null
+        ? const <String>{}
+        : catalog == null
+        ? const {''}
         : {
-            for (final chapter in sourceChapters.ids)
-              if (chapters == null || chapters!.contains(chapter)) chapter,
+            for (final chapter in catalog.ids)
+              if (selected == null || selected.contains(chapter)) chapter,
           };
-    final images = _images ??= {};
-    images.removeWhere((chapter, _) => !selected.contains(chapter));
-    for (final (position, chapter) in selected.indexed) {
-      if (!_isCurrentRun(generation)) return false;
-      if (images.containsKey(chapter)) continue;
-      _message = sourceChapters == null
-          ? 'Fetching image list...'.tl
-          : 'Fetching image list (@a/@b)...'.tlParams({
-              'a': position + 1,
-              'b': selected.length,
-            });
-      notifyListeners();
-      final result = await _runDownloadStepWithRetry(() async {
-        final pages = await source.loadComicPages!(
-          comicId,
-          sourceChapters == null ? null : chapter,
-        );
-        if (pages.error) throw pages.errorMessage!;
-        return pages.data;
-      });
-      if (!_isCurrentRun(generation)) return false;
-      if (result.error) {
-        Log.error('Download', result.errorMessage!);
-        _setError('Error: ${result.errorMessage}');
-        return false;
-      }
-      images[chapter] = result.data;
+    _chapterIds = ordered.toList(growable: false);
+    _images.removeWhere((chapter, _) => !ordered.contains(chapter));
+    _missingImages.removeWhere((chapter, _) => !ordered.contains(chapter));
+    _totalCount = _images.values.fold(
+      0,
+      (count, pages) => count + pages.length,
+    );
+  }
+
+  void _resetChapterProgress() {
+    _downloadedCount = 0;
+    _chapter = 0;
+    _chapterDownloadedCount = null;
+  }
+
+  LocalComic _validateRepairTarget(LocalComic? local) {
+    final current = comic;
+    if (current == null ||
+        local == null ||
+        path == null ||
+        !p.equals(path!, local.baseDir) ||
+        local.hasChapters != (current.chapters != null) ||
+        local.cloudOriginal != null ||
+        local.isVolumeWork ||
+        local.originalFileName != null) {
+      throw _repairMismatch.tl;
     }
-    return _isCurrentRun(generation);
+    final requested = chapters?.toSet() ?? const {''};
+    final localChapters = local.chapters?.ids.toSet() ?? const {''};
+    if (_chapterIds.isEmpty ||
+        _chapterIds.length != requested.length ||
+        !_chapterIds.every(requested.contains) ||
+        !localChapters.containsAll(requested)) {
+      throw _repairMismatch.tl;
+    }
+    if (_repairCompletion case final completed?
+        when completed.createdAt != local.createdAt.millisecondsSinceEpoch) {
+      throw _repairMismatch.tl;
+    }
+    return local;
+  }
+
+  Map<String, IncompleteChapter> _targetRepairs(LocalComic local) {
+    return {
+      for (final chapter in _chapterIds)
+        chapter:
+            local.incompleteChapters[chapter] ?? (throw _repairMismatch.tl),
+    };
+  }
+
+  Map<String, String?> _chapterDirectories(LocalComic? local) {
+    final catalog = comic!.chapters;
+    if (catalog == null) return {'': null};
+    final names = <String, String>{};
+    final owners = <String, String>{};
+    String key(String name) => Platform.isWindows ? name.toLowerCase() : name;
+    Never rejectConflict(String owner, String chapter, String name) =>
+        throw FileSystemException(
+          'Download chapters "$owner" and "$chapter" use the same directory',
+          name,
+        );
+
+    final output = path ?? local?.baseDir;
+    final indexed = <String>{
+      if (local != null &&
+          output != null &&
+          p.equals(local.baseDir, output)) ...[
+        ...local.downloadedChapters,
+        ...local.incompleteChapters.keys,
+      ],
+    };
+    final aliases = <String, Set<String>>{};
+    for (final chapter in {
+      ...catalog.ids,
+      ...?local?.chapters?.ids,
+      ...indexed,
+    }) {
+      final name = LocalManager.getChapterDirectoryName(chapter);
+      (aliases[key(name)] ??= {}).add(chapter);
+    }
+    final ownedFolders = {
+      ..._createdOutputDirectories.map(key),
+      for (final file in _createdOutputFiles)
+        if (file.contains('/')) key(file.split('/').first),
+    };
+
+    for (final chapter in _chapterIds) {
+      final name = LocalManager.getChapterDirectoryName(chapter);
+      if (!DownloadTask._isOutputEntry(name)) {
+        throw FileSystemException('Invalid download chapter directory', name);
+      }
+      final folderKey = key(name);
+      final owner = owners.putIfAbsent(folderKey, () => chapter);
+      if (owner != chapter) rejectConflict(owner, chapter, name);
+      final otherChapters = aliases[folderKey]!.where((id) => id != chapter);
+      if (otherChapters.where(indexed.contains).firstOrNull
+          case final existing?) {
+        rejectConflict(existing, chapter, name);
+      }
+
+      if (output != null) {
+        final directory = FilePath.join(output, name);
+        final type = DownloadTask._entryType(directory);
+        if (type == FileSystemEntityType.directory &&
+            !indexed.contains(chapter) &&
+            !ownedFolders.contains(folderKey)) {
+          if (otherChapters.firstOrNull case final other?) {
+            rejectConflict(other, chapter, directory);
+          }
+          throw FileSystemException(
+            'Download chapter directory has no known owner',
+            directory,
+          );
+        } else if (type != FileSystemEntityType.directory &&
+            type != FileSystemEntityType.notFound) {
+          throw FileSystemException(
+            'Invalid download chapter directory',
+            directory,
+          );
+        }
+      }
+      names[chapter] = name;
+    }
+    return names;
+  }
+
+  Future<void> _fetchChapterList(
+    String chapter,
+    int generation,
+    int? expectedPageCount,
+  ) async {
+    if (!_isCurrentRun(generation)) throw const DownloadCancelled();
+    final result = await source.loadComicPages!(
+      comicId,
+      comic!.chapters == null ? null : chapter,
+    );
+    if (!_isCurrentRun(generation)) throw const DownloadCancelled();
+    if (result.error) throw result.errorMessage!;
+    final pages = result.data;
+    if (expectedPageCount != null && pages.length != expectedPageCount) {
+      throw StateError(_repairMismatch.tl);
+    }
+    if (pages.isEmpty) {
+      throw StateError('Comic source returned no chapter images.'.tl);
+    }
+    _images[chapter] = pages;
+    _totalCount += pages.length;
+    notifyListeners();
+    if (expectedPageCount == null) {
+      await LocalManager().saveCurrentDownloadingTasks();
+    }
+  }
+
+  Future<void> _ensureChapterList(
+    String chapter,
+    int generation, {
+    int? prefetchAtChapter,
+    int? expectedPageCount,
+  }) async {
+    while (_isCurrentRun(generation) &&
+        (prefetchAtChapter == null || _chapter == prefetchAtChapter)) {
+      if (_images.containsKey(chapter)) return;
+      if (_chapterListRequest case final pending?) {
+        try {
+          await pending;
+        } catch (_) {
+          // 预取失败或结果已过期，由本次请求重新加载。
+        }
+        continue;
+      }
+      // 源接口不能中止在途请求。代次作废后也继续占用单飞槽，直到源返回。
+      final request = _chapterListRequest = Future<void>.microtask(
+        () => _fetchChapterList(chapter, generation, expectedPageCount),
+      );
+      try {
+        await request;
+      } finally {
+        _chapterListRequest = null;
+      }
+      return;
+    }
+    throw const DownloadCancelled();
+  }
+
+  Future<void> _loadCurrentChapterList(
+    int generation, {
+    int? expectedPageCount,
+  }) async {
+    final chapter = _chapterIds[_chapter];
+    if (_images.containsKey(chapter)) return;
+    _message = comic!.chapters == null
+        ? 'Fetching image list...'.tl
+        : 'Fetching image list (@a/@b)...'.tlParams({
+            'a': _chapter + 1,
+            'b': _chapterIds.length,
+          });
+    notifyListeners();
+    final stopped = _chapterListWait = Completer<void>();
+    try {
+      await Future.any([
+        _retry!.run(
+          () => _ensureChapterList(
+            chapter,
+            generation,
+            expectedPageCount: expectedPageCount,
+          ),
+          retryUnknown: true,
+        ),
+        stopped.future,
+      ]);
+    } finally {
+      if (identical(_chapterListWait, stopped)) _chapterListWait = null;
+    }
+  }
+
+  Future<void> _prefetchChapterLists(int current, int generation) async {
+    final end = math.min(
+      _chapterIds.length,
+      current + _chapterPrefetchWindow + 1,
+    );
+    for (var next = current + 1; next < end; next++) {
+      try {
+        await _ensureChapterList(
+          _chapterIds[next],
+          generation,
+          prefetchAtChapter: current,
+        );
+      } catch (_) {
+        // 预取是提前准备，进入该章时再按正常策略重试并显示错误。
+        return;
+      }
+    }
   }
 
   Future<Map<String, Set<int>>?> _scanDiskPages(
     Map<String, ({String? directoryName, int pageCount})> chapters,
-    int generation,
-  ) => scanDownloadedPages(
+    int generation, {
+    bool cleanIncompleteFiles = true,
+    Map<String, int>? pageLengths,
+  }) => scanDownloadedPages(
     path!,
     chapters,
     isCurrentRun: () => _isCurrentRun(generation),
+    cleanIncompleteFiles: cleanIncompleteFiles,
+    onPageLength: pageLengths == null
+        ? null
+        : (path, length) => pageLengths[_relativeOutputEntry(path)] = length,
     pendingWriteLength: (filePath) {
       if (_pendingPageWrites.isEmpty) return null;
       final name = _relativeOutputEntry(filePath);
@@ -642,14 +907,11 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     );
     _missingImages.removeWhere((chapter, missing) {
       final pages = present[chapter];
-      if (pages == null) return true;
-      final total = _images![chapter]!.length;
+      if (pages == null) return false;
+      final total = _images[chapter]!.length;
       missing.removeWhere((index) => index >= total || pages.contains(index));
       return missing.isEmpty;
     });
-    _pendingPageWrites.clear();
-    _message = _progressMessage;
-    notifyListeners();
   }
 
   Future<bool> _downloadChapterPages(
@@ -658,7 +920,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     Set<int> present,
     int generation,
   ) async {
-    final images = _images![chapter]!;
+    final images = _images[chapter]!;
     final pending = [
       for (var index = 0; index < images.length; index++)
         if (!present.contains(index)) index,
@@ -691,7 +953,6 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
 
     for (final index in pending) {
       if (!_isCurrentRun(generation)) return false;
-      _index = index;
       schedule();
       final task = tasks[index]!;
       await task.wait();
@@ -708,26 +969,108 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
         missing?.remove(index);
         if (missing?.isEmpty == true) _missingImages.remove(chapter);
         _downloadedCount++;
+        present.add(index);
+        _chapterDownloadedCount = present.length;
       }
-      _index = index + 1;
-      _message = _progressMessage;
+      notifyListeners();
       await LocalManager().saveCurrentDownloadingTasks();
     }
     return _isCurrentRun(generation);
   }
 
+  Future<bool> _recoverRepairCompletion(
+    LocalManager manager,
+    int generation,
+  ) async {
+    final completed = _repairCompletion;
+    if (completed == null) return false;
+    final local = _validateRepairTarget(manager.find(id, comicType));
+    if (completed.pageCounts.length != _chapterIds.length ||
+        !_chapterIds.every(completed.pageCounts.containsKey)) {
+      throw _repairMismatch.tl;
+    }
+
+    final names = _chapterDirectories(local);
+    final chapters = {
+      for (final chapter in _chapterIds)
+        chapter: (
+          directoryName: names[chapter],
+          pageCount: completed.pageCounts[chapter]!,
+        ),
+    };
+    final lengths = <String, int>{};
+    final pages = await _scanDiskPages(
+      chapters,
+      generation,
+      cleanIncompleteFiles: false,
+      pageLengths: lengths,
+    );
+    if (pages == null || !_isCurrentRun(generation)) return true;
+    if (!mapEquals(lengths, completed.pageLengths) ||
+        _chapterIds.any((chapter) {
+          final present = pages[chapter]!;
+          final missing = completed.missingPages[chapter] ?? const <int>[];
+          return present.length + missing.length !=
+                  completed.pageCounts[chapter] ||
+              missing.any(present.contains);
+        })) {
+      throw FileSystemException(
+        'Downloaded pages are missing from storage',
+        path,
+      );
+    }
+    // 文件复核期间库记录可能已变更，按当前记录判断写库是否已完成。
+    final current = _validateRepairTarget(manager.find(id, comicType));
+    final published = _chapterIds.every((chapter) {
+      final missing = completed.missingPages[chapter];
+      final stored = current.incompleteChapters[chapter];
+      if (missing == null) {
+        return stored == null &&
+            (!current.hasChapters ||
+                current.downloadedChapters.contains(chapter));
+      }
+      return stored != null &&
+          stored.pageCount == completed.pageCounts[chapter] &&
+          listEquals(stored.missing, missing);
+    });
+    if (published) {
+      if (completed.missingPages.isEmpty) {
+        await manager.dequeueCompletedTask(this);
+        if (_isCurrentRun(generation)) _isRunning = false;
+        return true;
+      }
+      _requestedChapters = completed.missingPages.keys.toList();
+      _prepareChapterLists();
+      _resetChapterProgress();
+    } else if (_chapterIds.any(
+      (chapter) =>
+          current.incompleteChapters[chapter]?.pageCount !=
+          completed.pageCounts[chapter],
+    )) {
+      throw _repairMismatch.tl;
+    }
+    _repairCompletion = null;
+    return false;
+  }
+
   Future<void> _download(int generation) async {
-    _isError = false;
     _message = "Resuming...".tl;
     _isRunning = true;
     notifyListeners();
     runRecorder();
 
-    if (comic == null) {
+    final manager = LocalManager();
+    if (_repairExisting &&
+        await _recoverRepairCompletion(manager, generation)) {
+      return;
+    }
+    if (comic == null || _repairExisting) {
+      final loadComicInfo = source.loadComicInfo;
+      if (loadComicInfo == null) throw 'Comic source is unavailable'.tl;
       _message = "Fetching comic info...".tl;
       notifyListeners();
       var res = await _runDownloadStepWithRetry(() async {
-        var r = await source.loadComicInfo!(comicId);
+        var r = await loadComicInfo(comicId);
         if (r.error) {
           throw r.errorMessage!;
         } else {
@@ -746,11 +1089,56 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     }
 
     if (!_isCurrentRun(generation)) return;
-    if (_supportsOriginalDownload(source.key) &&
-        LocalManager().find(id, comicType)?.cloudOriginal != null) {
+    final local =
+        _repairExisting ||
+            comic!.chapters != null ||
+            _supportsOriginalDownload(source.key)
+        ? manager.find(id, comicType)
+        : null;
+    if (local?.cloudOriginal != null) {
       _setError(_downloadFormatConflict.tl);
       return;
     }
+    _prepareChapterLists();
+    final repairTarget = _repairExisting ? _validateRepairTarget(local) : null;
+    final repair = repairTarget == null
+        ? const <String, IncompleteChapter>{}
+        : _targetRepairs(repairTarget);
+    if (_chapterIds.isEmpty) {
+      throw StateError('Comic source returned no chapter images.'.tl);
+    }
+    final directoryNames = _chapterDirectories(local);
+    if (repairTarget != null) {
+      // 所有补页目标通过页数预检后，才允许扫描或改写任何一章。
+      _images.clear();
+      _totalCount = 0;
+      _resetChapterProgress();
+      _missingImages
+        ..clear()
+        ..addEntries(
+          repair.entries.map(
+            (entry) => MapEntry(entry.key, entry.value.missing.toSet()),
+          ),
+        );
+      for (final (position, chapter) in _chapterIds.indexed) {
+        _chapter = position;
+        await _loadCurrentChapterList(
+          generation,
+          expectedPageCount: repair[chapter]!.pageCount,
+        );
+        if (!_isCurrentRun(generation)) return;
+      }
+      final current = _validateRepairTarget(manager.find(id, comicType));
+      if (current.createdAt != repairTarget.createdAt ||
+          _chapterIds.any(
+            (chapter) =>
+                current.incompleteChapters[chapter]?.pageCount !=
+                repair[chapter]!.pageCount,
+          )) {
+        throw _repairMismatch.tl;
+      }
+    }
+
     if (path == null) {
       final local = _allocateOutput(comic!.title);
       if (local != null &&
@@ -804,68 +1192,62 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     }
 
     if (!_isCurrentRun(generation)) return;
-    if (!await _loadImageLists(generation)) return;
-    if (!_isCurrentRun(generation)) return;
-
-    final repairMissing = <String, Set<int>>{};
-    if (_repairExisting) {
-      final local = LocalManager().find(id, comicType);
-      if (local == null) throw 'Comic Not Found';
-      for (final entry in local.incompleteChapters.entries) {
-        if (chapters != null && !chapters!.contains(entry.key)) continue;
-        if (_images![entry.key]?.length != entry.value.pageCount) {
-          throw 'The chapter page list changed. Download this chapter again instead of repairing it.'
-              .tl;
-        }
-        repairMissing[entry.key] = entry.value.missing.toSet();
-      }
-    }
-
-    final chapterPages = <String, ({String? directoryName, int pageCount})>{};
-    for (final entry in _images!.entries) {
-      final name = comic!.chapters == null
-          ? null
-          : LocalManager.getChapterDirectoryName(entry.key);
-      if (name != null && !DownloadTask._isOutputEntry(name)) {
-        throw FileSystemException('Invalid download chapter directory', name);
-      }
-      chapterPages[entry.key] = (
-        directoryName: name,
-        pageCount: entry.value.length,
-      );
-    }
+    final chapterPages = <String, ({String? directoryName, int pageCount})>{
+      for (final chapter in _chapterIds)
+        if (_images[chapter] case final pages?)
+          chapter: (
+            directoryName: directoryNames[chapter],
+            pageCount: pages.length,
+          ),
+    };
     final onDisk = await _scanDiskPages(chapterPages, generation);
     if (onDisk == null || !_isCurrentRun(generation)) return;
 
-    _missingImages.addAll(repairMissing);
-    _repairExisting = false;
-    _totalCount = chapterPages.values.fold(
-      0,
-      (count, chapter) => count + chapter.pageCount,
-    );
-    _chapter = _index = 0;
     tasks.clear();
     _applyDiskPages(onDisk);
-    if (!_isCurrentRun(generation)) return;
-    await LocalManager().saveCurrentDownloadingTasks();
-    for (final entry in chapterPages.entries) {
+    _pendingPageWrites.clear();
+    for (final (position, chapter) in _chapterIds.indexed) {
       if (!_isCurrentRun(generation)) return;
-      if (!await _downloadChapterPages(
-        entry.key,
-        entry.value.directoryName,
-        onDisk[entry.key]!,
-        generation,
-      )) {
+      _chapter = position;
+      _chapterDownloadedCount = onDisk[chapter]?.length;
+      await _loadCurrentChapterList(generation);
+      if (!_isCurrentRun(generation)) return;
+
+      final imageCount = _images[chapter]!.length;
+      final name = directoryNames[chapter];
+      var present = onDisk[chapter];
+      if (present == null) {
+        final spec = chapterPages[chapter] = (
+          directoryName: name,
+          pageCount: imageCount,
+        );
+        final scanned = await _scanDiskPages({chapter: spec}, generation);
+        if (scanned == null || !_isCurrentRun(generation)) return;
+        present = scanned[chapter]!;
+        _downloadedCount += present.length;
+      }
+      _chapterDownloadedCount = present.length;
+      _message = null;
+      notifyListeners();
+
+      if (repairTarget == null) {
+        unawaited(_prefetchChapterLists(position, generation));
+      }
+      if (!await _downloadChapterPages(chapter, name, present, generation)) {
         return;
       }
-      if (!_isCurrentRun(generation)) return;
-      _index = 0;
-      _chapter++;
     }
 
-    final verified = await _scanDiskPages(chapterPages, generation);
+    final pageLengths = repairTarget == null ? null : <String, int>{};
+    final verified = await _scanDiskPages(
+      chapterPages,
+      generation,
+      pageLengths: pageLengths,
+    );
     if (verified == null || !_isCurrentRun(generation)) return;
     _applyDiskPages(verified);
+    _chapterDownloadedCount = verified[_chapterIds[_chapter]]!.length;
+    _pendingPageWrites.clear();
     if (!_isCurrentRun(generation)) return;
     if (_downloadedCount + missingImageCount != _totalCount) {
       await LocalManager().saveCurrentDownloadingTasks();
@@ -875,6 +1257,19 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       );
     }
 
+    if (repairTarget != null) {
+      // 写库前保存本次结果，恢复时核验后出队或仅继续补剩余章节。
+      _repairCompletion = (
+        createdAt: repairTarget.createdAt.millisecondsSinceEpoch,
+        pageCounts: chapterPages.map(
+          (id, spec) => MapEntry(id, spec.pageCount),
+        ),
+        pageLengths: pageLengths!,
+        missingPages: _missingImages.map(
+          (chapter, pages) => MapEntry(chapter, pages.toList()..sort()),
+        ),
+      );
+    }
     if (missingImageCount > 0) {
       _keepDownloadedFiles = true;
       try {
@@ -906,10 +1301,10 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
 
   void _setError(String message) {
     _isRunning = false;
-    _isError = true;
-    _message = message;
-    notifyListeners();
+    _errorMessage = message;
     stopRecorder();
+    notifyListeners();
+    LocalManager().downloadTaskFailed(this);
   }
 
   @override
@@ -924,6 +1319,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       "type": "ImagesDownloadTask",
       "source": source.key,
       "comicId": comicId,
+      "comicTitle": comicTitle,
       "comic": comic?.toJson(),
       "chapters": chapters,
       "path": path,
@@ -931,12 +1327,20 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       "images": _images,
       "downloadedCount": _downloadedCount,
       "totalCount": _totalCount,
-      "index": _index,
+      "index": _chapterDownloadedCount ?? 0,
+      "chapterDownloadedCount": ?_chapterDownloadedCount,
       "chapter": _chapter,
       "skipUnavailableImages": skipUnavailableImages,
       'awaitingMissingPages': _awaitingMissingPages,
-      ..._outputToJson(),
+      ..._checkpointToJson(),
       'repairExisting': _repairExisting,
+      if (_repairCompletion case final completed?)
+        'repairCompletion': {
+          'createdAt': completed.createdAt,
+          'pageCounts': completed.pageCounts,
+          'pageLengths': completed.pageLengths,
+          'missingPages': completed.missingPages,
+        },
       if (_pendingPageWrites.isNotEmpty)
         'pendingPageWrites': _pendingPageWrites,
       "missingImages": {
@@ -951,20 +1355,11 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       return null;
     }
 
-    Map<String, List<String>>? images;
-    if (json["images"] != null) {
-      images = {};
-      for (var entry in json["images"].entries) {
-        // 旧队列里的空清单需要在恢复时从源重新获取。
-        final pages = List<String>.from(entry.value);
-        if (pages.isNotEmpty) images[entry.key] = pages;
-      }
-    }
-
     final task =
         ImagesDownloadTask(
             source: ComicSource.find(json["source"])!,
             comicId: json["comicId"],
+            comicTitle: json["comicTitle"] as String?,
             comic: json["comic"] == null
                 ? null
                 : ComicDetails.fromJson(json["comic"]),
@@ -973,16 +1368,23 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
           )
           ..path = json["path"]
           .._cover = json["cover"]
-          .._images = images
-          .._downloadedCount = json["downloadedCount"]
-          .._totalCount = json["totalCount"]
-          .._index = json["index"]
-          .._chapter = json["chapter"]
-          .._restoreOutput(json);
+          .._downloadedCount = json["downloadedCount"] as int? ?? 0
+          .._chapterDownloadedCount = json["chapterDownloadedCount"] as int?
+          .._chapter = json["chapter"] as int? ?? 0
+          .._restoreCheckpoint(json);
+    if (json['images'] case final Map images) {
+      for (final entry in images.entries) {
+        // 旧队列里的空清单需要在恢复时从源重新获取。
+        final pages = List<String>.from(entry.value);
+        if (pages.isNotEmpty) task._images[entry.key as String] = pages;
+      }
+    }
+    task._prepareChapterLists();
+    if (task._downloadedCount > task._totalCount) task._resetChapterProgress();
     final missing = json['missingImages'];
-    if (missing is Map && images != null) {
+    if (missing is Map) {
       for (final entry in missing.entries) {
-        final chapterImages = images[entry.key];
+        final chapterImages = task._images[entry.key];
         if (chapterImages == null || entry.value is! List) continue;
         final indices = (entry.value as List)
             .whereType<int>()
@@ -997,6 +1399,30 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
         json['awaitingMissingPages'] == true && task.missingImageCount > 0;
     if (task._awaitingMissingPages) task._keepDownloadedFiles = true;
     task._repairExisting = json['repairExisting'] == true;
+    final completion = json['repairCompletion'];
+    if (completion
+        case {
+          'createdAt': final int createdAt,
+          'pageCounts': final Map counts,
+          'pageLengths': final Map lengths,
+        }
+        when counts.isNotEmpty &&
+            counts.values.every((value) => value is int && value > 0) &&
+            lengths.values.every((value) => value is int && value > 0)) {
+      final missing = completion['missingPages'] as Map? ?? const {};
+      task._repairCompletion = (
+        createdAt: createdAt,
+        pageCounts: Map<String, int>.from(counts),
+        pageLengths: Map<String, int>.from(lengths),
+        missingPages: {
+          for (final entry in missing.entries)
+            entry.key as String: IncompleteChapter(
+              pageCount: counts[entry.key] as int,
+              missing: List<int>.from(entry.value as List),
+            ).missing,
+        },
+      );
+    }
     if (json['pendingPageWrites'] case final Map writes) {
       for (final entry in writes.entries) {
         if (entry case MapEntry(
@@ -1011,37 +1437,48 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   }
 
   @override
-  bool get isError => _isError;
-
-  @override
   bool get isPaused => !_isRunning;
 
   @override
   LocalComic toLocalComic() {
+    final repair = _repairExisting
+        ? _validateRepairTarget(LocalManager().find(id, comicType))
+        : null;
+    if (repair != null &&
+        _targetRepairs(repair).entries.any(
+          (entry) => _images[entry.key]!.length != entry.value.pageCount,
+        )) {
+      throw _repairMismatch.tl;
+    }
     return LocalComic(
-      id: comic!.id,
-      title: title,
-      subtitle: comic!.subTitle ?? '',
-      tags: comic!.tags.entries.expand((e) {
-        return e.value.map((v) => "${e.key}:$v");
-      }).toList(),
-      directory: Directory(path!).name,
-      chapters: comic!.chapters,
-      cover: File(_cover!.split("file://").last).name,
-      comicType: ComicType(source.key.hashCode),
+      id: repair?.id ?? comic!.id,
+      title: repair?.title ?? title,
+      subtitle: repair?.subtitle ?? comic!.subTitle ?? '',
+      tags:
+          repair?.tags ??
+          comic!.tags.entries.expand((e) {
+            return e.value.map((v) => "${e.key}:$v");
+          }).toList(),
+      directory: repair?.directory ?? Directory(path!).name,
+      chapters: repair == null ? comic!.chapters : repair.chapters,
+      cover: repair?.cover ?? File(_cover!.split("file://").last).name,
+      comicType: comicType,
       downloadedChapters: comic!.chapters == null
           ? []
-          : _images!.keys
+          : _chapterIds
                 .where((chapter) => !_missingImages.containsKey(chapter))
                 .toList(),
       incompleteChapters: {
         for (final entry in _missingImages.entries)
           entry.key: IncompleteChapter(
-            pageCount: _images![entry.key]!.length,
+            pageCount: _images[entry.key]!.length,
             missing: entry.value,
           ),
       },
-      createdAt: DateTime.now(),
+      createdAt: repair?.createdAt ?? DateTime.now(),
+      description: repair?.description ?? '',
+      bangumiSubjectId: repair?.bangumiSubjectId,
+      chapterPageCounts: repair?.chapterPageCounts ?? const {},
     );
   }
 
@@ -1236,14 +1673,12 @@ class ArchiveDownloadTask extends DownloadTask {
 
   bool _isRunning = false;
 
-  bool _isError = false;
-
   void _setError(String message) {
     _isRunning = false;
-    _isError = true;
-    _message = message;
+    _errorMessage = message;
     notifyListeners();
     Log.error("Download", message);
+    LocalManager().downloadTaskFailed(this);
   }
 
   @override
@@ -1257,10 +1692,13 @@ class ArchiveDownloadTask extends DownloadTask {
   @override
   void cancel() {
     if (_cancelled) return;
+    final manager = LocalManager();
+    final wasActive = identical(manager.activeDownloadTask, this);
     _cancelled = true;
     pause();
-    _cancellation = LocalManager().cancelTask(
+    _cancellation = manager.cancelTask(
       this,
+      wasActive: wasActive,
       stopped: _resumeFuture ?? _stopping,
       cleanOutput: (output) async {
         try {
@@ -1282,15 +1720,12 @@ class ArchiveDownloadTask extends DownloadTask {
   String get id => comic.id;
 
   @override
-  bool get isError => _isError;
-
-  @override
   bool get isPaused => !_isRunning;
 
   @override
   String get message => isWaitingToRetry
       ? 'Connection interrupted. Waiting to retry...'.tl
-      : _message;
+      : _errorMessage ?? _message;
 
   int _currentBytes = 0;
 
@@ -1323,17 +1758,23 @@ class ArchiveDownloadTask extends DownloadTask {
     final transition = LocalManager().downloadTransition;
     final generation = ++_generation;
     _isRunning = true;
+    _errorMessage = null;
     notifyListeners();
     _resumeFuture = () async {
-      await previous;
-      await transition;
-      await _stopping;
-      if (!_isCurrentRun(generation)) return;
-      _retry = DownloadRetry(
-        isActive: () => _isCurrentRun(generation),
-        onWaitingChanged: notifyListeners,
-      );
       try {
+        await previous;
+        await transition;
+        await _stopping;
+        if (!_isCurrentRun(generation)) return;
+        if (!LocalManager().mayRunDownloadTask(this)) {
+          _isRunning = false;
+          notifyListeners();
+          return;
+        }
+        _retry = DownloadRetry(
+          isActive: () => _isCurrentRun(generation),
+          onWaitingChanged: notifyListeners,
+        );
         await _resume(generation);
       } catch (error, stack) {
         if (_isCurrentRun(generation)) {
@@ -1348,10 +1789,8 @@ class ArchiveDownloadTask extends DownloadTask {
   }
 
   Future<void> _resume(int generation) async {
-    _isError = false;
-    _isRunning = true;
-    notifyListeners();
     _message = "Downloading...".tl;
+    notifyListeners();
 
     if (!_isCurrentRun(generation)) return;
     if (path == null) _allocateOutput(comic.title);
@@ -1424,7 +1863,7 @@ class ArchiveDownloadTask extends DownloadTask {
     await workspace.deleteIgnoreError(recursive: true);
     if (!_isCurrentRun(generation)) return;
     await _completeDownload(() => _isCurrentRun(generation));
-    _isRunning = false;
+    if (_isCurrentRun(generation)) _isRunning = false;
   }
 
   Future<void> _copyArchiveOutput(
@@ -1466,7 +1905,7 @@ class ArchiveDownloadTask extends DownloadTask {
       "comic": comic.toJson(),
       "path": path,
       'workspaceName': _workspaceName,
-      ..._outputToJson(),
+      ..._checkpointToJson(),
     };
   }
 
@@ -1480,7 +1919,7 @@ class ArchiveDownloadTask extends DownloadTask {
             ComicDetails.fromJson(json["comic"]),
           )
           ..path = json["path"]
-          .._restoreOutput(json);
+          .._restoreCheckpoint(json);
     final workspace = json['workspaceName'];
     if (workspace is String &&
         workspace.startsWith(_workspacePrefix) &&

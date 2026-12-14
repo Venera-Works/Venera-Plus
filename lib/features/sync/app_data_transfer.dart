@@ -46,11 +46,22 @@ Future<void> notifyAppDataSettingsChanged() async {
   }
 }
 
-Future<File> exportAppData([bool sync = true]) async {
+Future<File> exportAppData([bool sync = true]) => _exportAppData(sync);
+
+Future<File> exportAppDataForInitialUpload() =>
+    _exportAppData(true, useDraftExclusions: true);
+
+Future<File> _exportAppData(
+  bool sync, {
+  bool useDraftExclusions = false,
+}) async {
   await HistoryManager().flushReadingProgress();
   await HistoryManager().waitForAsyncWrites();
   // 导出前读取已就绪内核保存的网盘授权。内核准备期间使用本机设置中的授权。
   await RemoteStorageAccounts.instance.beforeExportSettings();
+  final settingsEntry = useDraftExclusions
+      ? appdata.exportDraftSyncData()
+      : null;
   var time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
   var cacheFilePath = FilePath.join(App.cachePath, '$time.venera');
   var cacheFile = File(cacheFilePath);
@@ -62,14 +73,18 @@ Future<File> exportAppData([bool sync = true]) async {
     var zipFile = ZipFile.open(cacheFilePath);
     var historyFile = FilePath.join(dataPath, "history.db");
     var localFavoriteFile = FilePath.join(dataPath, "local_favorite.db");
-    var appdata = FilePath.join(
+    final settingsPath = FilePath.join(
       dataPath,
       sync ? "syncdata.json" : "appdata.json",
     );
     var cookies = FilePath.join(dataPath, "cookie.db");
     zipFile.addFile("history.db", historyFile);
     zipFile.addFile("local_favorite.db", localFavoriteFile);
-    zipFile.addFile("appdata.json", appdata);
+    if (settingsEntry == null) {
+      zipFile.addFile("appdata.json", settingsPath);
+    } else {
+      zipFile.addFileFromBytes("appdata.json", utf8.encode(settingsEntry));
+    }
     zipFile.addFile("cookie.db", cookies);
     for (var file in Directory(
       FilePath.join(dataPath, "comic_source"),
@@ -102,10 +117,7 @@ Future<void> importAppData(
   var reloadCookies = false;
   var reloadComicSources = false;
   var success = false;
-  await RemoteStorageAccounts.instance.beforeExportSettings();
-  final previousAppData =
-      jsonDecode(jsonEncode(appdata.toJson())) as Map<String, dynamic>;
-  final localSyncLocation = appdata.settings['syncRemoteLocation'];
+  Map<String, dynamic>? previousAppData;
   var rolledBack = false;
   if (cacheDir.existsSync()) {
     cacheDir.deleteSync(recursive: true);
@@ -152,6 +164,10 @@ Future<void> importAppData(
       }
     }
 
+    await RemoteStorageAccounts.instance.beforeExportSettings();
+    previousAppData =
+        jsonDecode(jsonEncode(appdata.toJson())) as Map<String, dynamic>;
+    final localSyncLocation = appdata.settings['syncRemoteLocation'];
     backupDir.createSync();
     Map<(String, int), int>? preservedCheckTimes;
     Map<(String, int), ComicUpdateState>? preservedUpdateStates;
@@ -320,6 +336,8 @@ Future<void> importAppData(
     }
     success = true;
   } catch (error, stackTrace) {
+    // Preflight did not change app data. A rollback save would rotate its backup.
+    if (previousAppData == null) rethrow;
     try {
       final settings = previousAppData['settings'];
       if (settings is Map) {
@@ -395,18 +413,9 @@ Map<String, dynamic> _decodeImportAppdata(String content) {
     if (settings is! Map) {
       throw const FormatException("Invalid appdata.json settings");
     }
-    result["settings"] = Map<String, dynamic>.from(settings);
-    for (final key in const [
-      'blockedWords',
-      'blockedWordRules',
-      'blockedCommentWords',
-      'blockedCommentWordRules',
-      'searchHistoryDisplayMode',
-    ]) {
-      if (settings.containsKey(key) && appdata.isSettingSyncAllowed(key)) {
-        Settings.validateValue(key, settings[key]);
-      }
-    }
+    final incoming = Map<String, dynamic>.from(settings);
+    appdata.validateSnapshotSettings(incoming);
+    result["settings"] = incoming;
   }
   var searchHistory = result["searchHistory"];
   if (searchHistory != null) {

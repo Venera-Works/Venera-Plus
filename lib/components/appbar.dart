@@ -156,6 +156,8 @@ class SliverAppbar extends StatelessWidget {
     required this.title,
     this.leading,
     this.actions,
+    this.toolbarHeight = _kAppBarHeight,
+    this.actionsBelowTitle = false,
     this.radius = 0,
     this.style = AppbarStyle.blur,
   });
@@ -165,6 +167,8 @@ class SliverAppbar extends StatelessWidget {
   final Widget title;
 
   final List<Widget>? actions;
+  final double toolbarHeight;
+  final bool actionsBelowTitle;
 
   final double radius;
 
@@ -178,6 +182,8 @@ class SliverAppbar extends StatelessWidget {
         leading: leading ?? AppbarLeadingScope.maybeOf(context),
         title: title,
         actions: actions,
+        toolbarHeight: toolbarHeight,
+        actionsBelowTitle: actionsBelowTitle,
         topPadding: MediaQuery.of(context).padding.top,
         radius: radius,
         style: style,
@@ -196,6 +202,8 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
   final List<Widget>? actions;
 
   final double topPadding;
+  final double toolbarHeight;
+  final bool actionsBelowTitle;
 
   final double radius;
 
@@ -206,6 +214,8 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
     required this.title,
     this.actions,
     required this.topPadding,
+    required this.toolbarHeight,
+    required this.actionsBelowTitle,
     this.radius = 0,
     this.style = AppbarStyle.blur,
   });
@@ -216,7 +226,7 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
     double shrinkOffset,
     bool overlapsContent,
   ) {
-    var body = Row(
+    final titleRow = Row(
       children: [
         const SizedBox(width: 8),
         leading ??
@@ -238,10 +248,26 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
             child: title,
           ),
         ),
-        ...?actions,
+        if (!actionsBelowTitle) ...?actions,
         const SizedBox(width: 8),
       ],
-    ).paddingTop(topPadding);
+    );
+    final body =
+        (actionsBelowTitle
+                ? Column(
+                    children: [
+                      Expanded(child: titleRow),
+                      SizedBox(
+                        height: kMinInteractiveDimension,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [...?actions, const SizedBox(width: 8)],
+                        ),
+                      ),
+                    ],
+                  )
+                : titleRow)
+            .paddingTop(topPadding);
 
     if (style == AppbarStyle.blur) {
       return SizedBox.expand(
@@ -268,10 +294,13 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
   }
 
   @override
-  double get maxExtent => _kAppBarHeight + topPadding;
+  double get maxExtent =>
+      toolbarHeight +
+      topPadding +
+      (actionsBelowTitle ? kMinInteractiveDimension : 0);
 
   @override
-  double get minExtent => _kAppBarHeight + topPadding;
+  double get minExtent => maxExtent;
 
   @override
   bool shouldRebuild(SliverPersistentHeaderDelegate oldDelegate) {
@@ -279,6 +308,8 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
         leading != oldDelegate.leading ||
         title != oldDelegate.title ||
         actions != oldDelegate.actions ||
+        toolbarHeight != oldDelegate.toolbarHeight ||
+        actionsBelowTitle != oldDelegate.actionsBelowTitle ||
         topPadding != oldDelegate.topPadding ||
         radius != oldDelegate.radius ||
         style != oldDelegate.style;

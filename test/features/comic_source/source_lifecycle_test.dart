@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_source/source_repositories.dart';
+import 'package:venera_plus/features/search/search_targets.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/js_engine.dart';
@@ -402,6 +403,68 @@ void main() {
         );
         expect(saved['settings']['searchSources'], contains(original.key));
       });
+
+      test(
+        'uninstall persists aggregate removal even across same-key reinstall',
+        () async {
+          Future<ComicSource> installSearchable(String key) =>
+              manager.installScript(
+                js: script(key).replaceFirst(
+                  'comic =',
+                  'search = {load: async () => ({comics: []})}; comic =',
+                ),
+                fileName: '$key.js',
+                origin: const SourceOrigin(kind: 'file'),
+                beforeInstall: () {},
+              );
+          Iterable<String> effectiveKeys() =>
+              aggregateSearchTargets().map((source) => source.key);
+          Future<Object?> persistedSources() async {
+            final data = jsonDecode(
+              await File('${directory.path}/appdata.json').readAsString(),
+            );
+            return data['settings']['aggregateSources'];
+          }
+
+          final first = await installSearchable('transaction_a');
+          final second = await installSearchable('transaction_b');
+          await appdata.syncData({
+            'settings': {
+              'aggregateSearchMode': 'subset',
+              'aggregateSources': [
+                first.key,
+                second.key,
+                'installed-on-another-device',
+              ],
+            },
+          });
+          expect(effectiveKeys(), [first.key, second.key]);
+
+          await manager.uninstallScript(first);
+          expect(File(first.filePath).existsSync(), isFalse);
+          expect(await persistedSources(), [
+            second.key,
+            'installed-on-another-device',
+          ]);
+          expect(appdata.settings['aggregateSources'], [
+            second.key,
+            'installed-on-another-device',
+          ]);
+          await installSearchable(first.key);
+          expect(
+            enabledSearchTargets().map((source) => source.key),
+            contains(first.key),
+          );
+          expect(effectiveKeys(), [second.key]);
+
+          appdata.settings['aggregateSources'] = [second.key];
+          await manager.uninstallScript(second);
+          expect(await persistedSources(), isEmpty);
+          expect(appdata.settings['aggregateSources'], isEmpty);
+          await installSearchable(second.key);
+          expect(effectiveKeys(), isEmpty);
+        },
+      );
 
       test(
         'adding a search source preserves all defaults when selection is null',

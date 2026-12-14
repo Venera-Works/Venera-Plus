@@ -556,85 +556,143 @@ Future<void> showInputDialog({
   String? hintText,
   required FutureOr<Object?> Function(String) onConfirm,
   String? initialValue,
+  bool selectInitialValue = false,
   String confirmText = "Confirm",
   String cancelText = "Cancel",
   RegExp? inputValidator,
   String? image,
   Uint8List? imageData,
-}) {
-  var controller = TextEditingController(text: initialValue);
-  bool isLoading = false;
-  String? error;
+}) => showDialog<void>(
+  context: context,
+  builder: (context) => _InputDialog(
+    title: title,
+    hintText: hintText,
+    onConfirm: onConfirm,
+    initialValue: initialValue,
+    selectInitialValue: selectInitialValue,
+    confirmText: confirmText,
+    cancelText: cancelText,
+    inputValidator: inputValidator,
+    image: image,
+    imageData: imageData,
+  ),
+);
 
-  return showDialog(
-    context: context,
-    builder: (context) {
-      return StatefulBuilder(
-        builder: (context, setState) {
-          return ContentDialog(
-            title: title,
-            content: Column(
-              children: [
-                if (image != null)
-                  SizedBox(
-                    height: 108,
-                    child: Image.network(image, fit: BoxFit.none),
-                  ).paddingBottom(8),
-                if (image == null && imageData != null)
-                  SizedBox(
-                    height: 108,
-                    child: Image.memory(imageData, fit: BoxFit.none),
-                  ).paddingBottom(8),
-                TextField(
-                  controller: controller,
-                  decoration: InputDecoration(
-                    hintText: hintText,
-                    border: const OutlineInputBorder(),
-                    errorText: error,
-                  ),
-                ).paddingHorizontal(12),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: isLoading ? null : context.pop,
-                child: Text(cancelText.tl),
-              ),
-              FilledButton(
-                style: actionButtonStyle,
-                onPressed: isLoading
-                    ? null
-                    : () async {
-                        if (inputValidator != null &&
-                            !inputValidator.hasMatch(controller.text)) {
-                          setState(() => error = "Invalid input".tl);
-                          return;
-                        }
-                        var futureOr = onConfirm(controller.text);
-                        Object? result;
-                        if (futureOr is Future) {
-                          setState(() => isLoading = true);
-                          result = await futureOr;
-                          setState(() => isLoading = false);
-                        } else {
-                          result = futureOr;
-                        }
-                        if (result == null) {
-                          context.pop();
-                        } else {
-                          setState(() => error = result.toString());
-                        }
-                      },
-                child: ButtonLoadingContent(
-                  isLoading: isLoading,
-                  child: Text(confirmText.tl),
-                ),
-              ),
-            ],
-          );
-        },
+class _InputDialog extends StatefulWidget {
+  const _InputDialog({
+    required this.title,
+    required this.hintText,
+    required this.onConfirm,
+    required this.initialValue,
+    required this.selectInitialValue,
+    required this.confirmText,
+    required this.cancelText,
+    required this.inputValidator,
+    required this.image,
+    required this.imageData,
+  });
+
+  final String title;
+  final String? hintText;
+  final FutureOr<Object?> Function(String) onConfirm;
+  final String? initialValue;
+  final bool selectInitialValue;
+  final String confirmText;
+  final String cancelText;
+  final RegExp? inputValidator;
+  final String? image;
+  final Uint8List? imageData;
+
+  @override
+  State<_InputDialog> createState() => _InputDialogState();
+}
+
+class _InputDialogState extends State<_InputDialog> {
+  late final TextEditingController _controller;
+  bool _isLoading = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialValue);
+    if (widget.selectInitialValue) {
+      _controller.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _controller.text.length,
       );
-    },
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _confirm() async {
+    final text = _controller.text;
+    if (widget.inputValidator?.hasMatch(text) == false) {
+      setState(() => _error = 'Invalid input'.tl);
+      return;
+    }
+    Object? result = widget.onConfirm(text);
+    if (result is Future) {
+      setState(() => _isLoading = true);
+      try {
+        result = await result;
+      } finally {
+        if (mounted) setState(() => _isLoading = false);
+      }
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    }
+    if (result == null) {
+      context.pop();
+    } else {
+      setState(() => _error = result.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ContentDialog(
+    title: widget.title,
+    content: Column(
+      children: [
+        if (widget.image case final image?)
+          SizedBox(
+            height: 108,
+            child: Image.network(image, fit: BoxFit.none),
+          ).paddingBottom(8)
+        else if (widget.imageData case final imageData?)
+          SizedBox(
+            height: 108,
+            child: Image.memory(imageData, fit: BoxFit.none),
+          ).paddingBottom(8),
+        TextField(
+          controller: _controller,
+          autofocus: widget.selectInitialValue,
+          decoration: InputDecoration(
+            hintText: widget.hintText,
+            border: const OutlineInputBorder(),
+            errorText: _error,
+          ),
+        ).paddingHorizontal(12),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: _isLoading ? null : context.pop,
+        child: Text(widget.cancelText.tl),
+      ),
+      FilledButton(
+        style: actionButtonStyle,
+        onPressed: _isLoading ? null : _confirm,
+        child: ButtonLoadingContent(
+          isLoading: _isLoading,
+          child: Text(widget.confirmText.tl),
+        ),
+      ),
+    ],
   );
 }
 

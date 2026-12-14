@@ -147,8 +147,39 @@ class Appdata with Init {
   }
 
   Future<void> _writeQueue = Future.value();
+  Future<bool> _lastDataSave = Future.value(true);
+  int _dataWriteGeneration = 0;
+
+  /// Advances when a settings snapshot is queued, including writes still in flight.
+  int get dataWriteGeneration => _dataWriteGeneration;
+
+  /// Waits for the saves already queued and reports whether the latest one
+  /// wrote its snapshot successfully.
+  Future<bool> waitForQueuedDataSaves() => _lastDataSave;
+
+  ({List<String> keys, Map<String, dynamic> values})? _preservedSaveSettings;
+
+  /// Keeps committed values and absent keys in snapshots while a draft is used
+  /// in memory. The returned callback releases the preservation.
+  VoidCallback preserveSettingsForSave(
+    List<String> keys,
+    Map<String, dynamic> committed,
+  ) {
+    if (_preservedSaveSettings != null) {
+      throw StateError('Settings are already being preserved for save');
+    }
+    final preserved = (
+      keys: List<String>.unmodifiable(keys),
+      values: jsonDecode(jsonEncode(committed)) as Map<String, dynamic>,
+    );
+    _preservedSaveSettings = preserved;
+    return () {
+      if (_preservedSaveSettings == preserved) _preservedSaveSettings = null;
+    };
+  }
 
   FutureOr<void> Function({Set<String>? domains})? _syncDataRequestHandler;
+  Set<String> _pendingSyncDomains = {};
   Map<String, dynamic>? _lastSyncDataSnapshot;
 
   void registerSyncDataRequestHandler(
@@ -156,16 +187,40 @@ class Appdata with Init {
   ) {
     _syncDataRequestHandler = handler;
     _lastSyncDataSnapshot ??= _captureSyncDataSnapshot();
+    _notifySyncDataChanges();
   }
 
-  Map<String, dynamic> _captureSyncDataSnapshot() {
-    final snapshot = jsonDecode(jsonEncode(toJson())) as Map<String, dynamic>;
-    final syncSettings = snapshot['settings'] as Map<String, dynamic>;
-    for (final field in getDisabledSyncFields(forExport: true)) {
-      syncSettings.remove(field);
-    }
-    return snapshot;
+  void _notifySyncDataChanges([Set<String> changedDomains = const {}]) {
+    _pendingSyncDomains.addAll(changedDomains);
+    final handler = _syncDataRequestHandler;
+    if (handler == null || _pendingSyncDomains.isEmpty) return;
+    final domains = _pendingSyncDomains;
+    _pendingSyncDomains = {};
+    unawaited(Future.sync(() => handler(domains: domains)));
   }
+
+  Map<String, dynamic> _captureAppDataSnapshot() =>
+      jsonDecode(jsonEncode(toJson())) as Map<String, dynamic>;
+
+  Map<String, dynamic> _captureSyncDataSnapshot() =>
+      _projectSyncData(_captureAppDataSnapshot());
+
+  Map<String, dynamic> _projectSyncData(Map<String, dynamic> snapshot) {
+    final savedSettings = snapshot['settings'] as Map<String, dynamic>;
+    final disabled = getDisabledAppDataSyncFields(savedSettings);
+    return {
+      ...snapshot,
+      'settings': <String, dynamic>{
+        for (final entry in savedSettings.entries)
+          if (!disabled.contains(entry.key)) entry.key: entry.value,
+      },
+    };
+  }
+
+  /// Builds the initial upload's settings entry using the draft exclusions.
+  String? exportDraftSyncData() => _preservedSaveSettings == null
+      ? null
+      : jsonEncode(_captureSyncDataSnapshot());
 
   Set<String> _changedSyncDomains(
     Map<String, dynamic>? previous,
@@ -196,23 +251,74 @@ class Appdata with Init {
     return changed;
   }
 
+  /// Queues a settings snapshot and reports sync changes when the save
+  /// finishes, including local changes that still need a retry.
   Future<void> saveData([bool sync = true]) {
-    final handler = _syncDataRequestHandler;
-    final data = jsonEncode(toJson());
-    final syncJson = jsonDecode(data) as Map<String, dynamic>;
-    final syncSettings = syncJson['settings'] as Map<String, dynamic>;
-    for (final field in getDisabledSyncFields(forExport: true)) {
-      syncSettings.remove(field);
-    }
-    final changedDomains = _changedSyncDomains(_lastSyncDataSnapshot, syncJson);
-    _lastSyncDataSnapshot = syncJson;
-    final syncData = jsonEncode(syncJson);
-    final write = _enqueueWrite(() => _writeAppData(data, syncData));
-    if (sync && handler != null && changedDomains.isNotEmpty) {
-      // Keep the notification in the caller's zone, including imported writes.
-      unawaited(Future.sync(() => handler(domains: changedDomains)));
-    }
+    final snapshot = _captureAppDataSnapshot();
+    final preserved = _preservedSaveSettings;
+    _dataWriteGeneration++;
+    final write = _enqueueWrite(() async {
+      // The queue resolves the draft outcome before any following save uses
+      // its three settings. Other values come from this save's own snapshot.
+      if (preserved != null) {
+        final savedSettings = snapshot['settings'] as Map<String, dynamic>;
+        for (final key in preserved.keys) {
+          if (preserved.values.containsKey(key)) {
+            savedSettings[key] = preserved.values[key];
+          } else {
+            savedSettings.remove(key);
+          }
+        }
+      }
+      final syncJson = _projectSyncData(snapshot);
+      final previous = _lastSyncDataSnapshot;
+      final primary = File(FilePath.join(App.dataPath, 'appdata.json'));
+      final projection = File(FilePath.join(App.dataPath, 'syncdata.json'));
+      try {
+        await Future.wait([
+          _writeTextAtomically(primary, jsonEncode(snapshot)),
+          _writeTextAtomically(projection, jsonEncode(syncJson)).then((_) {
+            _lastSyncDataSnapshot = syncJson;
+          }),
+        ]);
+      } finally {
+        if (sync) {
+          _notifySyncDataChanges(_changedSyncDomains(previous, syncJson));
+        }
+      }
+    });
+    _lastDataSave = write.then(
+      (_) => true,
+      onError: (Object _, StackTrace _) => false,
+    );
     return write;
+  }
+
+  /// Commits the draft while ordinary saves still use the preserved values.
+  /// [ensureCurrent] may throw to abort before replacing either file.
+  Future<void> commitPreservedSettings(VoidCallback ensureCurrent) {
+    final preserved = _preservedSaveSettings;
+    if (preserved == null) throw StateError('No settings draft to commit');
+    final snapshot = _captureAppDataSnapshot();
+    final savedSettings = snapshot['settings'] as Map<String, dynamic>;
+    final committedValues = {
+      for (final key in preserved.keys)
+        if (savedSettings.containsKey(key)) key: savedSettings[key],
+    };
+    _dataWriteGeneration++;
+    return _enqueueWrite(() async {
+      ensureCurrent();
+      final syncJson = _projectSyncData(snapshot);
+      await _writeAppDataCommit(
+        jsonEncode(snapshot),
+        jsonEncode(syncJson),
+        ensureCurrent,
+      );
+      preserved.values
+        ..clear()
+        ..addAll(committedValues);
+      _lastSyncDataSnapshot = syncJson;
+    });
   }
 
   Future<void> recordSearchHistory(
@@ -447,6 +553,23 @@ class Appdata with Init {
     settings.remove(key);
   }
 
+  /// Runs before any settings or database replacement from a snapshot.
+  void validateSnapshotSettings(Map<String, dynamic> incoming) {
+    for (final key in const [
+      'blockedWords',
+      'blockedWordRules',
+      'blockedCommentWords',
+      'blockedCommentWordRules',
+      'searchHistoryDisplayMode',
+      'aggregateSearchMode',
+      'aggregateSources',
+    ]) {
+      if (incoming.containsKey(key) && isSettingSyncAllowed(key)) {
+        validateSyncSetting(key, incoming[key]);
+      }
+    }
+  }
+
   /// Sync data from another device and persist the accepted settings.
   Future<void> syncData(Map<String, dynamic> data) async {
     final keywords = <String>[
@@ -457,31 +580,17 @@ class Appdata with Init {
     final entries = decodeSearchHistoryEntries(data['searchHistoryEntries']);
     if (data['settings'] is Map) {
       var settings = data['settings'] as Map<String, dynamic>;
-      final resetRuleKeys = <String>[];
+      validateSnapshotSettings(settings);
       for (final (wordsKey, rulesKey) in const [
         ('blockedWords', 'blockedWordRules'),
         ('blockedCommentWords', 'blockedCommentWordRules'),
       ]) {
-        if (settings.containsKey(wordsKey) && isSettingSyncAllowed(wordsKey)) {
-          Settings.validateValue(wordsKey, settings[wordsKey]);
-          if (!settings.containsKey(rulesKey) &&
-              isSettingSyncAllowed(rulesKey)) {
-            resetRuleKeys.add(rulesKey);
-          }
+        if (settings.containsKey(wordsKey) &&
+            isSettingSyncAllowed(wordsKey) &&
+            !settings.containsKey(rulesKey) &&
+            isSettingSyncAllowed(rulesKey)) {
+          this.settings.remove(rulesKey);
         }
-        if (settings.containsKey(rulesKey) && isSettingSyncAllowed(rulesKey)) {
-          Settings.validateValue(rulesKey, settings[rulesKey]);
-        }
-      }
-      if (settings.containsKey('searchHistoryDisplayMode') &&
-          isSettingSyncAllowed('searchHistoryDisplayMode')) {
-        Settings.validateValue(
-          'searchHistoryDisplayMode',
-          settings['searchHistoryDisplayMode'],
-        );
-      }
-      for (final key in resetRuleKeys) {
-        this.settings.remove(key);
       }
 
       List<String> customDisableSync = splitField(
@@ -543,13 +652,33 @@ class Appdata with Init {
     return next;
   }
 
-  Future<void> _writeAppData(String data, String syncData) async {
-    final file = File(FilePath.join(App.dataPath, 'appdata.json'));
-    final file4sync = File(FilePath.join(App.dataPath, 'syncdata.json'));
-    await Future.wait([
-      _writeTextAtomically(file, data),
-      _writeTextAtomically(file4sync, syncData),
-    ]);
+  Future<void> _writeAppDataCommit(
+    String data,
+    String syncData,
+    VoidCallback ensureCurrent,
+  ) async {
+    final primary = File(FilePath.join(App.dataPath, 'appdata.json'));
+    final projection = _AtomicAppDataWrite(
+      File(FilePath.join(App.dataPath, 'syncdata.json')),
+    );
+    try {
+      await projection.stage(syncData);
+      projection.replaceSync(ensureCurrent);
+      try {
+        await _writeTextAtomically(primary, data, beforeReplace: ensureCurrent);
+      } catch (_) {
+        // Keep the previous projection staged until the primary commits.
+        try {
+          await projection.restorePrevious();
+        } catch (error, stack) {
+          Log.error('Appdata', 'Failed to restore syncdata: $error', stack);
+        }
+        rethrow;
+      }
+      await projection.publishBackup();
+    } finally {
+      await projection.cleanup();
+    }
   }
 
   Future<void> writeImplicitData() => _enqueueWrite(() async {
@@ -755,23 +884,19 @@ class Appdata with Init {
     File target,
     String content, {
     bool createBackup = true,
+    VoidCallback? beforeReplace,
   }) async {
-    await target.parent.create(recursive: true);
-    final temporary = File('${target.path}.tmp');
-    await temporary.writeAsString(content, flush: true);
-
+    final write = _AtomicAppDataWrite(target);
     try {
-      if (createBackup && await target.exists()) {
-        await target.copy('${target.path}.bak');
+      await write.stage(content, createBackup: createBackup);
+      if (beforeReplace == null) {
+        await write.replace();
+      } else {
+        write.replaceSync(beforeReplace);
       }
-      try {
-        await temporary.rename(target.path);
-      } on FileSystemException {
-        await target.deleteIgnoreError();
-        await temporary.rename(target.path);
-      }
+      await write.publishBackup();
     } finally {
-      await temporary.deleteIgnoreError();
+      await write.cleanup();
     }
   }
 
@@ -787,6 +912,60 @@ class Appdata with Init {
     } catch (error, stackTrace) {
       Log.error("Appdata", "Failed to preserve ${file.path}", stackTrace);
     }
+  }
+}
+
+class _AtomicAppDataWrite {
+  _AtomicAppDataWrite(this.target)
+    : _temporary = File('${target.path}.tmp'),
+      _stagedBackup = File('${target.path}.bak.tmp');
+
+  final File target;
+  final File _temporary;
+  final File _stagedBackup;
+  bool _hasBackup = false;
+
+  Future<void> stage(String content, {bool createBackup = true}) async {
+    await target.parent.create(recursive: true);
+    await _temporary.writeAsString(content, flush: true);
+    if (createBackup && await target.exists()) {
+      await target.copy(_stagedBackup.path);
+      _hasBackup = true;
+    }
+  }
+
+  Future<File> replace() => _temporary.rename(target.path);
+
+  void replaceSync(VoidCallback ensureCurrent) {
+    ensureCurrent();
+    _temporary.renameSync(target.path);
+  }
+
+  Future<void> restorePrevious() async {
+    if (_hasBackup) {
+      await _stagedBackup.rename(target.path);
+    } else {
+      await target.delete();
+    }
+  }
+
+  Future<void> publishBackup() async {
+    if (!_hasBackup) return;
+    try {
+      await _stagedBackup.rename('${target.path}.bak');
+    } catch (error, stack) {
+      // Replacement already succeeded. The original backup remains usable.
+      Log.error(
+        'Appdata',
+        'Failed to publish backup for ${target.path}: $error',
+        stack,
+      );
+    }
+  }
+
+  Future<void> cleanup() async {
+    await _temporary.deleteIgnoreError();
+    await _stagedBackup.deleteIgnoreError();
   }
 }
 
@@ -814,6 +993,8 @@ class Settings with ChangeNotifier {
     'categories': [],
     'favorites': [],
     'searchSources': null,
+    'aggregateSearchMode': 'all',
+    'aggregateSources': null,
     'disabledLibrarySearchSources': <String>[],
     'searchShortcuts': [],
     'showFavoriteStatusOnTile': true,
@@ -923,6 +1104,9 @@ class Settings with ChangeNotifier {
         'appUpdateChannel' =>
           value == null || value == 'stable' || value == 'beta',
         'searchSources' => value == null || value is List,
+        'aggregateSources' =>
+          value == null ||
+              (value is List && value.every((key) => key is String)),
         'defaultSearchTarget' ||
         'quickFavorite' => value == null || value is String,
         _ => value == null,
@@ -955,6 +1139,9 @@ class Settings with ChangeNotifier {
         value != 'keywords' &&
         value != 'detailed') {
       throw const FormatException('Invalid search history display mode');
+    }
+    if (key == 'aggregateSearchMode' && value != 'all' && value != 'subset') {
+      throw const FormatException('Invalid aggregate search mode');
     }
     jsonEncode(value);
   }

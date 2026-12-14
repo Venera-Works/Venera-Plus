@@ -57,8 +57,17 @@ class _SearchPageState extends State<SearchPage> {
     if (mounted) setState(() {});
   }
 
+  bool _canSearchAggregate() {
+    if (!usesAggregateSearchSubset || aggregateSearchTargets().isNotEmpty) {
+      return true;
+    }
+    context.showMessage(message: 'Please select at least one search source'.tl);
+    return false;
+  }
+
   void search([String? text]) {
     final keyword = text ?? controller.text;
+    if (aggregatedSearch && !_canSearchAggregate()) return;
     if (searchSources.isEmpty) return;
     if (aggregatedSearch) {
       context
@@ -78,11 +87,14 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> openHistory(SearchHistoryEntry entry) async {
+    final isAggregate =
+        entry.sourceKey == SearchHistoryEntry.aggregatedSourceKey;
+    if (isAggregate && !_canSearchAggregate()) return;
     if (searchSources.isEmpty) {
       manageSearchSources();
       return;
     }
-    if (entry.sourceKey == SearchHistoryEntry.aggregatedSourceKey) {
+    if (isAggregate) {
       await context.to(() => AggregatedSearchPage(keyword: entry.keyword));
     } else {
       var key = entry.sourceKey;
@@ -203,6 +215,9 @@ class _SearchPageState extends State<SearchPage> {
     var defaultSearchTarget = appdata.settings['defaultSearchTarget'];
     if (defaultSearchTarget == "_aggregated_") {
       aggregatedSearch = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && aggregatedSearch) initializeAggregateSearchSources();
+      });
     } else if (defaultSearchTarget != null &&
         searchSources.contains(defaultSearchTarget)) {
       searchTarget = defaultSearchTarget;
@@ -237,7 +252,7 @@ class _SearchPageState extends State<SearchPage> {
   void updateSearchSourcesIfNeeded() {
     var old = searchSources;
     findSearchSources();
-    if (old.isEqualTo(searchSources)) {
+    if (!aggregatedSearch && old.isEqualTo(searchSources)) {
       return;
     }
     setState(() {});
@@ -310,6 +325,10 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget buildSearchTarget() {
     final sources = enabledSearchTargets();
+    final chooseSubset = aggregatedSearch && usesAggregateSearchSubset;
+    final selected = chooseSubset
+        ? aggregateSearchSourceKeys(sources)
+        : const <String>{};
     return SliverToBoxAdapter(
       child: Container(
         width: double.infinity,
@@ -331,6 +350,21 @@ class _SearchPageState extends State<SearchPage> {
               spacing: 8,
               runSpacing: 8,
               children: sources.map((e) {
+                if (chooseSubset) {
+                  return FilterChip(
+                    label: Text(e.name),
+                    selected: selected.contains(e.key),
+                    onSelected: (checked) {
+                      final keys = aggregateSearchSourceKeys(sources);
+                      if (checked) {
+                        keys.add(e.key);
+                      } else {
+                        keys.remove(e.key);
+                      }
+                      saveAggregateSearchSources(keys);
+                    },
+                  );
+                }
                 return OptionChip(
                   text: e.name,
                   isSelected: searchTarget == e.key || aggregatedSearch,
@@ -344,6 +378,28 @@ class _SearchPageState extends State<SearchPage> {
                 );
               }).toList(),
             ),
+            if (chooseSubset)
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed:
+                        sources.every((target) => selected.contains(target.key))
+                        ? null
+                        : () => saveAggregateSearchSources(
+                            aggregateSearchSourceKeys(sources)
+                              ..addAll(sources.map((target) => target.key)),
+                          ),
+                    child: Text('Select All'.tl),
+                  ),
+                  TextButton(
+                    onPressed: selected.isEmpty
+                        ? null
+                        : () => saveAggregateSearchSources(const []),
+                    child: Text('Deselect All'.tl),
+                  ),
+                ],
+              ),
             ListTile(
               contentPadding: EdgeInsets.zero,
               title: Text("Aggregated Search".tl),
@@ -353,6 +409,7 @@ class _SearchPageState extends State<SearchPage> {
                   setState(() {
                     aggregatedSearch = value ?? false;
                   });
+                  if (aggregatedSearch) initializeAggregateSearchSources();
                 },
               ),
             ),

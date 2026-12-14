@@ -140,6 +140,112 @@ String? _historyTitle(String id) {
 }
 
 void main() {
+  group('manual aggregate settings import', () {
+    late Directory root;
+    late File primary;
+    late File archive;
+
+    setUp(() async {
+      root = Directory.systemTemp.createTempSync('venera-aggregate-import-');
+      String? previousDataPath;
+      String? previousCachePath;
+      try {
+        previousDataPath = App.dataPath;
+        previousCachePath = App.cachePath;
+      } on Error {
+        // App paths may not be initialized yet.
+      }
+      final previousSettings = Map<String, dynamic>.from(
+        appdata.toJson()['settings'],
+      );
+      final previousHistory = appdata.fullSearchHistory;
+      final previousEntries = List.of(appdata.searchHistoryEntries);
+      App.dataPath = App.cachePath = root.path;
+      primary = File(p.join(root.path, 'appdata.json'));
+      archive = File(p.join(root.path, 'snapshot.venera'));
+      addTearDown(() async {
+        configureAppDataArchiveExtractorForTesting(null);
+        appdata.settings.replaceAll(previousSettings);
+        appdata.setFullSearchHistory(previousHistory);
+        appdata.searchHistoryEntries
+          ..clear()
+          ..addAll(previousEntries);
+        App.dataPath = previousDataPath ?? Directory.systemTemp.path;
+        App.cachePath = previousCachePath ?? Directory.systemTemp.path;
+        await root.delete(recursive: true);
+      });
+      appdata.settings.replaceAll({
+        'aggregateSearchMode': 'all',
+        'aggregateSources': null,
+      });
+      await appdata.saveData(false);
+      appdata.settings['aggregateSources'] = ['local-choice'];
+      await appdata.saveData(false);
+      configureAppDataArchiveExtractorForTesting((file, destination) async {
+        final payload =
+            jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+        await File(
+          p.join(destination.path, 'appdata.json'),
+        ).writeAsString(jsonEncode({'settings': payload['settings']}));
+        if (payload['history'] case final String history) {
+          await File(
+            p.join(destination.path, 'history.db'),
+          ).writeAsString(history);
+        }
+      });
+    });
+
+    test(
+      'invalid settings fail preflight without replacing files or saving rollback',
+      () async {
+        final backup = File('${primary.path}.bak');
+        final history = File(p.join(root.path, 'history.db'));
+        await history.writeAsString('local history');
+        final primaryBefore = await primary.readAsString();
+        final backupBefore = await backup.readAsString();
+        for (final settings in [
+          {'aggregateSearchMode': 'subset', 'aggregateSources': 'alpha'},
+          {'aggregateSearchMode': 'invalid', 'aggregateSources': <String>[]},
+        ]) {
+          await archive.writeAsString(
+            jsonEncode({
+              'settings': settings,
+              'history': 'untrusted replacement',
+            }),
+          );
+          await expectLater(importAppData(archive), throwsFormatException);
+          expect(await primary.readAsString(), primaryBefore);
+          expect(await backup.readAsString(), backupBefore);
+          expect(await history.readAsString(), 'local history');
+          expect(appdata.settings['aggregateSearchMode'], 'all');
+          expect(appdata.settings['aggregateSources'], ['local-choice']);
+        }
+      },
+    );
+
+    test(
+      'locally excluded aggregate settings do not participate in preflight',
+      () async {
+        appdata.settings['disableSyncFields'] =
+            'aggregateSearchMode,aggregateSources';
+        await archive.writeAsString(
+          jsonEncode({
+            'settings': {
+              'cacheSize': 123,
+              'aggregateSearchMode': 'invalid',
+              'aggregateSources': 'alpha',
+            },
+          }),
+        );
+        await importAppData(archive);
+        await appdata.loadDataForTesting(root.path);
+        expect(appdata.settings['cacheSize'], 123);
+        expect(appdata.settings['aggregateSearchMode'], 'all');
+        expect(appdata.settings['aggregateSources'], ['local-choice']);
+      },
+    );
+  });
+
   test(
     'cloud-account snapshots merge same-name accounts and retain local authorization',
     () async {
@@ -360,6 +466,29 @@ void main() {
         App.cachePath = previousCachePath;
         if (root.existsSync()) root.deleteSync(recursive: true);
       });
+
+      test(
+        'round-trips all aggregate selection states in a native ZIP',
+        () async {
+          for (final sources in <List<String>?>[
+            null,
+            [],
+            ['alpha', 'elsewhere'],
+          ]) {
+            appdata.settings['aggregateSearchMode'] = 'subset';
+            appdata.settings['aggregateSources'] = sources;
+            await appdata.saveData(false);
+            final archive = await exportAppData();
+            appdata.settings['aggregateSearchMode'] = 'all';
+            appdata.settings['aggregateSources'] = ['local-choice'];
+
+            await importAppData(archive);
+            await appdata.loadDataForTesting(App.dataPath);
+            expect(appdata.settings['aggregateSearchMode'], 'subset');
+            expect(appdata.settings['aggregateSources'], sources);
+          }
+        },
+      );
 
       test(
         'exports original ZIP entries and restores the exported data',
@@ -873,6 +1002,55 @@ void main() {
             Directory(p.join(App.cachePath, 'temp_data')).existsSync(),
             isFalse,
           );
+        },
+      );
+
+      test(
+        'initial upload applies the draft exclusions to the archive',
+        () async {
+          final server = await _SyncWebDav.start();
+          addTearDown(server.close);
+          final clients = <dav.Client>[];
+          DataSync.debugClientFactory = (endpoint) {
+            final client = endpoint.createClient();
+            client.c.httpClientAdapter = IOHttpClientAdapter();
+            clients.add(client);
+            return client;
+          };
+          addTearDown(() {
+            for (final client in clients) {
+              client.c.close(force: true);
+            }
+          });
+          appdata.settings['aggregateSearchMode'] = 'subset';
+          appdata.settings['aggregateSources'] = ['allowed-by-draft'];
+          appdata.settings['disableSyncFields'] = 'aggregateSources';
+          appdata.settings['cacheSize'] = 321;
+          await appdata.saveData(false);
+
+          final result = await DataSync().configure(
+            config: [server.url, '', ''],
+            excludedFields: 'cacheSize',
+            syncMode: DataSyncMode.scheduled,
+            minutes: 30,
+            initialUpload: true,
+          );
+          expect(result.success, isTrue, reason: result.errorMessage);
+          final extracted = await _extractServerSnapshot(
+            server,
+            server.snapshotNames.single,
+            root,
+          );
+          final archived =
+              jsonDecode(
+                    await File(
+                      p.join(extracted.path, 'appdata.json'),
+                    ).readAsString(),
+                  )['settings']
+                  as Map;
+          expect(archived.containsKey('cacheSize'), isFalse);
+          expect(archived['aggregateSources'], ['allowed-by-draft']);
+          expect(archived['dataVersion'], 1);
         },
       );
 

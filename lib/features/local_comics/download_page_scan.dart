@@ -14,6 +14,8 @@ Future<Map<String, Set<int>>?> scanDownloadedPages(
   Map<String, ({String? directoryName, int pageCount})> chapters, {
   required bool Function() isCurrentRun,
   required int? Function(String path) pendingWriteLength,
+  bool cleanIncompleteFiles = true,
+  void Function(String path, int length)? onPageLength,
 }) async {
   if (!isCurrentRun()) return null;
   if (chapters.isEmpty) return {};
@@ -48,11 +50,16 @@ Future<Map<String, Set<int>>?> scanDownloadedPages(
       if (match == null || !isComicImageFileName(name)) continue;
       final page = int.tryParse(match.group(1)!, radix: 10);
       if (page == null || page >= pageCount) continue;
-      final hasData = await _hasPageData(file, pendingWriteLength(file.path));
+      final length = await _pageLength(
+        file,
+        pendingWriteLength(file.path),
+        requireExactLength: onPageLength != null,
+      );
       if (!isCurrentRun()) return null;
-      if (hasData) {
+      if (length != null) {
         pages.add(page);
-      } else {
+        onPageLength?.call(file.path, length);
+      } else if (cleanIncompleteFiles) {
         // 清掉已确认的空页，补页可以沿用归属规则创建新文件。
         await file.delete();
       }
@@ -110,19 +117,26 @@ Future<List<FileSystemEntity>> _listSafChapter(FileSystemEntity? entry) async {
   return entry.list().toList();
 }
 
-Future<bool> _hasPageData(File file, int? expectedLength) async {
-  final length = await file.length();
-  if (length > 0) return expectedLength == null || length == expectedLength;
-  if (file is! AndroidFile) return false;
-
-  // SAF 的大小为 0 也可能表示未知。read(1) 能区分 EOF 和读取错误。
-  if (expectedLength != null) {
-    return (await file.readAsBytes()).length == expectedLength;
+Future<int?> _pageLength(
+  File file,
+  int? expectedLength, {
+  required bool requireExactLength,
+}) async {
+  var length = await file.length();
+  if (length <= 0 && file is AndroidFile) {
+    // SAF 可能不提供大小。落盘凭据需要实际长度，普通扫描只确认非空。
+    if (expectedLength != null || requireExactLength) {
+      length = (await file.readAsBytes()).length;
+    } else {
+      final reader = await file.open();
+      try {
+        return (await reader.read(1)).isNotEmpty ? 0 : null;
+      } finally {
+        await reader.close();
+      }
+    }
   }
-  final reader = await file.open();
-  try {
-    return (await reader.read(1)).isNotEmpty;
-  } finally {
-    await reader.close();
-  }
+  return length > 0 && (expectedLength == null || length == expectedLength)
+      ? length
+      : null;
 }

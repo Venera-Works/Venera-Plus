@@ -6,9 +6,12 @@ import 'package:archive/archive.dart' as archive;
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter/painting.dart' show ImageChunkEvent;
+import 'package:flutter/services.dart'
+    show MethodCall, MethodChannel, StandardMethodCodec;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as image;
 import 'package:path/path.dart' as p;
+import 'package:venera_plus/app_runtime/android_downloads.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
@@ -111,12 +114,15 @@ void main() {
     return comic!;
   }
 
-  Future<void> expectFinished(DownloadTask task) async {
+  Future<void> expectFinished(
+    DownloadTask task, {
+    List<DownloadTask> remaining = const [],
+  }) async {
     await task.pendingCleanup.timeout(_deadline);
     await manager.pendingDownloadTaskWrites.timeout(_deadline);
     expect(task.isError, isFalse, reason: task.message);
     expect(task.progress, 1);
-    expect(manager.downloadingTasks, isEmpty);
+    expect(manager.downloadingTasks, remaining);
     expect(shelved(task).isIncomplete, isFalse);
   }
 
@@ -240,6 +246,165 @@ void main() {
     );
     expect(pages, book.pages);
   }
+
+  test('云端原件在下载页暂停后重启，仍可下载下一部作品', () async {
+    final book = cloud.files[_originalId] = await _ZipFixture.create(
+      1,
+      separatePages: true,
+    );
+    final reached = cloud.holdAt(book.secondPageOffset);
+    final first = enqueue(_originalId);
+    await reached.timeout(_deadline);
+    await manager.pauseTask(first);
+    cloud.disconnect();
+    await first.pendingCleanup.timeout(_deadline);
+    await closeRuntime();
+
+    cloud.connected = true;
+    await openRuntime();
+    final paused = manager.downloadingTasks.single;
+    expect(paused, isA<CloudOriginalDownloadTask>());
+    expect(paused.isPausedByUser, isTrue);
+    final firstRequests = cloud.requests
+        .where((request) => request.path == first.id)
+        .length;
+    const nextId = '/library/下一部作品/下一卷.cbz';
+    final nextBook = cloud.files[nextId] = await _ZipFixture.create(2);
+    final second = enqueue(nextId);
+    expect(manager.activeDownloadTask, same(second));
+    await expectFinished(second, remaining: [paused]);
+    expect(paused.isPaused, isTrue);
+    expect(
+      cloud.requests.where((request) => request.path == first.id),
+      hasLength(firstRequests),
+    );
+    expect(await shelved(second).originalFile!.readAsBytes(), nextBook.bytes);
+  });
+
+  test('云端原件最终失败后下一部正常入库，取得原件后可显式重试', () async {
+    final first = enqueue(_originalId);
+    await first.pendingCleanup.timeout(_deadline);
+    expect(first.isError, isTrue);
+    final error = first.message;
+    const nextId = '/library/下一部作品/下一卷.cbz';
+    final nextBook = cloud.files[nextId] = await _ZipFixture.create(2);
+    final second = enqueue(nextId);
+    expect(manager.activeDownloadTask, same(second));
+    await expectFinished(second, remaining: [first]);
+    expect(first.isError, isTrue);
+    expect(first.message, error);
+    expect(manager.currentDownloadTask, same(first));
+    expect(await shelved(second).originalFile!.readAsBytes(), nextBook.bytes);
+
+    await closeRuntime();
+    await openRuntime();
+    final failed = manager.downloadingTasks.single;
+    expect(failed.isError, isTrue);
+    expect(failed.message, error);
+    cloud.files[_originalId] = await _ZipFixture.create(1);
+    await manager.resumeTask(failed);
+    await expectFinished(failed);
+  });
+
+  test('原件退避后自动推进，通知暂停后等 B 落盘结束才重试 A', () async {
+    const nextId = '/library/等待接续/第二卷.cbz';
+    cloud.files[_originalId] = await _ZipFixture.create(1);
+    cloud.files[nextId] = await _ZipFixture.create(2);
+    final firstRequest = Completer<void>();
+    final allowDisconnect = Completer<void>();
+    final waiting = Completer<void>();
+    final directories = <String>[];
+    var attempts = 0;
+    cloud.beforeList = (directory) async {
+      directories.add(directory);
+      if (directory != '/library/$_workName/') return;
+      attempts++;
+      if (attempts == 1) {
+        firstRequest.complete();
+        await allowDisconnect.future;
+        throw const SocketException('模拟原件列表断网');
+      }
+      if (attempts == 2) throw StateError('模拟原件列表最终失败');
+    };
+    final heldWrite = _HeldCoverWrite();
+    addTearDown(() {
+      if (!allowDisconnect.isCompleted) allowDisconnect.complete();
+      if (!heldWrite.release.isCompleted) heldWrite.release.complete();
+      cloud.beforeList = null;
+    });
+
+    const channel = MethodChannel('venera/downloads');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final sessions = <Map<dynamic, dynamic>>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'start') return null;
+      sessions.add(call.arguments as Map);
+      return true;
+    });
+    final downloads = AndroidDownloads(manager: manager, channel: channel)
+      ..start();
+    addTearDown(() async {
+      await downloads.close();
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    await IOOverrides.runWithIOOverrides(() async {
+      final first = enqueue(_originalId);
+      void onWaiting() {
+        if (first.isWaitingToRetry && !waiting.isCompleted) waiting.complete();
+      }
+
+      first.addListener(onWaiting);
+      addTearDown(() => first.removeListener(onWaiting));
+      await firstRequest.future.timeout(_deadline);
+      final second = enqueue(nextId);
+      expect(second.isPaused, isTrue);
+      allowDisconnect.complete();
+      await waiting.future.timeout(_deadline);
+      expect(manager.activeDownloadTask, same(first));
+      expect(second.isPaused, isTrue);
+      expect(directories, ['/library/$_workName/']);
+      first.retryNow();
+
+      await heldWrite.started.future.timeout(_deadline);
+      expect(first.isError, isTrue);
+      expect(manager.activeDownloadTask, same(second));
+      expect(directories, [
+        '/library/$_workName/',
+        '/library/$_workName/',
+        '/library/等待接续/',
+      ]);
+      final delivered = Completer<void>();
+      messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('stopped', {
+            ...sessions.last,
+            'reason': 'notification_pause',
+          }),
+        ),
+        (_) => delivered.complete(),
+      );
+      await delivered.future.timeout(_deadline);
+      expect(second.isPausedByUser, isTrue);
+      expect(first.isPausedByUser, isFalse);
+      expect(first.isError, isTrue);
+      final stopped = second.pendingCleanup;
+      var secondSettled = false;
+      unawaited(stopped.then((_) => secondSettled = true));
+      await manager.resumeTask(first);
+      await pumpEventQueue();
+      expect(secondSettled, isFalse);
+      expect(attempts, 2, reason: 'B 的本地写入尚未结算');
+
+      heldWrite.release.complete();
+      await stopped.timeout(_deadline);
+      await expectFinished(first, remaining: [second]);
+      expect(attempts, 3);
+      expect(second.isPausedByUser, isTrue);
+    }, heldWrite);
+  });
 
   test('断网重启后书架保留原页序并且只补齐缺失的 ZIP 区段', () async {
     final book = await _ZipFixture.create(1, separatePages: true);
@@ -456,6 +621,48 @@ class _Request {
   var bytesSent = 0;
 }
 
+final class _HeldCoverWrite extends IOOverrides {
+  final started = Completer<void>();
+  final release = Completer<void>();
+  bool _held = false;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    if (!_held &&
+        p.split(path).contains('cloud-original-downloads') &&
+        p.basename(path).startsWith('cover.')) {
+      _held = true;
+      return _HeldCoverFile(file, this);
+    }
+    return file;
+  }
+}
+
+class _HeldCoverFile extends Fake implements File {
+  _HeldCoverFile(this.file, this.gate);
+
+  final File file;
+  final _HeldCoverWrite gate;
+
+  @override
+  String get path => file.path;
+
+  @override
+  Directory get parent => file.parent;
+
+  @override
+  Future<File> writeAsBytes(
+    List<int> bytes, {
+    FileMode mode = FileMode.write,
+    bool flush = false,
+  }) async {
+    gate.started.complete();
+    await gate.release.future;
+    return file.writeAsBytes(bytes, mode: mode, flush: flush);
+  }
+}
+
 class _LoopbackArchiveStore extends Fake implements RemoteFileStore {
   _LoopbackArchiveStore(this.server);
 
@@ -464,6 +671,7 @@ class _LoopbackArchiveStore extends Fake implements RemoteFileStore {
   final requests = <_Request>[];
   final _rangeHeader = RegExp(r'^bytes=(\d+)-(\d+)$');
   var operations = 0;
+  Future<void> Function(String directory)? beforeList;
   var connected = true;
   int? _gateOffset;
   Completer<_Request>? _heldRequest;
@@ -574,6 +782,7 @@ class _LoopbackArchiveStore extends Fake implements RemoteFileStore {
     bool refresh = false,
   }) async {
     operations++;
+    await beforeList?.call(directory);
     final entries = <String, RemoteEntry>{};
     for (final file in files.entries.where(
       (entry) => entry.key.startsWith(directory),

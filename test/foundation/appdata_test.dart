@@ -26,6 +26,84 @@ void main() {
   });
 
   test(
+    'sync validates aggregate settings before writing either snapshot',
+    () async {
+      final directory = Directory.systemTemp.createTempSync(
+        'venera-aggregate-sync-',
+      );
+      final settings = Map<String, dynamic>.from(appdata.toJson()['settings']);
+      final history = appdata.fullSearchHistory;
+      final entries = List.of(appdata.searchHistoryEntries);
+      App.dataPath = directory.path;
+      addTearDown(() async {
+        appdata.settings.replaceAll(settings);
+        appdata.setFullSearchHistory(history);
+        appdata.searchHistoryEntries
+          ..clear()
+          ..addAll(entries);
+        App.dataPath = fallbackDataDir.path;
+        await directory.delete(recursive: true);
+      });
+      final primary = File(p.join(directory.path, 'appdata.json'));
+      final backup = File('${primary.path}.bak');
+      for (final sources in <List<String>?>[
+        null,
+        [],
+        ['alpha', 'remote'],
+      ]) {
+        await appdata.syncData({
+          'settings': {
+            'aggregateSearchMode': 'subset',
+            'aggregateSources': sources,
+          },
+        });
+        await appdata.loadDataForTesting(directory.path);
+        expect(appdata.settings['aggregateSearchMode'], 'subset');
+        expect(appdata.settings['aggregateSources'], sources);
+      }
+
+      final primaryBefore = await primary.readAsString();
+      final backupBefore = await backup.readAsString();
+      for (final (mode, sources) in [
+        ('invalid', <String>[]),
+        ('subset', 'alpha'),
+        ('subset', ['alpha', 42]),
+      ]) {
+        await expectLater(
+          appdata.syncData({
+            'settings': {
+              'cacheSize': 123,
+              'aggregateSearchMode': mode,
+              'aggregateSources': sources,
+            },
+            'searchHistory': ['should not apply'],
+          }),
+          throwsFormatException,
+        );
+        expect(await primary.readAsString(), primaryBefore);
+        expect(await backup.readAsString(), backupBefore);
+        expect(
+          jsonDecode(jsonEncode(appdata.toJson())),
+          jsonDecode(primaryBefore),
+        );
+      }
+
+      appdata.settings['disableSyncFields'] =
+          'aggregateSearchMode,aggregateSources';
+      await appdata.syncData({
+        'settings': {
+          'cacheSize': 123,
+          'aggregateSearchMode': 'invalid',
+          'aggregateSources': 'alpha',
+        },
+      });
+      expect(appdata.settings['cacheSize'], 123);
+      expect(appdata.settings['aggregateSearchMode'], 'subset');
+      expect(appdata.settings['aggregateSources'], ['alpha', 'remote']);
+    },
+  );
+
+  test(
     'sync snapshots retain cloud accounts and keep the sync target local',
     () async {
       final previousSettings = Map<String, dynamic>.from(
@@ -835,33 +913,32 @@ void main() {
       await appdata.saveData(false);
     });
 
-    final unchanged = appdata.saveData();
+    await appdata.saveData();
     expect(changes, isEmpty);
 
     appdata.settings['deviceSpecificSettings'] = {'device-only': true};
-    appdata.saveData();
+    await appdata.saveData();
     expect(changes, isEmpty);
 
     (appdata.settings['categories'] as List).add('nested-sync-change');
-    appdata.saveData();
+    await appdata.saveData();
     expect(changes, [
       <String>{'setting'},
     ]);
 
-    appdata.addSearchHistory('immediate-notification');
-    expect(changes, [
-      <String>{'setting'},
-      <String>{'search'},
-    ]);
-    appdata.removeSearchHistory('immediate-notification');
-    expect(changes, [
-      <String>{'setting'},
-      <String>{'search'},
-      <String>{'search'},
-    ]);
-    await unchanged;
+    appdata.addSearchHistory('saved-search-notification');
     await appdata.saveData(false);
-    expect(changes, hasLength(3));
+    expect(changes, [
+      <String>{'setting'},
+      <String>{'search'},
+    ]);
+    appdata.removeSearchHistory('saved-search-notification');
+    await appdata.saveData(false);
+    expect(changes, [
+      <String>{'setting'},
+      <String>{'search'},
+      <String>{'search'},
+    ]);
   });
 
   test('invalid known setting types recover a valid backup', () async {

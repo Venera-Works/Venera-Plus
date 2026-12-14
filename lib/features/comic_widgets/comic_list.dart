@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/layout.dart';
@@ -340,7 +341,7 @@ class _SliverGridComics extends StatelessWidget {
               borderRadius: BorderRadius.circular(12),
             ),
             margin: const EdgeInsets.all(4),
-            child: comic,
+            child: Semantics(selected: isSelected, child: comic),
           );
         },
         childCount: comics.length,
@@ -377,6 +378,8 @@ class ComicList extends StatefulWidget {
     this.initialPage = 1,
     this.onVisiblePageChanged,
     this.preserveScrollPosition = false,
+    this.onSelectionStarted,
+    this.onAddSelectionToFavorites,
   });
 
   final Future<Res<List<Comic>>> Function(int page)? loadPage;
@@ -411,6 +414,9 @@ class ComicList extends StatefulWidget {
   final ValueChanged<int>? onVisiblePageChanged;
 
   final bool preserveScrollPosition;
+  final VoidCallback? onSelectionStarted;
+  final Future<void> Function(Iterable<Comic> Function())?
+  onAddSelectionToFavorites;
 
   @override
   State<ComicList> createState() => ComicListState();
@@ -444,6 +450,9 @@ class ComicListState extends State<ComicList> {
   bool _restoringCursor = false;
   bool _restorePaused = false;
   bool _loadsCancelled = false;
+  Set<Object>? _selection;
+
+  bool get _isPaging => appdata.settings['comicListDisplayMode'] == 'paging';
 
   bool get _tracksPages =>
       widget.onVisiblePageChanged != null || widget.initialPage > 1;
@@ -458,6 +467,140 @@ class ComicListState extends State<ComicList> {
     _restoringCursor =
         widget.loadPage == null && widget.loadNext != null && _page > 1;
     if (_restoringCursor) _pendingRevealPage = _page;
+  }
+
+  @override
+  void didUpdateWidget(covariant ComicList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onAddSelectionToFavorites == null) _resetSelection();
+  }
+
+  void startSelection() {
+    if (_selection != null || widget.onAddSelectionToFavorites == null) return;
+    widget.onSelectionStarted?.call();
+    appdata.settings.addListener(_refreshSelection);
+    setState(() => _selection = <Object>{});
+  }
+
+  void _refreshSelection() => setState(() {});
+
+  void _resetSelection() {
+    if (_selection == null) return;
+    appdata.settings.removeListener(_refreshSelection);
+    _selection = null;
+  }
+
+  Iterable<Comic> get _displayedComics => _isPaging
+      ? _data[_page] ?? const []
+      : _data.entries
+            .where((entry) => !_tracksPages || entry.key >= _firstPage)
+            .expand((entry) => entry.value);
+
+  Map<Object, Comic> _selectableComics() {
+    final filter = comicKeywordFilter();
+    return {
+      for (final comic in _displayedComics)
+        if (matchComicKeyword(comic, filter: filter) == null)
+          comicWidgetIdentity(comic): comic,
+    };
+  }
+
+  void _toggleSelection(Comic comic, int _) {
+    final selection = _selection;
+    if (selection == null || matchComicKeyword(comic) != null) return;
+    final id = comicWidgetIdentity(comic);
+    setState(() {
+      if (!selection.remove(id)) selection.add(id);
+    });
+  }
+
+  void _addSelectionToFavorites(Set<Object> selection) {
+    final available = _selectableComics();
+    final selectedIds = selection.where(available.containsKey).toSet();
+    if (selectedIds.isEmpty) return;
+    unawaited(
+      widget.onAddSelectionToFavorites!(() {
+        if (!mounted || !identical(_selection, selection)) {
+          return const <Comic>[];
+        }
+        return [
+          for (final entry in _selectableComics().entries)
+            if (selectedIds.contains(entry.key)) entry.value,
+        ];
+      }),
+    );
+  }
+
+  Widget? _leadingSliver({bool fallback = false}) {
+    final selection = _selection;
+    if (selection == null) {
+      return fallback ? widget.errorLeading?.toSliver() : widget.leadingSliver;
+    }
+    final available = _selectableComics();
+    selection.retainWhere(available.containsKey);
+    final allSelected = selection.length == available.length;
+    return SliverAppbar(
+      leading: IconButton(
+        autofocus: true,
+        tooltip: 'Exit Multi-Select'.tl,
+        icon: const Icon(Icons.close),
+        onPressed: () => setState(_resetSelection),
+      ),
+      title: Semantics(
+        liveRegion: true,
+        child: Text('Selected @c comics'.tlParams({'c': selection.length})),
+      ),
+      actions: [
+        IconButton(
+          tooltip:
+              (allSelected && selection.isNotEmpty
+                      ? 'Deselect All'
+                      : 'Select All')
+                  .tl,
+          icon: Icon(
+            allSelected && selection.isNotEmpty
+                ? Icons.deselect
+                : Icons.select_all,
+          ),
+          onPressed: available.isEmpty
+              ? null
+              : () => setState(() {
+                  if (allSelected) {
+                    selection.clear();
+                  } else {
+                    selection.addAll(available.keys);
+                  }
+                }),
+        ),
+        IconButton(
+          tooltip: 'Add to local favorites'.tl,
+          icon: const Icon(Icons.playlist_add),
+          onPressed: selection.isEmpty
+              ? null
+              : () => _addSelectionToFavorites(selection),
+        ),
+      ],
+    );
+  }
+
+  SliverGridComics _buildGrid(List<Comic> comics) {
+    final selection = _selection;
+    return SliverGridComics(
+      comics: comics,
+      preserveScrollPosition: widget.preserveScrollPosition,
+      menuBuilder: widget.menuBuilder,
+      onTap: selection == null ? widget.onTap : _toggleSelection,
+      onLongPressed: selection == null ? null : _toggleSelection,
+      selections: selection == null
+          ? null
+          : {
+              for (final comic in comics)
+                if (selection.contains(comicWidgetIdentity(comic))) comic: true,
+            },
+      badgeBuilder: widget.badgeBuilder,
+      useFavoriteDisplaySettings: widget.useFavoriteDisplaySettings,
+      hideFavoriteBadge: widget.hideFavoriteBadge,
+    );
   }
 
   void _reportVisiblePage(int page) {
@@ -530,7 +673,7 @@ class ComicListState extends State<ComicList> {
   Widget _buildRestoreProgress() => SmoothCustomScrollView(
     controller: _scrollController,
     slivers: [
-      if (widget.errorLeading != null) widget.errorLeading!.toSliver(),
+      ?_leadingSliver(fallback: true),
       SliverFillRemaining(
         hasScrollBody: false,
         child: Center(
@@ -801,6 +944,7 @@ class ComicListState extends State<ComicList> {
     required bool reset,
     Set<String> cursors = const {},
   }) {
+    final previousPage = _page;
     _data
       ..clear()
       ..addAll(pages);
@@ -814,6 +958,7 @@ class ComicListState extends State<ComicList> {
     if (reset) _firstPage = 1;
     if (_maxPage != null && _page > _maxPage!) _page = _maxPage!;
     if (_page < 1) _page = 1;
+    if (_isPaging && _page != previousPage) _resetSelection();
   }
 
   Future<List<Comic>> _reloadPages(
@@ -965,6 +1110,7 @@ class ComicListState extends State<ComicList> {
 
   @override
   void dispose() {
+    _resetSelection();
     _clearPendingReload();
     _generation++;
     _activeReload = null;
@@ -1032,18 +1178,19 @@ class ComicListState extends State<ComicList> {
     return updated;
   }
 
+  void _switchPage(int page) {
+    setState(() {
+      if (_page != page) _resetSelection();
+      _error = null;
+      _page = page;
+    });
+  }
+
   Widget _buildPageSelector() {
     return Row(
       children: [
         FilledButton(
-          onPressed: _page > 1
-              ? () {
-                  setState(() {
-                    _error = null;
-                    _page--;
-                  });
-                }
-              : null,
+          onPressed: _page > 1 ? () => _switchPage(_page - 1) : null,
           child: Text("Back".tl),
         ).fixWidth(84),
         Expanded(
@@ -1080,10 +1227,7 @@ class ComicListState extends State<ComicList> {
                               } else {
                                 if (page > 0 &&
                                     (_maxPage == null || page <= _maxPage!)) {
-                                  setState(() {
-                                    _error = null;
-                                    _page = page;
-                                  });
+                                  _switchPage(page);
                                 } else {
                                   context.showMessage(
                                     message: "Invalid page".tl,
@@ -1115,12 +1259,7 @@ class ComicListState extends State<ComicList> {
         ),
         FilledButton(
           onPressed: _page < (_maxPage ?? (_page + 1))
-              ? () {
-                  setState(() {
-                    _error = null;
-                    _page++;
-                  });
-                }
+              ? () => _switchPage(_page + 1)
               : null,
           child: Text("Next".tl),
         ).fixWidth(84),
@@ -1169,6 +1308,7 @@ class ComicListState extends State<ComicList> {
         await Future<void>.value();
       }
       if (_isCurrent(generation) && _maxPage != null && _page > _maxPage!) {
+        if (_isPaging) _resetSelection();
         _page = _maxPage!;
       }
     } catch (error) {
@@ -1243,20 +1383,31 @@ class ComicListState extends State<ComicList> {
 
   @override
   Widget build(BuildContext context) => PopScope(
+    canPop: _selection == null,
     onPopInvokedWithResult: (didPop, _) {
-      if (didPop) cancelPendingLoads();
+      if (didPop) {
+        cancelPendingLoads();
+      } else if (_selection != null) {
+        setState(_resetSelection);
+      }
     },
-    child: MouseDragScrollRegion(child: _buildContent(context)),
+    child: CallbackShortcuts(
+      bindings: {
+        if (_selection != null)
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              setState(_resetSelection),
+      },
+      child: MouseDragScrollRegion(child: _buildContent(context)),
+    ),
   );
 
   Widget _buildContent(BuildContext context) {
-    final type = appdata.settings['comicListDisplayMode'];
     if (_restoringCursor) {
       _loadPage(_page);
       return _buildRestoreProgress();
     }
     if (_restorePaused) return _buildRestoreProgress();
-    if (type == 'paging') {
+    if (_isPaging) {
       _pendingRevealPage = null;
       if (_data.containsKey(_page) && _error == null) {
         final generation = _generation;
@@ -1277,7 +1428,7 @@ class ComicListState extends State<ComicList> {
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-          if (widget.errorLeading != null) widget.errorLeading!.toSliver(),
+          ?_leadingSliver(fallback: true),
           _buildSliverPageSelector(),
           SliverFillRemaining(
             hasScrollBody: false,
@@ -1302,7 +1453,7 @@ class ComicListState extends State<ComicList> {
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-          if (widget.errorLeading != null) widget.errorLeading!.toSliver(),
+          ?_leadingSliver(fallback: true),
           const SliverFillRemaining(
             hasScrollBody: false,
             child: Center(child: CircularProgressIndicator()),
@@ -1315,20 +1466,12 @@ class ComicListState extends State<ComicList> {
       controller: _scrollController,
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
-        if (widget.leadingSliver != null) widget.leadingSliver!,
+        ?_leadingSliver(),
         if (_maxPage != 1) _buildSliverPageSelector(),
         if (widget.emptySliver != null && _data[_page]!.isEmpty)
           widget.emptySliver!
         else
-          SliverGridComics(
-            comics: _data[_page] ?? const [],
-            preserveScrollPosition: widget.preserveScrollPosition,
-            menuBuilder: widget.menuBuilder,
-            onTap: widget.onTap,
-            badgeBuilder: widget.badgeBuilder,
-            useFavoriteDisplaySettings: widget.useFavoriteDisplaySettings,
-            hideFavoriteBadge: widget.hideFavoriteBadge,
-          ),
+          _buildGrid(_data[_page]!),
         if (_data[_page]!.length > 6 && _maxPage != 1)
           _buildSliverPageSelector(),
         if (widget.trailingSliver != null) widget.trailingSliver!,
@@ -1343,7 +1486,7 @@ class ComicListState extends State<ComicList> {
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-          if (widget.errorLeading != null) widget.errorLeading!.toSliver(),
+          ?_leadingSliver(fallback: true),
           _buildSliverPageSelector(),
           SliverFillRemaining(
             hasScrollBody: false,
@@ -1368,7 +1511,7 @@ class ComicListState extends State<ComicList> {
         controller: _scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-          if (widget.errorLeading != null) widget.errorLeading!.toSliver(),
+          ?_leadingSliver(fallback: true),
           const SliverFillRemaining(
             hasScrollBody: false,
             child: Center(child: CircularProgressIndicator()),
@@ -1385,7 +1528,7 @@ class ComicListState extends State<ComicList> {
       controller: _scrollController,
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
-        if (widget.leadingSliver != null) widget.leadingSliver!,
+        ?_leadingSliver(),
         if (widget.emptySliver != null &&
             _maxPage == 1 &&
             _data[_firstPage]!.isEmpty)
@@ -1421,27 +1564,11 @@ class ComicListState extends State<ComicList> {
             ),
             _VisiblePageSliver(
               onPaint: () => _pagePainted(page),
-              sliver: SliverGridComics(
-                comics: _data[page]!,
-                preserveScrollPosition: widget.preserveScrollPosition,
-                menuBuilder: widget.menuBuilder,
-                onTap: widget.onTap,
-                badgeBuilder: widget.badgeBuilder,
-                useFavoriteDisplaySettings: widget.useFavoriteDisplaySettings,
-                hideFavoriteBadge: widget.hideFavoriteBadge,
-              ),
+              sliver: _buildGrid(_data[page]!),
             ),
           ]
         else
-          SliverGridComics(
-            comics: _data.values.expand((element) => element).toList(),
-            preserveScrollPosition: widget.preserveScrollPosition,
-            menuBuilder: widget.menuBuilder,
-            onTap: widget.onTap,
-            badgeBuilder: widget.badgeBuilder,
-            useFavoriteDisplaySettings: widget.useFavoriteDisplaySettings,
-            hideFavoriteBadge: widget.hideFavoriteBadge,
-          ),
+          _buildGrid(_data.values.expand((element) => element).toList()),
         if (_error != null)
           SliverToBoxAdapter(
             child: Column(

@@ -11,12 +11,17 @@ import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
+import 'package:venera_plus/features/favorites/favorites_manager.dart';
 import 'package:venera_plus/features/search/search.dart';
+import 'package:venera_plus/features/settings/explore_settings.dart';
+import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/search_history.dart';
+import 'package:venera_plus/routing/comic_source_switch.dart';
 
 import '../../widget_test_io.dart';
 
@@ -48,6 +53,8 @@ void main() {
     appdata.settings['blockedWords'] = <String>[];
     appdata.settings['blockedWordRules'] = <String, dynamic>{};
     appdata.settings['searchSources'] = <String>[];
+    appdata.settings['aggregateSearchMode'] = 'all';
+    appdata.settings['aggregateSources'] = null;
     appdata.settings['searchShortcuts'] = <Map<String, dynamic>>[];
     appdata.settings['defaultSearchTarget'] = '';
     appdata.settings['autoAddLanguageFilter'] = 'none';
@@ -102,6 +109,544 @@ void main() {
       }
     });
   }
+
+  Future<Map<String, dynamic>> readAggregateSnapshot(
+    WidgetTester tester,
+    List<String> expected, {
+    String filename = 'appdata.json',
+  }) async {
+    final file = File('${directory.path}/$filename');
+    late Map<String, dynamic> snapshot;
+    await runWidgetIo(tester, () async {
+      // Wait for the shared write queue without saving either settings snapshot.
+      await appdata.writeImplicitData();
+      snapshot = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    });
+    expect(snapshot['settings']['aggregateSources'], expected);
+    return snapshot;
+  }
+
+  test('aggregate target defaults, initialization and availability', () async {
+    final data = SearchPageData(const [], null, null);
+    install('alpha', data);
+    install('beta', data);
+    appdata.settings.remove('aggregateSearchMode');
+    appdata.settings.remove('aggregateSources');
+    Iterable<String> keys() =>
+        aggregateSearchTargets().map((target) => target.key);
+    expect(appdata.settings['aggregateSearchMode'], 'all');
+    expect(keys(), ['alpha', 'beta']);
+    expect(appdata.settings['aggregateSources'], isNull);
+
+    appdata.settings['aggregateSearchMode'] = 'subset';
+    initializeAggregateSearchSources();
+    expect(appdata.settings['aggregateSources'], ['alpha', 'beta']);
+    expect(keys(), ['alpha', 'beta']);
+    install('gamma', data);
+    ComicSourceManager().remove('alpha');
+    expect(keys(), ['beta']);
+    expect(enabledSearchTargets().map((target) => target.key), [
+      'beta',
+      'gamma',
+    ]);
+
+    appdata.settings['aggregateSources'] = <String>[];
+    initializeAggregateSearchSources();
+    expect(keys(), isEmpty);
+    expect(appdata.settings['aggregateSources'], isEmpty);
+    appdata.settings['aggregateSearchMode'] = 'all';
+    expect(keys(), ['beta', 'gamma']);
+    await appdata.saveData(false);
+  });
+
+  testSearchPage(
+    'custom aggregate choices persist and filter actual requests',
+    (tester) async {
+      final requested = <(String, String)>[];
+      for (final key in ['alpha', 'beta']) {
+        install(
+          key,
+          SearchPageData(const [], (word, page, options) async {
+            requested.add((key, word));
+            return Res(_comics(key, page, count: 1), subData: 1);
+          }, null),
+        );
+      }
+      await mount(tester, const ExploreSettings());
+      final scope = find.widgetWithText(
+        SelectSetting,
+        'Aggregated search scope',
+      );
+      await tester.ensureVisible(scope);
+      tester
+          .widget<Select>(
+            find.descendant(of: scope, matching: find.byType(Select)),
+          )
+          .onTap!(1);
+      await _frames(tester);
+      expect(appdata.settings['aggregateSources'], ['alpha', 'beta']);
+
+      await mount(tester, const SearchPage());
+      final aggregate = find.descendant(
+        of: find.widgetWithText(ListTile, 'Aggregated Search'),
+        matching: find.byType(Checkbox),
+      );
+      Finder chip(String name) => find.widgetWithText(FilterChip, name);
+      Future<void> submit(String keyword) async {
+        await tester.enterText(find.byType(TextField).first, keyword);
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await _frames(tester);
+      }
+
+      expect(chip('alpha'), findsNothing);
+      expect(find.text('Deselect All'), findsNothing);
+      await tester.tap(aggregate);
+      await _frames(tester);
+      expect(tester.widget<FilterChip>(chip('alpha')).selected, isTrue);
+      await tester.tap(find.text('Deselect All'));
+      await _frames(tester);
+      expect(appdata.settings['aggregateSources'], isEmpty);
+      await submit('empty subset');
+      expect(messages, contains('Please select at least one search source'));
+      expect(find.byType(AggregatedSearchPage), findsNothing);
+      expect(requested, isEmpty);
+
+      await tester.tap(aggregate);
+      await _frames(tester);
+      expect(chip('alpha'), findsNothing);
+      await submit('ordinary search');
+      expect(requested, [('alpha', 'ordinary search')]);
+      App.rootNavigatorKey.currentState!.pop();
+      await _frames(tester);
+
+      await tester.tap(aggregate);
+      await _frames(tester);
+      expect(tester.widget<FilterChip>(chip('alpha')).selected, isFalse);
+      await tester.tap(find.text('Select All'));
+      await _frames(tester);
+      await tester.tap(chip('alpha'));
+      await _frames(tester);
+      expect(appdata.settings['aggregateSources'], ['beta']);
+      expect(enabledSearchTargets().map((target) => target.key), [
+        'alpha',
+        'beta',
+      ]);
+
+      // The write comes from changing the chip, before submitting any search.
+      await readAggregateSnapshot(tester, ['beta']);
+
+      await submit('only beta');
+      expect(find.byType(AggregatedSearchPage), findsOneWidget);
+      expect(requested, [('alpha', 'ordinary search'), ('beta', 'only beta')]);
+      expect(find.text('alpha page 1 comic 0'), findsNothing);
+      expect(find.text('beta page 1 comic 0'), findsOneWidget);
+    },
+  );
+
+  testSearchPage(
+    'editing and syncing an aggregate subset retains unavailable keys',
+    (tester) async {
+      final data = SearchPageData(const [], null, null);
+      install('alpha', data);
+      install('beta', data);
+      appdata.settings['defaultSearchTarget'] = '_aggregated_';
+      await runWidgetIo(
+        tester,
+        () => appdata.syncData({
+          'settings': {
+            'aggregateSearchMode': 'subset',
+            'aggregateSources': ['alpha', 'remote'],
+          },
+        }),
+      );
+      await mount(tester, const SearchPage());
+      Finder chip(String name) => find.widgetWithText(FilterChip, name);
+      expect(chip('remote'), findsNothing);
+      expect(tester.widget<FilterChip>(chip('beta')).selected, isFalse);
+
+      await tester.tap(chip('beta'));
+      await _frames(tester);
+      expect(appdata.settings['aggregateSources'], ['alpha', 'remote', 'beta']);
+      await readAggregateSnapshot(tester, ['alpha', 'remote', 'beta']);
+
+      await tester.tap(chip('beta'));
+      await _frames(tester);
+      expect(appdata.settings['aggregateSources'], ['alpha', 'remote']);
+      await readAggregateSnapshot(tester, ['alpha', 'remote']);
+
+      await tester.tap(find.text('Select All'));
+      await _frames(tester);
+      final exported = await readAggregateSnapshot(tester, [
+        'alpha',
+        'remote',
+        'beta',
+      ], filename: 'syncdata.json');
+      appdata.settings['aggregateSources'] = <String>[];
+      await runWidgetIo(tester, () => appdata.syncData(exported));
+      await _frames(tester);
+      expect(appdata.settings['aggregateSources'], ['alpha', 'remote', 'beta']);
+      expect(aggregateSearchTargets().map((target) => target.key), [
+        'alpha',
+        'beta',
+      ]);
+
+      await tester.tap(chip('alpha'));
+      await _frames(tester);
+      await tester.tap(chip('beta'));
+      await _frames(tester);
+      expect(appdata.settings['aggregateSources'], ['remote']);
+      expect(aggregateSearchTargets(), isEmpty);
+      await tester.tap(find.text('Deselect All'));
+      await _frames(tester);
+      await readAggregateSnapshot(tester, []);
+      expect(appdata.settings['aggregateSources'], isEmpty);
+    },
+  );
+
+  testSearchPage(
+    'paging selection collects visible comics once into a subfolder',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final previousManager = LocalFavoritesManager.cache;
+      LocalFavoritesManager.cache = null;
+      final manager = LocalFavoritesManager();
+      addTearDown(() async {
+        await manager.waitForPendingReads();
+        manager.close();
+        LocalFavoritesManager.cache = previousManager;
+      });
+      await runWidgetIo(tester, manager.init);
+      manager.createFolder('Parent folder');
+      final parentId = manager.getFolderId('Parent folder')!;
+      final subfolder = manager.createSubfolder('Search results', parentId);
+
+      install(
+        'alpha',
+        SearchPageData(const [], (word, page, options) async {
+          return Res(_comics('alpha', page, count: 3), subData: 2);
+        }, null),
+      );
+      manager.addComic(
+        subfolder,
+        FavoriteItem(
+          id: '1-0',
+          name: 'Already saved',
+          coverPath: '',
+          author: '',
+          type: ComicType.fromKey('alpha'),
+          tags: const [],
+        ),
+      );
+      appdata.settings['blockedWords'] = ['comic 1'];
+      await mount(
+        tester,
+        const SearchResultPage(text: 'original', sourceKey: 'alpha'),
+      );
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'original draft');
+      await tester.tap(find.byTooltip('Multi-Select'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('Selected 2 comics'), findsOneWidget);
+      expect(find.text('alpha page 1 comic 1'), findsNothing);
+      expect(
+        find.ancestor(
+          of: find.text('alpha page 1 comic 0'),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Semantics && widget.properties.selected == true,
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      for (var attempt = 0; attempt < 2; attempt++) {
+        await tester.tap(find.byTooltip('Add to local favorites'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Parent folder / Search results'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+        await tester.pumpAndSettle();
+      }
+      expect(manager.getFolderComics('Parent folder'), isEmpty);
+      final saved = manager.getFolderComics(subfolder);
+      expect(saved.map((comic) => comic.id), unorderedEquals(['1-0', '1-2']));
+      expect(
+        saved.singleWhere((comic) => comic.id == '1-0').name,
+        'Already saved',
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'original draft',
+      );
+      await tester.tap(find.byTooltip('Multi-Select'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Select All'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await _frames(tester);
+      expect(find.byTooltip('Exit Multi-Select'), findsNothing);
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'original draft',
+      );
+      expect(find.text('alpha page 2 comic 0'), findsOneWidget);
+      await tester.tap(find.byTooltip('Multi-Select'));
+      await tester.pumpAndSettle();
+      expect(find.text('Selected 0 comics'), findsOneWidget);
+      await tester.tap(find.byTooltip('Select All'));
+      await tester.pumpAndSettle();
+      expect(find.text('Selected 2 comics'), findsOneWidget);
+      expect(find.text('alpha page 2 comic 1'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testSearchPage(
+    'favorite confirm rechecks synchronized blocks after the picker opens',
+    (tester) async {
+      final previousManager = LocalFavoritesManager.cache;
+      LocalFavoritesManager.cache = null;
+      final manager = LocalFavoritesManager();
+      addTearDown(() async {
+        await manager.waitForPendingReads();
+        manager.close();
+        LocalFavoritesManager.cache = previousManager;
+      });
+      await runWidgetIo(tester, manager.init);
+      manager.createFolder('Search results');
+      install(
+        'alpha',
+        SearchPageData(const [], (word, page, options) async {
+          return Res(_comics('alpha', page, count: 2), subData: 1);
+        }, null),
+      );
+      await mount(
+        tester,
+        const SearchResultPage(text: 'results', sourceKey: 'alpha'),
+      );
+      await tester.tap(find.byTooltip('Multi-Select'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Select All'));
+      await tester.pumpAndSettle();
+
+      Future<void> openPicker() async {
+        await tester.tap(find.byTooltip('Add to local favorites'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Search results'));
+        await tester.pumpAndSettle();
+      }
+
+      await openPicker();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(manager.getFolderComics('Search results'), isEmpty);
+      expect(find.text('Selected 2 comics'), findsOneWidget);
+
+      await openPicker();
+      await runWidgetIo(
+        tester,
+        () => appdata.syncData({
+          'settings': {
+            'blockedWords': ['comic 1'],
+          },
+        }),
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+      await tester.pumpAndSettle();
+      expect(
+        manager.getFolderComics('Search results').map((comic) => comic.id),
+        ['1-0'],
+      );
+      expect(find.text('Selected 1 comics'), findsOneWidget);
+    },
+  );
+
+  testSearchPage(
+    'system back exits multi-select before leaving the result route',
+    (tester) async {
+      install(
+        'alpha',
+        SearchPageData(const [], (word, page, options) async {
+          return Res(_comics('alpha', page, count: 1), subData: 1);
+        }, null),
+      );
+      await mount(
+        tester,
+        Builder(
+          builder: (context) {
+            return FilledButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (context) => const SearchResultPage(
+                    text: 'original',
+                    sourceKey: 'alpha',
+                  ),
+                ),
+              ),
+              child: const Text('Open results'),
+            );
+          },
+        ),
+      );
+      await tester.tap(find.text('Open results'));
+      await _frames(tester);
+      await tester.enterText(find.byType(TextField), 'preserved draft');
+      await tester.tap(find.byTooltip('Multi-Select'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Select All'));
+      await tester.pumpAndSettle();
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchResultPage), findsOneWidget);
+      expect(find.byTooltip('Exit Multi-Select'), findsNothing);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'preserved draft',
+      );
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(SearchResultPage), findsNothing);
+      expect(find.text('Open results'), findsOneWidget);
+    },
+  );
+
+  testSearchPage(
+    'switch-source route searches enabled non-local targets regardless of the subset',
+    (tester) async {
+      final requested = <String>[];
+      SearchPageData data(String key) =>
+          SearchPageData(const [], (word, page, options) async {
+            requested.add(key);
+            return Res(_comics(key, page, count: 1), subData: 1);
+          }, null);
+      for (final key in ['alpha', 'beta', 'disabled']) {
+        install(key, data(key));
+      }
+      configureLocalLibrarySearch(data(localSearchTargetKey));
+      addTearDown(() => configureLocalLibrarySearch(null));
+      appdata.settings['searchSources'] = [
+        'alpha',
+        localSearchTargetKey,
+        'beta',
+      ];
+      appdata.settings['aggregateSearchMode'] = 'subset';
+      await mount(
+        tester,
+        Builder(
+          builder: (context) {
+            return FilledButton(
+              onPressed: () => switchComicSource(
+                context,
+                id: 'current',
+                sourceKey: 'alpha',
+                title: 'Switch query',
+              ),
+              child: const Text('Switch source'),
+            );
+          },
+        ),
+      );
+
+      for (final subset in <List<String>?>[
+        [],
+        [localSearchTargetKey],
+        null,
+      ]) {
+        requested.clear();
+        appdata.settings['aggregateSources'] = subset;
+        await tester.tap(find.text('Switch source'));
+        await _frames(tester);
+        expect(find.byType(AggregatedSearchPage), findsOneWidget);
+        expect(requested, unorderedEquals(['alpha', 'beta']));
+        expect(find.text('alpha page 1 comic 0'), findsOneWidget);
+        expect(find.text('beta page 1 comic 0'), findsOneWidget);
+        expect(appdata.settings['aggregateSources'], subset);
+        App.rootNavigatorKey.currentState!.pop();
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+
+  testSearchPage('continuous selection grows only as visible items load', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    appdata.settings['comicListDisplayMode'] = 'continuous';
+    appdata.settings['blockedWords'] = ['comic 1'];
+    final secondPage = Completer<Res<List<Comic>>>();
+    install(
+      'alpha',
+      SearchPageData(const [], (word, page, options) async {
+        if (page == 2) return secondPage.future;
+        return Res(_comics('alpha', page, count: 8), subData: 2);
+      }, null),
+    );
+    await mount(
+      tester,
+      const SearchResultPage(text: 'continuous', sourceKey: 'alpha'),
+    );
+    await tester.tap(find.byTooltip('Multi-Select'));
+    await _frames(tester);
+    await tester.tap(find.byTooltip('Select All'));
+    await _frames(tester);
+    expect(find.text('Selected 7 comics'), findsOneWidget);
+    final controller = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await _frames(tester);
+    secondPage.complete(Res(_comics('alpha', 2, count: 4), subData: 2));
+    await _frames(tester);
+    expect(find.text('Selected 7 comics'), findsOneWidget);
+    await tester.tap(find.byTooltip('Select All'));
+    await _frames(tester);
+    expect(find.text('Selected 10 comics'), findsOneWidget);
+    await tester.tap(find.byTooltip('Deselect All'));
+    await _frames(tester);
+    expect(find.text('Selected 0 comics'), findsOneWidget);
+  });
+
+  testSearchPage(
+    'external comic picker keeps its callback across a source change',
+    (tester) async {
+      final picked = <Comic>[];
+      for (final key in ['alpha', 'beta']) {
+        install(
+          key,
+          SearchPageData(const [], (word, page, options) async {
+            return Res(_comics(key, page, count: 1), subData: 1);
+          }, null),
+        );
+      }
+      await mount(
+        tester,
+        SearchResultPage(
+          text: 'pick',
+          sourceKey: 'alpha',
+          onComicTap: picked.add,
+        ),
+      );
+      expect(find.byTooltip('Multi-Select'), findsNothing);
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(OptionChip, 'beta'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+      await _frames(tester);
+      await tester.tap(find.text('beta page 1 comic 0'));
+      expect(picked.single.sourceKey, 'beta');
+      expect(find.byTooltip('Multi-Select'), findsNothing);
+    },
+  );
 
   testSearchPage('same keyword keeps independent source and option records', (
     tester,

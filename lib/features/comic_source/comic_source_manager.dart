@@ -1326,6 +1326,14 @@ class ComicSourceManager with ChangeNotifier, Init {
       'delete ComicSource.sources[${jsonEncode(source.key)}];',
     );
     await SourceRepositories.instance.setOrigin(source.key, null);
+    final aggregateSources = appdata.settings['aggregateSources'];
+    if (aggregateSources is List && aggregateSources.contains(source.key)) {
+      appdata.settings['aggregateSources'] = [
+        for (final key in aggregateSources)
+          if (key != source.key) key,
+      ];
+      await appdata.saveData();
+    }
   });
 
   void add(ComicSource source) {

@@ -7,8 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/app_runtime/app_runtime.dart';
 import 'package:venera_plus/components/window_frame.dart';
+import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
+import 'package:venera_plus/features/local_comics/local.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
 import 'package:venera_plus/features/sync/sync.dart';
@@ -16,7 +18,9 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_exit.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/js_engine.dart';
 import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/foundation/res.dart';
 
 import '../../widget_test_io.dart';
 
@@ -114,6 +118,25 @@ class _ReaderState extends ReaderState {
   Widget build(BuildContext context) => const SizedBox.expand();
 }
 
+class _LateChapterSource extends Fake implements ComicSource {
+  final pages = Completer<Res<List<String>>>();
+  int requests = 0;
+
+  @override
+  String get key => 'late-chapter-source';
+  @override
+  String get name => 'Late chapter source';
+  @override
+  String get filePath => '';
+  @override
+  get updateReadProgressFunc => null;
+  @override
+  LoadComicPagesFunc get loadComicPages => (_, _) {
+    requests++;
+    return pages.future;
+  };
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late HistoryManager? previousHistory;
@@ -171,7 +194,11 @@ void main() {
       histories = _History();
       HistoryManager.cache = histories;
       var exits = 0;
-      debugExitProcess = (_) => exits++;
+      final exited = Completer<int>();
+      debugExitProcess = (code) {
+        exits++;
+        if (!exited.isCompleted) exited.complete(code);
+      };
       await tester.pumpWidget(
         MaterialApp(
           navigatorKey: App.rootNavigatorKey,
@@ -210,8 +237,6 @@ void main() {
       expect(exits, 0);
       expect(histories.durations, const [Duration(seconds: 10)]);
       expect(histories.flushes, 0);
-      final closing = exitApp();
-
       histories.firstWrite.complete();
       await tester.pump();
       expect(histories.durations, const [
@@ -232,13 +257,141 @@ void main() {
       expect(exits, 0);
       histories.historySaved.complete();
       await runWidgetIo(tester, () async {
-        await Future.wait([checkpoint, closing]);
+        await checkpoint;
+        await exited.future;
       });
       await tester.pump();
+      expect(await exited.future, 0);
       expect(exits, 1);
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final javascript in [true, false]) {
+    testWidgets('迟到的${javascript ? '脚本' : 'Dart'}错误不影响返回、关窗和当前阅读进度落盘', (
+      tester,
+    ) async {
+      final directory = Directory.systemTemp.createTempSync('late-reader-');
+      App.dataPath = App.cachePath = directory.path;
+      final comics = Directory('${directory.path}/comics')..createSync();
+      File('${directory.path}/local_path').writeAsStringSync(comics.path);
+      LocalManager.resetForTesting();
+      LocalManager.debugSkipComicSourceInit = true;
+      final source = _LateChapterSource();
+      ComicSourceManager().add(source);
+      final manager = _PersistedHistory();
+      HistoryManager.cache = manager;
+      final type = ComicType.fromKey(source.key);
+      final item = History.fromMap({
+        'id': 'late-chapter',
+        'type': type.value,
+        'time': 1000,
+        'title': '迟到的图集',
+        'ep': 1,
+        'page': 2,
+      });
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final memoryChannel = const MethodChannel('flutter_memory_info');
+      messenger.setMockMethodCallHandler(memoryChannel, (_) async => 1 << 30);
+      addTearDown(() async {
+        if (!source.pages.isCompleted) {
+          source.pages.complete(const Res(<String>[]));
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 250));
+        await runWidgetIo(tester, manager.waitForAsyncWrites);
+        manager.close();
+        ComicSourceManager().remove(source.key);
+        LocalManager.resetForTesting();
+        messenger.setMockMethodCallHandler(memoryChannel, null);
+        directory.deleteSync(recursive: true);
+      });
+      await runWidgetIo(tester, () async {
+        await manager.init();
+        await LocalManager().init();
+        manager.addHistory(item);
+      });
+      var exits = 0;
+      final exited = Completer<int>();
+      debugExitProcess = (code) {
+        exits++;
+        if (!exited.isCompleted) exited.complete(code);
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: App.rootNavigatorKey,
+          builder: (_, child) => WindowFrame(child!),
+          home: const SizedBox.shrink(),
+        ),
+      );
+      final navigator = App.rootNavigatorKey.currentState!;
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => Reader(
+              type: type,
+              cid: item.id,
+              name: item.title,
+              chapters: null,
+              history: item,
+              author: '',
+              tags: const [],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(source.requests, 1);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      manager.recordReadingProgress(
+        item,
+        position: const ReadingPosition(ep: 1, page: 9),
+        source: ReadingNavigationSource.automatic,
+      );
+
+      if (javascript) {
+        // 返回转场期间漫画源才报告脚本错误。
+        navigator.pop();
+        source.pages.complete(
+          Res.error(JavaScriptRuntimeException('迟到的脚本错误').toString()),
+        );
+        await tester.pump();
+      } else {
+        // 第一次关窗只退出阅读器，源请求继续挂起。
+        await tester.tap(find.byType(WindowButton).last);
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(Reader, skipOffstage: false), findsNothing);
+      expect(exited.isCompleted, isFalse);
+
+      await tester.tap(find.byType(WindowButton).last);
+      if (!javascript) {
+        expect(source.pages.isCompleted, isFalse);
+        source.pages.completeError(StateError('阅读器销毁后的源错误'));
+      }
+      await runWidgetIo(tester, () async {
+        await exited.future;
+      });
+      await tester.pump();
+
+      expect(await exited.future, 0);
+      expect(exits, 1);
+      expect(manager.flushes, greaterThan(0));
+      int? savedPage;
+      await runWidgetIo(tester, () async {
+        final reopened = HistoryManager.create();
+        await reopened.init();
+        try {
+          savedPage = reopened.find(item.id, type)?.resumePosition?.page;
+        } finally {
+          reopened.close();
+        }
+      });
+      expect(savedPage, 9);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   test(
     'runtime exit persists both queued duration periods and the final page',

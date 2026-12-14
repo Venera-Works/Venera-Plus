@@ -7,6 +7,7 @@ import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorite_actions.dart';
+import 'package:venera_plus/features/favorites/favorite_folder_title.dart';
 import 'package:venera_plus/features/favorites/favorites_display.dart';
 import 'package:venera_plus/features/favorites/favorites_manager.dart';
 import 'package:venera_plus/features/favorites/reorder_comics_page.dart';
@@ -31,48 +32,57 @@ void _showReadingFolderSelector() {
   final folders = manager.folders;
   showDialog<void>(
     context: App.rootContext,
-    builder: (dialogContext) => SimpleDialog(
-      title: Text("Select a folder".tl),
-      children: [
-        if (folders.isEmpty)
-          Padding(padding: const EdgeInsets.all(24), child: Text("Empty".tl)),
-        for (final folder in folders)
+    builder: (dialogContext) {
+      final fontSize =
+          Theme.of(dialogContext).textTheme.bodyLarge?.fontSize ?? 16;
+      final rowHeight = FavoriteFolderTitle.rowHeight(
+        dialogContext,
+        fontSize: fontSize,
+        minimum: 56,
+      );
+      return SimpleDialog(
+        title: Text("Select a folder".tl),
+        children: [
+          if (folders.isEmpty)
+            Padding(padding: const EdgeInsets.all(24), child: Text("Empty".tl)),
+          for (final folder in folders)
+            SimpleDialogOption(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                unawaited(manager.setReadingFolder(folder.name));
+              },
+              child: ListTile(
+                contentPadding: EdgeInsets.zero,
+                minTileHeight: rowHeight,
+                minVerticalPadding: 6,
+                titleAlignment: ListTileTitleAlignment.center,
+                leading: Icon(
+                  manager.readingFolder == folder.name
+                      ? Icons.check_circle_outline
+                      : Icons.folder_outlined,
+                ),
+                title: FavoriteFolderTitle(folder.path, fontSize: fontSize),
+              ),
+            ),
           SimpleDialogOption(
             onPressed: () {
               Navigator.of(dialogContext).pop();
-              unawaited(manager.setReadingFolder(folder.name));
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                unawaited(_createReadingFolder(manager));
+              });
             },
-            child: ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(
-                manager.readingFolder == folder.name
-                    ? Icons.check_circle_outline
-                    : Icons.folder_outlined,
-              ),
-              title: Text(
-                folder.path,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+            child: Row(
+              children: [
+                const Icon(Icons.add),
+                const SizedBox(width: 12),
+                Flexible(child: Text("New Folder".tl)),
+              ],
             ),
           ),
-        SimpleDialogOption(
-          onPressed: () {
-            Navigator.of(dialogContext).pop();
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              unawaited(_createReadingFolder(manager));
-            });
-          },
-          child: Row(
-            children: [
-              const Icon(Icons.add),
-              const SizedBox(width: 12),
-              Text("New Folder".tl),
-            ],
-          ),
-        ),
-      ],
-    ),
+        ],
+      );
+    },
   );
 }
 

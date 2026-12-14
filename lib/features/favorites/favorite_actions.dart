@@ -127,7 +127,12 @@ String? validateFolderName(String newFolderName, {String? currentName}) {
   return null;
 }
 
-Future<void> addFavorite(List<Comic> comics) async {
+Future<void> addFavorite(List<Comic> comics) =>
+    addFavoriteSelection(() => comics);
+
+Future<void> addFavoriteSelection(
+  Iterable<Comic> Function() resolveSelection,
+) async {
   final manager = LocalFavoritesManager();
   final selected = await showDialog<String>(
     context: App.rootContext,
@@ -188,7 +193,7 @@ Future<void> addFavorite(List<Comic> comics) async {
   if (selected == null) return;
   final folder = manager.getFolderNameById(selected);
   if (folder == null) return;
-  for (final comic in comics) {
+  for (final comic in resolveSelection()) {
     manager.addComic(
       folder,
       FavoriteItem(

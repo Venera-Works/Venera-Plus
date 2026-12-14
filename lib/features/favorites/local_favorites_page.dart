@@ -15,6 +15,7 @@ import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorite_actions.dart';
+import 'package:venera_plus/features/favorites/favorite_folder_title.dart';
 import 'package:venera_plus/features/favorites/favorites_display.dart';
 import 'package:venera_plus/features/favorites/favorites_constants.dart';
 import 'package:venera_plus/features/favorites/favorites_manager.dart';
@@ -758,6 +759,12 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
       slivers: [
         if (!searchMode && !multiSelectMode)
           SliverAppbar(
+            toolbarHeight: FavoriteFolderTitle.rowHeight(
+              context,
+              fontSize: 20,
+              minimum: 52,
+            ),
+            actionsBelowTitle: context.width <= 360,
             style: context.width < changePoint
                 ? AppbarStyle.shadow
                 : AppbarStyle.blur,
@@ -780,22 +787,18 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                         child: TextButton(
                           onPressed: () =>
                               widget.onFolderSelected(false, parentName),
-                          child: Text(
-                            parentName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                          child: FavoriteFolderTitle(parentName),
                         ),
                       ),
                       const Icon(Icons.chevron_right),
-                      Flexible(child: Text(title)),
+                      Flexible(child: FavoriteFolderTitle(title)),
                     ],
                   )
                 : GestureDetector(
                     onTap: narrow ? widget.showFolders : null,
                     child: Tooltip(
                       message: currentFolder?.path ?? title,
-                      child: Text(title),
+                      child: FavoriteFolderTitle(title),
                     ),
                   ),
             actions: [
@@ -897,20 +900,27 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                           context: App.rootContext,
                           title: "Rename".tl,
                           hintText: "New Name".tl,
+                          initialValue: currentFolder.name,
+                          selectInitialValue: true,
                           onConfirm: (value) {
-                            var err = validateFolderName(
-                              value.toString(),
-                              currentName: widget.folder,
-                            );
-                            if (err != null) {
-                              return err;
+                            final originalName = currentFolder.name;
+                            if (!mounted ||
+                                manager.getFolderNameById(currentFolder.id) !=
+                                    originalName) {
+                              return 'This favorite folder has changed. Reopen it and try again.'
+                                  .tl;
                             }
-                            LocalFavoritesManager().rename(
-                              widget.folder,
-                              value.toString(),
+                            if (value == originalName) return null;
+                            final name = value.trim();
+                            final error = validateFolderName(
+                              name,
+                              currentName: originalName,
                             );
+                            if (error != null) return error;
+                            if (name == originalName) return null;
+                            manager.rename(originalName, name);
                             widget.updateFolderList();
-                            widget.onFolderSelected(false, value.toString());
+                            widget.onFolderSelected(false, name);
                             return null;
                           },
                         );

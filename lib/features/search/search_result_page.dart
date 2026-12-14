@@ -5,6 +5,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
+import 'package:venera_plus/features/favorites/favorite_actions.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -288,8 +289,17 @@ class _SearchResultPageState extends State<SearchResultPage> {
     final revision = _revision;
     final data = source.searchPageData;
     final onComicTap = widget.onComicTap;
+    final canSelect = onComicTap == null;
     return Scaffold(
       body: ComicList(
+        onSelectionStarted: canSelect
+            ? () {
+                controller.currentText = controller.text;
+                _searchFocusNode.unfocus();
+                suggestionsController.remove();
+              }
+            : null,
+        onAddSelectionToFavorites: canSelect ? addFavoriteSelection : null,
         onTap: onComicTap != null
             ? (comic, _) => onComicTap(comic)
             : source.key == localSearchTargetKey
@@ -309,7 +319,18 @@ class _SearchResultPageState extends State<SearchResultPage> {
         leadingSliver: SliverSearchBar(
           controller: controller,
           onChanged: onChanged,
-          action: buildAction(),
+          action: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (canSelect)
+                IconButton(
+                  tooltip: 'Multi-Select'.tl,
+                  icon: const Icon(Icons.checklist),
+                  onPressed: () => _listKey.currentState?.startSelection(),
+                ),
+              buildAction(),
+            ],
+          ),
           focusNode: _searchFocusNode,
         ),
         emptySliver: SliverFillRemaining(

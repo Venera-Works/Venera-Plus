@@ -161,6 +161,7 @@ class DataSync with ChangeNotifier {
 
   Timer? _scheduleTimer;
   Timer? _realtimeTimer;
+  Future<void>? _automaticSyncCheck;
   DateTime? _firstRealtimeChange;
   bool _disposed = false;
   bool _configuring = false;
@@ -178,7 +179,40 @@ class DataSync with ChangeNotifier {
   void checkForAutomaticSync({bool startup = false}) {
     _scheduleTimer?.cancel();
     _scheduleTimer = null;
-    if (_disposed || _configuring || !isEnabled || _activeTask != null) return;
+    final epoch = _taskEpoch;
+    if (!_canCheckForAutomaticSync(epoch)) return;
+    late final Future<void> check;
+    check = _checkForAutomaticSync(epoch, startup: startup).whenComplete(() {
+      if (identical(_automaticSyncCheck, check)) {
+        _automaticSyncCheck = null;
+      }
+    });
+    _automaticSyncCheck = check;
+    unawaited(check);
+  }
+
+  bool _canCheckForAutomaticSync(int epoch) =>
+      _isTaskCurrent(epoch) &&
+      !_configuring &&
+      isEnabled &&
+      _activeTask == null &&
+      _pendingTask == null;
+
+  Future<void> _checkForAutomaticSync(
+    int epoch, {
+    required bool startup,
+  }) async {
+    bool localSaveSucceeded;
+    int saveGeneration;
+    // Include local edits queued while the current snapshot was still saving.
+    do {
+      saveGeneration = appdata.dataWriteGeneration;
+      localSaveSucceeded = await appdata.waitForQueuedDataSaves();
+      if (!_canCheckForAutomaticSync(epoch)) return;
+    } while (appdata.dataWriteGeneration != saveGeneration);
+
+    _scheduleTimer?.cancel();
+    _scheduleTimer = null;
     if (mode == DataSyncMode.realtime) {
       if (!startup &&
           _lastRealtimeCheck != null &&
@@ -200,8 +234,17 @@ class DataSync with ChangeNotifier {
         return;
       }
     }
-    // Do not download over local edits waiting for their next scheduled upload.
-    unawaited(hasPendingChanges ? uploadData() : downloadData(force: false));
+    if (hasPendingChanges) {
+      // Upload saves the local snapshot again before exporting it.
+      unawaited(uploadData());
+    } else if (localSaveSucceeded) {
+      unawaited(downloadData(force: false));
+    } else if (mode == DataSyncMode.scheduled) {
+      _scheduleTimer = Timer(
+        Duration(minutes: intervalMinutes),
+        checkForAutomaticSync,
+      );
+    }
   }
 
   /// Save a draft only after its initial transfer succeeds. Automatic work is
@@ -215,10 +258,12 @@ class DataSync with ChangeNotifier {
     RemoteLocation? remoteLocation,
   }) async {
     if (_configuring) return const Res.error('Sync configuration is busy');
+    const cancelled = 'Sync configuration was cancelled';
+    if (_disposed) return const Res.error(cancelled);
     _configuring = true;
     _scheduleTimer?.cancel();
     _cancelRealtimeUpload();
-    _taskEpoch++;
+    final epoch = ++_taskEpoch;
     final oldLocation = _remoteLocation;
     if (remoteLocation?.normalized().toJson().toString() !=
         oldLocation?.toJson().toString()) {
@@ -227,9 +272,15 @@ class DataSync with ChangeNotifier {
     while (_activeTask != null || _pendingTask != null) {
       await (_pendingTask ?? _activeTask!);
     }
-    final oldConfig = appdata.settings['webdav'];
-    final oldLocationValue = appdata.settings[_remoteLocationSetting];
-    final oldFields = appdata.settings['disableSyncFields'];
+    if (!_isTaskCurrent(epoch)) {
+      _configuring = false;
+      return const Res.error(cancelled);
+    }
+    const draftKeys = ['webdav', _remoteLocationSetting, 'disableSyncFields'];
+    final previousSettings = {
+      for (final key in draftKeys)
+        if (appdata.settings.containsKey(key)) key: appdata.settings[key],
+    };
     const keys = [
       'webdavSyncMode',
       'webdavAutoSync',
@@ -238,11 +289,23 @@ class DataSync with ChangeNotifier {
       'webdavSyncPending',
       'webdavLastBackup',
     ];
-    final previous = {for (final key in keys) key: appdata.implicitData[key]};
+    final previous = {
+      for (final key in keys)
+        if (appdata.implicitData.containsKey(key))
+          key: appdata.implicitData[key],
+    };
     final previousGeneration = _changeGeneration;
+    final previousDataWriteGeneration = appdata.dataWriteGeneration;
+    VoidCallback? releasePreservedSettings;
+    var implicitDraftQueued = false;
+    var finalCommitStarted = false;
     var committed = false;
     Res<bool>? failureResult;
     try {
+      releasePreservedSettings = appdata.preserveSettingsForSave(
+        draftKeys,
+        previousSettings,
+      );
       appdata.settings['webdav'] = config;
       if (remoteLocation == null) {
         appdata.settings.remove(_remoteLocationSetting);
@@ -266,6 +329,7 @@ class DataSync with ChangeNotifier {
           return result;
         }
       }
+      if (!_isTaskCurrent(epoch)) return const Res.error(cancelled);
       final selected = config.isEmpty && remoteLocation == null
           ? DataSyncMode.manual
           : syncMode;
@@ -278,8 +342,12 @@ class DataSync with ChangeNotifier {
       if (config.isEmpty && remoteLocation == null) {
         appdata.implicitData['webdavSyncPending'] = false;
       }
-      appdata.writeImplicitData();
-      await appdata.saveData(false);
+      implicitDraftQueued = true;
+      await appdata.writeImplicitData();
+      finalCommitStarted = true;
+      await appdata.commitPreservedSettings(() {
+        if (!_isTaskCurrent(epoch)) throw StateError(cancelled);
+      });
       committed = true;
       return const Res(true);
     } catch (error, stack) {
@@ -289,31 +357,54 @@ class DataSync with ChangeNotifier {
     } finally {
       try {
         if (!committed) {
-          appdata.settings['webdav'] = oldConfig;
-          if (oldLocationValue == null) {
-            appdata.settings.remove(_remoteLocationSetting);
-          } else {
-            appdata.settings[_remoteLocationSetting] = oldLocationValue;
-          }
-          appdata.settings['disableSyncFields'] = oldFields;
-          for (final key in keys) {
-            if (previous[key] == null) {
-              appdata.implicitData.remove(key);
+          for (final key in draftKeys) {
+            if (previousSettings.containsKey(key)) {
+              appdata.settings[key] = previousSettings[key];
             } else {
-              appdata.implicitData[key] = previous[key];
+              appdata.settings.remove(key);
             }
           }
-          if (_changeGeneration != previousGeneration && hasConfiguration) {
+          releasePreservedSettings?.call();
+          for (final key in keys) {
+            if (previous.containsKey(key)) {
+              appdata.implicitData[key] = previous[key];
+            } else {
+              appdata.implicitData.remove(key);
+            }
+          }
+          final hasConcurrentChanges = _changeGeneration != previousGeneration;
+          if (hasConcurrentChanges && hasConfiguration) {
             appdata.implicitData['webdavSyncPending'] = true;
           }
-          appdata.writeImplicitData();
-          try {
-            await appdata.saveData(false);
-          } catch (e, s) {
-            Log.error('Data Sync', 'Failed to save rolled back appdata: $e', s);
+          // The final commit restores its projection if the primary was not
+          // replaced. A second full save would rotate the untouched backup.
+          final restoreDataOnDisk =
+              !finalCommitStarted &&
+              (appdata.dataWriteGeneration != previousDataWriteGeneration ||
+                  hasConcurrentChanges);
+          if (implicitDraftQueued || restoreDataOnDisk) {
+            await appdata.writeImplicitData().catchError(
+              (Object error, StackTrace stack) => Log.error(
+                'Data Sync',
+                'Failed to save rolled back implicit data: $error',
+                stack,
+              ),
+            );
+          }
+          if (restoreDataOnDisk) {
+            try {
+              await appdata.saveData(false);
+            } catch (e, s) {
+              Log.error(
+                'Data Sync',
+                'Failed to save rolled back appdata: $e',
+                s,
+              );
+            }
           }
         }
       } finally {
+        releasePreservedSettings?.call();
         _configuring = false;
         _lastRealtimeCheck = _now;
         if (mode == DataSyncMode.scheduled) {
@@ -384,7 +475,9 @@ class DataSync with ChangeNotifier {
   }
 
   Future<void> waitForDownload() async {
-    return _waitForTask(_DataSyncTask.download);
+    // Startup may still be deciding the direction while local saves finish.
+    await _automaticSyncCheck;
+    await _waitForTask(_DataSyncTask.download);
   }
 
   Future<void> _waitForTask(_DataSyncTask task) async {
@@ -645,7 +738,8 @@ class DataSync with ChangeNotifier {
   }
 
   Future<File> _exportSnapshot() {
-    return debugSnapshotProducer?.call() ?? exportAppData();
+    return debugSnapshotProducer?.call() ??
+        (_configuring ? exportAppDataForInitialUpload() : exportAppData());
   }
 
   bool _isTaskCurrent(int epoch) => !_disposed && epoch == _taskEpoch;

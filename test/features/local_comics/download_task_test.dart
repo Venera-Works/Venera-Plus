@@ -1,12 +1,12 @@
-import 'dart:convert';
-import 'package:dio/dio.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:flutter_test/flutter_test.dart';
+import 'package:archive/archive.dart' as archive;
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:venera_plus/app_runtime/android_downloads.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -19,6 +19,7 @@ import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/network/images.dart';
 
 import '../../support/sqlite.dart';
+import '../../widget_test_io.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -292,20 +293,29 @@ void main() {
               imageBytes: png,
             );
           };
+      final details = {
+        'title': 'Test Comic',
+        'subtitle': '',
+        'cover': 'cover.png',
+        'description': '',
+        'tags': <String, List<String>>{},
+        'chapters': null,
+        'sourceKey': sourceKey,
+        'comicId': 'comic-1',
+      };
+      ComicSourceManager().remove(sourceKey);
+      ComicSourceManager().add(
+        _testSource(
+          sourceKey,
+          loadComicInfo: (_) async => Res(ComicDetails.fromJson(details)),
+          loadComicPages: (_, _) async => const Res(['missing', 'available']),
+        ),
+      );
       final task = ImagesDownloadTask.fromJson({
         'type': 'ImagesDownloadTask',
         'source': sourceKey,
         'comicId': 'comic-1',
-        'comic': {
-          'title': 'Test Comic',
-          'subtitle': '',
-          'cover': 'cover.png',
-          'description': '',
-          'tags': <String, List<String>>{},
-          'chapters': null,
-          'sourceKey': sourceKey,
-          'comicId': 'comic-1',
-        },
+        'comic': details,
         'path': output.path,
         'cover': 'file://${output.path}/cover.png',
         'images': {
@@ -448,6 +458,1364 @@ void main() {
         } finally {
           LocalManager.debugSkipComicSourceInit = skipInit;
         }
+      });
+
+      ComicDetails details(
+        String id, {
+        int chapterCount = 0,
+        Map<String, String>? catalog,
+      }) => ComicDetails.fromJson({
+        'title': id,
+        'cover': 'cover.png',
+        'tags': <String, List<String>>{},
+        'sourceKey': sourceKey,
+        'comicId': id,
+        if (catalog != null)
+          'chapters': catalog
+        else if (chapterCount > 0)
+          'chapters': {
+            for (var i = 1; i <= chapterCount; i++) 'ch$i': 'Chapter $i',
+          },
+      });
+
+      void configureImages(LoadComicPagesFunc load, {LoadComicFunc? info}) {
+        ComicSourceManager().remove(sourceKey);
+        ComicSourceManager().add(
+          _testSource(sourceKey, loadComicPages: load, loadComicInfo: info),
+        );
+        ImageDownloader.configureSourceImageLoading(
+          thumbnailLoadingConfig: (_, _) => {
+            'loadBytes': (CancelToken _) async => png,
+          },
+        );
+        addTearDown(ImageDownloader.debugResetSourceImageLoading);
+        addTearDown(CacheManager.resetForTesting);
+        ImageDownloader.debugLoadComicImageUnwrapped = (_, _, _, _, {target}) =>
+            Stream.value(imageData);
+      }
+
+      ImagesDownloadTask imageTask(String id, {int chapterCount = 0}) =>
+          ImagesDownloadTask(
+            source: ComicSource.find(sourceKey)!,
+            comicId: id,
+            comic: details(id, chapterCount: chapterCount),
+          );
+
+      Future<LocalComic> seedIncompleteBook(
+        String id,
+        Map<String, String> catalog,
+        Map<String, IncompleteChapter> missing,
+      ) async {
+        final directory = Directory('${root.path}/$id')..createSync();
+        File('${directory.path}/cover.png').writeAsBytesSync(png);
+        for (final chapter in missing.keys) {
+          final folder = LocalManager.getChapterDirectoryName(chapter);
+          Directory('${directory.path}/$folder').createSync();
+          File('${directory.path}/$folder/0.png').writeAsBytesSync(png);
+        }
+        final local = LocalComic(
+          id: id,
+          title: id,
+          subtitle: '',
+          tags: const [],
+          directory: id,
+          chapters: ComicChapters(catalog),
+          cover: 'cover.png',
+          comicType: ComicType.fromKey(sourceKey),
+          downloadedChapters: const [],
+          incompleteChapters: missing,
+          createdAt: DateTime(2026),
+        );
+        await manager.add(local);
+        return local;
+      }
+
+      Future<void> restartQueue() async {
+        await manager.pendingDownloadTaskWrites;
+        LocalManager.resetForTesting();
+        LocalManager.debugSkipComicSourceInit = true;
+        manager = LocalManager();
+        await manager.init();
+      }
+
+      for (final notification in [true, false]) {
+        test('图片任务从${notification ? '通知栏' : '下载页'}暂停后新增任务正常完成', () async {
+          final started = Completer<void>();
+          final stream = StreamController<ImageDownloadProgress>.broadcast(
+            onListen: () {
+              if (!started.isCompleted) started.complete();
+            },
+          );
+          addTearDown(() => stream.close());
+          final listRequests = <String>[];
+          configureImages((id, _) async {
+            listRequests.add(id);
+            return Res(['$id-page']);
+          });
+          ImageDownloader.debugLoadComicImageUnwrapped =
+              (_, _, id, _, {target}) =>
+                  id == 'image-a' ? stream.stream : Stream.value(imageData);
+
+          final first = imageTask('image-a');
+          const channel = MethodChannel('venera/downloads');
+          final messenger =
+              TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+          final foreground = Completer<Map<dynamic, dynamic>>();
+          AndroidDownloads? service;
+          if (notification) {
+            messenger.setMockMethodCallHandler(channel, (call) async {
+              if (call.method != 'start') return null;
+              if (!foreground.isCompleted) {
+                foreground.complete(call.arguments as Map);
+              }
+              return true;
+            });
+            service = AndroidDownloads(manager: manager, channel: channel)
+              ..start();
+            addTearDown(() async {
+              await service!.close();
+              messenger.setMockMethodCallHandler(channel, null);
+            });
+          }
+
+          manager.addTask(first);
+          await started.future.timeout(_queueDeadline);
+          if (notification) {
+            final start = await foreground.future.timeout(_queueDeadline);
+            final delivered = Completer<void>();
+            const codec = StandardMethodCodec();
+            messenger.handlePlatformMessage(
+              channel.name,
+              codec.encodeMethodCall(
+                MethodCall('stopped', {
+                  ...start,
+                  'reason': 'notification_pause',
+                }),
+              ),
+              (_) => delivered.complete(),
+            );
+            await delivered.future.timeout(_queueDeadline);
+          } else {
+            await manager.pauseTask(first);
+          }
+          await first.pendingCleanup.timeout(_queueDeadline);
+          expect(first.isPausedByUser, isTrue);
+          final checkpoint =
+              jsonDecode(
+                    File(
+                      '${root.path}/downloading_tasks.json',
+                    ).readAsStringSync(),
+                  )
+                  as List;
+          expect(checkpoint.single['pausedByUser'], isTrue);
+          if (!notification) await restartQueue();
+          final paused = manager.downloadingTasks.single;
+          expect(paused.isPausedByUser, isTrue);
+          expect(paused.isPaused, isTrue);
+
+          final second = imageTask('image-b');
+          manager.addTask(second);
+          expect(manager.activeDownloadTask, same(second));
+          await second.pendingCleanup.timeout(_queueDeadline);
+          expect(manager.find(second.id, second.comicType), isNotNull);
+          expect(manager.downloadingTasks.single, same(paused));
+          expect(paused.isPaused, isTrue);
+          expect(listRequests, ['image-a', 'image-b']);
+        });
+      }
+
+      test('图片退避后最终失败自动推进，通知暂停标记 B，重试 A 等待 B 停写', () async {
+        final firstRequest = Completer<void>();
+        final releaseFirst = Completer<void>();
+        final secondImage = Completer<void>();
+        final stopping = Completer<void>();
+        final releaseStop = Completer<void>();
+        final stream = StreamController<ImageDownloadProgress>(
+          onListen: secondImage.complete,
+          onCancel: () {
+            stopping.complete();
+            return releaseStop.future;
+          },
+        );
+        addTearDown(() async {
+          if (!releaseFirst.isCompleted) releaseFirst.complete();
+          if (!releaseStop.isCompleted) releaseStop.complete();
+          final closed = stream.close();
+          if (secondImage.isCompleted) await closed;
+        });
+        final requests = <String>[];
+        var attempts = 0;
+        configureImages((id, _) async {
+          requests.add(id);
+          if (id == 'race-a') {
+            attempts++;
+            if (attempts == 1) {
+              firstRequest.complete();
+              await releaseFirst.future;
+              throw const SocketException('模拟临时断网');
+            }
+            if (attempts == 2) throw StateError('模拟最终失败');
+          }
+          return Res(['$id-page']);
+        });
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (_, _, id, _, {target}) =>
+                id == 'race-b' ? stream.stream : Stream.value(imageData);
+
+        const channel = MethodChannel('venera/downloads');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final sessions = <Map<dynamic, dynamic>>[];
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method != 'start') return null;
+          sessions.add(call.arguments as Map);
+          return true;
+        });
+        final downloads = AndroidDownloads(manager: manager, channel: channel)
+          ..start();
+        addTearDown(() async {
+          await downloads.close();
+          messenger.setMockMethodCallHandler(channel, null);
+        });
+
+        final first = imageTask('race-a');
+        final second = imageTask('race-b');
+        manager.addTask(first);
+        await firstRequest.future.timeout(_queueDeadline);
+        manager.addTask(second);
+        expect(second.isPaused, isTrue);
+        releaseFirst.complete();
+        await _waitForDownload(() => first.isWaitingToRetry);
+        expect(manager.activeDownloadTask, same(first));
+        expect(second.isPaused, isTrue);
+        expect(requests, ['race-a']);
+        first.retryNow();
+
+        await secondImage.future.timeout(_queueDeadline);
+        expect(first.isError, isTrue);
+        expect(manager.activeDownloadTask, same(second));
+        expect(requests, ['race-a', 'race-a', 'race-b']);
+        await _waitForDownload(() => sessions.isNotEmpty);
+        final delivered = Completer<void>();
+        messenger.handlePlatformMessage(
+          channel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('stopped', {
+              ...sessions.last,
+              'reason': 'notification_pause',
+            }),
+          ),
+          (_) => delivered.complete(),
+        );
+        await delivered.future.timeout(_queueDeadline);
+        await stopping.future.timeout(_queueDeadline);
+        expect(second.isPausedByUser, isTrue);
+        expect(first.isPausedByUser, isFalse);
+        expect(first.isError, isTrue);
+        await manager.resumeTask(first);
+        await pumpEventQueue();
+        expect(attempts, 2, reason: 'B 停写前不能发出 A 的重试请求');
+        releaseStop.complete();
+        await first.pendingCleanup.timeout(_queueDeadline);
+        expect(attempts, 3);
+        expect(manager.find(first.id, first.comicType), isNotNull);
+        expect(manager.downloadingTasks.single, same(second));
+        expect(second.isPausedByUser, isTrue);
+      });
+
+      test('图片队首保留最终错误，下一项成功后可显式重试', () async {
+        var failFirst = true;
+        final requests = <String>[];
+        configureImages((id, _) async {
+          requests.add(id);
+          if (id == 'image-a' && failFirst) throw StateError('最终失败');
+          return Res(['$id-page']);
+        });
+        final first = imageTask('image-a');
+        manager.addTask(first);
+        await first.pendingCleanup.timeout(_queueDeadline);
+        expect(first.isError, isTrue);
+        final failure = first.message;
+        expect(manager.currentDownloadTask, same(first));
+
+        final second = imageTask('image-b');
+        manager.addTask(second);
+        expect(manager.activeDownloadTask, same(second));
+        expect(first.message, failure);
+        await second.pendingCleanup.timeout(_queueDeadline);
+        expect(manager.find(second.id, second.comicType), isNotNull);
+        expect(manager.currentDownloadTask, same(first));
+        expect(first.isError, isTrue);
+
+        await restartQueue();
+        final failed = manager.downloadingTasks.single;
+        expect(failed.isError, isTrue);
+        expect(failed.message, failure);
+        failFirst = false;
+        await manager.resumeTask(failed);
+        await failed.pendingCleanup.timeout(_queueDeadline);
+        expect(manager.find(first.id, first.comicType), isNotNull);
+        expect(manager.downloadingTasks, isEmpty);
+        expect(requests, ['image-a', 'image-b', 'image-a']);
+      });
+
+      for (final (scenario, pause, prequeued) in [
+        ('暂停重启后下一项可以完成', true, false),
+        ('最终失败后仍可添加下一项', false, false),
+        ('最终失败后自动推进已入队的下一项', false, true),
+      ]) {
+        test('压缩包队首$scenario', () async {
+          final previousProxy = appdata.settings['proxy'];
+          final previousOverrides = HttpOverrides.current;
+          appdata.settings['proxy'] = 'direct';
+          HttpOverrides.global = null;
+          addTearDown(() {
+            appdata.settings['proxy'] = previousProxy;
+            HttpOverrides.global = previousOverrides;
+          });
+          final zip = archive.ZipEncoder().encodeBytes(
+            archive.Archive()..addFile(archive.ArchiveFile.bytes('0.png', png)),
+          );
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          final holding = Completer<void>();
+          final release = Completer<void>();
+          addTearDown(() async {
+            if (!release.isCompleted) release.complete();
+            await server.close(force: true);
+          });
+          var fail = !pause;
+          final requests = <String>[];
+          server.listen((request) async {
+            final id = request.uri.pathSegments.single;
+            requests.add(id);
+            final response = request.response;
+            try {
+              if (id == 'archive-a' &&
+                  (pause || prequeued) &&
+                  !holding.isCompleted) {
+                holding.complete();
+                await release.future;
+              }
+              if (id == 'archive-a' && fail) {
+                response.statusCode = HttpStatus.notFound;
+              } else {
+                response.contentLength = zip.length;
+                if (request.method == 'GET') {
+                  response.statusCode = HttpStatus.partialContent;
+                  response.headers.set(
+                    HttpHeaders.contentRangeHeader,
+                    'bytes 0-${zip.length - 1}/${zip.length}',
+                  );
+                  response.add(zip);
+                }
+              }
+              await response.close();
+            } on HttpException {
+              // 暂停可以在服务端回复前关闭连接。
+            } on SocketException {
+              // 暂停可以在服务端回复前关闭连接。
+            }
+          });
+          ArchiveDownloadTask archiveTask(String id) => ArchiveDownloadTask(
+            Uri.http('127.0.0.1:${server.port}', '/$id').toString(),
+            details(id),
+          );
+
+          final first = archiveTask('archive-a');
+          final second = archiveTask('archive-b');
+          manager.addTask(first);
+          if (prequeued) {
+            await holding.future.timeout(_queueDeadline);
+            manager.addTask(second);
+            expect(manager.activeDownloadTask, same(first));
+            expect(second.isPaused, isTrue);
+            expect(requests, ['archive-a']);
+            release.complete();
+            await first.pendingCleanup.timeout(_queueDeadline);
+            expect(first.isError, isTrue);
+            await second.pendingCleanup.timeout(_queueDeadline);
+            expect(
+              manager.find(second.id, second.comicType),
+              isNotNull,
+              reason: second.message,
+            );
+            expect(manager.downloadingTasks.single, same(first));
+            return;
+          }
+          if (pause) {
+            await holding.future.timeout(_queueDeadline);
+            await manager.pauseTask(first);
+            release.complete();
+          }
+          await first.pendingCleanup.timeout(_queueDeadline);
+          expect(first.isError, !pause);
+          expect(first.isPausedByUser, pause);
+          await restartQueue();
+          final restored = manager.downloadingTasks.single;
+          expect(restored, isA<ArchiveDownloadTask>());
+          expect(restored.isError, !pause);
+          expect(restored.isPausedByUser, pause);
+          final firstRequests = requests.where((id) => id == first.id).length;
+
+          manager.addTask(second);
+          expect(manager.activeDownloadTask, same(second));
+          await second.pendingCleanup.timeout(_queueDeadline);
+          expect(
+            manager.find(second.id, second.comicType),
+            isNotNull,
+            reason: second.message,
+          );
+          expect(manager.downloadingTasks.single, same(restored));
+          expect(restored.isPaused, isTrue);
+          expect(restored.isError, !pause);
+          expect(
+            requests.where((id) => id == first.id),
+            hasLength(firstRequests),
+          );
+
+          if (!pause) {
+            fail = false;
+            await manager.resumeTask(restored);
+            await restored.pendingCleanup.timeout(_queueDeadline);
+            expect(
+              manager.find(first.id, first.comicType),
+              isNotNull,
+              reason: restored.message,
+            );
+            expect(manager.downloadingTasks, isEmpty);
+          }
+        });
+      }
+
+      test('冷恢复后移除暂停、失败和待补页项不会拉起静止队列', () async {
+        final requests = <String>[];
+        configureImages((id, _) async {
+          requests.add(id);
+          return const Res(['page']);
+        });
+        final paused = imageTask('paused')..isPausedByUser = true;
+        final failed = ArchiveDownloadTask.fromJson(
+          ArchiveDownloadTask(
+            'https://example.invalid/failed.zip',
+            details('failed'),
+          ).toJson()..['errorMessage'] = 'Error: terminal',
+        )!;
+        final awaiting = ImagesDownloadTask.fromJson(
+          imageTask('missing').toJson()
+            ..['images'] = {
+              '': ['page'],
+            }
+            ..['missingImages'] = {
+              '': [0],
+            }
+            ..['awaitingMissingPages'] = true,
+        )!;
+        final cloudPaused = CloudOriginalDownloadTask(
+          sourceKey: 'fixture-original',
+          comicId: 'cloud-paused',
+        )..isPausedByUser = true;
+        manager.downloadingTasks.addAll([
+          paused,
+          failed,
+          awaiting,
+          cloudPaused,
+          imageTask('idle'),
+        ]);
+        await manager.saveCurrentDownloadingTasks();
+        await restartQueue();
+        final idle = manager.downloadingTasks.last;
+        expect(manager.downloadingTasks[0].isPausedByUser, isTrue);
+        expect(manager.downloadingTasks[1].isError, isTrue);
+        expect(manager.downloadingTasks[2].isAwaitingMissingPages, isTrue);
+        for (final task in manager.downloadingTasks.take(4).toList()) {
+          task.cancel();
+          await task.pendingCleanup.timeout(_queueDeadline);
+          expect(manager.activeDownloadTask, isNull);
+          expect(idle.isPaused, isTrue);
+        }
+        expect(manager.downloadingTasks.single, same(idle));
+        expect(requests, isEmpty);
+      });
+
+      test('取消运行项后自动跳过失败队首并完成下一项', () async {
+        configureImages((id, _) async => Res(['$id-page']));
+        final started = Completer<void>();
+        final holding = StreamController<ImageDownloadProgress>.broadcast(
+          onListen: started.complete,
+        );
+        addTearDown(() => holding.close());
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (_, _, id, _, {target}) =>
+                id == 'running' ? holding.stream : Stream.value(imageData);
+        final failed = ImagesDownloadTask.fromJson(
+          imageTask('failed').toJson()..['errorMessage'] = 'Error: terminal',
+        )!;
+        manager.downloadingTasks.add(failed);
+        final running = imageTask('running');
+        final next = imageTask('next');
+        manager.addTask(running);
+        await started.future.timeout(_queueDeadline);
+        manager.addTask(next);
+        expect(next.isPaused, isTrue);
+        running.cancel();
+        expect(manager.activeDownloadTask, same(next));
+        await running.pendingCleanup.timeout(_queueDeadline);
+        await next.pendingCleanup.timeout(_queueDeadline);
+
+        expect(manager.find(next.id, next.comicType), isNotNull);
+        expect(manager.downloadingTasks.single, same(failed));
+        expect(failed.isError, isTrue);
+      });
+
+      for (final changed in [
+        'chapterless',
+        'missing',
+        'pageCount',
+        'laterPageCount',
+        'extra',
+      ]) {
+        test('补页拒绝 $changed，保留原目录和缺页记录', () async {
+          final id = 'repair-$changed';
+          const localCatalog = {'ch1': '第一章', 'ch2': '第二章'};
+          final incomplete = <String, IncompleteChapter>{
+            'ch1': IncompleteChapter(pageCount: 2, missing: [1]),
+            if (changed == 'missing' || changed == 'laterPageCount')
+              'ch2': IncompleteChapter(pageCount: 2, missing: [1]),
+          };
+          final directory = Directory('${root.path}/$id')..createSync();
+          File('${directory.path}/cover.png').writeAsBytesSync(png);
+          final first = Directory('${directory.path}/ch1')..createSync();
+          final downloaded = File('${first.path}/0.png')..writeAsBytesSync(png);
+          final empty = File('${first.path}/1.png')..createSync();
+          final second = Directory('${directory.path}/ch2')..createSync();
+          final secondPage = File('${second.path}/0.png')
+            ..writeAsBytesSync(png);
+          final local = LocalComic(
+            id: id,
+            title: id,
+            subtitle: '',
+            tags: const [],
+            directory: id,
+            chapters: const ComicChapters(localCatalog),
+            cover: 'cover.png',
+            comicType: ComicType.fromKey(sourceKey),
+            downloadedChapters: const [],
+            incompleteChapters: incomplete,
+            createdAt: DateTime(2026),
+          );
+          await manager.add(local);
+
+          final detailsFromSource = details(
+            id,
+            catalog: switch (changed) {
+              'chapterless' => null,
+              'missing' => {'ch1': '第一章'},
+              _ => localCatalog,
+            },
+          );
+          final lists = <String?>[];
+          configureImages((_, chapter) async {
+            lists.add(chapter);
+            if (changed == 'laterPageCount' && chapter == 'ch1') {
+              return const Res(['one', 'two']);
+            }
+            return const Res(['one']);
+          }, info: (_) async => Res(detailsFromSource));
+          final writes = <String>[];
+          ImageDownloader.debugLoadComicImageUnwrapped =
+              (image, _, _, _, {target}) {
+                writes.add(image);
+                return Stream.value(imageData);
+              };
+          final repair = ImagesDownloadTask.repair(local);
+          final task = changed == 'extra'
+              ? ImagesDownloadTask.fromJson(
+                  repair.toJson()..['chapters'] = ['ch1', 'ch2'],
+                )!
+              : repair;
+          manager.addTask(task);
+          await task.pendingCleanup.timeout(_queueDeadline);
+
+          expect(task.isError, isTrue);
+          expect(task.message, contains('Download this chapter again'));
+          expect(lists, switch (changed) {
+            'pageCount' => ['ch1'],
+            'laterPageCount' => ['ch1', 'ch2'],
+            _ => isEmpty,
+          });
+          expect(writes, isEmpty);
+          expect(downloaded.readAsBytesSync(), png);
+          expect(secondPage.readAsBytesSync(), png);
+          expect(empty.lengthSync(), 0);
+          expect(File('${directory.path}/0.png').existsSync(), isFalse);
+          final saved = manager.find(id, local.comicType)!;
+          expect(saved.chapters!.toJson(), localCatalog);
+          expect(
+            saved.incompleteChapters.map(
+              (id, chapter) => MapEntry(id, chapter.toJson()),
+            ),
+            incomplete.map((id, chapter) => MapEntry(id, chapter.toJson())),
+          );
+        });
+      }
+
+      test('重启后只补追加任务的 ch2，旧 ch1 缺页保留且进度使用新范围', () async {
+        const id = 'appended-repair';
+        const catalog = {'ch1': '旧章', 'ch2': '追加章', 'ch3': '完整追加章'};
+        final oldMissing = IncompleteChapter(pageCount: 3, missing: [1, 2]);
+        final local = await seedIncompleteBook(id, catalog, {
+          'ch1': oldMissing,
+        });
+        final comic = details(id, catalog: catalog);
+        final enteredRepair = Completer<void>();
+        final releaseDetails = Completer<void>();
+        addTearDown(() {
+          if (!releaseDetails.isCompleted) releaseDetails.complete();
+        });
+        final requests = <String?>[];
+        configureImages(
+          (_, chapter) async {
+            requests.add(chapter);
+            return Res(
+              chapter == 'ch2'
+                  ? ['ch2-first', 'ch2-missing']
+                  : ['ch3-1', 'ch3-2', 'ch3-3', 'ch3-4'],
+            );
+          },
+          info: (_) async {
+            if (!enteredRepair.isCompleted) enteredRepair.complete();
+            await releaseDetails.future;
+            return Res(comic);
+          },
+        );
+        var allowMissingPage = false;
+        final images = <String>[];
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (image, _, _, _, {target}) {
+              images.add(image);
+              if (image == 'ch2-missing' && !allowMissingPage) {
+                return _missingImage(image);
+              }
+              return Stream.value(imageData);
+            };
+
+        final task = ImagesDownloadTask(
+          source: ComicSource.find(sourceKey)!,
+          comicId: id,
+          comic: comic,
+          chapters: ['ch2', 'ch3'],
+          skipUnavailableImages: true,
+        );
+        manager.addTask(task);
+        await task.pendingCleanup.timeout(_queueDeadline);
+        expect(task.isAwaitingMissingPages, isTrue);
+        expect(task.toJson()['downloadedCount'], 5);
+        expect(
+          manager.find(id, local.comicType)!.incompleteChapters.keys,
+          unorderedEquals(['ch1', 'ch2']),
+        );
+
+        await manager.resumeTask(task);
+        await enteredRepair.future.timeout(_queueDeadline);
+        final snapshot =
+            jsonDecode(
+                  File(
+                    '${root.path}/downloading_tasks.json',
+                  ).readAsStringSync(),
+                )
+                as List;
+        expect(snapshot.single['chapters'], ['ch2']);
+        expect(snapshot.single['downloadedCount'], 0);
+        expect(snapshot.single['chapter'], 0);
+        expect(snapshot.single['chapterDownloadedCount'], isNull);
+        await manager.pauseTask(task);
+        releaseDetails.complete();
+        await task.pendingCleanup.timeout(_queueDeadline);
+        await restartQueue();
+        final restored = manager.downloadingTasks.single as ImagesDownloadTask;
+        expect(restored.progress, 0);
+        expect(restored.chapterProgress?.number, 1);
+        expect(restored.chapterProgress?.total, 1);
+        expect(restored.chapterProgress?.downloadedPages, isNull);
+
+        allowMissingPage = true;
+        final firstRetryImage = images.length;
+        await manager.resumeTask(restored);
+        await restored.pendingCleanup.timeout(_queueDeadline);
+        final repaired = manager.find(id, local.comicType)!;
+        expect(restored.isError, isFalse, reason: restored.message);
+        expect(repaired.incompleteChapters.keys, ['ch1']);
+        expect(
+          repaired.incompleteChapters['ch1']!.toJson(),
+          oldMissing.toJson(),
+        );
+        expect(repaired.downloadedChapters, unorderedEquals(['ch2', 'ch3']));
+        expect(requests, ['ch2', 'ch3', 'ch2']);
+        expect(images.skip(firstRetryImage), ['ch2-missing']);
+        expect(manager.downloadingTasks, isEmpty);
+      });
+
+      for (final recovery in ['直接重试', '重启', '截断文件', '缺少发布凭据']) {
+        test('补页写库后出队落盘失败（$recovery）', () async {
+          const id = 'published-repair';
+          const catalog = {'ch1': '第一章'};
+          final local = await seedIncompleteBook(id, catalog, {
+            'ch1': IncompleteChapter(pageCount: 2, missing: [1]),
+          });
+          final comic = details(id, catalog: catalog);
+          var detailsReads = 0;
+          var pageListReads = 0;
+          final images = <String>[];
+          configureImages(
+            (_, _) async {
+              pageListReads++;
+              return const Res(['existing', 'missing']);
+            },
+            info: (_) async {
+              detailsReads++;
+              return Res(comic);
+            },
+          );
+          ImageDownloader.debugLoadComicImageUnwrapped =
+              (image, _, _, _, {target}) {
+                images.add(image);
+                return Stream.value(imageData);
+              };
+
+          final task = ImagesDownloadTask.repair(local);
+          final failedWrite = _FailRepairQueueWrite();
+          await IOOverrides.runWithIOOverrides(() async {
+            manager.addTask(task);
+            await task.pendingCleanup.timeout(_queueDeadline);
+            await manager.pendingDownloadTaskWrites;
+          }, failedWrite);
+
+          final checkpoint = failedWrite.previousSnapshot!;
+          final saved = manager.find(id, local.comicType)!;
+          expect(saved.incompleteChapters, isEmpty);
+          expect(saved.downloadedChapters, ['ch1']);
+          expect(manager.downloadingTasks.single, same(task));
+          expect(task.isError, isTrue);
+          expect(task.message, contains('test repair queue write failure'));
+          expect(task.toJson()['repairCompletion'], isNotNull);
+          final repairedPage = File('${local.baseDir}/ch1/1.png');
+          expect(repairedPage.readAsBytesSync(), png);
+
+          if (recovery != '直接重试') {
+            final stored = jsonDecode(checkpoint) as List;
+            // 使用写库前的最后一份快照模拟进程在出队落盘前退出。
+            if (recovery == '缺少发布凭据') {
+              (stored.single as Map).remove('repairCompletion');
+            } else if (recovery == '重启') {
+              (stored.single['repairCompletion'] as Map).remove('missingPages');
+            }
+            File(
+              '${root.path}/downloading_tasks.json',
+            ).writeAsStringSync(jsonEncode(stored));
+            await restartQueue();
+          }
+          if (recovery == '截断文件') repairedPage.writeAsBytesSync([7]);
+
+          final db = sqlite3.open('${root.path}/local.db');
+          db.execute("""
+            CREATE TRIGGER reject_repair_republication BEFORE UPDATE ON comics
+            BEGIN SELECT RAISE(ABORT, 'republication forbidden'); END;
+          """);
+          db.close();
+
+          final restored =
+              manager.downloadingTasks.single as ImagesDownloadTask;
+          await manager.resumeTask(restored);
+          await restored.pendingCleanup.timeout(_queueDeadline);
+          final expectRejection = recovery == '截断文件' || recovery == '缺少发布凭据';
+          if (expectRejection) {
+            expect(manager.downloadingTasks.single, same(restored));
+            expect(restored.isError, isTrue);
+            expect(
+              restored.message,
+              contains(
+                recovery == '截断文件'
+                    ? 'Downloaded pages are missing from storage'
+                    : 'Download this chapter again',
+              ),
+            );
+            expect(
+              repairedPage.readAsBytesSync(),
+              recovery == '截断文件' ? [7] : png,
+            );
+          } else {
+            expect(restored.isError, isFalse, reason: restored.message);
+            expect(manager.downloadingTasks, isEmpty);
+            expect(repairedPage.readAsBytesSync(), png);
+          }
+          expect(
+            manager.find(id, local.comicType)!.incompleteChapters,
+            isEmpty,
+          );
+          expect(detailsReads, recovery == '缺少发布凭据' ? 2 : 1);
+          expect(pageListReads, 1);
+          expect(images, ['missing']);
+        });
+      }
+
+      for (final restart in [false, true]) {
+        test('部分补页写库后恢复，${restart ? '重启' : '直接重试'}仅续补 ch2', () async {
+          const id = 'partially-published-repair';
+          const catalog = {'ch1': '第一章', 'ch2': '第二章'};
+          final incomplete = IncompleteChapter(pageCount: 2, missing: [1]);
+          final local = await seedIncompleteBook(id, catalog, {
+            'ch1': incomplete,
+            'ch2': incomplete,
+          });
+          final lists = <String?>[];
+          configureImages((_, chapter) async {
+            lists.add(chapter);
+            return Res(['$chapter-first', '$chapter-missing']);
+          }, info: (_) async => Res(details(id, catalog: catalog)));
+          var ch2Available = false;
+          final images = <String>[];
+          ImageDownloader.debugLoadComicImageUnwrapped =
+              (image, _, _, _, {target}) {
+                images.add(image);
+                return image == 'ch2-missing' && !ch2Available
+                    ? _missingImage(image)
+                    : Stream.value(imageData);
+              };
+
+          final task = ImagesDownloadTask.repair(local)
+            ..skipUnavailableImages = true;
+          final failedWrite = _FailRepairQueueWrite(
+            shouldFail: (contents) => (jsonDecode(contents) as List).any(
+              (entry) => entry['awaitingMissingPages'] == true,
+            ),
+          );
+          await IOOverrides.runWithIOOverrides(() async {
+            manager.addTask(task);
+            await task.pendingCleanup.timeout(_queueDeadline);
+            await manager.pendingDownloadTaskWrites;
+          }, failedWrite);
+
+          expect(task.isError, isTrue);
+          expect(task.message, contains('test repair queue write failure'));
+          final saved = manager.find(id, local.comicType)!;
+          expect(saved.downloadedChapters, ['ch1']);
+          expect(saved.incompleteChapters.keys, ['ch2']);
+          expect(saved.incompleteChapters['ch2']!.missing, [1]);
+          final repairedPage = File('${local.baseDir}/ch1/1.png');
+          expect(repairedPage.readAsBytesSync(), png);
+          final checkpoint = failedWrite.previousSnapshot!;
+          final snapshot = (jsonDecode(checkpoint) as List).single as Map;
+          expect(snapshot['chapters'], ['ch1', 'ch2']);
+          expect(snapshot['repairCompletion']['missingPages'], {
+            'ch2': [1],
+          });
+          if (restart) {
+            // 恢复写库成功后、队列再次落盘前磁盘上的快照。
+            File(
+              '${root.path}/downloading_tasks.json',
+            ).writeAsStringSync(checkpoint);
+            await restartQueue();
+          }
+
+          ch2Available = true;
+          final restored =
+              manager.downloadingTasks.single as ImagesDownloadTask;
+          await manager.resumeTask(restored);
+          await restored.pendingCleanup.timeout(_queueDeadline);
+          expect(restored.isError, isFalse, reason: restored.message);
+          expect(restored.chapters, ['ch2']);
+          expect(manager.downloadingTasks, isEmpty);
+          final repaired = manager.find(id, local.comicType)!;
+          expect(repaired.downloadedChapters, ['ch1', 'ch2']);
+          expect(repaired.incompleteChapters, isEmpty);
+          expect(lists, ['ch1', 'ch2', 'ch2']);
+          expect(images, ['ch1-missing', 'ch2-missing', 'ch2-missing']);
+          expect(repairedPage.readAsBytesSync(), png);
+          expect(File('${local.baseDir}/ch2/1.png').readAsBytesSync(), png);
+        });
+      }
+
+      test('补页凭据落盘后写库失败，恢复拒绝一字节截断页', () async {
+        const id = 'unpublished-repair';
+        const catalog = {'ch1': '第一章'};
+        final local = await seedIncompleteBook(id, catalog, {
+          'ch1': IncompleteChapter(pageCount: 2, missing: [1]),
+        });
+        final lists = <String?>[];
+        configureImages((_, chapter) async {
+          lists.add(chapter);
+          return const Res(['existing', 'missing']);
+        }, info: (_) async => Res(details(id, catalog: catalog)));
+        final db = sqlite3.open('${root.path}/local.db');
+        addTearDown(db.close);
+        db.execute("""
+          CREATE TRIGGER reject_repair_publication BEFORE UPDATE ON comics
+          BEGIN SELECT RAISE(ABORT, 'test repair publication failure'); END;
+        """);
+
+        final task = ImagesDownloadTask.repair(local);
+        manager.addTask(task);
+        await task.pendingCleanup.timeout(_queueDeadline);
+        expect(task.isError, isTrue);
+        expect(task.message, contains('test repair publication failure'));
+        expect(
+          manager.find(id, local.comicType)!.incompleteChapters['ch1']!.missing,
+          [1],
+        );
+        db.execute('DROP TRIGGER reject_repair_publication');
+        final page = File('${local.baseDir}/ch1/1.png');
+        expect(page.readAsBytesSync(), png);
+        page.writeAsBytesSync([7]);
+
+        await restartQueue();
+        final restored = manager.downloadingTasks.single as ImagesDownloadTask;
+        expect(restored.toJson()['repairCompletion'], isNotNull);
+        await manager.resumeTask(restored);
+        await restored.pendingCleanup.timeout(_queueDeadline);
+        expect(restored.isError, isTrue);
+        expect(
+          restored.message,
+          contains('Downloaded pages are missing from storage'),
+        );
+        expect(manager.downloadingTasks.single, same(restored));
+        expect(page.readAsBytesSync(), [7]);
+        expect(lists, ['ch1']);
+        final unchanged = manager.find(id, local.comicType)!;
+        expect(unchanged.downloadedChapters, isEmpty);
+        expect(unchanged.incompleteChapters['ch1']!.missing, [1]);
+        expect(restored.toJson()['repairCompletion'], isNotNull);
+
+        page.writeAsBytesSync(png);
+        await manager.resumeTask(restored);
+        await restored.pendingCleanup.timeout(_queueDeadline);
+        expect(restored.isError, isFalse, reason: restored.message);
+        expect(manager.downloadingTasks, isEmpty);
+        expect(manager.find(id, local.comicType)!.downloadedChapters, ['ch1']);
+        expect(manager.find(id, local.comicType)!.incompleteChapters, isEmpty);
+      });
+
+      test('从书库补页认可唯一的已索引章，未下载的源别名仍然拒绝', () async {
+        const id = 'indexed-alias-repair';
+        const catalog = {'a/b': '第一章', 'a:b': '别名章'};
+        final comic = details(id, catalog: catalog);
+        final lists = <String?>[];
+        configureImages((_, chapter) async {
+          lists.add(chapter);
+          return const Res(['existing', 'missing']);
+        }, info: (_) async => Res(comic));
+        var available = false;
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (image, _, _, _, {target}) => image == 'missing' && !available
+            ? _missingImage(image)
+            : Stream.value(imageData);
+        ImagesDownloadTask chapterTask(String chapter) => ImagesDownloadTask(
+          source: ComicSource.find(sourceKey)!,
+          comicId: id,
+          comic: comic,
+          chapters: [chapter],
+          skipUnavailableImages: true,
+        );
+
+        final initial = chapterTask('a/b');
+        manager.addTask(initial);
+        await initial.pendingCleanup.timeout(_queueDeadline);
+        expect(initial.isAwaitingMissingPages, isTrue);
+        final indexed = manager.find(id, initial.comicType)!;
+        expect(indexed.incompleteChapters.keys, ['a/b']);
+        final firstPage = File('${indexed.baseDir}/a_b/0.png');
+        expect(firstPage.readAsBytesSync(), png);
+        initial.cancel();
+        await initial.pendingCleanup.timeout(_queueDeadline);
+        expect(manager.downloadingTasks, isEmpty);
+        expect(firstPage.readAsBytesSync(), png);
+
+        available = true;
+        final repair = ImagesDownloadTask.repair(indexed);
+        manager.addTask(repair);
+        await repair.pendingCleanup.timeout(_queueDeadline);
+        expect(repair.isError, isFalse, reason: repair.message);
+        expect(manager.downloadingTasks, isEmpty);
+        final repaired = manager.find(id, initial.comicType)!;
+        expect(repaired.downloadedChapters, ['a/b']);
+        expect(repaired.incompleteChapters, isEmpty);
+        final secondPage = File('${indexed.baseDir}/a_b/1.png');
+        expect(secondPage.readAsBytesSync(), png);
+
+        final alias = chapterTask('a:b');
+        manager.addTask(alias);
+        await alias.pendingCleanup.timeout(_queueDeadline);
+        expect(alias.isError, isTrue);
+        expect(alias.message, contains('use the same directory'));
+        expect(lists, ['a/b', 'a/b']);
+        expect(firstPage.readAsBytesSync(), png);
+        expect(secondPage.readAsBytesSync(), png);
+        expect(manager.find(id, alias.comicType)!.downloadedChapters, ['a/b']);
+      });
+
+      test('同一任务可续传自有目录，取消后新别名任务不能认领残留页', () async {
+        const id = 'residual-alias';
+        final local = await seedIncompleteBook(
+          id,
+          {'ch0': '原章'},
+          {
+            'ch0': IncompleteChapter(pageCount: 2, missing: [1]),
+          },
+        );
+        const catalog = {'ch0': '原章', 'a/b': '新增 A', 'a:b': '新增 B'};
+        final comic = details(id, catalog: catalog);
+        final lists = <String?>[];
+        configureImages((_, chapter) async {
+          lists.add(chapter);
+          return const Res(['first', 'held']);
+        });
+        final waiting = [Completer<void>(), Completer<void>()];
+        var subscriptions = 0;
+        final held = StreamController<ImageDownloadProgress>.broadcast(
+          onListen: () => waiting[subscriptions++].complete(),
+        );
+        addTearDown(() => held.close());
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (page, _, _, _, {target}) =>
+                page == 'held' ? held.stream : Stream.value(imageData);
+
+        ImagesDownloadTask chapterTask(String chapter) => ImagesDownloadTask(
+          source: ComicSource.find(sourceKey)!,
+          comicId: id,
+          comic: comic,
+          chapters: [chapter],
+        );
+
+        final first = chapterTask('a/b');
+        manager.addTask(first);
+        await waiting[0].future.timeout(_queueDeadline);
+        final residue = File('${local.baseDir}/a_b/0.png');
+        expect(residue.readAsBytesSync(), png);
+        await manager.pauseTask(first);
+        await first.pendingCleanup.timeout(_queueDeadline);
+        await restartQueue();
+        final owner = manager.downloadingTasks.single as ImagesDownloadTask;
+        await manager.resumeTask(owner);
+        await waiting[1].future.timeout(_queueDeadline);
+        expect(owner.isError, isFalse, reason: owner.message);
+        owner.cancel();
+        await owner.pendingCleanup.timeout(_queueDeadline);
+        expect(residue.readAsBytesSync(), png);
+        expect(manager.downloadingTasks, isEmpty);
+
+        final alias = chapterTask('a:b');
+        manager.addTask(alias);
+        await alias.pendingCleanup.timeout(_queueDeadline);
+        expect(alias.isError, isTrue);
+        expect(alias.message, contains('use the same directory'));
+        expect(lists, ['a/b']);
+        expect(residue.readAsBytesSync(), png);
+        final saved = manager.find(id, local.comicType)!;
+        expect(saved.downloadedChapters, isEmpty);
+        expect(saved.incompleteChapters.keys, ['ch0']);
+      });
+
+      test('没有别名的未知残留目录也不会被新任务认领', () async {
+        const id = 'unowned-folder';
+        final local = await seedIncompleteBook(
+          id,
+          {'ch0': '旧章'},
+          {
+            'ch0': IncompleteChapter(pageCount: 2, missing: [1]),
+          },
+        );
+        final stray = Directory('${local.baseDir}/stray')..createSync();
+        final page = File('${stray.path}/0.png')..writeAsBytesSync(png);
+        final lists = <String?>[];
+        configureImages((_, chapter) async {
+          lists.add(chapter);
+          return const Res(['page']);
+        });
+        final task = ImagesDownloadTask(
+          source: ComicSource.find(sourceKey)!,
+          comicId: id,
+          comic: details(id, catalog: {'ch0': '旧章', 'stray': '新增章'}),
+          chapters: ['stray'],
+        );
+        manager.addTask(task);
+        await task.pendingCleanup.timeout(_queueDeadline);
+        expect(task.isError, isTrue);
+        expect(task.message, contains('directory has no known owner'));
+        expect(lists, isEmpty);
+        expect(page.readAsBytesSync(), png);
+      });
+
+      for (final names in [
+        ('a/b', 'a:b'),
+        if (Platform.isWindows) ('chapter', 'CHAPTER'),
+      ]) {
+        for (final storage in ['新任务', '已入库目录', '未入库目录']) {
+          test('章节目录冲突 ${names.$1} / ${names.$2}（$storage）', () async {
+            final existing = storage != '新任务';
+            final indexed = storage == '已入库目录';
+            const id = 'chapter-conflict';
+            final (first, second) = names;
+            final catalog = {first: 'First', second: 'Second'};
+            final output = Directory('${root.path}/$id');
+            File? original;
+            if (existing) {
+              final chapterName = LocalManager.getChapterDirectoryName(first);
+              Directory(
+                '${output.path}/$chapterName',
+              ).createSync(recursive: true);
+              File('${output.path}/cover.png').writeAsBytesSync(png);
+              original = File('${output.path}/$chapterName/0.png')
+                ..writeAsBytesSync(png);
+              await manager.add(
+                LocalComic(
+                  id: id,
+                  title: id,
+                  subtitle: '',
+                  tags: const [],
+                  directory: id,
+                  chapters: ComicChapters(catalog),
+                  cover: 'cover.png',
+                  comicType: ComicType.fromKey(sourceKey),
+                  downloadedChapters: indexed ? [first] : const [],
+                  createdAt: DateTime(2026),
+                ),
+              );
+            }
+            final lists = <String?>[];
+            configureImages((_, chapter) async {
+              lists.add(chapter);
+              return const Res(['page']);
+            });
+            final task = ImagesDownloadTask(
+              source: ComicSource.find(sourceKey)!,
+              comicId: id,
+              comic: details(id, catalog: catalog),
+              chapters: existing ? [second] : null,
+            );
+            manager.addTask(task);
+            await task.pendingCleanup.timeout(_queueDeadline);
+
+            expect(task.isError, isTrue);
+            expect(task.message, contains('use the same directory'));
+            expect(lists, isEmpty);
+            if (original != null) expect(original.readAsBytesSync(), png);
+            expect(
+              manager.find(id, task.comicType)?.downloadedChapters,
+              indexed ? [first] : (existing ? isEmpty : isNull),
+            );
+          });
+        }
+      }
+
+      test('旧快照的 index 不代表成功页数，扫描后写入准确的章内进度', () async {
+        const id = 'legacy-page-index';
+        final output = Directory('${root.path}/$id')..createSync();
+        final cover = File('${output.path}/cover.png')..writeAsBytesSync(png);
+        final chapter = Directory('${output.path}/ch1')..createSync();
+        for (final index in [0, 2]) {
+          File('${chapter.path}/$index.png').writeAsBytesSync(png);
+        }
+        final fixture = imageTask(id, chapterCount: 1);
+        final snapshot = fixture.toJson()
+          ..['path'] = output.path
+          ..['cover'] = 'file://${cover.path}'
+          ..['images'] = {
+            'ch1': ['one', 'missing', 'three'],
+          }
+          ..['missingImages'] = {
+            'ch1': [1],
+          }
+          ..['index'] = 3
+          ..['downloadedCount'] = 2
+          ..['outputOwnership'] = {
+            'directories': ['ch1'],
+          };
+        final task = ImagesDownloadTask.fromJson(
+          jsonDecode(jsonEncode(snapshot)) as Map<String, dynamic>,
+        )!;
+        expect(task.chapterProgress?.downloadedPages, isNull);
+        expect(task.toJson().containsKey('chapterDownloadedCount'), isFalse);
+        final started = Completer<void>();
+        final images = StreamController<ImageDownloadProgress>.broadcast(
+          onListen: started.complete,
+        );
+        addTearDown(() => images.close());
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (page, _, _, _, {target}) {
+              expect(page, 'missing');
+              return images.stream;
+            };
+
+        manager.addTask(task);
+        await started.future.timeout(_queueDeadline);
+        expect(task.chapterProgress?.downloadedPages, 2);
+        await manager.pauseTask(task);
+        await task.pendingCleanup.timeout(_queueDeadline);
+        await restartQueue();
+
+        final restored = manager.downloadingTasks.single as ImagesDownloadTask;
+        expect(restored.chapterProgress?.downloadedPages, 2);
+        expect(restored.toJson()['chapterDownloadedCount'], 2);
+      });
+
+      test('章节窗口只预取后两章，重启保留图集并从磁盘续传', () async {
+        final chapters = _ChapterRequests();
+        addTearDown(chapters.releaseAll);
+        configureImages(chapters.load);
+        final secondImage = Completer<void>();
+        final holdSecondImage =
+            StreamController<ImageDownloadProgress>.broadcast(
+              onListen: () {
+                if (!secondImage.isCompleted) secondImage.complete();
+              },
+            );
+        addTearDown(() => holdSecondImage.close());
+        final imageRequests = <String>[];
+        var hold = true;
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (image, _, _, _, {target}) {
+              imageRequests.add(image);
+              if (image == 'ch1-page-2' && hold) return holdSecondImage.stream;
+              return Stream.value(imageData);
+            };
+
+        final task = imageTask('many-chapters', chapterCount: 6);
+        manager.addTask(task);
+        await chapters.waitFor(1);
+        expect(chapters.ids, ['ch1']);
+        chapters.finish(0, ['ch1-page-1', 'ch1-page-2']);
+        await secondImage.future.timeout(_queueDeadline);
+        await chapters.waitFor(2);
+        chapters.finish(1);
+        await chapters.waitFor(3);
+        chapters.finish(2);
+        await _waitForDownload(() => task.toJson()['totalCount'] == 4);
+        expect(chapters.ids, ['ch1', 'ch2', 'ch3']);
+        expect(task.hasKnownTotalPageCount, isFalse);
+        expect(task.progress, 0);
+        expect(task.chapterProgress, (
+          number: 1,
+          total: 6,
+          downloadedPages: 1,
+          pages: 2,
+        ));
+
+        await manager.pauseTask(task);
+        await task.pendingCleanup.timeout(_queueDeadline);
+        await restartQueue();
+        final restored = manager.downloadingTasks.single as ImagesDownloadTask;
+        expect(restored.toJson()['totalCount'], 4);
+        expect((restored.toJson()['images'] as Map).keys, [
+          'ch1',
+          'ch2',
+          'ch3',
+        ]);
+        expect(restored.chapterProgress, task.chapterProgress);
+
+        hold = false;
+        await manager.resumeTask(restored);
+        await chapters.waitFor(4);
+        expect(chapters.ids, ['ch1', 'ch2', 'ch3', 'ch4']);
+        expect(
+          imageRequests.where((image) => image == 'ch1-page-1'),
+          hasLength(1),
+        );
+        for (var index = 3; index < 6; index++) {
+          await chapters.waitFor(index + 1);
+          chapters.finish(index);
+        }
+        await restored.pendingCleanup.timeout(_queueDeadline);
+        expect(chapters.maxInFlight, 1);
+        expect(restored.progress, 1);
+        expect(
+          manager.find(restored.id, restored.comicType)?.downloadedChapters,
+          chapters.ids,
+        );
+        expect(manager.downloadingTasks, isEmpty);
+      });
+
+      for (final fail in [false, true]) {
+        test('${fail ? '显式重试' : '暂停再继续'}丢弃迟到预取且每个任务保持单飞', () async {
+          final chapters = _ChapterRequests();
+          addTearDown(chapters.releaseAll);
+          configureImages(chapters.load);
+          final heldImage = StreamController<ImageDownloadProgress>.broadcast();
+          final imageStarted = Completer<void>();
+          addTearDown(() => heldImage.close());
+          final requestedImages = <String>[];
+          var restarting = false;
+          ImageDownloader.debugLoadComicImageUnwrapped =
+              (image, _, _, _, {target}) {
+                requestedImages.add(image);
+                if (fail && !restarting) {
+                  imageStarted.complete();
+                  return heldImage.stream;
+                }
+                return Stream.value(imageData);
+              };
+
+          final task = imageTask('retry-chapter-book', chapterCount: 2);
+          manager.addTask(task);
+          await chapters.waitFor(1);
+          chapters.finish(0);
+          await chapters.waitFor(2);
+          if (fail) {
+            await imageStarted.future.timeout(_queueDeadline);
+            heldImage.addError(StateError('页面最终失败'));
+          } else {
+            await _waitForDownload(() => task.chapterProgress?.number == 2);
+            await manager.pauseTask(task);
+          }
+          await task.pendingCleanup.timeout(_queueDeadline);
+          expect(task.isError, fail);
+          expect(chapters.inFlight, 1);
+          expect((task.toJson()['images'] as Map).keys, ['ch1']);
+
+          restarting = true;
+          await manager.resumeTask(task);
+          expect(chapters.ids, ['ch1', 'ch2']);
+          expect(chapters.inFlight, 1);
+          chapters.finish(1, ['stale-page']);
+          await chapters.waitFor(3);
+          expect(chapters.ids, ['ch1', 'ch2', 'ch2']);
+          expect((task.toJson()['images'] as Map).keys, ['ch1']);
+          chapters.finish(2, ['fresh-page']);
+          await task.pendingCleanup.timeout(_queueDeadline);
+          expect(chapters.maxInFlight, 1);
+          expect(requestedImages, contains('fresh-page'));
+          expect(requestedImages, isNot(contains('stale-page')));
+          expect(manager.find(task.id, task.comicType), isNotNull);
+        });
+      }
+
+      test('取消清理不等待旧预取，同一漫画重建后不接受旧结果', () async {
+        final chapters = _ChapterRequests();
+        addTearDown(chapters.releaseAll);
+        configureImages(chapters.load);
+        final task = imageTask('replaced-chapter-book', chapterCount: 2);
+        manager.addTask(task);
+        await chapters.waitFor(1);
+        chapters.finish(0);
+        await chapters.waitFor(2);
+        await _waitForDownload(() => task.chapterProgress?.number == 2);
+        final previousOutput = Directory(task.path!);
+        task.cancel();
+        await task.pendingCleanup.timeout(_queueDeadline);
+        expect(previousOutput.existsSync(), isFalse);
+
+        final replacement = imageTask(task.id, chapterCount: 2);
+        manager.addTask(replacement);
+        await chapters.waitFor(3);
+        expect(chapters.ids, ['ch1', 'ch2', 'ch1']);
+        chapters.finish(1, ['stale-page']);
+        chapters.finish(2);
+        await chapters.waitFor(4);
+        expect(chapters.ids, ['ch1', 'ch2', 'ch1', 'ch2']);
+        expect((task.toJson()['images'] as Map).keys, ['ch1']);
+        expect((replacement.toJson()['images'] as Map).keys, ['ch1']);
+        chapters.finish(3, ['replacement-page']);
+        await replacement.pendingCleanup.timeout(_queueDeadline);
+        expect(manager.downloadingTasks, isEmpty);
+        expect(manager.find(replacement.id, replacement.comicType), isNotNull);
       });
 
       test('追加第 2 章期间移除库记录再取消会保留旧封面和第 1 章', () async {
@@ -646,6 +2014,9 @@ void main() {
                 'first': ['first-page'],
                 'second': <String>[],
               },
+              'outputOwnership': {
+                'directories': ['first'],
+              },
               'downloadedCount': 1,
               'totalCount': 1,
               'index': 1,
@@ -678,6 +2049,67 @@ void main() {
           'first',
           'second',
         ]);
+        expect(manager.downloadingTasks, isEmpty);
+      });
+
+      test('旧快照未记录目录归属时拒绝认领旧文件，允许重新下载', () async {
+        const id = 'legacy-unowned-chapter';
+        final comic = details(id, chapterCount: 1);
+        final output = Directory('${root.path}/$id')..createSync();
+        final cover = File('${output.path}/cover.png')..writeAsBytesSync(png);
+        Directory('${output.path}/ch1').createSync();
+        final oldBytes = [...png, 7];
+        final oldPage = File('${output.path}/ch1/0.png')
+          ..writeAsBytesSync(oldBytes);
+        final lists = <String?>[];
+        configureImages((_, chapter) async {
+          lists.add(chapter);
+          return const Res(['new-page']);
+        });
+        File('${root.path}/downloading_tasks.json').writeAsStringSync(
+          jsonEncode([
+            {
+              'type': 'ImagesDownloadTask',
+              'source': sourceKey,
+              'comicId': id,
+              'comic': comic.toJson(),
+              'path': output.path,
+              'cover': 'file://${cover.path}',
+              'images': {
+                'ch1': ['old-page'],
+              },
+              'downloadedCount': 1,
+              'totalCount': 1,
+              'index': 1,
+              'chapter': 0,
+            },
+          ]),
+        );
+        await restartQueue();
+
+        final restored = manager.downloadingTasks.single as ImagesDownloadTask;
+        expect(manager.find(id, restored.comicType), isNull);
+        await manager.resumeTask(restored);
+        await restored.pendingCleanup.timeout(_queueDeadline);
+        expect(restored.isError, isTrue);
+        expect(restored.message, contains('directory has no known owner'));
+        expect(lists, isEmpty);
+        expect(manager.find(id, restored.comicType), isNull);
+        expect(oldPage.readAsBytesSync(), oldBytes);
+        expect(cover.readAsBytesSync(), png);
+
+        restored.cancel();
+        await restored.pendingCleanup.timeout(_queueDeadline);
+        final fresh = imageTask(id, chapterCount: 1);
+        manager.addTask(fresh);
+        await fresh.pendingCleanup.timeout(_queueDeadline);
+        expect(fresh.isError, isFalse, reason: fresh.message);
+        expect(fresh.path, isNot(output.path));
+        expect(File('${fresh.path}/ch1/0.png').readAsBytesSync(), png);
+        expect(oldPage.readAsBytesSync(), oldBytes);
+        expect(cover.readAsBytesSync(), png);
+        expect(lists, ['ch1']);
+        expect(manager.find(id, fresh.comicType)!.downloadedChapters, ['ch1']);
         expect(manager.downloadingTasks, isEmpty);
       });
 
@@ -759,6 +2191,37 @@ void main() {
     },
     skip: isSqliteAvailable() ? false : 'sqlite3 native library is unavailable',
   );
+
+  testWidgets('自动跳过失败项时下载页仍可对该任务显式重试', (tester) async {
+    final root = Directory.systemTemp.createTempSync('download-error-ui-');
+    App.dataPath = root.path;
+    final language = appdata.settings['language'];
+    appdata.settings['language'] = 'en-US';
+    final manager = LocalManager();
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await runWidgetIo(tester, () => manager.pendingDownloadTaskWrites);
+      appdata.settings['language'] = language;
+      root.deleteSync(recursive: true);
+    });
+    final first = _QueuedTask(id: 'first', failure: '源返回错误');
+    final second = _QueuedTask();
+    manager.downloadingTasks.add(first);
+    manager.addTask(second);
+    await tester.pumpWidget(const MaterialApp(home: DownloadingPage()));
+    expect(manager.activeDownloadTask, same(second));
+    expect(find.text('Pause'), findsOneWidget);
+    expect(find.text('源返回错误'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(first.resumes, 1);
+    expect(first.isError, isFalse);
+    expect(second.isPaused, isTrue);
+    expect(manager.activeDownloadTask, same(first));
+    expect(find.text('Retry'), findsNothing);
+  });
 
   test(
     '入库失败保留下载任务并支持重试',
@@ -845,13 +2308,120 @@ void main() {
   );
 }
 
+Stream<ImageDownloadProgress> _missingImage(String image) {
+  final request = RequestOptions(path: image);
+  return Stream.error(
+    DioException.badResponse(
+      statusCode: 404,
+      requestOptions: request,
+      response: Response(requestOptions: request, statusCode: 404),
+    ),
+  );
+}
+
+final class _FailRepairQueueWrite extends IOOverrides {
+  _FailRepairQueueWrite({this.shouldFail = _emptyQueue});
+
+  static bool _emptyQueue(String contents) => contents == '[]';
+
+  final bool Function(String) shouldFail;
+  String? previousSnapshot;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    return path.endsWith('downloading_tasks.json.new')
+        ? _RepairQueueFile(file, this)
+        : file;
+  }
+}
+
+class _RepairQueueFile extends Fake implements File {
+  _RepairQueueFile(this.file, this.failure);
+
+  final File file;
+  final _FailRepairQueueWrite failure;
+
+  @override
+  Future<File> writeAsString(
+    String contents, {
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+    bool flush = false,
+  }) async {
+    if (failure.previousSnapshot == null && failure.shouldFail(contents)) {
+      final target = file.path.substring(0, file.path.length - '.new'.length);
+      failure.previousSnapshot = File(target).readAsStringSync();
+      throw FileSystemException('test repair queue write failure', file.path);
+    }
+    return file.writeAsString(
+      contents,
+      mode: mode,
+      encoding: encoding,
+      flush: flush,
+    );
+  }
+
+  @override
+  Future<File> rename(String newPath) => file.rename(newPath);
+}
+
+const _queueDeadline = Duration(seconds: 8);
+
+Future<void> _waitForDownload(bool Function() condition) async {
+  final wait = Stopwatch()..start();
+  while (!condition()) {
+    if (wait.elapsed > _queueDeadline) {
+      fail('下载任务未在时限内到达期望状态');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+class _ChapterRequests {
+  final ids = <String>[];
+  final _results = <Completer<Res<List<String>>>>[];
+  int inFlight = 0;
+  int maxInFlight = 0;
+
+  Future<Res<List<String>>> load(String _, String? chapter) async {
+    ids.add(chapter!);
+    final gate = Completer<Res<List<String>>>();
+    _results.add(gate);
+    inFlight++;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    try {
+      return await gate.future;
+    } finally {
+      inFlight--;
+    }
+  }
+
+  Future<void> waitFor(int count) =>
+      _waitForDownload(() => ids.length >= count);
+
+  void finish(int index, [List<String>? pages]) =>
+      _results[index].complete(Res(pages ?? ['${ids[index]}-page']));
+
+  void releaseAll() {
+    for (var i = 0; i < _results.length; i++) {
+      if (!_results[i].isCompleted) finish(i);
+    }
+  }
+}
+
 class _QueuedTask extends DownloadTask {
+  _QueuedTask({this.id = 'next', this.failure});
+
+  @override
+  final String id;
+  String? failure;
   int resumes = 0;
   bool _paused = true;
   @override
   bool get isPaused => _paused;
   @override
-  bool get isError => false;
+  bool get isError => failure != null;
   @override
   double get progress => 0;
   @override
@@ -861,14 +2431,13 @@ class _QueuedTask extends DownloadTask {
   @override
   String? get cover => null;
   @override
-  String get message => '';
-  @override
-  String get id => 'next';
+  String get message => failure ?? '';
   @override
   ComicType get comicType => ComicType.local;
   @override
   void resume() {
     resumes++;
+    failure = null;
     _paused = false;
   }
 
@@ -889,12 +2458,7 @@ class _QueuedTask extends DownloadTask {
 }
 
 class _CompletedTask extends _QueuedTask {
-  _CompletedTask(this._taskId);
-
-  final String _taskId;
-
-  @override
-  String get id => _taskId;
+  _CompletedTask(String id) : super(id: id);
 
   @override
   LocalComic toLocalComic() => LocalComic(

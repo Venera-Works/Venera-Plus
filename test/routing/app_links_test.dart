@@ -333,13 +333,48 @@ void main() {
     expect(tester.takeException(), isNull);
   }, skip: !isSqliteAvailable());
 
-  testWidgets('重新上锁期间保留系统事件，取消留在认证页，成功撤除后各入栈一次', (tester) async {
-    const sharedText = '分享的关键词';
-    final source = _source(
-      'relocked_link_fixture',
-      LinkHandler(['nhentai.net'], (url) => Uri.parse(url).pathSegments[1]),
+  testWidgets('认证取消后系统返回请求关闭 Activity，锁页仍遮住原路由', (tester) async {
+    final previousAuth = LocalAuthPlatform.instance;
+    final auth = _AuthPlatform();
+    LocalAuthPlatform.instance = auth;
+    addTearDown(() => LocalAuthPlatform.instance = previousAuth);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var systemExits = 0;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemNavigator.pop') systemExits++;
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    final root = _Routes();
+    await _mountNavigation(tester, root: root);
+    final home = root.routes.single;
+    final lock = AppPageRoute<void>(builder: (_) => const AuthPage());
+    setAppLinkNavigationUnlocked(false);
+    unawaited(App.rootNavigatorKey.currentState!.push(lock));
+    await tester.pumpAndSettle();
+    auth.attempts.single.completeError(
+      const LocalAuthException(code: LocalAuthExceptionCode.userCanceled),
     );
-    _registerSource(source);
+    await tester.pumpAndSettle();
+
+    await tester.binding.handlePopRoute();
+    expect(systemExits, 1);
+    expect(root.routes, [home, lock]);
+    expect(lock.isCurrent, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  // 此处验证 Flutter 路由消费事件。冷、热启动的 Android ACTION_VIEW /
+  // ACTION_SEND 和系统任务栈由真机验证。
+  testWidgets('链接与文本分享在认证成功后各入栈一次，并返回锁前页面', (tester) async {
+    const sharedText = '分享的关键词';
+    final fixture = await _createFixture(
+      tester,
+      loadDetails: (_) async => const Res.error('测试不加载详情'),
+    );
     final previousAuth = LocalAuthPlatform.instance;
     final auth = _AuthPlatform();
     LocalAuthPlatform.instance = auth;
@@ -379,7 +414,6 @@ void main() {
     expect(root.routes, [home, authRoute]);
     expect(authRoute.isCurrent, isTrue);
     expect(find.byType(AuthPage), findsOneWidget);
-
     await tester.tap(find.byType(FilledButton));
     expect(auth.attempts, hasLength(2));
     auth.attempts.last.complete(true);
@@ -398,7 +432,7 @@ void main() {
     final details = linkRoute.builder(App.rootContext) as ComicPage;
     final search = shareRoute.builder(App.rootContext) as AggregatedSearchPage;
     expect(details.id, '123');
-    expect(details.sourceKey, source.key);
+    expect(details.sourceKey, fixture.details.sourceKey);
     expect(details.initialReaderPage, 7);
     expect(shareRoute.isCurrent, isTrue);
     expect(search.keyword, sharedText);
@@ -408,11 +442,17 @@ void main() {
     setAppLinkNavigationReady(true);
     await tester.idle();
     expect(root.routes, [home, linkRoute, shareRoute]);
-    navigator.removeRoute(shareRoute);
-    navigator.removeRoute(linkRoute);
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(root.routes, [home, linkRoute]);
+    expect(linkRoute.isCurrent, isTrue);
+    await tester.binding.handlePopRoute();
+    expect(root.routes, [home]);
+    expect(nested.routes, hasLength(1));
     await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
-  });
+  }, skip: !isSqliteAvailable());
 }
 
 void _registerSource(ComicSource source) {

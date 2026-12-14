@@ -1,4 +1,8 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/components/side_bar.dart';
@@ -31,11 +35,30 @@ Future<void> downloadComicChapters(
     return;
   }
   final chapters = comic.chapters;
+  // Download tasks address chapters by ID. Keep the first group and title
+  // for each ID so a repeated entry never appears as a second choice.
+  final chapterIds = <String>{};
+  final options = chapters == null
+      ? null
+      : <_ChapterOption>[
+          if (chapters.isGrouped) ...[
+            for (final group in chapters.groups)
+              for (final entry in chapters.getGroup(group).entries)
+                if (chapterIds.add(entry.key))
+                  (
+                    id: entry.key,
+                    title: entry.value,
+                    group: chapters.groupCount > 1 ? group : null,
+                  ),
+          ] else
+            for (final entry in chapters.allChapters.entries)
+              (id: entry.key, title: entry.value, group: null),
+        ];
   final isCloud = isCloudDownloadSource(source);
   final isSingleArchive =
       isCloud && !comic.id.endsWith('/') && isComicVolumeFileName(comic.id);
   final hasSingleVolume =
-      isSingleArchive && (chapters == null || chapters.length == 1);
+      isSingleArchive && (options == null || options.length == 1);
   final localComic = manager.find(comic.id, type);
   final cloudOriginal = localComic?.cloudOriginal;
   if (!hasSingleVolume) {
@@ -53,21 +76,6 @@ Future<void> downloadComicChapters(
   _DownloadSelection? selection = (asImages: false, chapters: null);
   if (chapters != null || isCloud) {
     selection = null;
-    final options = chapters == null
-        ? null
-        : <_ChapterOption>[
-            if (chapters.isGrouped)
-              for (final group in chapters.groups)
-                for (final entry in chapters.getGroup(group).entries)
-                  (
-                    id: entry.key,
-                    title: entry.value,
-                    group: chapters.groupCount > 1 ? group : null,
-                  )
-            else
-              for (final entry in chapters.allChapters.entries)
-                (id: entry.key, title: entry.value, group: null),
-          ];
     final singleVolume = hasSingleVolume
         ? (
             title: options?.single.title ?? 'Full book'.tl,
@@ -121,11 +129,13 @@ class DownloadAsImagesTile extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.hasWebsiteSources = false,
+    this.formatConflict,
   });
 
   final bool value;
   final ValueChanged<bool> onChanged;
   final bool hasWebsiteSources;
+  final String? formatConflict;
 
   @override
   Widget build(BuildContext context) {
@@ -139,6 +149,7 @@ class DownloadAsImagesTile extends StatelessWidget {
             ? "$help\n\n${'This setting only applies to cloud library comics.'.tl}"
             : help,
       ),
+      subtitle: formatConflict == null ? null : Text(formatConflict!),
       trailing: ExcludeFocus(
         child: Checkbox(
           value: value,
@@ -173,27 +184,185 @@ class _SelectDownloadChapter extends StatefulWidget {
   State<_SelectDownloadChapter> createState() => _SelectDownloadChapterState();
 }
 
-class _SelectDownloadChapterState extends State<_SelectDownloadChapter> {
+class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
+    with SingleTickerProviderStateMixin {
   final _selected = <String>{};
+  final _scrollController = ScrollController();
+  final _viewportKey = GlobalKey();
+  late final Ticker _autoScrollTicker;
   late final _downloadable = {
     for (final chapter in widget.chapters ?? const <_ChapterOption>[])
       if (!_isDownloaded(chapter.id)) chapter.id,
   };
   bool _asImages = false;
+  bool? _dragSelecting;
+  int? _dragIndex;
+  Offset? _dragPosition;
+  Duration _lastScrollTick = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _autoScrollTicker = createTicker(_scrollAtEdge);
+  }
+
+  bool get _formatMismatch =>
+      widget.existingAsImages != null && widget.existingAsImages != _asImages;
+
+  String? get _formatConflictMessage {
+    if (!_formatMismatch) return null;
+    return (widget.existingAsImages == true
+            ? 'This comic is already saved as images. Enable Download as images to add more.'
+            : 'This comic already has original downloads. Clear Download as images to add more.')
+        .tl;
+  }
+
+  bool get _wholeFile => widget.isSingleArchive && !_asImages;
+
+  Set<String> get _selectableIds =>
+      _formatMismatch || _wholeFile ? const {} : _downloadable;
+
+  RenderBox? get _viewport =>
+      _viewportKey.currentContext?.findRenderObject() as RenderBox?;
 
   bool _isDownloaded(String id) =>
       widget.singleVolume?.downloaded ?? widget.downloaded.contains(id);
 
-  void _submit(List<String>? chapters) {
-    final existingAsImages = widget.existingAsImages;
-    if (existingAsImages != null && existingAsImages != _asImages) {
-      context.showMessage(
-        message:
-            (existingAsImages
-                    ? 'This comic is already saved as images. Enable Download as images to add more.'
-                    : 'This comic already has original downloads. Clear Download as images to add more.')
-                .tl,
+  int? _chapterAt(Offset position, {bool clampToViewport = false}) {
+    final viewport = _viewport;
+    if (viewport == null || viewport.size.isEmpty) return null;
+    var point = viewport.globalToLocal(position);
+    if (clampToViewport) {
+      point = Offset(
+        point.dx.clamp(0.0, viewport.size.width - 0.01),
+        point.dy.clamp(0.0, viewport.size.height - 0.01),
       );
+    }
+    final result = BoxHitTestResult();
+    viewport.hitTest(result, position: point);
+    for (final entry in result.path) {
+      final target = entry.target;
+      if (target is RenderMetaData) {
+        if (target.metaData case (chapterIndex: final int index)) return index;
+      }
+    }
+    return null;
+  }
+
+  void _startDrag(LongPressStartDetails details) {
+    final index = _chapterAt(details.globalPosition);
+    if (index == null) return;
+    final id = widget.chapters![index].id;
+    if (!_selectableIds.contains(id)) return;
+    _dragSelecting = !_selected.contains(id);
+    _moveDrag(details.globalPosition);
+  }
+
+  void _moveDrag(Offset position) {
+    if (_dragSelecting == null) return;
+    _dragPosition = position;
+    _applyDrag(position);
+    if (_edgeVelocity(position) == 0) {
+      _autoScrollTicker.stop();
+    } else if (!_autoScrollTicker.isActive) {
+      _lastScrollTick = Duration.zero;
+      _autoScrollTicker.start();
+    }
+  }
+
+  void _applyDrag(Offset position) {
+    final select = _dragSelecting;
+    final index = _chapterAt(position, clampToViewport: true);
+    if (select == null || index == null || index == _dragIndex) return;
+    final previous = _dragIndex ?? index;
+    _dragIndex = index;
+    final chapters = widget.chapters!;
+    final selectable = _selectableIds;
+    var changed = false;
+    final end = math.max(previous, index);
+    for (var i = math.min(previous, index); i <= end; i++) {
+      final id = chapters[i].id;
+      if (selectable.contains(id)) {
+        changed =
+            (select ? _selected.add(id) : _selected.remove(id)) || changed;
+      }
+    }
+    if (changed) setState(() {});
+  }
+
+  double _edgeVelocity(Offset position) {
+    final viewport = _viewport;
+    if (viewport == null || viewport.size.isEmpty) return 0;
+    final y = viewport.globalToLocal(position).dy;
+    final zone = math.min(56.0, viewport.size.height / 3);
+    final top = (1 - y / zone).clamp(0.0, 1.0);
+    final bottom = (1 - (viewport.size.height - y) / zone).clamp(0.0, 1.0);
+    return (bottom - top) * 640;
+  }
+
+  void _scrollAtEdge(Duration elapsed) {
+    final pointer = _dragPosition;
+    if (pointer == null || !_scrollController.hasClients) {
+      _autoScrollTicker.stop();
+      return;
+    }
+    final seconds = ((elapsed - _lastScrollTick).inMicroseconds / 1000000)
+        .clamp(0.0, 0.05);
+    _lastScrollTick = elapsed;
+    if (seconds == 0) return;
+    final position = _scrollController.position;
+    final next = (position.pixels + _edgeVelocity(pointer) * seconds).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (next == position.pixels) {
+      _autoScrollTicker.stop();
+      return;
+    }
+    position.jumpTo(next);
+    // The viewport may lay out new rows after moving the scroll position.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final pointer = _dragPosition;
+      if (mounted && pointer != null) _applyDrag(pointer);
+    });
+  }
+
+  void _stopDrag() {
+    _autoScrollTicker.stop();
+    _dragSelecting = null;
+    _dragIndex = null;
+    _dragPosition = null;
+  }
+
+  @override
+  void dispose() {
+    _stopDrag();
+    _autoScrollTicker.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _invertSelection() {
+    final inverted = _selectableIds.difference(_selected);
+    setState(
+      () => _selected
+        ..clear()
+        ..addAll(inverted),
+    );
+  }
+
+  void _changeFormat(bool asImages) {
+    _stopDrag();
+    setState(() {
+      _asImages = asImages;
+      _selected.retainAll(_selectableIds);
+    });
+  }
+
+  void _submit(List<String>? chapters) {
+    final conflict = _formatConflictMessage;
+    if (conflict != null) {
+      context.showMessage(message: conflict);
       return;
     }
     widget.finishSelect((asImages: _asImages, chapters: chapters));
@@ -202,12 +371,11 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter> {
 
   @override
   Widget build(BuildContext context) {
-    final wholeFile = widget.isSingleArchive && !_asImages;
-    final chapters = wholeFile ? null : widget.chapters;
+    final chapters = _wholeFile ? null : widget.chapters;
+    final selectable = _selectableIds;
+    final selected = _selected.intersection(selectable);
     final volume = widget.singleVolume;
     final rowCount = chapters?.length ?? (volume == null ? 0 : 1);
-    final existingAsImages = widget.existingAsImages;
-    final mismatch = existingAsImages != null && existingAsImages != _asImages;
     return Scaffold(
       appBar: Appbar(
         title: Text("Download".tl),
@@ -216,47 +384,98 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (chapters != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Wrap(
+                spacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      'Selected @count chapters'.tlParams({
+                        'count': selected.length,
+                      }),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: selectable.isEmpty ? null : _invertSelection,
+                    child: Text('Invert Selection'.tl),
+                  ),
+                  TextButton(
+                    onPressed: selected.isEmpty
+                        ? null
+                        : () => setState(_selected.clear),
+                    child: Text('Clear selection'.tl),
+                  ),
+                ],
+              ),
+            ),
           Expanded(
-            child: ListView.builder(
-              padding: EdgeInsets.zero,
-              itemCount: rowCount + (widget.isCloud ? 1 : 0),
-              itemBuilder: (context, i) {
-                if (widget.isCloud && i == 0) {
-                  return DownloadAsImagesTile(
-                    value: _asImages,
-                    onChanged: (checked) => setState(() => _asImages = checked),
-                  );
-                }
-                if (chapters == null) {
-                  return ListTile(
-                    title: Text(volume!.title),
-                    subtitle: volume.downloaded ? Text('Downloaded'.tl) : null,
-                  );
-                }
-                final chapter = chapters[widget.isCloud ? i - 1 : i];
-                final downloaded = _isDownloaded(chapter.id);
-                final group = chapter.group;
-                return CheckboxListTile(
-                  title: Text(chapter.title),
-                  subtitle: volume != null && downloaded
-                      ? Text('Downloaded'.tl)
-                      : group == null
-                      ? null
-                      : Text(group),
-                  value: downloaded || _selected.contains(chapter.id),
-                  onChanged: downloaded || mismatch
-                      ? null
-                      : (checked) {
-                          setState(() {
-                            if (checked == true) {
-                              _selected.add(chapter.id);
-                            } else {
-                              _selected.remove(chapter.id);
-                            }
-                          });
-                        },
-                );
-              },
+            child: Listener(
+              onPointerCancel: (_) => _stopDrag(),
+              child: GestureDetector(
+                key: _viewportKey,
+                excludeFromSemantics: true,
+                onLongPressStart: _startDrag,
+                onLongPressMoveUpdate: (details) =>
+                    _moveDrag(details.globalPosition),
+                onLongPressEnd: (_) => _stopDrag(),
+                onLongPressCancel: _stopDrag,
+                child: ListView.builder(
+                  controller: _scrollController,
+                  padding: EdgeInsets.zero,
+                  itemCount: rowCount + (widget.isCloud ? 1 : 0),
+                  itemBuilder: (context, i) {
+                    if (widget.isCloud && i == 0) {
+                      return DownloadAsImagesTile(
+                        value: _asImages,
+                        onChanged: _changeFormat,
+                        formatConflict: _downloadable.isEmpty
+                            ? null
+                            : _formatConflictMessage,
+                      );
+                    }
+                    if (chapters == null) {
+                      return ListTile(
+                        title: Text(volume!.title),
+                        subtitle: volume.downloaded
+                            ? Text('Downloaded'.tl)
+                            : null,
+                      );
+                    }
+                    final index = widget.isCloud ? i - 1 : i;
+                    final chapter = chapters[index];
+                    final downloaded = _isDownloaded(chapter.id);
+                    final group = chapter.group;
+                    return MetaData(
+                      metaData: (chapterIndex: index),
+                      behavior: HitTestBehavior.translucent,
+                      child: CheckboxListTile(
+                        title: Text(chapter.title),
+                        subtitle: volume != null && downloaded
+                            ? Text('Downloaded'.tl)
+                            : group == null
+                            ? null
+                            : Text(group),
+                        value: downloaded || selected.contains(chapter.id),
+                        onChanged: !selectable.contains(chapter.id)
+                            ? null
+                            : (checked) {
+                                setState(() {
+                                  if (checked == true) {
+                                    _selected.add(chapter.id);
+                                  } else {
+                                    _selected.remove(chapter.id);
+                                  }
+                                });
+                              },
+                      ),
+                    );
+                  },
+                ),
+              ),
             ),
           ),
           if (volume == null && chapters != null && _downloadable.isEmpty)
@@ -277,9 +496,9 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter> {
                 if (chapters != null) ...[
                   Expanded(
                     child: TextButton(
-                      onPressed: _downloadable.isEmpty
+                      onPressed: selectable.isEmpty
                           ? null
-                          : () => _submit(_downloadable.toList()),
+                          : () => _submit(selectable.toList()),
                       child: Text("Download All".tl),
                     ),
                   ),
@@ -290,15 +509,15 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter> {
                     onPressed:
                         (chapters == null
                             ? volume?.downloaded == true
-                            : _selected.isEmpty)
+                            : selected.isEmpty)
                         ? null
                         : () => _submit(
-                            chapters == null ? null : _selected.toList(),
+                            chapters == null ? null : selected.toList(),
                           ),
                     child: Text(
                       (chapters != null
                               ? "Download Selected"
-                              : wholeFile
+                              : _wholeFile
                               ? "Download original file"
                               : "Download")
                           .tl,

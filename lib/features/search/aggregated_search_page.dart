@@ -39,8 +39,19 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
 
   var _keyword = "";
 
+  bool get _usesSubset =>
+      widget.onComicTap == null && usesAggregateSearchSubset;
+
+  Iterable<SearchTarget> get _targets => widget.onComicTap == null
+      ? aggregateSearchTargets()
+      : enabledSearchTargets().where(
+          (target) => target.key != localSearchTargetKey,
+        );
+
   void _remember() {
-    if (_keyword.trim().isEmpty) return;
+    if (_keyword.trim().isEmpty || (_usesSubset && _targets.isEmpty)) {
+      return;
+    }
     unawaited(
       appdata
           .recordSearchHistory(
@@ -61,9 +72,18 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
     super.initState();
     _keyword = widget.keyword;
     _remember();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _usesSubset) initializeAggregateSearchSources();
+    });
     controller = SearchBarController(
       currentText: widget.keyword,
       onSearch: (text) {
+        if (_usesSubset && _targets.isEmpty) {
+          context.showMessage(
+            message: 'Please select at least one search source'.tl,
+          );
+          return;
+        }
         setState(() {
           _keyword = text;
         });
@@ -87,29 +107,41 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
 
   @override
   Widget build(BuildContext context) {
-    final sources = <SearchTarget>[
-      for (final target in enabledSearchTargets())
-        if (widget.onComicTap == null || target.key != localSearchTargetKey)
-          target,
-    ];
+    final sources = _targets.toList();
     final results = SmoothCustomScrollView(
       slivers: [
         SliverSearchBar(controller: controller),
         if (sources.isEmpty)
           SliverFillRemaining(
-            child: Center(child: Text('No searchable sources'.tl)),
+            child: Center(
+              child: Text(
+                (_usesSubset
+                        ? 'Please select at least one search source'
+                        : 'No searchable sources')
+                    .tl,
+              ),
+            ),
           ),
         SliverList(
           key: ValueKey(_keyword),
-          delegate: SliverChildBuilderDelegate((context, index) {
-            final source = sources[index];
-            return _SliverSearchResult(
-              key: ValueKey(source.key),
-              source: source,
-              keyword: _keyword,
-              onComicTap: widget.onComicTap,
-            );
-          }, childCount: sources.length),
+          delegate: SliverChildBuilderDelegate(
+            (context, index) {
+              final source = sources[index];
+              return _SliverSearchResult(
+                key: ValueKey(source.key),
+                source: source,
+                keyword: _keyword,
+                onComicTap: widget.onComicTap,
+              );
+            },
+            childCount: sources.length,
+            findChildIndexCallback: (key) {
+              final index = sources.indexWhere(
+                (source) => ValueKey(source.key) == key,
+              );
+              return index < 0 ? null : index;
+            },
+          ),
         ),
       ],
     );

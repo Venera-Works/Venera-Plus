@@ -36,7 +36,6 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
   Future<void>? _running;
   Future<void>? _cancellation;
   bool _cancelled = false;
-  bool _error = false;
   String _message = 'Paused'.tl;
   String? _managedCover;
   String? _originalCover;
@@ -76,8 +75,6 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
   @override
   int get speed => currentSpeed;
   @override
-  bool get isError => _error;
-  @override
   bool get isPaused => _token == null;
   @override
   bool get isWaitingToRetry => _retry?.isWaiting == true;
@@ -87,7 +84,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
   @override
   String get message => isWaitingToRetry
       ? 'Connection interrupted. Waiting to retry...'.tl
-      : _message;
+      : _errorMessage ?? _message;
   @override
   String? get cover {
     if (_originalCover case final String relative when path != null) {
@@ -132,25 +129,20 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
       isActive: () => _isActive(token),
       onWaitingChanged: notifyListeners,
     );
-    _error = false;
+    _errorMessage = null;
     _message = 'Resuming...'.tl;
     _running = () async {
       try {
         await previous;
         await transition;
         _checkActive(token);
-        final manager = LocalManager();
-        if (manager.downloadingTasks.any((entry) => identical(entry, this)) &&
-            !identical(manager.currentDownloadTask, this)) {
-          return;
-        }
+        if (!LocalManager().mayRunDownloadTask(this)) return;
         runRecorder();
         await _download(token, retry);
       } catch (error, stack) {
         if (_isActive(token)) {
           Log.error('Cloud original download', error, stack);
-          _message = 'Error: $error';
-          _error = true;
+          _errorMessage = 'Error: $error';
         }
       } finally {
         retry.cancel();
@@ -159,6 +151,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
           _retry = null;
           stopRecorder();
           notifyListeners();
+          if (isError) LocalManager().downloadTaskFailed(this);
         }
       }
     }();
@@ -190,10 +183,13 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
   @override
   void cancel() {
     if (_cancelled) return;
+    final manager = LocalManager();
+    final wasActive = identical(manager.activeDownloadTask, this);
     _cancelled = true;
     pause();
-    _cancellation = LocalManager().cancelTask(
+    _cancellation = manager.cancelTask(
       this,
+      wasActive: wasActive,
       stopped: _running,
       cleanOutput: (output) async {
         await _removePendingSafFile();
@@ -1405,11 +1401,10 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
     'managedCover': _managedCover,
     'originalCover': _originalCover,
     'pendingSafFile': _pendingSafFile,
-    'pausedByUser': isPausedByUser,
     'downloadedBytes': _downloadedBytes,
     'totalBytes': _totalBytes,
     'stages': _stages.toList(),
-    ..._outputToJson(),
+    ..._checkpointToJson(),
   };
 
   static CloudOriginalDownloadTask fromJson(Map<String, dynamic> json) {
@@ -1436,10 +1431,9 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
           .._managedCover = json['managedCover'] as String?
           .._originalCover = json['originalCover'] as String?
           .._pendingSafFile = json['pendingSafFile'] as String?
-          ..isPausedByUser = json['pausedByUser'] == true
           .._downloadedBytes = json['downloadedBytes'] as int? ?? 0
           .._totalBytes = json['totalBytes'] as int? ?? 0
-          .._restoreOutput(json);
+          .._restoreCheckpoint(json);
     task._stages.addAll(
       DownloadTask._readOutputEntries(json['stages']).where(task._isStagePath),
     );
