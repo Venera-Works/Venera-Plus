@@ -9,6 +9,8 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/image_provider/cached_image.dart';
+import 'package:venera_plus/foundation/image_provider/cover_image_cache.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
@@ -25,6 +27,7 @@ import 'local_storage_migration.dart';
 import 'incomplete_chapter.dart';
 import 'cloud_original_local.dart';
 import 'local_comic_document.dart';
+import 'local_comic_image.dart';
 import 'local_comic_metadata_rules.dart';
 import 'local_comic_volume_work.dart';
 import 'package:venera_plus/foundation/missing_download_page.dart';
@@ -40,6 +43,9 @@ export 'cloud_original_local.dart';
 class _LocalComicStorageRoot {
   late String path;
 }
+
+bool _isRelativeComicDirectory(String directory) =>
+    !directory.contains('/') && !directory.contains('\\');
 
 class LocalComic with HistoryMixin implements Comic {
   @override
@@ -176,8 +182,7 @@ class LocalComic with HistoryMixin implements Comic {
     return localComicVolumeFile(Directory(baseDir), member);
   }
 
-  bool get _hasRelativeDirectory =>
-      !directory.contains('/') && !directory.contains('\\');
+  bool get _hasRelativeDirectory => _isRelativeComicDirectory(directory);
 
   String get baseDir => _hasRelativeDirectory
       ? FilePath.join(_storageRoot?.path ?? LocalManager().path, directory)
@@ -290,6 +295,8 @@ typedef LocalChapterDeleteResult = ({
   Map<String, String> failures,
 });
 
+typedef _LocalCover = ({int version, LocalComicImageProvider? image});
+
 class _DownloadHandoff {
   _DownloadHandoff(this.completedTask);
 
@@ -327,6 +334,12 @@ class LocalManager with ChangeNotifier {
   }
 
   late Database _db;
+
+  final _coverIndex = <(String, int), _LocalCover>{};
+  static int _nextCoverVersion = 0;
+  final _coverChanges = ValueNotifier<int>(0);
+
+  Listenable get coverChanges => _coverChanges;
 
   var _storageRoot = _LocalComicStorageRoot();
 
@@ -446,9 +459,14 @@ class LocalManager with ChangeNotifier {
           _checkStorageDestinationReferences(newPath);
         }
         if (rebind) {
-          await _storageMigration.rebind(source, newDir);
-          // 已经加载的旧书继续通过原授权路径读取。
-          _storageRoot = _LocalComicStorageRoot()..path = newPath;
+          try {
+            await _storageMigration.rebind(source, newDir);
+            // 已经加载的旧书继续通过原授权路径读取。
+            _storageRoot = _LocalComicStorageRoot()..path = newPath;
+          } finally {
+            // 即使路径文件发布失败，旧书的绝对目录也可能已经提交。
+            _reloadCoverIndex();
+          }
         } else {
           final result = await _storageMigration.move(
             directory,
@@ -521,6 +539,7 @@ class LocalManager with ChangeNotifier {
     persistRelated: saveCurrentDownloadingTasks,
     publish: (source, destination) {
       path = destination;
+      _reloadCoverIndex();
       _relocatedRoot = (source, destination);
       for (final task in downloadsWithUnfinishedOutput) {
         task.relocateOutput(source, destination);
@@ -671,6 +690,7 @@ class LocalManager with ChangeNotifier {
     restoreDownloadingTasks();
     await _storageMigration.recover();
     await _checkPathValidation();
+    _reloadCoverIndex();
     _checkNoMedia();
     ImageDownloader.configureLocalDocumentImageReader(readLocalComicPage);
   }
@@ -710,6 +730,7 @@ class LocalManager with ChangeNotifier {
         rethrow;
       }
     });
+    _refreshCoverIndexEntry(next.toString(), type);
     allocatedIds[type] = next;
     notifyListeners();
     return next.toString();
@@ -937,6 +958,9 @@ class LocalManager with ChangeNotifier {
         mergedCloud == null ? null : jsonEncode(mergedCloud),
       ],
     );
+    if (_db.autocommit) {
+      _refreshCoverIndexEntry(id ?? comic.id, comic.comicType);
+    }
   }
 
   ComicChapters? _mergeCloudCatalog(
@@ -971,6 +995,14 @@ class LocalManager with ChangeNotifier {
   }
 
   void remove(String id, ComicType comicType, {bool notify = true}) {
+    _deleteComicRows(id, comicType);
+    _removeIndexedCovers([(id, comicType.value)]);
+    if (notify) {
+      notifyListeners();
+    }
+  }
+
+  void _deleteComicRows(String id, ComicType comicType) {
     _db.execute(
       'DELETE FROM natural_sort_migration WHERE id = ? AND comic_type = ?',
       [id, comicType.value],
@@ -979,9 +1011,6 @@ class LocalManager with ChangeNotifier {
       id,
       comicType.value,
     ]);
-    if (notify) {
-      notifyListeners();
-    }
   }
 
   void removeComic(LocalComic comic) {
@@ -1072,6 +1101,7 @@ class LocalManager with ChangeNotifier {
         ...identity,
       ],
     );
+    _refreshCoverIndexEntry(id, ComicType.local);
     notifyListeners();
   }
 
@@ -1113,6 +1143,7 @@ class LocalManager with ChangeNotifier {
       'original_search_metadata = ? WHERE $where',
       [...changes.values, original.snapshot, ...identity],
     );
+    _refreshCoverIndexEntry(comic.id, comic.comicType);
     notifyListeners();
   }
 
@@ -1140,19 +1171,107 @@ class LocalManager with ChangeNotifier {
     );
   }
 
+  Row? _findComicRow(String id, ComicType type) => _db.select(
+    'SELECT * FROM comics WHERE id = ? AND comic_type = ?',
+    [id, type.value],
+  ).firstOrNull;
+
   LocalComic? find(String id, ComicType comicType) {
-    final res = _db.select(
-      'SELECT * FROM comics WHERE id = ? AND comic_type = ?;',
-      [id, comicType.value],
-    );
-    if (res.isEmpty) {
-      return null;
-    }
-    return LocalComic.fromRow(res.first);
+    final row = _findComicRow(id, comicType);
+    return row == null ? null : LocalComic.fromRow(row);
   }
+
+  static (String, int) _coverIndexKey(Row row) =>
+      (row['id'] as String, row['comic_type'] as int);
+
+  void _reloadCoverIndex() {
+    final previousKeys = {
+      for (final entry in _coverIndex.entries)
+        if (entry.value.image != null) entry.key,
+    };
+    for (final rows in [
+      _db.select(
+        'SELECT id, comic_type, directory, cover, created_at FROM comics WHERE cloud_original IS NULL',
+      ),
+      _db.select('SELECT * FROM comics WHERE cloud_original IS NOT NULL'),
+    ]) {
+      for (final row in rows) {
+        final key = _coverIndexKey(row);
+        _replaceIndexedCover(key, row);
+        previousKeys.remove(key);
+      }
+    }
+    _removeIndexedCovers(previousKeys);
+  }
+
+  void _refreshCoverIndexEntry(String id, ComicType type) {
+    _replaceIndexedCover((id, type.value), _findComicRow(id, type));
+    _coverChanges.value++;
+  }
+
+  void _removeIndexedCovers(Iterable<(String, int)> keys) {
+    for (final key in keys) {
+      _replaceIndexedCover(key, null);
+    }
+    _coverChanges.value++;
+  }
+
+  void _replaceIndexedCover((String, int) key, Row? row) {
+    final previous = _coverIndex[key]?.image;
+    final version = ++_nextCoverVersion;
+    LocalComicImageProvider? image;
+    if (row != null) {
+      try {
+        if (row['cloud_original'] != null) {
+          image = LocalComicImageProvider(
+            LocalComic.fromRow(row),
+            version: version,
+          );
+        } else {
+          final directory = row['directory'] as String;
+          image = LocalComicImageProvider.indexedFile(
+            id: key.$1,
+            type: ComicType(key.$2),
+            version: version,
+            directory: _isRelativeComicDirectory(directory)
+                ? FilePath.join(path, directory)
+                : directory,
+            cover: row['cover'] as String,
+            createdAtMs: key.$2 == ComicType.local.value
+                ? row['created_at'] as int?
+                : null,
+          );
+        }
+      } catch (error, stack) {
+        Log.warning(
+          'Local cover index',
+          '${key.$1} (${key.$2}): $error\n$stack',
+        );
+      }
+    }
+    _coverIndex[key] = (version: version, image: image);
+    if (previous != null) {
+      unawaited(evictComicCover(previous));
+      unawaited(CachedImageProvider.evictFallbackKey(previous.key));
+    }
+  }
+
+  LocalComicImageProvider? findIndexedCover(String id, ComicType type) =>
+      _coverIndex[(id, type.value)]?.image;
+
+  int indexedCoverVersion(String id, ComicType type) =>
+      _coverIndex[(id, type.value)]?.version ?? 0;
 
   @override
   void dispose() {
+    for (final cover in _coverIndex.values) {
+      if (cover.image case final image?) {
+        unawaited(evictComicCover(image));
+        unawaited(CachedImageProvider.evictFallbackKey(image.key));
+      }
+    }
+    _coverIndex.clear();
+    _coverChanges.dispose();
     super.dispose();
     _db.close();
   }
@@ -1387,6 +1506,7 @@ class LocalManager with ChangeNotifier {
           comic.comicType.value,
         ],
       );
+      _refreshCoverIndexEntry(comic.id, comic.comicType);
       notifyListeners();
     }
     return images;
@@ -2055,10 +2175,12 @@ class LocalManager with ChangeNotifier {
           current.comicType.value,
         ],
       );
+      _refreshCoverIndexEntry(current.id, current.comicType);
     } else {
       _db.execute('BEGIN IMMEDIATE;');
-      remove(current.id, current.comicType, notify: false);
+      _deleteComicRows(current.id, current.comicType);
       _db.execute('COMMIT;');
+      _removeIndexedCovers([(current.id, current.comicType.value)]);
     }
   }
 
@@ -2177,7 +2299,7 @@ class LocalManager with ChangeNotifier {
     try {
       _db.execute('BEGIN IMMEDIATE;');
       for (final comic in comics) {
-        remove(comic.id, comic.comicType, notify: false);
+        _deleteComicRows(comic.id, comic.comicType);
       }
       _db.execute('COMMIT;');
     } catch (error, stack) {
@@ -2195,6 +2317,9 @@ class LocalManager with ChangeNotifier {
       return (deleted: 0, failures: failures, relatedDataFailed: false);
     }
 
+    _removeIndexedCovers(
+      comics.map((comic) => (comic.id, comic.comicType.value)),
+    );
     var relatedDataFailed = false;
     if (removeFavoriteAndHistory) {
       final ids = comics

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
+import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/image_provider/base_image_provider.dart';
 import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/foundation/missing_download_page.dart';
@@ -13,16 +14,67 @@ import 'local_comic_image.dart' as image_provider;
 
 class LocalComicImageProvider
     extends BaseImageProvider<image_provider.LocalComicImageProvider> {
-  /// Image provider for normal image.
-  ///
-  /// [url] is the url of the image. Local file path is also supported.
-  const LocalComicImageProvider(this.comic);
+  LocalComicImageProvider(LocalComic comic, {int? version})
+    : this._(
+        comic.id,
+        comic.comicType,
+        version ??
+            LocalManager().indexedCoverVersion(comic.id, comic.comicType),
+        comic.comicType == ComicType.local
+            ? comic.createdAt.millisecondsSinceEpoch
+            : null,
+        (checkStop) => readLocalComicCover(comic, checkStop: checkStop),
+      );
 
-  final LocalComic comic;
+  LocalComicImageProvider.indexedFile({
+    required String id,
+    required ComicType type,
+    required int version,
+    required String directory,
+    required String cover,
+    int? createdAtMs,
+  }) : this._(
+         id,
+         type,
+         version,
+         createdAtMs,
+         (checkStop) => _readDirectoryCover(directory, cover, checkStop),
+       );
+
+  const LocalComicImageProvider._(
+    this.id,
+    this.type,
+    this.version,
+    this.createdAtMs,
+    this._read,
+  );
+
+  final String id;
+  final ComicType type;
+  final int version;
+  final int? createdAtMs;
+  final Future<({Uint8List bytes, String extension})> Function(
+    void Function() checkStop,
+  )
+  _read;
+
+  Future<Uint8List> readBytes({void Function()? checkStop}) async {
+    void checkVersion() {
+      checkStop?.call();
+      if (version != LocalManager().indexedCoverVersion(id, type)) {
+        throw StateError('Local cover changed during loading');
+      }
+    }
+
+    checkVersion();
+    final result = await _read(checkVersion);
+    checkVersion();
+    return result.bytes;
+  }
 
   @override
-  Future<Uint8List> load(chunkEvents, checkStop) async =>
-      (await readLocalComicCover(comic, checkStop: checkStop)).bytes;
+  Future<Uint8List> load(chunkEvents, checkStop) =>
+      readBytes(checkStop: checkStop);
 
   @override
   Future<LocalComicImageProvider> obtainKey(ImageConfiguration configuration) {
@@ -30,21 +82,20 @@ class LocalComicImageProvider
   }
 
   @override
-  String get key =>
-      "local${comic.id}${comic.comicType.value}"
-      "${comic.cloudOriginal == null ? '' : ':${comic.createdAt.millisecondsSinceEpoch}:${comic.cover}'}";
+  String get key => 'local:${type.value}:$version:$id';
 }
 
 Future<({Uint8List bytes, String extension})> readLocalComicCover(
   LocalComic comic, {
   void Function()? checkStop,
 }) async {
-  final root = Directory(comic.baseDir);
   final cloud = comic.cloudOriginal;
+  if (cloud == null) {
+    return _readDirectoryCover(comic.baseDir, comic.cover, checkStop);
+  }
+  final root = Directory(comic.baseDir);
   final configured = comic.cover.isEmpty
       ? null
-      : cloud == null
-      ? comic.coverFile
       : localComicVolumeFile(root, comic.cover);
   if (configured != null && await configured.exists()) {
     checkStop?.call();
@@ -53,42 +104,51 @@ Future<({Uint8List bytes, String extension})> readLocalComicCover(
       extension: comicFileExtension(configured.name),
     );
   }
-  if (cloud != null) {
-    final ids = comic.chapters?.ids ?? const [''];
-    final tried = <String>{};
-    for (final id in ids) {
-      final chapter = cloud.chapters[id];
-      if (chapter == null) continue;
-      checkStop?.call();
-      if (chapter.originalPath case final path? when chapter.complete) {
-        if (!tried.add(path)) continue;
-        final original = localComicVolumeFile(root, path);
-        if (await original.exists()) {
-          return (await LocalComicDocument.inspect(original)).readCover();
-        }
-        continue;
+  final ids = comic.chapters?.ids ?? const [''];
+  final tried = <String>{};
+  for (final id in ids) {
+    final chapter = cloud.chapters[id];
+    if (chapter == null) continue;
+    checkStop?.call();
+    if (chapter.originalPath case final path? when chapter.complete) {
+      if (!tried.add(path)) continue;
+      final original = localComicVolumeFile(root, path);
+      if (await original.exists()) {
+        return (await LocalComicDocument.inspect(original)).readCover();
       }
-      final pages = await LocalComicDocument.cloudImageKeys(comic, id);
-      final page = pages
-          .where((key) => !key.startsWith(missingDownloadPagePrefix))
-          .firstOrNull;
-      if (page == null) continue;
-      return (
-        bytes: await readLocalComicPage(page, checkStop: checkStop),
-        extension: localComicPageExtension(page),
-      );
+      continue;
     }
-  } else if (await root.exists()) {
-    final inferred = await _inferCover(root);
-    if (inferred != null) {
-      checkStop?.call();
-      return (
-        bytes: await readFileBytesChecked(inferred),
-        extension: comicFileExtension(inferred.name),
-      );
-    }
+    final pages = await LocalComicDocument.cloudImageKeys(comic, id);
+    final page = pages
+        .where((key) => !key.startsWith(missingDownloadPagePrefix))
+        .firstOrNull;
+    if (page == null) continue;
+    return (
+      bytes: await readLocalComicPage(page, checkStop: checkStop),
+      extension: localComicPageExtension(page),
+    );
   }
   throw FileSystemException('Cover not found', comic.baseDir);
+}
+
+Future<({Uint8List bytes, String extension})> _readDirectoryCover(
+  String directory,
+  String cover,
+  void Function()? checkStop,
+) async {
+  final root = Directory(directory);
+  final configured = cover.isEmpty ? null : root.joinFile(cover);
+  final file = configured != null && await configured.exists()
+      ? configured
+      : await root.exists()
+      ? await _inferCover(root)
+      : null;
+  if (file == null) throw FileSystemException('Cover not found', directory);
+  checkStop?.call();
+  return (
+    bytes: await readFileBytesChecked(file),
+    extension: comicFileExtension(file.name),
+  );
 }
 
 Future<File?> _inferCover(Directory directory) async {

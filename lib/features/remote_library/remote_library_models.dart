@@ -330,6 +330,39 @@ class RemoteLibraryWriteResult {
   final int? modifiedAt;
 }
 
+enum RemoteLibraryCoverUpdateFailureKind {
+  remoteUnchanged,
+  uploadedButRefreshFailed,
+  uncertain,
+}
+
+class RemoteLibraryCoverUpdateFailure {
+  const RemoteLibraryCoverUpdateFailure._(
+    this.kind, {
+    this.cover,
+    this.failedOldCoverRemovals = const [],
+  });
+
+  const RemoteLibraryCoverUpdateFailure.remoteUnchanged()
+    : this._(RemoteLibraryCoverUpdateFailureKind.remoteUnchanged);
+
+  const RemoteLibraryCoverUpdateFailure.uploadedButRefreshFailed({
+    required String cover,
+    List<String> failedOldCoverRemovals = const [],
+  }) : this._(
+         RemoteLibraryCoverUpdateFailureKind.uploadedButRefreshFailed,
+         cover: cover,
+         failedOldCoverRemovals: failedOldCoverRemovals,
+       );
+
+  const RemoteLibraryCoverUpdateFailure.uncertain()
+    : this._(RemoteLibraryCoverUpdateFailureKind.uncertain);
+
+  final RemoteLibraryCoverUpdateFailureKind kind;
+  final String? cover;
+  final List<String> failedOldCoverRemovals;
+}
+
 class RemoteLibraryCoverUpdateResult {
   const RemoteLibraryCoverUpdateResult({
     required this.previousCover,

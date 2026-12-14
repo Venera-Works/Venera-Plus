@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:venera_plus/foundation/image_provider/base_image_provider.dart';
 
 class AnimatedImage extends StatefulWidget {
   /// show animation when loading is complete.
@@ -30,7 +31,13 @@ class AnimatedImage extends StatefulWidget {
     Map<String, String>? headers,
     int? cacheWidth,
     int? cacheHeight,
-  }) : image = ResizeImage.resizeIfNeeded(cacheWidth, cacheHeight, image),
+  }) : image = cacheWidth == null && cacheHeight == null
+           ? image
+           : CancellableResizeImage(
+               image,
+               width: cacheWidth,
+               height: cacheHeight,
+             ),
        assert(cacheWidth == null || cacheWidth > 0),
        assert(cacheHeight == null || cacheHeight > 0);
 
@@ -318,7 +325,7 @@ class _AnimatedImageState extends State<AnimatedImage>
           color: widget.color,
           opacity: widget.opacity,
           colorBlendMode: widget.colorBlendMode,
-          fit: BoxFit.cover,
+          fit: widget.fit ?? BoxFit.cover,
           alignment: widget.alignment,
           repeat: widget.repeat,
           centerSlice: widget.centerSlice,

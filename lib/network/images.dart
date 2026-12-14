@@ -12,6 +12,7 @@ import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/file_system.dart'
     show File, readFileBytesChecked;
 import 'package:venera_plus/foundation/image_processing.dart';
+import 'package:venera_plus/foundation/image_provider/thumbnail_cache_version.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/network/remote_storage/remote_read_scheduler.dart';
 
@@ -437,11 +438,18 @@ abstract class ImageDownloader {
     String? sourceKey, [
     String? cid,
     Future<void>? cancelSignal,
+    ThumbnailCacheVersion? version,
   ]) {
     const timeout = Duration(seconds: 30);
     final cancelToken = CancelToken();
     final wrapper = _StreamWrapper<ImageDownloadProgress>(
-      _loadThumbnail(url, sourceKey, cid, cancelToken).timeout(
+      _loadThumbnail(
+        url,
+        sourceKey,
+        cid,
+        cancelToken,
+        version ?? ThumbnailCacheVersion.of(url, sourceKey),
+      ).timeout(
         timeout,
         onTimeout: (sink) {
           final error = TimeoutException(
@@ -469,9 +477,21 @@ abstract class ImageDownloader {
     String? sourceKey,
     String? cid,
     CancelToken cancelToken,
-  ) async* {
+    ThumbnailCacheVersion version, {
+    void Function()? checkParentVersion,
+  }) async* {
+    void checkVersion() {
+      version.ensureCurrent(url, sourceKey);
+      checkParentVersion?.call();
+    }
+
     try {
-      final cacheKey = "$url@$sourceKey${cid != null ? '@$cid' : ''}";
+      if (version.pendingUpdate case final pending?) {
+        await Future.any([pending, cancelToken.whenCancel]);
+      }
+      if (cancelToken.isCancelled) return;
+      checkVersion();
+      final cacheKey = ThumbnailCacheVersion.diskKey(url, sourceKey, cid);
       final cache = await CacheManager().findCache(
         cacheKey,
         requireNonEmpty: true,
@@ -481,6 +501,7 @@ abstract class ImageDownloader {
       if (cache != null) {
         final data = await cache.readAsBytes();
         if (cancelToken.isCancelled) return;
+        checkVersion();
         if (data.isNotEmpty) {
           yield ImageDownloadProgress(
             currentBytes: data.length,
@@ -507,7 +528,15 @@ abstract class ImageDownloader {
         final coverUrl = await _thumbnailCoverResolver?.call(sourceKey, cid);
         if (cancelToken.isCancelled) return;
         if (coverUrl != null) {
-          yield* _loadThumbnail(coverUrl, sourceKey, null, cancelToken);
+          checkVersion();
+          yield* _loadThumbnail(
+            coverUrl,
+            sourceKey,
+            null,
+            cancelToken,
+            ThumbnailCacheVersion.of(coverUrl, sourceKey),
+            checkParentVersion: checkVersion,
+          );
           return;
         }
       }
@@ -562,7 +591,10 @@ abstract class ImageDownloader {
       if (cancelToken.isCancelled) return;
       if (buffer.isEmpty) throw const EmptyImageResponse();
 
+      // 检查与入队在同一同步段，已入队的旧写入会先于替换操作完成。
+      checkVersion();
       await CacheManager().writeCache(cacheKey, buffer);
+      checkVersion();
       yield ImageDownloadProgress(
         currentBytes: buffer.length,
         totalBytes: buffer.length,

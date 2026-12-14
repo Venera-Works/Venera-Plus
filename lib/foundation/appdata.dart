@@ -14,6 +14,36 @@ import 'package:venera_plus/foundation/navigation_settings.dart';
 import 'package:venera_plus/foundation/search_history.dart';
 import 'package:venera_plus/foundation/keyword_rule.dart';
 
+Map<String, dynamic> _copySettingsMap(Map<Object?, Object?> value) =>
+    _copySettingsValue(value) as Map<String, dynamic>;
+
+dynamic _copySettingsValue(Object? value, [Set<Object>? ancestors]) {
+  if (value is Map || value is List) {
+    final container = value!;
+    final path = ancestors ?? Set<Object>.identity();
+    if (!path.add(container)) throw JsonCyclicError(container);
+    try {
+      if (container is Map) {
+        return <String, dynamic>{
+          for (final entry in container.entries)
+            entry.key as String: _copySettingsValue(entry.value, path),
+        };
+      }
+      return <dynamic>[
+        for (final item in container as List) _copySettingsValue(item, path),
+      ];
+    } finally {
+      path.remove(container);
+    }
+  }
+  if (value is num && !value.isFinite) throw JsonUnsupportedObjectError(value);
+  if (value == null || value is String || value is num || value is bool) {
+    return value;
+  }
+  // 兼容通过 toJson 写入的设置值。
+  return jsonDecode(jsonEncode(value));
+}
+
 class Appdata with Init {
   Appdata._create();
 
@@ -170,7 +200,7 @@ class Appdata with Init {
     }
     final preserved = (
       keys: List<String>.unmodifiable(keys),
-      values: jsonDecode(jsonEncode(committed)) as Map<String, dynamic>,
+      values: _copySettingsMap(committed),
     );
     _preservedSaveSettings = preserved;
     return () {
@@ -199,8 +229,7 @@ class Appdata with Init {
     unawaited(Future.sync(() => handler(domains: domains)));
   }
 
-  Map<String, dynamic> _captureAppDataSnapshot() =>
-      jsonDecode(jsonEncode(toJson())) as Map<String, dynamic>;
+  Map<String, dynamic> _captureAppDataSnapshot() => _copySettingsMap(toJson());
 
   Map<String, dynamic> _captureSyncDataSnapshot() =>
       _projectSyncData(_captureAppDataSnapshot());
@@ -1150,17 +1179,8 @@ class Settings with ChangeNotifier {
     if (_data.containsKey(key)) return _data[key];
     final value = _defaults[key];
     if (value is! Map && value is! List) return value;
-    return _readDefaults.putIfAbsent(key, () => _copyDefault(value));
+    return _readDefaults.putIfAbsent(key, () => _copySettingsValue(value));
   }
-
-  static dynamic _copyDefault(dynamic value) => switch (value) {
-    Map() => <String, dynamic>{
-      for (final entry in value.entries)
-        entry.key as String: _copyDefault(entry.value),
-    },
-    List() => [for (final item in value) _copyDefault(item)],
-    _ => value,
-  };
 
   // Existing callers mutate lists returned by [] and then saveData. Promote
   // only an actual mutation, never a default merely read after a tombstone.

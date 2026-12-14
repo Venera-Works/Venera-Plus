@@ -344,6 +344,7 @@ Future<void> init({bool deferBackgroundTasks = false}) async {
     addFavorite: addFavorite,
     tileStateResolver: _resolveComicTileState,
     tileImageProviderResolver: _resolveComicTileImageProvider,
+    coverChanges: LocalManager().coverChanges,
     addStateListener: (listener) {
       HistoryManager().addListener(listener);
       LocalFavoritesManager().addListener(listener);
@@ -489,51 +490,45 @@ ComicType _comicTypeOf(Comic comic) {
   return ComicType.fromKey(comic.sourceKey);
 }
 
+@visibleForTesting
+ImageProvider? debugResolveComicTileImageProvider(Comic comic) =>
+    _resolveComicTileImageProvider(comic);
+
 ImageProvider? _resolveComicTileImageProvider(Comic comic) {
-  if (comic is LocalComic && comic.cloudOriginal != null) {
-    return LocalComicImageProvider(comic);
+  if (comic is History) return HistoryImageProvider.forTile(comic);
+  if (comic is LocalComic) {
+    return LocalManager().findIndexedCover(comic.id, comic.comicType) ??
+        LocalComicImageProvider(comic);
   }
-  if (comic is History) {
-    final local = LocalManager().find(comic.id, comic.type);
-    if (local != null && local.cloudOriginal != null) {
-      return LocalComicImageProvider(local);
-    }
-  }
+  final localCover = comic is FavoriteItem
+      ? LocalManager().findIndexedCover(comic.id, comic.type)
+      : null;
   if (comic.cover.trim().isEmpty) {
-    if (comic is FavoriteItem) {
-      final local = LocalManager().find(comic.id, comic.type);
-      if (local != null && local.cloudOriginal != null) {
-        return LocalComicImageProvider(local);
-      }
-    }
-    return null;
+    return localCover;
   }
-  if (comic is LocalComic) return LocalComicImageProvider(comic);
-  if (comic is History) return HistoryImageProvider(comic);
   if (comic.sourceKey == 'local') {
-    final localComic = LocalManager().find(comic.id, ComicType.local);
-    return localComic == null ? null : FileImage(localComic.coverFile);
+    return LocalManager().findIndexedCover(comic.id, ComicType.local);
   }
   return CachedImageProvider(
     comic.cover,
     sourceKey: comic.sourceKey,
     cid: comic.id,
-    fallback: comic is FavoriteItem
-        ? () => _loadLocalCoverFallback(comic.sourceKey, comic.id)
-        : null,
+    fallbackKey: localCover?.key,
+    fallback: localCover == null
+        ? null
+        : () => _loadLocalCoverFallback(localCover),
   );
 }
 
-Future<Uint8List?> _loadLocalCoverFallback(String sourceKey, String id) async {
-  final localComic = LocalManager().find(id, ComicType.fromKey(sourceKey));
-  if (localComic == null) return null;
-  if (localComic.cloudOriginal != null) {
-    return (await readLocalComicCover(localComic)).bytes;
+Future<Uint8List?> _loadLocalCoverFallback(
+  LocalComicImageProvider localCover,
+) async {
+  try {
+    final data = await localCover.readBytes();
+    return data.isEmpty ? null : data;
+  } on FileSystemException {
+    return null;
   }
-  final file = localComic.coverFile;
-  if (!await file.exists()) return null;
-  final data = await file.readAsBytes();
-  return data.isEmpty ? null : data;
 }
 
 Future<void> _checkOldConfigs() async {

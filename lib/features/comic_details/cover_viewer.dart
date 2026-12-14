@@ -4,30 +4,107 @@ import 'dart:ui' show ImageByteFormat;
 import 'package:flutter/material.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:venera_plus/components/effects.dart';
+import 'package:venera_plus/components/image.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
+import 'package:venera_plus/features/local_comics/local_comics.dart';
+import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_interaction.dart' show saveFile;
 import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/foundation/file_type.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
+import 'package:venera_plus/foundation/image_provider/cover_image_cache.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
 typedef ComicCoverUpdate = ({
   ImageProvider? imageProvider,
   bool hasCustomCover,
+  bool uncertain,
 });
+
+ImageProvider _unwrapImageProvider(ImageProvider imageProvider) {
+  while (imageProvider is ResizeImage) {
+    imageProvider = imageProvider.imageProvider;
+  }
+  return imageProvider;
+}
+
+LocalComicImageProvider? _extractLocalCover(ImageProvider? imageProvider) {
+  if (imageProvider == null) return null;
+  final unwrapped = _unwrapImageProvider(imageProvider);
+  return unwrapped is LocalComicImageProvider ? unwrapped : null;
+}
+
+LocalComicImageProvider _resolveValidLocalCover(
+  LocalComicImageProvider base, {
+  bool Function()? isInvalidated,
+}) {
+  if (isInvalidated?.call() == true) {
+    throw StateError('Local comic cover is no longer available.');
+  }
+  final manager = LocalManager();
+  final currentVersion = manager.indexedCoverVersion(base.id, base.type);
+  final indexed = manager.findIndexedCover(base.id, base.type);
+  if (indexed == null) {
+    if (base.version == 0 && currentVersion == 0) {
+      return base;
+    }
+    throw StateError('Local comic cover is no longer available.');
+  }
+  if (base.type == ComicType.local &&
+      base.createdAtMs != null &&
+      indexed.createdAtMs != base.createdAtMs) {
+    throw StateError('Local comic cover belongs to another comic.');
+  }
+  return indexed;
+}
+
+Future<Uint8List> _encodeLocalCoverAsPng(
+  LocalComicImageProvider provider, {
+  bool Function()? isInvalidated,
+}) async {
+  const maxAttempts = 3;
+  for (var attempt = 0; attempt < maxAttempts; attempt++) {
+    final target = _resolveValidLocalCover(
+      provider,
+      isInvalidated: isInvalidated,
+    );
+    try {
+      final bytes = await _encodeCoverAsPng(target);
+      final latest = _resolveValidLocalCover(
+        provider,
+        isInvalidated: isInvalidated,
+      );
+      if (latest.version == target.version) {
+        return bytes;
+      }
+    } on StateError {
+      final latest = _resolveValidLocalCover(
+        provider,
+        isInvalidated: isInvalidated,
+      );
+      if (latest.version == target.version || attempt == maxAttempts - 1) {
+        rethrow;
+      }
+    }
+  }
+  throw StateError('Local comic cover changed repeatedly while saving.');
+}
 
 Future<void> saveComicCover(
   ImageProvider imageProvider, {
   String filename = 'cover',
+  bool Function()? isLocalCoverInvalidated,
 }) async {
-  while (imageProvider is ResizeImage) {
-    imageProvider = imageProvider.imageProvider;
-  }
+  imageProvider = _unwrapImageProvider(imageProvider);
 
   final data = switch (imageProvider) {
     CachedImageProvider provider => await provider.loadOriginalBytes(),
+    LocalComicImageProvider provider => await _encodeLocalCoverAsPng(
+      provider,
+      isInvalidated: isLocalCoverInvalidated,
+    ),
     FileImage(:final file) => await file.readAsBytes(),
     MemoryImage(:final bytes) => bytes,
     _ => await _encodeCoverAsPng(imageProvider),
@@ -102,6 +179,7 @@ class ComicCoverViewer extends StatefulWidget {
     required this.heroTag,
     this.onReplaceCover,
     this.onRestoreDefaultCover,
+    this.onRefreshCover,
     this.initialCanRestoreDefaultCover = false,
   });
 
@@ -110,6 +188,7 @@ class ComicCoverViewer extends StatefulWidget {
   final String heroTag;
   final Future<ComicCoverUpdate?> Function()? onReplaceCover;
   final Future<ComicCoverUpdate?> Function()? onRestoreDefaultCover;
+  final Future<ComicCoverUpdate?> Function()? onRefreshCover;
   final bool initialCanRestoreDefaultCover;
 
   @override
@@ -122,7 +201,100 @@ class _ComicCoverViewerState extends State<ComicCoverViewer> {
   late bool _canRestoreDefaultCover = widget.initialCanRestoreDefaultCover;
   bool _isUpdatingCover = false;
   bool _isSavingCover = false;
+  bool _coverUncertain = false;
   int _coverRevision = 0;
+  LocalManager? _localManager;
+  ({String id, ComicType type, int? createdAtMs})? _localIdentity;
+  bool _localCoverInvalidated = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _bindLocalCover(_imageProvider, allowSetState: false);
+  }
+
+  @override
+  void didUpdateWidget(covariant ComicCoverViewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.imageProvider != oldWidget.imageProvider) {
+      _imageProvider = widget.imageProvider;
+      _coverUncertain = false;
+      _coverRevision++;
+      _bindLocalCover(_imageProvider, allowSetState: false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _unbindLocalCover();
+    super.dispose();
+  }
+
+  void _bindLocalCover(ImageProvider? provider, {required bool allowSetState}) {
+    _unbindLocalCover();
+    final local = _extractLocalCover(provider);
+    if (local == null) {
+      _localIdentity = null;
+      _localCoverInvalidated = false;
+      return;
+    }
+    _localIdentity = (
+      id: local.id,
+      type: local.type,
+      createdAtMs: local.createdAtMs,
+    );
+    _localCoverInvalidated = false;
+    final manager = LocalManager();
+    _localManager = manager;
+    manager.coverChanges.addListener(_onLocalCoverChanged);
+    _syncLocalCover(allowSetState: allowSetState);
+  }
+
+  void _unbindLocalCover() {
+    _localManager?.coverChanges.removeListener(_onLocalCoverChanged);
+    _localManager = null;
+  }
+
+  void _onLocalCoverChanged() {
+    if (!mounted) return;
+    _syncLocalCover(allowSetState: true);
+  }
+
+  void _syncLocalCover({required bool allowSetState}) {
+    if (_localCoverInvalidated) return;
+    final identity = _localIdentity;
+    if (identity == null) return;
+    final current = _extractLocalCover(_imageProvider);
+    if (current == null) return;
+    final manager = LocalManager();
+    final latestVersion = manager.indexedCoverVersion(
+      identity.id,
+      identity.type,
+    );
+    if (latestVersion == current.version) {
+      if (current.version > 0 &&
+          manager.findIndexedCover(identity.id, identity.type) == null) {
+        _localCoverInvalidated = true;
+      }
+      return;
+    }
+    final latest = manager.findIndexedCover(identity.id, identity.type);
+    if (latest == null ||
+        (identity.type == ComicType.local &&
+            identity.createdAtMs != null &&
+            latest.createdAtMs != identity.createdAtMs)) {
+      _localCoverInvalidated = true;
+      return;
+    }
+    if (allowSetState) {
+      setState(() {
+        _imageProvider = latest;
+        _coverRevision++;
+      });
+    } else {
+      _imageProvider = latest;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -135,8 +307,23 @@ class _ComicCoverViewerState extends State<ComicCoverViewer> {
           children: [
             Positioned.fill(
               child: imageProvider == null
-                  ? const Center(
-                      child: Icon(Icons.image_not_supported_outlined),
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.image_not_supported_outlined),
+                          if (_coverUncertain &&
+                              widget.onRefreshCover != null) ...[
+                            const SizedBox(height: 12),
+                            FilledButton.tonal(
+                              onPressed: _isUpdatingCover
+                                  ? null
+                                  : () => _updateCover(widget.onRefreshCover!),
+                              child: Text('Retry'.tl),
+                            ),
+                          ],
+                        ],
+                      ),
                     )
                   : PhotoView(
                       key: ValueKey(_coverRevision),
@@ -146,20 +333,8 @@ class _ComicCoverViewerState extends State<ComicCoverViewer> {
                       backgroundDecoration: BoxDecoration(
                         color: context.colorScheme.surface,
                       ),
-                      loadingBuilder: (context, event) => Center(
-                        child: SizedBox(
-                          width: 24.0,
-                          height: 24.0,
-                          child: CircularProgressIndicator(
-                            value:
-                                event == null ||
-                                    event.expectedTotalBytes == null
-                                ? null
-                                : event.cumulativeBytesLoaded /
-                                      event.expectedTotalBytes!,
-                          ),
-                        ),
-                      ),
+                      loadingBuilder: (context, event) =>
+                          _buildLoading(context, imageProvider, event),
                       onTapUp: (context, details, controllerValue) {
                         setState(() {
                           isAppBarShow = !isAppBarShow;
@@ -179,6 +354,44 @@ class _ComicCoverViewerState extends State<ComicCoverViewer> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildLoading(
+    BuildContext context,
+    ImageProvider imageProvider,
+    ImageChunkEvent? event,
+  ) {
+    final expectedBytes = event?.expectedTotalBytes;
+    final progress = Center(
+      child: SizedBox.square(
+        dimension: 24,
+        child: CircularProgressIndicator(
+          value: expectedBytes == null
+              ? null
+              : event!.cumulativeBytesLoaded / expectedBytes,
+        ),
+      ),
+    );
+    if (_coverRevision != 0) return progress;
+    // 原图解码期间沿用详情页已显示的缩略图参与 Hero 转场。
+    return Hero(
+      tag: widget.heroTag,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          AnimatedImage(
+            image: imageProvider,
+            width: double.infinity,
+            height: double.infinity,
+            cacheWidth: comicCoverCacheWidth(
+              MediaQuery.devicePixelRatioOf(context),
+            ),
+            fit: BoxFit.contain,
+          ),
+          progress,
+        ],
       ),
     );
   }
@@ -257,20 +470,29 @@ class _ComicCoverViewerState extends State<ComicCoverViewer> {
       setState(() {
         _imageProvider = result.imageProvider;
         _canRestoreDefaultCover = result.hasCustomCover;
+        _coverUncertain = result.uncertain;
         _coverRevision++;
       });
+      _bindLocalCover(_imageProvider, allowSetState: false);
     } finally {
       if (mounted) setState(() => _isUpdatingCover = false);
     }
   }
 
   Future<void> _saveCover() async {
-    if (_isSavingCover) return;
+    if (_isSavingCover || _isUpdatingCover) return;
     final imageProvider = _imageProvider;
     if (imageProvider == null) return;
     _isSavingCover = true;
     try {
-      await saveComicCover(imageProvider, filename: 'cover_${widget.title}');
+      if (_localCoverInvalidated) {
+        throw StateError('Local comic cover is no longer available.');
+      }
+      await saveComicCover(
+        imageProvider,
+        filename: 'cover_${widget.title}',
+        isLocalCoverInvalidated: () => _localCoverInvalidated,
+      );
     } catch (_) {
       if (mounted) {
         context.showMessage(message: "Error".tl);

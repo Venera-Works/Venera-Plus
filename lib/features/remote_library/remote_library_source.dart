@@ -116,8 +116,10 @@ class RemoteLibrarySource {
 
   static Future<Res<List<Comic>>> loadComics(int page) =>
       _legacyEngine.loadComics(page);
-  static Future<Res<ComicDetails>> loadComicInfo(String id) =>
-      _legacyEngine.loadComicInfo(id);
+  static Future<Res<ComicDetails>> loadComicInfo(
+    String id, {
+    bool forceRefresh = false,
+  }) => _legacyEngine.loadComicInfo(id, forceRefresh: forceRefresh);
   static Future<Res<List<String>>> loadComicPages(String id, String? ep) =>
       _legacyEngine.loadComicPages(id, ep);
   static bool hasCustomCover(String id, String currentCover) =>
@@ -126,14 +128,17 @@ class RemoteLibrarySource {
     String id, {
     required String localPath,
     required String extension,
+    void Function(Iterable<String>)? onCoverPaths,
   }) => _legacyEngine.replaceCover(
     id,
     localPath: localPath,
     extension: extension,
+    onCoverPaths: onCoverPaths,
   );
   static Future<Res<RemoteLibraryCoverUpdateResult>> restoreDefaultCover(
-    String id,
-  ) => _legacyEngine.restoreDefaultCover(id);
+    String id, {
+    void Function(Iterable<String>)? onCoverPaths,
+  }) => _legacyEngine.restoreDefaultCover(id, onCoverPaths: onCoverPaths);
   static Future<Res<bool>> synchronize({
     bool force = false,
     bool deep = true,

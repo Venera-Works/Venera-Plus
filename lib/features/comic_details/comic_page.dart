@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
-import 'package:shimmer_animation/shimmer_animation.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/image.dart';
@@ -26,6 +25,7 @@ import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/follow_updates/follow_updates.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
+import 'package:venera_plus/foundation/image_provider/cover_image_cache.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/features/search/search.dart' show libraryTagLabel;
@@ -71,6 +71,7 @@ class ComicPage extends StatefulWidget {
     required this.sourceKey,
     this.comicType,
     this.cover,
+    this.loadingCover,
     this.preferListCover = true,
     this.title,
     this.heroID,
@@ -86,6 +87,8 @@ class ComicPage extends StatefulWidget {
   final ComicType? comicType;
 
   final String? cover;
+
+  final ImageProvider? loadingCover;
 
   /// 只有列表传入的图片会继续作为详情封面。
   final bool preferListCover;
@@ -171,13 +174,21 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   @override
   Widget buildLoading() {
-    final local = LocalManager().find(widget.id, _historyType);
+    var image = widget.loadingCover;
+    if (image == null) {
+      image = LocalManager().findIndexedCover(widget.id, _historyType);
+      final cover = _listCover ?? widget.cover;
+      if (image == null && cover != null && cover.trim().isNotEmpty) {
+        image = CachedImageProvider(
+          cover,
+          sourceKey: widget.sourceKey,
+          cid: widget.id,
+        );
+      }
+    }
     return _ComicPageLoadingPlaceHolder(
-      cover: _listCover ?? widget.cover,
-      localCover: local == null ? null : LocalComicImageProvider(local),
+      cover: image,
       title: widget.title,
-      sourceKey: widget.sourceKey,
-      cid: widget.id,
       heroID: widget.heroID,
     );
   }
@@ -221,7 +232,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       refreshCachedRemoteDetails,
     );
     if (_watchingLocalDetails) {
-      LocalManager().removeListener(_onLocalDetailsChanged);
+      LocalManager().coverChanges.removeListener(_onLocalDetailsChanged);
     }
     scrollController.dispose();
     super.dispose();
@@ -230,6 +241,19 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   @override
   void update() {
     setState(() {});
+  }
+
+  @override
+  void applyRemoteCoverUpdate({String? cover, ComicDetails? details}) {
+    if (!mounted) return;
+    setState(() {
+      if (details != null) {
+        data = details;
+      } else if (cover != null && data != null && data!.cover != cover) {
+        data = data!.copyWith(cover: cover);
+      }
+      _coverRevision++;
+    });
   }
 
   @override
@@ -393,20 +417,14 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     final previous = localComic;
     if (previous == null) return;
     final current = LocalManager().find(previous.id, previous.comicType);
-    if (current == null || current.createdAt != previous.createdAt) {
+    if (current == null ||
+        (current.comicType == ComicType.local &&
+            current.createdAt != previous.createdAt)) {
       setState(() => error = 'Local comic not found');
       return;
     }
-    final coverChanged =
-        current.cover != previous.cover ||
-        current.directory != previous.directory;
-    if (coverChanged) {
-      PaintingBinding.instance.imageCache.evict(
-        LocalComicImageProvider(previous),
-      );
-    }
     setState(() {
-      if (coverChanged) _coverRevision++;
+      error = null;
       data = _LocalComicDetails(current);
     });
   }
@@ -477,7 +495,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     final local = localComic;
     if (local != null) {
       if (!_watchingLocalDetails) {
-        LocalManager().addListener(_onLocalDetailsChanged);
+        LocalManager().coverChanges.addListener(_onLocalDetailsChanged);
         _watchingLocalDetails = true;
       }
       isAddToLocalFav = LocalFavoritesManager().isExist(
@@ -489,7 +507,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         unawaited(_refreshLocalDetails(local));
       }
     } else if (_watchingLocalDetails) {
-      LocalManager().removeListener(_onLocalDetailsChanged);
+      LocalManager().coverChanges.removeListener(_onLocalDetailsChanged);
       _watchingLocalDetails = false;
     }
     isLiked = comic.isLiked ?? false;
@@ -499,13 +517,16 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     final source = comicSource;
     final loadFolders = source?.favoriteData?.loadFolders;
     if (loadFolders != null && source!.isLogged) {
-      var res = await loadFolders(comic.id);
-      if (!mounted) return;
-      if (!res.error) {
-        if (res.subData is List) {
-          var list = List<String>.from(res.subData);
-          isFavorite = list.isNotEmpty;
+      final generation = loadGeneration;
+      try {
+        final res = await loadFolders(comic.id);
+        if (!mounted || generation != loadGeneration) return;
+        if (!res.error && res.subData is List) {
+          isFavorite = List<String>.from(res.subData).isNotEmpty;
         }
+      } catch (error, stack) {
+        if (!mounted || generation != loadGeneration) return;
+        Log.warning('Comic favorites', '$error\n$stack');
       }
     }
     if (widget.initialReaderPage case final page? when page > 0) {
@@ -588,6 +609,9 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                     : AnimatedImage(
                         key: ValueKey((coverImage, _coverRevision)),
                         image: coverImage,
+                        cacheWidth: comicCoverCacheWidth(
+                          MediaQuery.devicePixelRatioOf(context),
+                        ),
                         width: double.infinity,
                         height: double.infinity,
                       ),
@@ -1115,6 +1139,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         heroTag: "cover${widget.heroID}",
         onReplaceCover: canEditCover ? replaceRemoteCover : null,
         onRestoreDefaultCover: canEditCover ? restoreRemoteDefaultCover : null,
+        onRefreshCover: canEditCover ? refreshRemoteCover : null,
         initialCanRestoreDefaultCover: canEditCover && hasRemoteCustomCover,
       ),
     );
@@ -1155,7 +1180,10 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   ImageProvider? get _coverImage {
-    if (localComic case final local?) return LocalComicImageProvider(local);
+    if (localComic case final local?) {
+      return LocalManager().findIndexedCover(local.id, local.comicType) ??
+          LocalComicImageProvider(local);
+    }
     final listCover = isRemoteLibraryComic ? null : _listCover;
     if (listCover != null) {
       return CachedImageProvider(
@@ -1273,102 +1301,94 @@ class _StatusPill extends StatelessWidget {
 }
 
 class _ComicPageLoadingPlaceHolder extends StatelessWidget {
-  const _ComicPageLoadingPlaceHolder({
-    this.cover,
-    this.localCover,
-    this.title,
-    required this.sourceKey,
-    required this.cid,
-    this.heroID,
-  });
+  const _ComicPageLoadingPlaceHolder({this.cover, this.title, this.heroID});
 
-  final String? cover;
-  final ImageProvider? localCover;
-
+  final ImageProvider? cover;
   final String? title;
-
-  final String sourceKey;
-
-  final String cid;
-
   final int? heroID;
 
   @override
   Widget build(BuildContext context) {
-    Widget buildContainer(
-      double? width,
-      double? height, {
-      Color? color,
-      double? radius,
-    }) {
+    Widget buildContainer(double? width, double height, {double radius = 4}) {
       return Container(
         height: height,
         width: width,
         decoration: BoxDecoration(
-          color: color ?? context.colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(radius ?? 4),
+          color: context.colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(radius),
         ),
       );
     }
 
-    return Shimmer(
-      color: context.isDarkMode ? Colors.grey.shade700 : Colors.white,
-      child: Column(
-        children: [
-          Appbar(title: Text(""), backgroundColor: context.colorScheme.surface),
-          const SizedBox(height: 8),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(width: 16),
-              buildImage(context),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
+    return Column(
+      children: [
+        Appbar(
+          title: const Text(''),
+          backgroundColor: context.colorScheme.surface,
+        ),
+        Expanded(
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                const SizedBox(height: 8),
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (title != null)
-                      Text(title ?? "", style: ts.s18)
-                    else
-                      buildContainer(200, 25),
-                    const SizedBox(height: 8),
-                    buildContainer(80, 20),
+                    const SizedBox(width: 16),
+                    buildImage(context),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (title case final text?)
+                            Text(
+                              text,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: ts.s18,
+                            )
+                          else
+                            buildContainer(200, 25),
+                          const SizedBox(height: 8),
+                          buildContainer(80, 20),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (context.width < changePoint)
-            Row(
-              children: [
-                Expanded(child: buildContainer(null, 36, radius: 18)),
-                const SizedBox(width: 16),
-                Expanded(child: buildContainer(null, 36, radius: 18)),
+                const SizedBox(height: 8),
+                if (context.width < changePoint)
+                  Row(
+                    children: [
+                      Expanded(child: buildContainer(null, 36, radius: 18)),
+                      const SizedBox(width: 16),
+                      Expanded(child: buildContainer(null, 36, radius: 18)),
+                    ],
+                  ).paddingHorizontal(16),
+                const Divider(),
+                const SizedBox(height: 8),
+                Center(
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.4,
+                  ).fixHeight(24).fixWidth(24),
+                ),
               ],
-            ).paddingHorizontal(16),
-          const Divider(),
-          const SizedBox(height: 8),
-          Center(
-            child: CircularProgressIndicator(
-              strokeWidth: 2.4,
-            ).fixHeight(24).fixWidth(24),
+            ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
   Widget buildImage(BuildContext context) {
     Widget child;
-    final image =
-        localCover ??
-        (cover?.trim().isNotEmpty == true
-            ? CachedImageProvider(cover!, sourceKey: sourceKey, cid: cid)
-            : null);
-    if (image != null) {
+    if (cover case final image?) {
       child = AnimatedImage(
         image: image,
+        cacheWidth: comicCoverCacheWidth(
+          MediaQuery.devicePixelRatioOf(context),
+        ),
         width: double.infinity,
         height: double.infinity,
         fit: BoxFit.cover,

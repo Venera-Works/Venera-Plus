@@ -29,6 +29,8 @@ import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/file_type.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
+import 'package:venera_plus/foundation/image_provider/cover_image_cache.dart';
+import 'package:venera_plus/foundation/image_provider/thumbnail_cache_version.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -43,6 +45,8 @@ abstract mixin class ComicPageActions {
   void update();
 
   Future<void> refreshDetails({bool coverOnly = false});
+
+  void applyRemoteCoverUpdate({String? cover, ComicDetails? details});
 
   @protected
   void refreshCachedRemoteDetails();
@@ -78,9 +82,59 @@ abstract mixin class ComicPageActions {
   Future<ComicCoverUpdate?> restoreRemoteDefaultCover() =>
       _updateRemoteCover(restore: true);
 
+  Future<ComicCoverUpdate?> refreshRemoteCover() async {
+    if (_isUpdatingCover || !isRemoteLibraryComic) return null;
+    final target = comic;
+    final engine = RemoteLibraryEngines.find(target.sourceKey);
+    final pageContext = context;
+    final rootContext = App.rootContext;
+    _isUpdatingCover = true;
+    try {
+      final response =
+          await (engine?.loadComicInfo(target.id, forceRefresh: true) ??
+              RemoteLibrarySource.loadComicInfo(target.id, forceRefresh: true));
+      if (response.error) {
+        if (rootContext.mounted) {
+          rootContext.showMessage(
+            message: (response.errorMessage ?? 'Error').tl,
+          );
+        }
+        return null;
+      }
+      final updated = response.data;
+      if (updated.cover != target.cover) {
+        await _syncRemoteCoverRecords(target, updated.cover);
+      }
+      if (pageContext.mounted) {
+        applyRemoteCoverUpdate(details: updated);
+      }
+      return (
+        imageProvider: updated.cover.trim().isEmpty
+            ? null
+            : CachedImageProvider(
+                updated.cover,
+                sourceKey: updated.sourceKey,
+                cid: updated.id,
+              ),
+        hasCustomCover: _hasRemoteCustomCover(updated, updated.cover),
+        uncertain: false,
+      );
+    } catch (error, stackTrace) {
+      Log.error('Remote Library cover refresh', error, stackTrace);
+      if (rootContext.mounted) {
+        rootContext.showMessage(message: error.toString());
+      }
+      return null;
+    } finally {
+      _isUpdatingCover = false;
+      refreshCachedRemoteDetails();
+    }
+  }
+
   Future<ComicCoverUpdate?> _updateRemoteCover({required bool restore}) async {
     if (_isUpdatingCover || !isRemoteLibraryComic) return null;
     final target = comic;
+    final cacheUpdate = ThumbnailCacheUpdate(target.sourceKey);
     final engine = RemoteLibraryEngines.find(target.sourceKey);
     final pageContext = context;
     final rootContext = App.rootContext;
@@ -113,8 +167,14 @@ abstract mixin class ComicPageActions {
           message: 'Restoring default cover...'.tl,
         );
         response =
-            await (engine?.restoreDefaultCover(target.id) ??
-                RemoteLibrarySource.restoreDefaultCover(target.id));
+            await (engine?.restoreDefaultCover(
+                  target.id,
+                  onCoverPaths: cacheUpdate.include,
+                ) ??
+                RemoteLibrarySource.restoreDefaultCover(
+                  target.id,
+                  onCoverPaths: cacheUpdate.include,
+                ));
       } else {
         final file = await selectFile(
           ext: comicImageExtensions.toList(),
@@ -151,28 +211,95 @@ abstract mixin class ComicPageActions {
                   target.id,
                   localPath: file.path,
                   extension: extension,
+                  onCoverPaths: cacheUpdate.include,
                 ) ??
                 RemoteLibrarySource.replaceCover(
                   target.id,
                   localPath: file.path,
                   extension: extension,
+                  onCoverPaths: cacheUpdate.include,
                 ));
       }
 
       if (response.error) {
-        if (rootContext.mounted) {
-          rootContext.showMessage(
-            message: errorMessage.tlParams({
-              'error': (response.errorMessage ?? 'Error').tl,
-            }),
-          );
+        final failure = response.subData is RemoteLibraryCoverUpdateFailure
+            ? response.subData as RemoteLibraryCoverUpdateFailure
+            : const RemoteLibraryCoverUpdateFailure.uncertain();
+        switch (failure.kind) {
+          case RemoteLibraryCoverUpdateFailureKind.remoteUnchanged:
+            cacheUpdate.rollback();
+            if (rootContext.mounted) {
+              rootContext.showMessage(
+                message: errorMessage.tlParams({
+                  'error': (response.errorMessage ?? 'Error').tl,
+                }),
+              );
+            }
+            return null;
+          case RemoteLibraryCoverUpdateFailureKind.uploadedButRefreshFailed:
+            final confirmedCover = failure.cover!;
+            coverChanged = true;
+            await _publishRemoteCoverCache(
+              cacheUpdate,
+              target.id,
+              cover: confirmedCover,
+              bytes: bytes,
+            );
+            if (cacheUpdate.owns(confirmedCover)) {
+              await _syncRemoteCoverRecords(target, confirmedCover);
+            }
+            if (pageContext.mounted) {
+              applyRemoteCoverUpdate(cover: confirmedCover);
+            }
+            if (rootContext.mounted) {
+              rootContext.showMessage(
+                message: errorMessage.tlParams({
+                  'error': (response.errorMessage ?? 'Error').tl,
+                }),
+              );
+            }
+            return (
+              imageProvider: CachedImageProvider(
+                confirmedCover,
+                sourceKey: target.sourceKey,
+                cid: target.id,
+              ),
+              hasCustomCover: _hasRemoteCustomCover(target, confirmedCover),
+              uncertain: false,
+            );
+          case RemoteLibraryCoverUpdateFailureKind.uncertain:
+            await _publishRemoteCoverCache(cacheUpdate, target.id);
+            if (pageContext.mounted) {
+              applyRemoteCoverUpdate();
+            }
+            if (rootContext.mounted) {
+              rootContext.showMessage(
+                message: errorMessage.tlParams({
+                  'error': (response.errorMessage ?? 'Error').tl,
+                }),
+              );
+            }
+            return (
+              imageProvider: null,
+              hasCustomCover: _hasRemoteCustomCover(target, target.cover),
+              uncertain: true,
+            );
         }
-        return null;
       }
       final result = response.data;
       coverChanged = result.changed;
       if (result.changed || result.previousCover != result.cover) {
-        await _syncRemoteCover(target, result, bytes);
+        await _publishRemoteCoverCache(
+          cacheUpdate,
+          target.id,
+          cover: result.cover,
+          bytes: bytes,
+        );
+        if (result.cover.isEmpty || cacheUpdate.owns(result.cover)) {
+          await _syncRemoteCoverRecords(target, result.cover);
+        }
+      } else {
+        cacheUpdate.finish();
       }
       if (pageContext.mounted) await refreshDetails(coverOnly: true);
       if (rootContext.mounted) {
@@ -197,6 +324,7 @@ abstract mixin class ComicPageActions {
                 cid: target.id,
               ),
         hasCustomCover: _hasRemoteCustomCover(target, result.cover),
+        uncertain: false,
       );
     } catch (error, stackTrace) {
       Log.error('Remote Library cover update', error, stackTrace);
@@ -208,54 +336,74 @@ abstract mixin class ComicPageActions {
       }
       return null;
     } finally {
+      cacheUpdate.finish();
       loading?.close();
       _isUpdatingCover = false;
       refreshCachedRemoteDetails();
     }
   }
 
-  Future<void> _syncRemoteCover(
-    ComicDetails target,
-    RemoteLibraryCoverUpdateResult result,
+  Future<void> _publishRemoteCoverCache(
+    ThumbnailCacheUpdate update,
+    String id, {
+    String? cover,
     Uint8List? bytes,
-  ) async {
-    final sourceKey = target.sourceKey;
-    final id = target.id;
+  }) async {
+    final sourceKey = update.sourceKey;
+    if (update.previousVersions.isEmpty) {
+      update.finish();
+      return;
+    }
     final cache = CacheManager();
-    final imageCache = PaintingBinding.instance.imageCache;
-    final paths = result.invalidatedCoverPaths
-        .where((path) => path.trim().isNotEmpty)
-        .toSet();
-    List<String> cacheKeys(String path) => [
-      '$path@$sourceKey@$id',
-      '$path@$sourceKey',
-    ];
-
-    for (final path in paths) {
-      for (final key in cacheKeys(path)) {
-        await cache.delete(key);
+    for (final entry in update.previousVersions) {
+      final path = entry.key;
+      for (final cid in [id, null]) {
+        await evictComicCover(
+          CachedImageProvider(
+            path,
+            sourceKey: sourceKey,
+            cid: cid,
+            version: entry.value,
+          ),
+        );
+        await CachedImageProvider.evictFallbackVariants(
+          url: path,
+          sourceKey: sourceKey,
+          cid: cid,
+          version: entry.value,
+        );
+        if (update.owns(path)) {
+          await cache.delete(
+            ThumbnailCacheVersion.diskKey(path, sourceKey, cid),
+          );
+        }
       }
     }
-    if (bytes != null && result.cover.isNotEmpty) {
-      for (final key in cacheKeys(result.cover)) {
-        await cache.writeCache(key, bytes);
+    if (bytes != null && cover != null && cover.isNotEmpty) {
+      for (final cid in [id, null]) {
+        if (!update.owns(cover)) break;
+        await cache.writeCache(
+          ThumbnailCacheVersion.diskKey(cover, sourceKey, cid),
+          bytes,
+        );
       }
     }
     NetworkCacheManager().clear();
-    for (final path in paths) {
-      imageCache.evict(
-        CachedImageProvider(path, sourceKey: sourceKey, cid: id),
-      );
-      imageCache.evict(CachedImageProvider(path, sourceKey: sourceKey));
-    }
+    update.finish();
+  }
 
+  Future<void> _syncRemoteCoverRecords(
+    ComicDetails target,
+    String cover,
+  ) async {
+    final id = target.id;
     final histories = HistoryManager();
     final history = histories.find(id, target.comicType);
     if (history != null) {
-      imageCache.evict(HistoryImageProvider(history));
-      await histories.updateCover(history, result.cover);
+      await evictComicCover(HistoryImageProvider(history));
+      await histories.updateCover(history, cover);
     }
-    LocalFavoritesManager().updateCover(id, target.comicType, result.cover);
+    LocalFavoritesManager().updateCover(id, target.comicType, cover);
   }
 
   bool _isRetryingMetadataScrape = false;

@@ -103,12 +103,9 @@ class _AppbarState extends State<Appbar> {
 
   @override
   Widget build(BuildContext context) {
-    var content = Container(
-      decoration: BoxDecoration(
-        color:
-            widget.backgroundColor ??
-            context.colorScheme.surface.toOpacity(0.86),
-      ),
+    final surface = context.colorScheme.surface;
+    final translucent = widget.backgroundColor ?? surface.toOpacity(0.86);
+    final content = SizedBox(
       height: _kAppBarHeight + context.padding.top,
       child: Row(
         children: [
@@ -138,13 +135,56 @@ class _AppbarState extends State<Appbar> {
     );
     if (widget.style == AppbarStyle.shadow) {
       return Material(
-        color: context.colorScheme.surface,
+        color: surface,
         elevation: _scrolledUnder ? 2 : 0,
-        child: content,
+        child: ColoredBox(color: translucent, child: content),
       );
-    } else {
-      return BlurEffect(blur: _scrolledUnder ? 15 : 0, child: content);
     }
+    return _AppbarSurface(
+      color: widget.backgroundColor ?? surface,
+      blurColor: _scrolledUnder ? translucent : null,
+      child: content,
+    );
+  }
+}
+
+class _AppbarSurface extends StatelessWidget {
+  const _AppbarSurface({
+    required this.color,
+    required this.blurColor,
+    required this.child,
+    this.elevation = 0,
+    this.borderRadius,
+  });
+
+  final Color color;
+  final Color? blurColor;
+  final Widget child;
+  final double elevation;
+  final BorderRadius? borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final tint = blurColor;
+    return Material(
+      color: tint == null ? color : Colors.transparent,
+      elevation: elevation,
+      borderRadius: borderRadius,
+      child: Stack(
+        fit: StackFit.passthrough,
+        children: [
+          Positioned.fill(
+            child: tint == null
+                ? const SizedBox.shrink()
+                : BlurEffect(
+                    borderRadius: borderRadius,
+                    child: ColoredBox(color: tint),
+                  ),
+          ),
+          child,
+        ],
+      ),
+    );
   }
 }
 
@@ -269,28 +309,18 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
                 : titleRow)
             .paddingTop(topPadding);
 
-    if (style == AppbarStyle.blur) {
-      return SizedBox.expand(
-        child: BlurEffect(
-          blur: 15,
-          child: Material(
-            color: context.colorScheme.surface.toOpacity(0.86),
-            elevation: 0,
-            borderRadius: BorderRadius.circular(radius),
-            child: body,
-          ),
-        ),
-      );
-    } else {
-      return SizedBox.expand(
-        child: Material(
-          color: context.colorScheme.surface,
-          elevation: shrinkOffset == 0 ? 0 : 2,
-          borderRadius: BorderRadius.circular(radius),
-          child: body,
-        ),
-      );
-    }
+    final useBlur =
+        style == AppbarStyle.blur && (shrinkOffset > 0 || overlapsContent);
+    final surface = context.colorScheme.surface;
+    return SizedBox.expand(
+      child: _AppbarSurface(
+        color: surface,
+        blurColor: useBlur ? surface.toOpacity(0.86) : null,
+        elevation: style == AppbarStyle.shadow && shrinkOffset > 0 ? 2 : 0,
+        borderRadius: BorderRadius.circular(radius),
+        child: body,
+      ),
+    );
   }
 
   @override

@@ -13,6 +13,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/extensions.dart';
+import 'package:venera_plus/foundation/image_provider/cover_image_cache.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/foundation/keyword_settings_store.dart';
@@ -76,6 +77,7 @@ Object comicWidgetIdentity(Comic comic) =>
 AddComicFavoriteHandler? _addComicFavoriteHandler;
 ComicTileStateResolver? _comicTileStateResolver;
 ComicTileImageProviderResolver? _comicTileImageProviderResolver;
+Listenable? _comicTileCoverChanges;
 ComicWidgetListenerRegistrar? _addComicWidgetStateListener;
 ComicWidgetListenerRegistrar? _removeComicWidgetStateListener;
 ComicFavoriteDisplayStateResolver? _comicFavoriteDisplayStateResolver;
@@ -87,6 +89,7 @@ void configureComicWidgets({
   AddComicFavoriteHandler? addFavorite,
   ComicTileStateResolver? tileStateResolver,
   ComicTileImageProviderResolver? tileImageProviderResolver,
+  Listenable? coverChanges,
   ComicWidgetListenerRegistrar? addStateListener,
   ComicWidgetListenerRegistrar? removeStateListener,
   ComicFavoriteDisplayStateResolver? favoriteDisplayStateResolver,
@@ -97,6 +100,7 @@ void configureComicWidgets({
   _addComicFavoriteHandler = addFavorite;
   _comicTileStateResolver = tileStateResolver;
   _comicTileImageProviderResolver = tileImageProviderResolver;
+  _comicTileCoverChanges = coverChanges;
   _addComicWidgetStateListener = addStateListener;
   _removeComicWidgetStateListener = removeStateListener;
   _comicFavoriteDisplayStateResolver = favoriteDisplayStateResolver;
@@ -136,19 +140,22 @@ Widget _buildComicPage({
 
 void _openComicPage({
   BuildContext? context,
-  required String id,
-  required String sourceKey,
-  String? cover,
-  String? title,
+  required Comic comic,
   int? heroID,
 }) {
   final targetContext = context ?? App.mainNavigatorKey?.currentContext;
-  targetContext?.to(
+  if (targetContext == null) return;
+  final handler = _comicDetailsHandler;
+  if (handler != null) {
+    handler(targetContext, comic, heroID);
+    return;
+  }
+  targetContext.to(
     () => _buildComicPage(
-      id: id,
-      sourceKey: sourceKey,
-      cover: cover,
-      title: title,
+      id: comic.id,
+      sourceKey: comic.sourceKey,
+      cover: comic.cover,
+      title: comic.title,
       heroID: heroID,
     ),
   );
@@ -161,8 +168,32 @@ void _addComicToFavorites(List<Comic> comics) {
   handler(comics);
 }
 
-ImageProvider? _findImageProvider(Comic comic) {
+ImageProvider? comicTileImageProvider(Comic comic) {
   return _comicTileImageProviderResolver?.call(comic);
+}
+
+Widget _buildComicTileImage(
+  BuildContext context,
+  Comic comic, {
+  bool gaplessPlayback = false,
+}) {
+  Widget buildCover(BuildContext context, Widget? _) {
+    final image = comicTileImageProvider(comic);
+    if (image == null) return const SizedBox();
+    return AnimatedImage(
+      image: image,
+      cacheWidth: comicCoverCacheWidth(MediaQuery.devicePixelRatioOf(context)),
+      fit: BoxFit.cover,
+      width: double.infinity,
+      height: double.infinity,
+      gaplessPlayback: gaplessPlayback,
+    );
+  }
+
+  final changes = _comicTileCoverChanges;
+  return changes == null
+      ? buildCover(context, null)
+      : ListenableBuilder(listenable: changes, builder: buildCover);
 }
 
 ComicTileState _tileState(Comic comic) {
@@ -224,20 +255,7 @@ class ComicTile extends StatelessWidget {
   }
 
   void _openDetails([BuildContext? context]) {
-    final target = context ?? App.mainNavigatorKey?.currentContext;
-    final handler = _comicDetailsHandler;
-    if (handler != null && target != null) {
-      handler(target, comic, heroID);
-      return;
-    }
-    _openComicPage(
-      context: target,
-      id: comic.id,
-      sourceKey: comic.sourceKey,
-      cover: comic.cover,
-      title: comic.title,
-      heroID: heroID,
-    );
+    _openComicPage(context: context, comic: comic, heroID: heroID);
   }
 
   void _onLongPressed(BuildContext context) {
@@ -418,18 +436,8 @@ class ComicTile extends StatelessWidget {
     );
   }
 
-  Widget buildImage(BuildContext context) {
-    var image = _findImageProvider(comic);
-    if (image == null) {
-      return const SizedBox();
-    }
-    return AnimatedImage(
-      image: image,
-      fit: BoxFit.cover,
-      width: double.infinity,
-      height: double.infinity,
-    );
-  }
+  Widget buildImage(BuildContext context) =>
+      _buildComicTileImage(context, comic);
 
   Widget _buildDetailedMode(BuildContext context) {
     return LayoutBuilder(
@@ -1066,20 +1074,7 @@ class SimpleComicTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    var image = _findImageProvider(comic);
-
-    Widget child = image == null
-        ? const SizedBox()
-        : AnimatedImage(
-            image: image,
-            width: double.infinity,
-            height: double.infinity,
-            fit: BoxFit.cover,
-            filterQuality: FilterQuality.medium,
-            gaplessPlayback: gaplessPlayback,
-          );
-
-    child = Container(
+    Widget child = Container(
       width: 98,
       height: 136,
       decoration: BoxDecoration(
@@ -1087,7 +1082,11 @@ class SimpleComicTile extends StatelessWidget {
         color: Theme.of(context).colorScheme.secondaryContainer,
       ),
       clipBehavior: Clip.antiAlias,
-      child: child,
+      child: _buildComicTileImage(
+        context,
+        comic,
+        gaplessPlayback: gaplessPlayback,
+      ),
     );
 
     if (_tileState(comic).hasNewUpdate) {
@@ -1119,16 +1118,7 @@ class SimpleComicTile extends StatelessWidget {
       borderRadius: 8,
       onTap:
           onTap ??
-          () {
-            _openComicPage(
-              context: context,
-              id: comic.id,
-              sourceKey: comic.sourceKey,
-              cover: comic.cover,
-              title: comic.title,
-              heroID: heroID,
-            );
-          },
+          () => _openComicPage(context: context, comic: comic, heroID: heroID),
       child: child,
     );
 

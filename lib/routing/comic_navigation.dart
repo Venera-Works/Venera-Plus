@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
+import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
@@ -44,6 +45,7 @@ Future<void> openComic(
         sourceKey: comic.sourceKey,
         comicType: type,
         cover: comic is LocalComic ? null : comic.cover,
+        loadingCover: comicTileImageProvider(comic),
         preferListCover:
             comic is! LocalComic && comic is! History && comic is! FavoriteItem,
         title: comic.title,

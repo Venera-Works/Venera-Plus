@@ -37,7 +37,7 @@ class _TestImage extends BaseImageProvider<_TestImage> {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  Future<Object?> resolveImage(_TestImage provider) async {
+  Future<Object?> resolveImage(ImageProvider provider) async {
     final result = Completer<Object?>();
     final stream = provider.resolve(ImageConfiguration.empty);
     final listener = ImageStreamListener(
@@ -135,7 +135,9 @@ void main() {
     final previousErrorHandler = FlutterError.onError;
     FlutterError.onError = errors.add;
     final cache = PaintingBinding.instance.imageCache;
-    final stream = provider.resolve(ImageConfiguration.empty);
+    final resized = CancellableResizeImage(provider, width: 320);
+    final key = await resized.obtainKey(ImageConfiguration.empty);
+    final stream = resized.resolve(ImageConfiguration.empty);
     final listeners = List.generate(
       2,
       (_) => ImageStreamListener((info, _) => info.dispose()),
@@ -146,22 +148,29 @@ void main() {
 
     try {
       await started.future.timeout(const Duration(seconds: 5));
-      expect(cache.statusForKey(provider).pending, isTrue);
+      expect(cache.statusForKey(key).pending, isTrue);
 
       stream.removeListener(listeners.removeLast());
       await pumpEventQueue();
       expect(cancelled.isCompleted, isFalse);
-      expect(cache.statusForKey(provider).pending, isTrue);
+      expect(cache.statusForKey(key).pending, isTrue);
+
+      final remaining = listeners.single;
+      stream.removeListener(remaining);
+      stream.addListener(remaining);
+      await pumpEventQueue();
+      expect(cancelled.isCompleted, isFalse);
+      expect(cache.statusForKey(key).pending, isTrue);
 
       stream.removeListener(listeners.removeLast());
-      expect(cache.statusForKey(provider).pending, isTrue);
+      expect(cache.statusForKey(key).pending, isTrue);
       await cancelled.future.timeout(const Duration(seconds: 5));
-      expect(cache.statusForKey(provider).pending, isFalse);
+      expect(cache.statusForKey(key).pending, isFalse);
       release.complete();
       await pumpEventQueue();
       expect(errors, isEmpty);
 
-      expect(await resolveImage(provider), isNull);
+      expect(await resolveImage(resized), isNull);
       expect(provider.attempts, 2);
       expect(errors, isEmpty);
     } finally {
@@ -170,11 +179,106 @@ void main() {
       }
       if (!release.isCompleted) release.complete();
       await pumpEventQueue();
-      await provider.evict();
+      await resized.evict();
       FlutterError.onError = previousErrorHandler;
     }
   });
 
+  test('缩略图旧失败保留旧监听错误通知且不淘汰同键新流，新流可正常出图与失败重试', () async {
+    final muted = Log.isMuted;
+    Log.isMuted = true;
+    addTearDown(() => Log.isMuted = muted);
+
+    final first = Completer<void>();
+    final second = Completer<void>();
+    final third = Completer<void>();
+    final provider = _TestImage(
+      emptyCount: 0,
+      beforeLoad: (attempt, _) => switch (attempt) {
+        1 => first.future,
+        2 => second.future,
+        3 => third.future,
+        _ => null,
+      },
+    );
+    final resized = CancellableResizeImage(provider, width: 320);
+    final oldErrors = <Object>[];
+    var oldImages = 0;
+    final oldListener = ImageStreamListener((info, _) {
+      oldImages++;
+      info.dispose();
+    }, onError: (error, _) => oldErrors.add(error));
+    final newErrors = <Object>[];
+    var newImages = 0;
+    final newDecoded = Completer<void>();
+    final newListener = ImageStreamListener((info, _) {
+      newImages++;
+      info.dispose();
+      if (!newDecoded.isCompleted) newDecoded.complete();
+    }, onError: (error, _) => newErrors.add(error));
+    final oldStream = resized.resolve(ImageConfiguration.empty);
+    oldStream.addListener(oldListener);
+    await pumpEventQueue();
+    expect(provider.attempts, 1);
+
+    await resized.evict();
+    final newStream = resized.resolve(ImageConfiguration.empty);
+    newStream.addListener(newListener);
+    await pumpEventQueue();
+    expect(provider.attempts, 2);
+    expect(newStream.completer, isNot(same(oldStream.completer)));
+
+    ImageStream? retryStream;
+    ImageStreamListener? retryListener;
+    try {
+      first.completeError(StateError('old stream failed'));
+      await pumpEventQueue();
+      expect(oldErrors, hasLength(1));
+      expect(oldErrors.single.toString(), contains('old stream failed'));
+      expect(oldImages, 0);
+      expect(newErrors, isEmpty);
+      expect(newImages, 0);
+
+      final cached = resized.resolve(ImageConfiguration.empty);
+      await pumpEventQueue();
+      expect(cached.completer, same(newStream.completer));
+
+      second.complete();
+      await newDecoded.future.timeout(const Duration(seconds: 5));
+      expect(newImages, 1);
+      expect(newErrors, isEmpty);
+      expect(oldErrors, hasLength(1));
+
+      // 验证当前缓存流自身失败时仍会淘汰并允许重试。
+      await resized.evict();
+      final retryErrors = <Object>[];
+      retryListener = ImageStreamListener(
+        (info, _) => info.dispose(),
+        onError: (error, _) => retryErrors.add(error),
+      );
+      retryStream = resized.resolve(ImageConfiguration.empty);
+      retryStream.addListener(retryListener);
+      await pumpEventQueue();
+      expect(provider.attempts, 3);
+      third.completeError(StateError('current stream failed'));
+      await pumpEventQueue();
+      expect(retryErrors, hasLength(1));
+      expect(retryErrors.single.toString(), contains('current stream failed'));
+      expect(await resolveImage(resized), isNull);
+      expect(provider.attempts, 4);
+    } finally {
+      oldStream.removeListener(oldListener);
+      newStream.removeListener(newListener);
+      if (retryStream != null && retryListener != null) {
+        retryStream.removeListener(retryListener);
+      }
+      if (!first.isCompleted) first.complete();
+      if (!second.isCompleted) second.complete();
+      if (!third.isCompleted) third.complete();
+      await pumpEventQueue();
+      await resized.evict();
+    }
+  });
   test('远端缺失、限流、鉴权失败、取消和漫画源缺失均不重试', () async {
     final muted = Log.isMuted;
     Log.isMuted = true;

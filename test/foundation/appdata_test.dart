@@ -25,6 +25,63 @@ void main() {
     }
   });
 
+  test('入队前拒绝非有限数和循环，并允许跨分支复用同一容器', () async {
+    final directory = Directory.systemTemp.createTempSync(
+      'venera-invalid-settings-',
+    );
+    const key = 'snapshotRegression';
+    App.dataPath = directory.path;
+    addTearDown(() async {
+      appdata.settings.remove(key);
+      appdata.registerSyncDataRequestHandler(null);
+      App.dataPath = fallbackDataDir.path;
+      await directory.delete(recursive: true);
+    });
+
+    final shared = <String, Object?>{'value': 1};
+    appdata.settings[key] = [shared, shared];
+    await appdata.saveData(false);
+    final primary = File(p.join(directory.path, 'appdata.json'));
+    final sync = File(p.join(directory.path, 'syncdata.json'));
+    final savedPrimary = await primary.readAsString();
+    final savedSync = await sync.readAsString();
+    expect(jsonDecode(savedPrimary)['settings'][key], [shared, shared]);
+    final generation = appdata.dataWriteGeneration;
+    final notifications = <Set<String>?>[];
+    appdata.registerSyncDataRequestHandler(
+      ({domains}) => notifications.add(domains),
+    );
+    await Future<void>.delayed(Duration.zero);
+    notifications.clear();
+
+    final cyclicList = <Object?>[];
+    final cyclicMap = <String, Object?>{'list': cyclicList};
+    cyclicList.add(cyclicMap);
+    for (final invalid in [
+      double.nan,
+      double.infinity,
+      double.negativeInfinity,
+      cyclicMap,
+    ]) {
+      appdata.settings[key] = [
+        {'value': invalid},
+      ];
+      expect(
+        appdata.saveData,
+        throwsA(
+          invalid == cyclicMap
+              ? isA<JsonCyclicError>()
+              : isA<JsonUnsupportedObjectError>(),
+        ),
+      );
+      expect(appdata.dataWriteGeneration, generation);
+      expect(await appdata.waitForQueuedDataSaves(), isTrue);
+      expect(await primary.readAsString(), savedPrimary);
+      expect(await sync.readAsString(), savedSync);
+      expect(notifications, isEmpty);
+    }
+  });
+
   test(
     'sync validates aggregate settings before writing either snapshot',
     () async {

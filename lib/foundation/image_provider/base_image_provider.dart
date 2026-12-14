@@ -81,14 +81,17 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
     }
 
     chunkEvents.onCancel = stopLoading;
+    late final _BaseImageStreamCompleter completer;
     var evicted = false;
     void evict() {
       if (evicted) return;
       evicted = true;
-      PaintingBinding.instance.imageCache.evict(key);
+      if (identical(completer.cachedCompleter(), completer)) {
+        PaintingBinding.instance.imageCache.evict(completer.cacheKey);
+      }
     }
 
-    return _BaseImageStreamCompleter(
+    completer = _BaseImageStreamCompleter(
       cacheKey: key,
       codec: _loadBufferAsync(chunkEvents, decode, stopCompleter, evict),
       chunkEvents: chunkEvents,
@@ -104,6 +107,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
         );
       },
     );
+    return completer;
   }
 
   Future<ui.Codec> _loadBufferAsync(
@@ -280,6 +284,29 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
   bool get retryFileSystemErrors => true;
 }
 
+/// 用缩放后的缓存键跟踪待加载项，离屏的缩略图仍可取消。
+class CancellableResizeImage extends ResizeImage {
+  const CancellableResizeImage(
+    super.imageProvider, {
+    super.width,
+    super.height,
+  });
+
+  @override
+  ImageStreamCompleter loadImage(
+    ResizeImageKey key,
+    ImageDecoderCallback decode,
+  ) {
+    // ResizeImage 默认注册的错误监听会按键无条件淘汰缓存，可能误杀同键新流；
+    // 缓存淘汰统一由 _BaseImageStreamCompleter 按实例身份接管。
+    final completer = _BaseImageStreamCompleter._suppressingEphemeralErrors(
+      () => super.loadImage(key, decode),
+    );
+    if (completer is _BaseImageStreamCompleter) completer.cacheKey = key;
+    return completer;
+  }
+}
+
 class _BaseImageStreamCompleter extends MultiFrameImageStreamCompleter {
   _BaseImageStreamCompleter({
     required this.cacheKey,
@@ -289,11 +316,41 @@ class _BaseImageStreamCompleter extends MultiFrameImageStreamCompleter {
     super.informationCollector,
   }) : super(scale: 1.0, chunkEvents: chunkEvents.stream);
 
-  final Object cacheKey;
+  static bool _suppressingEphemeral = false;
+
+  static T _suppressingEphemeralErrors<T>(T Function() body) {
+    final previous = _suppressingEphemeral;
+    _suppressingEphemeral = true;
+    try {
+      return body();
+    } finally {
+      _suppressingEphemeral = previous;
+    }
+  }
+
+  Object cacheKey;
   final StreamController<ImageChunkEvent> chunkEvents;
   final VoidCallback onAbandoned;
   final _loadingListeners = <ImageStreamListener>[];
   bool _abandoned = false;
+
+  ImageStreamCompleter? cachedCompleter() {
+    final cache = PaintingBinding.instance.imageCache;
+    if (!cache.statusForKey(cacheKey).tracked) return null;
+    return cache.putIfAbsent(cacheKey, () => this);
+  }
+
+  void _evictIfCurrent() {
+    if (identical(cachedCompleter(), this)) {
+      PaintingBinding.instance.imageCache.evict(cacheKey);
+    }
+  }
+
+  @override
+  void addEphemeralErrorListener(ImageErrorListener listener) {
+    if (_suppressingEphemeral) return;
+    super.addEphemeralErrorListener(listener);
+  }
 
   @override
   void addListener(ImageStreamListener listener) {
@@ -320,7 +377,7 @@ class _BaseImageStreamCompleter extends MultiFrameImageStreamCompleter {
       if (!chunkEvents.isClosed &&
           _loadingListeners.length <= 1 &&
           cache.statusForKey(cacheKey).pending &&
-          identical(cache.putIfAbsent(cacheKey, () => this), this)) {
+          identical(cachedCompleter(), this)) {
         _abandoned = true;
         onAbandoned();
       }
@@ -336,6 +393,8 @@ class _BaseImageStreamCompleter extends MultiFrameImageStreamCompleter {
     bool silent = false,
   }) {
     if (_abandoned && exception is _ImageLoadingStopException) return;
+    // 仅在仍是当前缓存持有者时淘汰缓存，同时始终通知本流自身的外部监听者。
+    scheduleMicrotask(_evictIfCurrent);
     super.reportError(
       context: context,
       exception: exception,

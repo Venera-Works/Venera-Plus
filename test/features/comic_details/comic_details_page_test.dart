@@ -1,17 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show ImageByteFormat;
 
 import 'package:dio/dio.dart' show CancelToken;
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:photo_view/photo_view.dart';
+import 'package:venera_plus/app_runtime/app_runtime.dart'
+    show debugResolveComicTileImageProvider;
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/custom_slider.dart';
 import 'package:venera_plus/components/image.dart';
+import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/window_frame.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
@@ -34,8 +39,11 @@ import 'package:venera_plus/features/reader/reader.dart' show ReaderWithLoading;
 import 'package:venera_plus/features/reader/scaffold.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
+import 'package:venera_plus/foundation/image_provider/base_image_provider.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
+import 'package:venera_plus/foundation/image_provider/cover_image_cache.dart';
 import 'package:venera_plus/foundation/image_provider/reader_image.dart';
+import 'package:venera_plus/foundation/image_provider/thumbnail_cache_version.dart';
 import 'package:venera_plus/features/sync/data_sync.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -46,6 +54,8 @@ import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/sync_records.dart';
 import 'package:venera_plus/network/cache.dart';
 import 'package:venera_plus/network/images.dart';
+import 'package:venera_plus/network/remote_storage/remote_storage.dart'
+    show RemoteStorageException;
 import 'package:venera_plus/routing/comic_navigation.dart';
 
 import '../../widget_test_io.dart';
@@ -55,6 +65,23 @@ const _testRoundId = '00000000-0000-4000-8000-000000000001';
 const _remoteCoverDirectory = '/manga/flat-comic/';
 
 void main() {
+  test('封面解码宽度使用固定分桶并封顶', () {
+    expect(
+      [
+        1.0,
+        1.75,
+        2.0,
+        2.01,
+        2.75,
+        3.0,
+        3.01,
+        4.0,
+        5.0,
+      ].map(comicCoverCacheWidth),
+      [320, 320, 320, 480, 480, 480, 640, 640, 640],
+    );
+  });
+
   test(
     'read-only comic info namespaces exclude searchable author and tag fields',
     () {
@@ -1428,75 +1455,244 @@ void main() {
     skip: !isSqliteAvailable(),
   );
 
-  testWidgets('网站列表封面用于详情和封面大图', (tester) async {
-    final fixture = await _createFixture(tester, grouped: false);
-    const listCover = 'https://cover.test/list.png';
-    final item = Comic.fromJson({
-      'id': fixture.comicId,
-      'title': fixture.details.title,
-      'cover': listCover,
-    }, fixture.sourceKey);
-    addTearDown(() async {
-      await tester.pumpWidget(const SizedBox.shrink());
-      await runWidgetIo(tester, () async {
-        await ImageDownloader.debugFlushImageCacheWrites();
-        await CacheManager.resetForTesting();
-      });
-    });
-    await runWidgetIo(tester, () async {
-      await CacheManager.resetForTesting();
-      CacheManager.debugDisableInitialScan = true;
-      await CacheManager().writeCache(
-        '$listCover@${fixture.sourceKey}@${fixture.comicId}',
-        img.encodePng(img.Image(width: 6, height: 4)),
+  for (final mode in [
+    ComicTileDisplayMode.detailed,
+    ComicTileDisplayMode.gallery,
+    null,
+  ]) {
+    testWidgets('列表、加载态和详情复用网站封面解码键（${mode?.name ?? 'simple'}）', (
+      tester,
+    ) async {
+      final detailsResult = Completer<Res<ComicDetails>>();
+      var loads = 0;
+      final fixture = await _createFixture(
+        tester,
+        grouped: false,
+        loadComicDetails: (_) {
+          loads++;
+          return detailsResult.future;
+        },
       );
-    });
-    await tester.pumpWidget(
-      fixture.withHome(
-        Builder(
-          builder: (context) => Scaffold(
+      const listCover = 'https://cover.test/list.png';
+      final item = Comic.fromJson({
+        'id': fixture.comicId,
+        'title': fixture.details.title,
+        'cover': listCover,
+      }, fixture.sourceKey);
+      ImageProvider coverForTile(Comic comic) => CachedImageProvider(
+        comic.cover,
+        sourceKey: comic.sourceKey,
+        cid: comic.id,
+      );
+      configureComicWidgets(
+        tileImageProviderResolver: coverForTile,
+        openDetails: (context, comic, heroID) {
+          unawaited(openComic(context, comic, read: false, heroID: heroID));
+        },
+      );
+      addTearDown(() => configureComicWidgets());
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await runWidgetIo(tester, () async {
+          await ImageDownloader.debugFlushImageCacheWrites();
+          await CacheManager.resetForTesting();
+        });
+      });
+      await runWidgetIo(tester, () async {
+        await CacheManager.resetForTesting();
+        CacheManager.debugDisableInitialScan = true;
+        await CacheManager().writeCache(
+          '$listCover@${fixture.sourceKey}@${fixture.comicId}',
+          img.encodePng(img.Image(width: 960, height: 1440)),
+        );
+      });
+      await tester.pumpWidget(
+        fixture.withHome(
+          Scaffold(
             body: Center(
-              child: TextButton(
-                onPressed: () => openComic(context, item, read: false),
-                child: const Text('Open list item'),
+              child: SizedBox(
+                width: 240,
+                height: 160,
+                child: mode == null
+                    ? SimpleComicTile(comic: item, heroID: 42)
+                    : ComicTile(comic: item, displayMode: mode, heroID: 42),
               ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.tap(find.text('Open list item'));
-    await _waitForText(tester, 'Read');
-    await tester.pump(const Duration(milliseconds: 400));
+      );
+      final cover = _cachedCoverWithUrl(listCover);
+      final tileImage =
+          tester.widget<AnimatedImage>(cover).image as ResizeImage;
+      final tileKey = await tileImage.obtainKey(ImageConfiguration.empty);
+      expect(
+        tileImage.width,
+        comicCoverCacheWidth(tester.view.devicePixelRatio),
+      );
+      final tileStream = tileImage.resolve(ImageConfiguration.empty);
+      final tileDecoded = Completer<int>();
+      final listener = ImageStreamListener((info, _) {
+        final width = info.image.width;
+        info.dispose();
+        if (!tileDecoded.isCompleted) tileDecoded.complete(width);
+      }, onError: tileDecoded.completeError);
+      tileStream.addListener(listener);
+      try {
+        expect(
+          await _pumpAsyncWork(tester, tileDecoded.future),
+          tileImage.width,
+        );
+      } finally {
+        tileStream.removeListener(listener);
+      }
 
-    final cover = find.byWidgetPredicate(
-      (widget) =>
-          widget is AnimatedImage &&
-          widget.image is CachedImageProvider &&
-          (widget.image as CachedImageProvider).url == listCover,
+      await tester.tap(
+        find.ancestor(
+          of: cover,
+          matching: find.byType(
+            mode == null ? AnimatedTapRegion : ClickInkWell,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(loads, 1);
+      expect(find.byType(CircularProgressIndicator), findsWidgets);
+      final page = find.byType(ComicPage);
+      final loadingHero = tester.widget<Hero>(
+        find.descendant(
+          of: page,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is Hero && widget.tag == 'cover42',
+          ),
+        ),
+      );
+      final loadingCover =
+          (loadingHero.child as Container).child as AnimatedImage;
+      expect(
+        await loadingCover.image.obtainKey(ImageConfiguration.empty),
+        tileKey,
+      );
+      expect(
+        loadingCover.image.resolve(ImageConfiguration.empty).completer,
+        same(tileStream.completer),
+      );
+
+      detailsResult.complete(Res(fixture.details));
+      await tester.pump();
+      final state = tester.state<LoadingState<ComicPage, ComicDetails>>(
+        find.byType(ComicPage),
+      );
+      expect(state.data, isNotNull);
+      expect(state.isLoading, isTrue);
+      expect(find.text('Read'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 250));
+      await _waitForText(tester, 'Read');
+
+      final targetCover = find.descendant(of: page, matching: cover);
+      final detailsImage = tester.widget<AnimatedImage>(targetCover).image;
+      expect(await detailsImage.obtainKey(ImageConfiguration.empty), tileKey);
+      expect(
+        detailsImage.resolve(ImageConfiguration.empty).completer,
+        same(tileStream.completer),
+      );
+      await tester.tap(
+        find.ancestor(
+          of: targetCover,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is GestureDetector &&
+                widget.onTap != null &&
+                widget.onLongPress != null,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(ComicCoverViewer), findsOneWidget);
+      expect(
+        tester.widget<PhotoView>(find.byType(PhotoView)).imageProvider,
+        coverForTile(item),
+      );
+      expect(
+        await _decodedImageSize(tester, coverForTile(item)),
+        const Size(960, 1440),
+      );
+    }, skip: !isSqliteAvailable());
+  }
+
+  testWidgets('480×270 的详情加载占位可滚动并限制长标题', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(480, 270);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final result = Completer<Res<ComicDetails>>();
+    final fixture = await _createFixture(
+      tester,
+      grouped: false,
+      loadComicDetails: (_) => result.future,
     );
-    expect(cover, findsOneWidget);
-    final provider = tester.widget<AnimatedImage>(cover).image;
-    await tester.tap(
-      find.ancestor(
-        of: cover,
-        matching: find.byWidgetPredicate(
-          (widget) =>
-              widget is GestureDetector &&
-              widget.onTap != null &&
-              widget.onLongPress != null,
+    final title = List.filled(20, '很长的漫画标题').join(' ');
+    await tester.pumpWidget(
+      fixture.withHome(
+        ComicPage(
+          id: fixture.comicId,
+          sourceKey: fixture.sourceKey,
+          title: title,
+          cover: fixture.imageUrls.first,
         ),
       ),
     );
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(find.byType(ComicCoverViewer), findsOneWidget);
-    expect(
-      tester.widget<PhotoView>(find.byType(PhotoView)).imageProvider,
-      provider,
-    );
+    expect(tester.widget<Text>(find.text(title)).maxLines, 3);
+    final scroll = find.byType(SingleChildScrollView);
+    expect(scroll, findsOneWidget);
+    await tester.drag(scroll, const Offset(0, -125));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    result.complete(Res(fixture.details));
+    await tester.pump();
   }, skip: !isSqliteAvailable());
+
+  testWidgets('低 DPR 宽屏的竖封面从预览到原图保持绘制矩形', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1000, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final provider = _GatedCoverImage(
+      img.encodePng(img.Image(width: 960, height: 1440)),
+    );
+    addTearDown(() {
+      if (!provider.fullImage.isCompleted) provider.fullImage.complete();
+    });
+    final thumbnail = CancellableResizeImage(provider, width: 320);
+    expect(await _decodedImageSize(tester, thumbnail), const Size(320, 480));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ComicCoverViewer(
+          imageProvider: provider,
+          title: 'Portrait',
+          heroTag: 'portrait-cover',
+        ),
+      ),
+    );
+    await tester.pump();
+    final preview = _rawCoverWithWidth(320);
+    expect(preview, findsOneWidget);
+    final before = _paintedImageRect(tester, preview);
+    expect(before, const Rect.fromLTWH(300, 0, 400, 600));
+    provider.fullImage.complete();
+    expect(await _decodedImageSize(tester, provider), const Size(960, 1440));
+    await tester.pumpAndSettle();
+    final after = _paintedImageRect(tester, _rawCoverWithWidth(960));
+    expect(after.left, closeTo(before.left, 0.1));
+    expect(after.top, closeTo(before.top, 0.1));
+    expect(after.size.width, closeTo(before.size.width, 0.1));
+    expect(after.size.height, closeTo(before.size.height, 0.1));
+  });
 
   testWidgets('本地详情优先使用本地相对路径封面', (tester) async {
     final fixture = await _createFixture(tester, grouped: false);
@@ -1525,13 +1721,317 @@ void main() {
     await _waitForText(tester, 'Read');
     final cover = find.byWidgetPredicate(
       (widget) =>
-          widget is AnimatedImage && widget.image is LocalComicImageProvider,
+          widget is AnimatedImage &&
+          widget.image is ResizeImage &&
+          (widget.image as ResizeImage).imageProvider
+              is LocalComicImageProvider,
     );
     expect(cover, findsOneWidget);
-    final provider =
-        tester.widget<AnimatedImage>(cover).image as LocalComicImageProvider;
-    expect(provider.comic.cover, local.cover);
+    final resized = tester.widget<AnimatedImage>(cover).image as ResizeImage;
+    final provider = resized.imageProvider as LocalComicImageProvider;
+    expect(
+      provider,
+      same(LocalManager().findIndexedCover(local.id, local.comicType)),
+    );
   }, skip: !isSqliteAvailable());
+
+  testWidgets('历史卡片在移除和重下后刷新，并同离线详情共享版本化封面', (tester) async {
+    final fixture = await _createFixture(tester, grouped: false);
+    final manager = LocalManager();
+    const id = 'shared-local-cover';
+    final offlineType = ComicType.fromKey('offline-cover-regression');
+    final otherType = fixture.type;
+    LocalComic book(ComicType type, String file) => LocalComic(
+      id: id,
+      title: 'Offline book',
+      subtitle: '',
+      tags: const [],
+      directory: App.cachePath,
+      chapters: null,
+      cover: file,
+      comicType: type,
+      downloadedChapters: const [],
+      createdAt: DateTime(2026),
+    );
+    final first = book(offlineType, 'first.png');
+    final second = book(offlineType, 'redownload.png');
+    final other = book(otherType, 'other.png');
+    History history(ComicType type) => History.fromMap({
+      'id': id,
+      'type': type.value,
+      'time': DateTime(2026).millisecondsSinceEpoch,
+      'cover': '',
+    });
+    final saved = history(offlineType);
+    final otherHistory = history(otherType);
+    await runWidgetIo(tester, () async {
+      for (final (comic, width, height) in [
+        (first, 20, 30),
+        (second, 27, 11),
+        (other, 24, 32),
+      ]) {
+        await comic.coverFile.writeAsBytes(
+          img.encodePng(img.Image(width: width, height: height)),
+        );
+      }
+      await manager.add(first);
+      await manager.add(other);
+      fixture.histories.addHistory(saved);
+    });
+    configureComicWidgets(
+      tileImageProviderResolver: (comic) =>
+          HistoryImageProvider.forTile(comic as History),
+      coverChanges: manager.coverChanges,
+    );
+    addTearDown(() => configureComicWidgets());
+    final mainTile = find.byKey(const Key('downloaded-history'));
+    final otherTile = find.byKey(const Key('unrelated-history'));
+    await tester.pumpWidget(
+      fixture.withHome(
+        Scaffold(
+          body: Builder(
+            builder: (context) => Row(
+              children: [
+                SimpleComicTile(
+                  key: const Key('downloaded-history'),
+                  comic: saved,
+                  heroID: 90,
+                  onTap: () =>
+                      openComic(context, saved, read: false, heroID: 90),
+                ),
+                SimpleComicTile(
+                  key: const Key('unrelated-history'),
+                  comic: otherHistory,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    Finder imageIn(Finder scope) =>
+        find.descendant(of: scope, matching: find.byType(AnimatedImage));
+    ImageProvider thumbnailIn(Finder scope) =>
+        tester.widget<AnimatedImage>(imageIn(scope)).image;
+    final firstThumbnail = thumbnailIn(mainTile);
+    final otherKey = await thumbnailIn(
+      otherTile,
+    ).obtainKey(ImageConfiguration.empty);
+    expect(await _decodedImageSize(tester, firstThumbnail), const Size(20, 30));
+    final oldKey = await firstThumbnail.obtainKey(ImageConfiguration.empty);
+
+    await runWidgetIo(tester, () async {
+      final result = await manager.batchDeleteComics([first], false, false);
+      expect(result.deleted, 1);
+    });
+    await tester.pump();
+    expect(imageIn(mainTile), findsNothing);
+    expect(fixture.histories.find(id, offlineType), isNotNull);
+    expect(
+      PaintingBinding.instance.imageCache.statusForKey(oldKey).tracked,
+      isFalse,
+    );
+    expect(
+      await thumbnailIn(otherTile).obtainKey(ImageConfiguration.empty),
+      otherKey,
+    );
+
+    await runWidgetIo(tester, () => manager.add(second));
+    await tester.pump();
+    final newThumbnail = thumbnailIn(mainTile);
+    final newKey = await newThumbnail.obtainKey(ImageConfiguration.empty);
+    expect(newKey, isNot(oldKey));
+    expect(await _decodedImageSize(tester, newThumbnail), const Size(27, 11));
+    expect(
+      await thumbnailIn(otherTile).obtainKey(ImageConfiguration.empty),
+      otherKey,
+    );
+
+    await tester.tap(
+      find.descendant(of: mainTile, matching: find.byType(AnimatedTapRegion)),
+    );
+    await _waitForText(tester, 'Read');
+    await tester.pump(const Duration(milliseconds: 400));
+    final detailImage = thumbnailIn(find.byType(ComicPage));
+    expect(await detailImage.obtainKey(ImageConfiguration.empty), newKey);
+    expect(await _decodedImageSize(tester, detailImage), const Size(27, 11));
+  }, skip: !isSqliteAvailable());
+
+  for (final failOld in [false, true]) {
+    testWidgets('同路径换封面隔离迟到的旧加载和导出（oldFails=$failOld）', (tester) async {
+      const cover = '${_remoteCoverDirectory}cover.png';
+      final fixture = await _createFixture(
+        tester,
+        grouped: false,
+        sourceKey: RemoteLibrarySource.sourceKey,
+        loadComicDetails: RemoteLibrarySource.loadComicInfo,
+      );
+      final oldBytes = img.encodePng(img.Image(width: 12, height: 15));
+      final newBytes = img.encodePng(img.Image(width: 960, height: 1440));
+      final ops = _CoverActionOps()
+        ..files[cover] = oldBytes
+        ..files['${_remoteCoverDirectory}001.png'] = oldBytes;
+      final localFile = File('${App.cachePath}/replacement.png')
+        ..writeAsBytesSync(newBytes);
+      final exported = File('${App.cachePath}/exported.png');
+      const picker = MethodChannel('plugins.flutter.io/file_selector');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final requestsStarted = Completer<void>();
+      final release = Completer<void>();
+      final changed = Completer<void>();
+      var blockedRequests = 0;
+      var holdOld = false;
+      LocalFavoritesManager.cache = null;
+      final favorites = LocalFavoritesManager();
+      registerShowMessageHandler((_, message) {
+        if (!changed.isCompleted && message == 'Cover updated') {
+          changed.complete();
+        }
+      });
+      final imageCache = PaintingBinding.instance.imageCache;
+      addTearDown(() async {
+        if (!release.isCompleted) release.complete();
+        messenger.setMockMethodCallHandler(picker, null);
+        registerShowMessageHandler(
+          (context, message) => showToast(context: context, message: message),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await runWidgetIo(tester, () async {
+          await ImageDownloader.debugFlushImageCacheWrites();
+          await CacheManager.resetForTesting();
+          await RemoteLibrarySource.resetCacheForTesting();
+          await favorites.waitForPendingReads();
+        });
+        RemoteLibrarySource.resetOps();
+        ImageDownloader.debugResetSourceImageLoading();
+        imageCache.clear();
+        imageCache.clearLiveImages();
+        favorites.close();
+      });
+      await runWidgetIo(tester, () async {
+        await CacheManager.resetForTesting();
+        await RemoteLibrarySource.resetCacheForTesting();
+        await favorites.init(reconcileReadingBinding: false);
+      });
+      CacheManager.debugDisableInitialScan = true;
+      RemoteLibrarySource.ops = ops;
+      appdata.settings['webdavComicLibrary'] = [
+        'https://example.com/dav',
+        'user',
+        'pass',
+      ];
+      appdata.settings['webdavComicLibraryPath'] = '/manga/';
+      messenger.setMockMethodCallHandler(
+        picker,
+        (call) async => switch (call.method) {
+          'openFile' => [localFile.path],
+          'getSavePath' => exported.path,
+          _ => throw StateError('Unexpected picker request ${call.method}'),
+        },
+      );
+      ImageDownloader.configureSourceImageLoading(
+        thumbnailLoadingConfig: (_, path) => {
+          'loadBytes': (CancelToken _) async {
+            final bytes = ops.files[path]!;
+            if (holdOld && path == cover) {
+              if (++blockedRequests == 2) requestsStarted.complete();
+              await release.future;
+              if (failOld) throw StateError('old download failed');
+            }
+            return bytes;
+          },
+        },
+      );
+      await tester.pumpWidget(fixture.page);
+      await _waitForText(tester, 'Read');
+      final tappableCover = find.ancestor(
+        of: _cachedCoverWithUrl(cover),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is GestureDetector &&
+              widget.onLongPress != null &&
+              widget.onTap != null,
+        ),
+      );
+      await tester.tap(tappableCover);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      CachedImageProvider viewerProvider() =>
+          tester.widget<PhotoView>(find.byType(PhotoView)).imageProvider
+              as CachedImageProvider;
+      final old = viewerProvider();
+      expect(await _decodedImageSize(tester, old), const Size(12, 15));
+      const oldWidth = 320;
+      final exportSource = CachedImageProvider(
+        cover,
+        sourceKey: fixture.sourceKey,
+      );
+      await runWidgetIo(tester, () async {
+        await CacheManager().delete(old.diskCacheKey);
+        await CacheManager().delete(exportSource.diskCacheKey);
+      });
+      holdOld = true;
+      final oldStream = CancellableResizeImage(
+        old,
+        width: oldWidth,
+      ).resolve(ImageConfiguration.empty);
+      final stale = Completer<Object>();
+      final listener = ImageStreamListener(
+        (info, _) {
+          info.dispose();
+          if (!stale.isCompleted) stale.complete('unexpected old frame');
+        },
+        onError: (error, _) {
+          if (!stale.isCompleted) stale.complete(error);
+        },
+      );
+      oldStream.addListener(listener);
+      addTearDown(() => oldStream.removeListener(listener));
+      final saving = saveComicCover(exportSource);
+      await _pumpAsyncWork(tester, requestsStarted.future);
+      holdOld = false;
+      await tester.tap(find.byTooltip('Replace cover'));
+      await _pumpAsyncWork(tester, changed.future);
+      final current = viewerProvider();
+      expect(current.url, old.url);
+      expect(current.key, isNot(old.key));
+      final updatedThumb = CancellableResizeImage(current, width: oldWidth);
+      expect(
+        await _decodedImageSize(tester, updatedThumb),
+        const Size(320, 480),
+      );
+      final newCacheKey = await updatedThumb.obtainKey(
+        ImageConfiguration.empty,
+      );
+
+      release.complete();
+      expect(await _pumpAsyncWork(tester, stale.future), isA<StateError>());
+      await _pumpAsyncWork(tester, saving);
+      final export = img.decodePng(
+        await tester.runAsync(exported.readAsBytes) ?? Uint8List(0),
+      )!;
+      expect((export.width, export.height), (960, 1440));
+      await runWidgetIo(tester, () async {
+        expect(await exported.readAsBytes(), newBytes);
+        for (final key in [old.diskCacheKey, exportSource.diskCacheKey]) {
+          final file = await CacheManager().findCache(key);
+          expect(await file?.readAsBytes(), newBytes);
+        }
+      });
+      expect(imageCache.statusForKey(newCacheKey).keepAlive, isTrue);
+
+      App.rootNavigatorKey.currentState!.pop();
+      await tester.pumpAndSettle();
+      await tester.tap(tappableCover);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        await _decodedImageSize(tester, viewerProvider()),
+        const Size(960, 1440),
+      );
+    }, skip: !isSqliteAvailable());
+  }
 
   testWidgets('云端封面查看器的替换与恢复同步详情、缓存和已有收藏历史', (tester) async {
     const defaultCover = '${_remoteCoverDirectory}001.png';
@@ -1671,8 +2171,8 @@ void main() {
       expect(persisted.readDurationMs, 1234);
     }
 
-    List<ImageProvider> seedMemoryCache(String path) {
-      final keys = <ImageProvider>[
+    Future<List<Object>> seedMemoryCache(String path) async {
+      final providers = <ImageProvider>[
         CachedImageProvider(
           path,
           sourceKey: fixture.sourceKey,
@@ -1680,6 +2180,15 @@ void main() {
         ),
         CachedImageProvider(path, sourceKey: fixture.sourceKey),
         HistoryImageProvider(history),
+      ];
+      final keys = <Object>[
+        ...providers,
+        for (final provider in providers)
+          for (final width in [320, 480, 640])
+            await ResizeImage(
+              provider,
+              width: width,
+            ).obtainKey(ImageConfiguration.empty),
       ];
       for (final key in keys) {
         imageCache.putIfAbsent(
@@ -1708,13 +2217,6 @@ void main() {
             expect(await file?.readAsBytes(), bytes, reason: key);
           }
         });
-
-    Finder detailsCover(String path) => find.byWidgetPredicate(
-      (widget) =>
-          widget is AnimatedImage &&
-          widget.image is CachedImageProvider &&
-          (widget.image as CachedImageProvider).url == path,
-    );
 
     Future<Size> decodeCover(ImageProvider provider) async {
       final stream = provider.resolve(const ImageConfiguration());
@@ -1750,7 +2252,7 @@ void main() {
 
     Future<void> openViewer(String cover) async {
       final tapTarget = find.ancestor(
-        of: detailsCover(cover),
+        of: _cachedCoverWithUrl(cover),
         matching: find.byWidgetPredicate(
           (widget) =>
               widget is GestureDetector &&
@@ -1765,7 +2267,7 @@ void main() {
     }
 
     final originalCover = tester.widget<AnimatedImage>(
-      detailsCover(defaultCover),
+      _cachedCoverWithUrl(defaultCover),
     );
     expect(await decodeCover(originalCover.image), const Size(4, 6));
     await tester.tap(find.byIcon(Icons.more_horiz));
@@ -1778,7 +2280,7 @@ void main() {
     await openViewer(defaultCover);
     expect(find.byTooltip('Replace cover'), findsOneWidget);
     expect(find.byTooltip('Restore default cover'), findsNothing);
-    final beforeReplace = seedMemoryCache(defaultCover);
+    final beforeReplace = await seedMemoryCache(defaultCover);
     final replaceNotice = pendingNotice = Completer<String>();
     await tester.tap(find.byTooltip('Replace cover'));
     expect(await _pumpAsyncWork(tester, replaceNotice.future), 'Cover updated');
@@ -1797,7 +2299,7 @@ void main() {
 
     App.rootNavigatorKey.currentState!.pop();
     await tester.pumpAndSettle();
-    expect(detailsCover(customCover), findsOneWidget);
+    expect(_cachedCoverWithUrl(customCover), findsOneWidget);
     await tester.tap(find.byIcon(Icons.more_horiz));
     await tester.pumpAndSettle();
     expect(find.text('Replace cover'), findsOneWidget);
@@ -1806,7 +2308,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await openViewer(customCover);
-    final beforeRestore = seedMemoryCache(customCover);
+    final beforeRestore = await seedMemoryCache(customCover);
     final restoreNotice = pendingNotice = Completer<String>();
     await tester.tap(find.byTooltip('Restore default cover'));
     await tester.pumpAndSettle();
@@ -1830,8 +2332,1247 @@ void main() {
     expect(networkCache.getCache(cachedUri), isNull);
     App.rootNavigatorKey.currentState!.pop();
     await tester.pumpAndSettle();
-    expect(detailsCover(defaultCover), findsOneWidget);
+    expect(_cachedCoverWithUrl(defaultCover), findsOneWidget);
   }, skip: !isSqliteAvailable());
+
+  testWidgets('本地封面查看器在后台元数据更新后同步刷新并可正常保存', (tester) async {
+    final fixture = await _createFixture(tester, grouped: false);
+    final manager = LocalManager();
+    final comicDir = Directory('${App.cachePath}/local-viewer-update')
+      ..createSync(recursive: true);
+    final coverImage = img.Image(width: 22, height: 34);
+    img.fill(coverImage, color: img.ColorRgb8(210, 40, 60));
+    final coverBytes = img.encodePng(coverImage);
+    File('${comicDir.path}/cover.png').writeAsBytesSync(coverBytes);
+
+    final createdAt = DateTime(2026, 2, 1);
+    final local = LocalComic(
+      id: 'local-viewer-meta',
+      title: 'Local Viewer Comic',
+      subtitle: 'Original Author',
+      tags: const ['TagA'],
+      directory: comicDir.path,
+      chapters: null,
+      cover: 'cover.png',
+      comicType: ComicType.local,
+      downloadedChapters: const [],
+      createdAt: createdAt,
+    );
+    await runWidgetIo(tester, () => manager.add(local));
+
+    final exported = File('${App.cachePath}/local-viewer-exported.png');
+    const picker = MethodChannel('plugins.flutter.io/file_selector');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final notices = <String>[];
+    registerShowMessageHandler((_, message) => notices.add(message));
+    messenger.setMockMethodCallHandler(picker, (call) async {
+      expect(call.method, 'getSavePath');
+      return exported.path;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(picker, null);
+      registerShowMessageHandler(
+        (context, message) => showToast(context: context, message: message),
+      );
+    });
+
+    await tester.pumpWidget(
+      fixture.withHome(
+        ComicPage(id: local.id, sourceKey: local.sourceKey, title: local.title),
+      ),
+    );
+    await _waitForText(tester, 'Read');
+
+    final coverFinder = find.byWidgetPredicate(
+      (widget) =>
+          widget is AnimatedImage &&
+          widget.image is ResizeImage &&
+          (widget.image as ResizeImage).imageProvider
+              is LocalComicImageProvider,
+    );
+    await tester.tap(
+      find.ancestor(
+        of: coverFinder,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is GestureDetector &&
+              widget.onTap != null &&
+              widget.onLongPress != null,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(ComicCoverViewer), findsOneWidget);
+
+    LocalComicImageProvider viewerProvider() =>
+        tester.widget<PhotoView>(find.byType(PhotoView)).imageProvider
+            as LocalComicImageProvider;
+    final before = viewerProvider();
+    expect(await _decodedImageSize(tester, before), const Size(22, 34));
+
+    // 后台仅更新元数据，触发本地封面索引版本递增并驱逐旧原图缓存。
+    await runWidgetIo(
+      tester,
+      () => manager.updateImportedDetails(
+        LocalComic(
+          id: local.id,
+          title: local.title,
+          subtitle: 'Updated Author',
+          tags: const ['TagA', 'ScrapedTag'],
+          directory: comicDir.path,
+          chapters: null,
+          cover: 'cover.png',
+          comicType: ComicType.local,
+          downloadedChapters: const [],
+          createdAt: createdAt,
+          description: 'Scraped description',
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final after = viewerProvider();
+    expect(after.version, greaterThan(before.version));
+    expect(after, same(manager.findIndexedCover(local.id, local.comicType)));
+
+    await tester.tap(find.byTooltip('Save Image'));
+    for (var i = 0; i < 100 && !exported.existsSync(); i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(notices, isEmpty);
+    expect(exported.existsSync(), isTrue);
+    final savedBytes = await tester.runAsync(exported.readAsBytes);
+    final decoded = img.decodePng(savedBytes!)!;
+    expect((decoded.width, decoded.height), (22, 34));
+    final pixel = decoded.getPixel(0, 0);
+    expect((pixel.r, pixel.g, pixel.b), (210, 40, 60));
+  }, skip: !isSqliteAvailable());
+
+  for (final insertReplacement in [false, true]) {
+    testWidgets(
+      '本地封面查看器在作品删除后拒绝保存并提示失败（reinsert=$insertReplacement）',
+      (tester) async {
+        final fixture = await _createFixture(tester, grouped: false);
+        final manager = LocalManager();
+        final dirA = Directory('${App.cachePath}/local-del-a')
+          ..createSync(recursive: true);
+        final dirB = Directory('${App.cachePath}/local-del-b')
+          ..createSync(recursive: true);
+        final imageA = img.Image(width: 18, height: 24);
+        img.fill(imageA, color: img.ColorRgb8(200, 30, 30));
+        File('${dirA.path}/cover.png').writeAsBytesSync(img.encodePng(imageA));
+        final imageB = img.Image(width: 30, height: 14);
+        img.fill(imageB, color: img.ColorRgb8(30, 180, 50));
+        File('${dirB.path}/cover.png').writeAsBytesSync(img.encodePng(imageB));
+
+        final comicA = LocalComic(
+          id: 'local-del-target',
+          title: 'Deleted Comic',
+          subtitle: '',
+          tags: const [],
+          directory: dirA.path,
+          chapters: null,
+          cover: 'cover.png',
+          comicType: ComicType.local,
+          downloadedChapters: const [],
+          createdAt: DateTime(2026, 3, 1),
+        );
+        await runWidgetIo(tester, () => manager.add(comicA));
+        final initialProvider = manager.findIndexedCover(
+          comicA.id,
+          comicA.comicType,
+        )!;
+
+        final exported = File('${App.cachePath}/should-not-export.png');
+        var savePickerCalls = 0;
+        const picker = MethodChannel('plugins.flutter.io/file_selector');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final notice = Completer<String>();
+        registerShowMessageHandler((_, message) {
+          if (!notice.isCompleted) notice.complete(message);
+        });
+        messenger.setMockMethodCallHandler(picker, (call) async {
+          savePickerCalls++;
+          return exported.path;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(picker, null);
+          registerShowMessageHandler(
+            (context, message) => showToast(context: context, message: message),
+          );
+        });
+
+        await tester.pumpWidget(
+          fixture.withHome(
+            ComicCoverViewer(
+              imageProvider: initialProvider,
+              title: comicA.title,
+              heroTag: 'deleted-local-cover',
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          await _decodedImageSize(tester, initialProvider),
+          const Size(18, 24),
+        );
+
+        await runWidgetIo(tester, () async {
+          manager.remove(comicA.id, comicA.comicType);
+          if (insertReplacement) {
+            await manager.add(
+              LocalComic(
+                id: comicA.id,
+                title: 'Replacement Comic',
+                subtitle: '',
+                tags: const [],
+                directory: dirB.path,
+                chapters: null,
+                cover: 'cover.png',
+                comicType: ComicType.local,
+                downloadedChapters: const [],
+                createdAt: DateTime(2026, 3, 2),
+              ),
+            );
+          }
+        });
+        await tester.pump();
+
+        await tester.tap(find.byTooltip('Save Image'));
+        expect(await _pumpAsyncWork(tester, notice.future), 'Error');
+        expect(savePickerCalls, 0);
+        expect(exported.existsSync(), isFalse);
+        expect(tester.takeException(), isNull);
+      },
+      skip: !isSqliteAvailable(),
+    );
+  }
+
+  testWidgets('带远端 URL 的收藏卡片走本地兜底后删除重下不命中旧分桶且跨类型隔离', (tester) async {
+    final fixture = await _createFixture(tester, grouped: false);
+    final manager = LocalManager();
+    final imageCache = PaintingBinding.instance.imageCache;
+    const id = 'fav-fallback-shared';
+    const remoteUrl = 'https://example.invalid/favorite-cover.png';
+    final typeA = ComicType.fromKey('fav_source_a');
+    final typeB = ComicType.fromKey('fav_source_b');
+
+    Future<Uint8List> solidPng(
+      int width,
+      int height,
+      int r,
+      int g,
+      int b,
+    ) async {
+      final image = img.Image(width: width, height: height);
+      img.fill(image, color: img.ColorRgb8(r, g, b));
+      return img.encodePng(image);
+    }
+
+    LocalComic makeLocal(ComicType type, String file) => LocalComic(
+      id: id,
+      title: 'Local $type',
+      subtitle: '',
+      tags: const [],
+      directory: App.cachePath,
+      chapters: null,
+      cover: file,
+      comicType: type,
+      downloadedChapters: const [],
+      createdAt: DateTime(2026, 4, 1),
+    );
+
+    final localA1 = makeLocal(typeA, 'fav_a1.png');
+    final localA2 = makeLocal(typeA, 'fav_a2.png');
+    final localB = makeLocal(typeB, 'fav_b.png');
+    final favA = FavoriteItem(
+      id: id,
+      name: 'Favorite A',
+      coverPath: remoteUrl,
+      author: 'Author A',
+      type: typeA,
+      tags: const [],
+    );
+    final favB = FavoriteItem(
+      id: id,
+      name: 'Favorite B',
+      coverPath: remoteUrl,
+      author: 'Author B',
+      type: typeB,
+      tags: const [],
+    );
+    final favWithoutLocal = FavoriteItem(
+      id: 'remote-only-fav',
+      name: 'Remote Only',
+      coverPath: remoteUrl,
+      author: 'Author R',
+      type: typeA,
+      tags: const [],
+    );
+
+    await runWidgetIo(tester, () async {
+      await CacheManager.resetForTesting();
+      await localA1.coverFile.writeAsBytes(await solidPng(20, 30, 220, 20, 20));
+      await localA2.coverFile.writeAsBytes(await solidPng(36, 18, 20, 200, 40));
+      await localB.coverFile.writeAsBytes(await solidPng(24, 32, 20, 40, 220));
+      await manager.add(localA1);
+      await manager.add(localB);
+    });
+    CacheManager.debugDisableInitialScan = true;
+    // 模拟离线：远端下载失败，且磁盘无远端缓存，强制走本地兜底图。
+    ImageDownloader.configureSourceImageLoading(
+      thumbnailLoadingConfig: (_, _) => {
+        'loadBytes': (CancelToken _) async =>
+            throw StateError('offline: remote unavailable'),
+      },
+    );
+    configureComicWidgets(
+      tileImageProviderResolver: debugResolveComicTileImageProvider,
+      coverChanges: manager.coverChanges,
+    );
+    addTearDown(() async {
+      configureComicWidgets();
+      ImageDownloader.debugResetSourceImageLoading();
+      await runWidgetIo(tester, () => CacheManager.resetForTesting());
+      imageCache.clear();
+      imageCache.clearLiveImages();
+    });
+
+    // 无本地作品时，远端收藏卡片保持与普通远端图片相同的缓存键（不退化复用）。
+    final remoteOnlyProvider =
+        debugResolveComicTileImageProvider(favWithoutLocal)
+            as CachedImageProvider;
+    final plainRemoteProvider = CachedImageProvider(
+      remoteUrl,
+      sourceKey: favWithoutLocal.sourceKey,
+      cid: favWithoutLocal.id,
+    );
+    expect(remoteOnlyProvider, plainRemoteProvider);
+
+    Widget buildFavoritesPage() => fixture.withHome(
+      Scaffold(
+        body: Row(
+          children: [
+            SimpleComicTile(key: const Key('fav-tile-a'), comic: favA),
+            SimpleComicTile(key: const Key('fav-tile-b'), comic: favB),
+          ],
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(buildFavoritesPage());
+
+    Finder imageIn(Finder scope) =>
+        find.descendant(of: scope, matching: find.byType(AnimatedImage));
+    ImageProvider providerIn(Finder scope) =>
+        tester.widget<AnimatedImage>(imageIn(scope)).image;
+    final tileA = find.byKey(const Key('fav-tile-a'));
+    final tileB = find.byKey(const Key('fav-tile-b'));
+
+    final firstProviderA = providerIn(tileA);
+    final firstProviderB = providerIn(tileB);
+    final firstKeyA = await firstProviderA.obtainKey(ImageConfiguration.empty);
+    final firstKeyB = await firstProviderB.obtainKey(ImageConfiguration.empty);
+    expect(firstKeyA, isNot(firstKeyB));
+    expect(await _decodedImageSize(tester, firstProviderA), const Size(20, 30));
+    expect(await _decodedImageSize(tester, firstProviderB), const Size(24, 32));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    // 保留收藏，删除 A 的本地下载并以相同 (id, typeA) 重新下载不同尺寸/颜色封面。
+    await runWidgetIo(tester, () async {
+      final deleted = await manager.batchDeleteComics([localA1], false, false);
+      expect(deleted.deleted, 1);
+    });
+    await tester.pump();
+    expect(imageCache.statusForKey(firstKeyA).tracked, isFalse);
+    expect(
+      await providerIn(tileB).obtainKey(ImageConfiguration.empty),
+      firstKeyB,
+    );
+
+    await runWidgetIo(tester, () => manager.add(localA2));
+    await tester.pump();
+    final updatedProviderA = providerIn(tileA);
+    final updatedKeyA = await updatedProviderA.obtainKey(
+      ImageConfiguration.empty,
+    );
+    expect(updatedKeyA, isNot(firstKeyA));
+    expect(
+      await _decodedImageSize(tester, updatedProviderA),
+      const Size(36, 18),
+    );
+    await tester.pump(const Duration(milliseconds: 250));
+    final rawA = tester.widget<RawImage>(
+      find.descendant(of: tileA, matching: find.byType(RawImage)),
+    );
+    expect((rawA.image!.width, rawA.image!.height), (36, 18));
+
+    // 修改/删除类型 B 不污染类型 A。
+    await runWidgetIo(tester, () async {
+      manager.remove(localB.id, localB.comicType);
+    });
+    await tester.pump();
+    expect(
+      await providerIn(tileA).obtainKey(ImageConfiguration.empty),
+      updatedKeyA,
+    );
+    expect(
+      await _decodedImageSize(tester, providerIn(tileA)),
+      const Size(36, 18),
+    );
+
+    // 离开并重进收藏页：重建后依然展示新封面，不命中旧分桶。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await tester.pumpWidget(buildFavoritesPage());
+    final reopenedProviderA = providerIn(tileA);
+    final reopenedKeyA = await reopenedProviderA.obtainKey(
+      ImageConfiguration.empty,
+    );
+    expect(reopenedKeyA, updatedKeyA);
+    expect(reopenedKeyA, isNot(firstKeyA));
+    expect(
+      await _decodedImageSize(tester, reopenedProviderA),
+      const Size(36, 18),
+    );
+  }, skip: !isSqliteAvailable());
+
+  testWidgets('云端换图上传被 403 拒绝时保留原有离线缓存与版本，且并发不回滚新版本', (tester) async {
+    const cover = '${_remoteCoverDirectory}cover.png';
+    final oldBytes = img.encodePng(img.Image(width: 10, height: 14));
+    final newBytes = img.encodePng(img.Image(width: 20, height: 28));
+    final fixture = await _createFixture(
+      tester,
+      grouped: false,
+      sourceKey: RemoteLibrarySource.sourceKey,
+      loadComicDetails: RemoteLibrarySource.loadComicInfo,
+    );
+    final ops = _CoverActionOps()
+      ..files[cover] = oldBytes
+      ..files['${_remoteCoverDirectory}001.png'] = oldBytes
+      ..onUpload = (_, remotePath) async {
+        throw RemoteLibraryAuthenticationException(remotePath, statusCode: 403);
+      };
+    final localFile = File('${App.cachePath}/rejected-cover.png')
+      ..writeAsBytesSync(newBytes);
+    const picker = MethodChannel('plugins.flutter.io/file_selector');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final imageCache = PaintingBinding.instance.imageCache;
+    Completer<String>? pendingNotice;
+    registerShowMessageHandler((_, message) {
+      final notice = pendingNotice;
+      if (notice != null && !notice.isCompleted) notice.complete(message);
+    });
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(picker, null);
+      registerShowMessageHandler(
+        (context, message) => showToast(context: context, message: message),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      ImageDownloader.cancelAllLoadingImages();
+      await runWidgetIo(tester, () async {
+        await ImageDownloader.debugFlushImageCacheWrites();
+        await CacheManager.resetForTesting();
+        await RemoteLibrarySource.resetCacheForTesting();
+      });
+      RemoteLibrarySource.resetOps();
+      ImageDownloader.debugResetSourceImageLoading();
+      imageCache.clear();
+      imageCache.clearLiveImages();
+    });
+    await runWidgetIo(tester, () async {
+      await RemoteLibrarySource.resetCacheForTesting();
+      await CacheManager.resetForTesting();
+    });
+    CacheManager.debugDisableInitialScan = true;
+    RemoteLibrarySource.ops = ops;
+    appdata.settings['webdavComicLibrary'] = [
+      'https://example.com/dav',
+      'user',
+      'pass',
+    ];
+    appdata.settings['webdavComicLibraryPath'] = '/manga/';
+    messenger.setMockMethodCallHandler(
+      picker,
+      (call) async => [localFile.path],
+    );
+    var networkDisabled = false;
+    ImageDownloader.configureSourceImageLoading(
+      thumbnailLoadingConfig: (_, path) => {
+        'loadBytes': (CancelToken _) async {
+          if (networkDisabled) throw StateError('offline');
+          return ops.files[path]!;
+        },
+      },
+    );
+
+    final diskKeyWithCid = ThumbnailCacheVersion.diskKey(
+      cover,
+      fixture.sourceKey,
+      fixture.comicId,
+    );
+    final diskKeyWithoutCid = ThumbnailCacheVersion.diskKey(
+      cover,
+      fixture.sourceKey,
+      null,
+    );
+    await runWidgetIo(tester, () async {
+      await CacheManager().writeCache(diskKeyWithCid, oldBytes);
+      await CacheManager().writeCache(diskKeyWithoutCid, oldBytes);
+    });
+
+    await tester.pumpWidget(fixture.page);
+    await _waitForText(tester, 'Read');
+    await tester.tap(
+      find.ancestor(
+        of: _cachedCoverWithUrl(cover),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is GestureDetector &&
+              widget.onTap != null &&
+              widget.onLongPress != null,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final beforeProvider =
+        tester.widget<PhotoView>(find.byType(PhotoView)).imageProvider
+            as CachedImageProvider;
+    final versionBefore = ThumbnailCacheVersion.of(cover, fixture.sourceKey);
+
+    final errorNotice = pendingNotice = Completer<String>();
+    await tester.tap(find.byTooltip('Replace cover'));
+    expect(
+      await _pumpAsyncWork(tester, errorNotice.future),
+      contains('Could not replace cover'),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // 403 拒绝未改动远端：两种磁盘缓存键完整保留，版本恢复且离线仍可读原图。
+    expect(
+      ThumbnailCacheVersion.of(cover, fixture.sourceKey),
+      same(versionBefore),
+    );
+    networkDisabled = true;
+    await runWidgetIo(tester, () async {
+      for (final key in [diskKeyWithCid, diskKeyWithoutCid]) {
+        final file = await CacheManager().findCache(key);
+        expect(await file?.readAsBytes(), oldBytes, reason: key);
+      }
+      expect(await beforeProvider.loadOriginalBytes(), oldBytes);
+    });
+    expect(await _decodedImageSize(tester, beforeProvider), const Size(10, 14));
+
+    // 验证并发抢占保护：若已有更新的 ThumbnailCacheUpdate 接管，旧 rollback 不得覆盖新版本。
+    const concurrentPath = '/manga/concurrent/cover.png';
+    final initialVer = ThumbnailCacheVersion.of(
+      concurrentPath,
+      fixture.sourceKey,
+    );
+    final update1 = ThumbnailCacheUpdate(fixture.sourceKey)
+      ..include([concurrentPath]);
+    final update2 = ThumbnailCacheUpdate(fixture.sourceKey)
+      ..include([concurrentPath]);
+    final ver2 = ThumbnailCacheVersion.of(concurrentPath, fixture.sourceKey);
+    expect(ver2, isNot(same(initialVer)));
+    update1.rollback();
+    expect(
+      ThumbnailCacheVersion.of(concurrentPath, fixture.sourceKey),
+      same(ver2),
+    );
+    update2.finish();
+  }, skip: !isSqliteAvailable());
+
+  testWidgets('云端换图上传成功后刷新失败时查看器与详情页同步展示并保存新图（同扩展名）', (tester) async {
+    const cover = '${_remoteCoverDirectory}cover.png';
+    final oldImage = img.Image(width: 10, height: 14);
+    img.fill(oldImage, color: img.ColorRgb8(210, 40, 40));
+    final oldBytes = img.encodePng(oldImage);
+    final newImage = img.Image(width: 24, height: 30);
+    img.fill(newImage, color: img.ColorRgb8(30, 180, 70));
+    final newBytes = img.encodePng(newImage);
+    final fixture = await _createFixture(
+      tester,
+      grouped: false,
+      sourceKey: RemoteLibrarySource.sourceKey,
+      loadComicDetails: RemoteLibrarySource.loadComicInfo,
+    );
+    var failRefreshReadDir = false;
+    final ops = _CoverActionOps()
+      ..files[cover] = oldBytes
+      ..files['${_remoteCoverDirectory}001.png'] = oldBytes;
+    ops.onUpload = (localPath, remotePath) async {
+      ops.files[remotePath] = await File(localPath).readAsBytes();
+      failRefreshReadDir = true;
+    };
+    ops.onReadDir = (remotePath, refresh) async {
+      if (failRefreshReadDir && remotePath == _remoteCoverDirectory) {
+        throw StateError('directory refresh failed after upload');
+      }
+      if (remotePath == '/manga/') {
+        return const [
+          RemoteLibraryEntry(
+            name: 'flat-comic',
+            isDirectory: true,
+            eTag: 'directory',
+          ),
+        ];
+      }
+      return [
+        for (final entry in ops.files.entries)
+          RemoteLibraryEntry(
+            name: entry.key.substring(remotePath.length),
+            isDirectory: false,
+            size: entry.value.length,
+            eTag: 'file-${entry.value.length}',
+          ),
+      ];
+    };
+
+    final localFile = File('${App.cachePath}/refresh-fail-cover.png')
+      ..writeAsBytesSync(newBytes);
+    final exported = File('${App.cachePath}/refresh-fail-exported.png');
+    const picker = MethodChannel('plugins.flutter.io/file_selector');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final imageCache = PaintingBinding.instance.imageCache;
+    Completer<String>? pendingNotice;
+    registerShowMessageHandler((_, message) {
+      final notice = pendingNotice;
+      if (notice != null && !notice.isCompleted) notice.complete(message);
+    });
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(picker, null);
+      registerShowMessageHandler(
+        (context, message) => showToast(context: context, message: message),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      ImageDownloader.cancelAllLoadingImages();
+      await runWidgetIo(tester, () async {
+        await ImageDownloader.debugFlushImageCacheWrites();
+        await CacheManager.resetForTesting();
+        await RemoteLibrarySource.resetCacheForTesting();
+      });
+      RemoteLibrarySource.resetOps();
+      ImageDownloader.debugResetSourceImageLoading();
+      imageCache.clear();
+      imageCache.clearLiveImages();
+    });
+    await runWidgetIo(tester, () async {
+      await RemoteLibrarySource.resetCacheForTesting();
+      await CacheManager.resetForTesting();
+    });
+    CacheManager.debugDisableInitialScan = true;
+    RemoteLibrarySource.ops = ops;
+    appdata.settings['webdavComicLibrary'] = [
+      'https://example.com/dav',
+      'user',
+      'pass',
+    ];
+    appdata.settings['webdavComicLibraryPath'] = '/manga/';
+    messenger.setMockMethodCallHandler(picker, (call) async {
+      if (call.method == 'getSavePath') return exported.path;
+      return [localFile.path];
+    });
+    ImageDownloader.configureSourceImageLoading(
+      thumbnailLoadingConfig: (_, path) => {
+        'loadBytes': (CancelToken _) async => ops.files[path]!,
+      },
+    );
+
+    final diskKeyWithCid = ThumbnailCacheVersion.diskKey(
+      cover,
+      fixture.sourceKey,
+      fixture.comicId,
+    );
+    final diskKeyWithoutCid = ThumbnailCacheVersion.diskKey(
+      cover,
+      fixture.sourceKey,
+      null,
+    );
+    await runWidgetIo(tester, () async {
+      await CacheManager().writeCache(diskKeyWithCid, oldBytes);
+      await CacheManager().writeCache(diskKeyWithoutCid, oldBytes);
+    });
+
+    await tester.pumpWidget(fixture.page);
+    await _waitForText(tester, 'Read');
+    await tester.tap(
+      find.ancestor(
+        of: _cachedCoverWithUrl(cover),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is GestureDetector &&
+              widget.onTap != null &&
+              widget.onLongPress != null,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final oldProvider =
+        tester.widget<PhotoView>(find.byType(PhotoView)).imageProvider
+            as CachedImageProvider;
+    final versionBefore = ThumbnailCacheVersion.of(cover, fixture.sourceKey);
+    expect(await _decodedImageSize(tester, oldProvider), const Size(10, 14));
+
+    final errorNotice = pendingNotice = Completer<String>();
+    await tester.tap(find.byTooltip('Replace cover'));
+    expect(
+      await _pumpAsyncWork(tester, errorNotice.future),
+      contains('远端封面已变更'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 留在已打开的 ComicCoverViewer 中直接核对 PhotoView、渲染帧与保存导出均为新图。
+    expect(
+      ThumbnailCacheVersion.of(cover, fixture.sourceKey),
+      isNot(same(versionBefore)),
+    );
+    expect(imageCache.containsKey(oldProvider), isFalse);
+    final viewerProvider =
+        tester.widget<PhotoView>(find.byType(PhotoView)).imageProvider
+            as CachedImageProvider;
+    expect(viewerProvider.url, cover);
+    expect(viewerProvider.key, isNot(oldProvider.key));
+
+    final viewerRawImage = await _waitForRenderedRawImage(
+      tester,
+      find.descendant(
+        of: find.byType(PhotoView),
+        matching: find.byType(RawImage),
+      ),
+      expectedWidth: 24,
+      expectedHeight: 30,
+    );
+    expect(await _firstPixelRgb(tester, viewerRawImage), (30, 180, 70));
+
+    await tester.tap(find.byTooltip('Save Image'));
+    await _waitForFile(tester, exported);
+    final savedBytes = await tester.runAsync(exported.readAsBytes);
+    final savedImage = img.decodePng(savedBytes!)!;
+    expect((savedImage.width, savedImage.height), (24, 30));
+    final savedPixel = savedImage.getPixel(0, 0);
+    expect((savedPixel.r, savedPixel.g, savedPixel.b), (30, 180, 70));
+
+    // 返回真实 ComicPage 详情页，确认真实封面组件也已展示新图。
+    App.rootNavigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    final detailCover = _cachedCoverWithUrl(cover);
+    expect(detailCover, findsOneWidget);
+    final detailRawImage = await _waitForRenderedRawImage(
+      tester,
+      find.descendant(of: detailCover, matching: find.byType(RawImage)),
+      expectedWidth: 24,
+      expectedHeight: 30,
+    );
+    expect(await _firstPixelRgb(tester, detailRawImage), (30, 180, 70));
+  }, skip: !isSqliteAvailable());
+
+  testWidgets('云端换图跨扩展名上传成功且删旧图后刷新失败时查看器与详情页切换新路径不请求 404', (tester) async {
+    const oldCover = '${_remoteCoverDirectory}cover.jpg';
+    const newCover = '${_remoteCoverDirectory}cover.png';
+    final oldImage = img.Image(width: 10, height: 14);
+    img.fill(oldImage, color: img.ColorRgb8(210, 40, 40));
+    final oldBytes = img.encodeJpg(oldImage, quality: 100);
+    final newImage = img.Image(width: 24, height: 30);
+    img.fill(newImage, color: img.ColorRgb8(40, 90, 220));
+    final newBytes = img.encodePng(newImage);
+    final fixture = await _createFixture(
+      tester,
+      grouped: false,
+      sourceKey: RemoteLibrarySource.sourceKey,
+      loadComicDetails: RemoteLibrarySource.loadComicInfo,
+    );
+    var failRefreshReadDir = false;
+    var uploadStarted = false;
+    final requestedAfterUpload = <String>[];
+    final ops = _CoverActionOps()
+      ..files[oldCover] = oldBytes
+      ..files['${_remoteCoverDirectory}001.png'] = oldBytes;
+    ops.onUpload = (localPath, remotePath) async {
+      uploadStarted = true;
+      ops.files[remotePath] = await File(localPath).readAsBytes();
+      failRefreshReadDir = true;
+    };
+    ops.onReadDir = (remotePath, refresh) async {
+      if (failRefreshReadDir && remotePath == _remoteCoverDirectory) {
+        throw StateError('directory refresh failed after cross-ext upload');
+      }
+      if (remotePath == '/manga/') {
+        return const [
+          RemoteLibraryEntry(
+            name: 'flat-comic',
+            isDirectory: true,
+            eTag: 'directory',
+          ),
+        ];
+      }
+      return [
+        for (final entry in ops.files.entries)
+          RemoteLibraryEntry(
+            name: entry.key.substring(remotePath.length),
+            isDirectory: false,
+            size: entry.value.length,
+            eTag: 'file-${entry.value.length}',
+          ),
+      ];
+    };
+
+    final localFile = File('${App.cachePath}/cross-ext-new-cover.png')
+      ..writeAsBytesSync(newBytes);
+    final exported = File('${App.cachePath}/cross-ext-exported.png');
+    const picker = MethodChannel('plugins.flutter.io/file_selector');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final imageCache = PaintingBinding.instance.imageCache;
+    Completer<String>? pendingNotice;
+    registerShowMessageHandler((_, message) {
+      final notice = pendingNotice;
+      if (notice != null && !notice.isCompleted) notice.complete(message);
+    });
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(picker, null);
+      registerShowMessageHandler(
+        (context, message) => showToast(context: context, message: message),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      ImageDownloader.cancelAllLoadingImages();
+      await runWidgetIo(tester, () async {
+        await ImageDownloader.debugFlushImageCacheWrites();
+        await CacheManager.resetForTesting();
+        await RemoteLibrarySource.resetCacheForTesting();
+      });
+      RemoteLibrarySource.resetOps();
+      ImageDownloader.debugResetSourceImageLoading();
+      imageCache.clear();
+      imageCache.clearLiveImages();
+    });
+    await runWidgetIo(tester, () async {
+      await RemoteLibrarySource.resetCacheForTesting();
+      await CacheManager.resetForTesting();
+    });
+    CacheManager.debugDisableInitialScan = true;
+    RemoteLibrarySource.ops = ops;
+    appdata.settings['webdavComicLibrary'] = [
+      'https://example.com/dav',
+      'user',
+      'pass',
+    ];
+    appdata.settings['webdavComicLibraryPath'] = '/manga/';
+    messenger.setMockMethodCallHandler(picker, (call) async {
+      if (call.method == 'getSavePath') return exported.path;
+      return [localFile.path];
+    });
+    ImageDownloader.configureSourceImageLoading(
+      thumbnailLoadingConfig: (_, path) => {
+        'loadBytes': (CancelToken _) async {
+          if (uploadStarted) requestedAfterUpload.add(path);
+          final data = ops.files[path];
+          if (data == null) throw StateError('HTTP 404: $path');
+          return data;
+        },
+      },
+    );
+
+    await tester.pumpWidget(fixture.page);
+    await _waitForText(tester, 'Read');
+    await tester.tap(
+      find.ancestor(
+        of: _cachedCoverWithUrl(oldCover),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is GestureDetector &&
+              widget.onTap != null &&
+              widget.onLongPress != null,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await _waitForRenderedRawImage(
+      tester,
+      find.descendant(
+        of: find.byType(PhotoView),
+        matching: find.byType(RawImage),
+      ),
+      expectedWidth: 10,
+      expectedHeight: 14,
+    );
+
+    final errorNotice = pendingNotice = Completer<String>();
+    await tester.tap(find.byTooltip('Replace cover'));
+    expect(
+      await _pumpAsyncWork(tester, errorNotice.future),
+      contains('远端封面已变更'),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // 旧 .jpg 文件已在远端删除；查看器必须切换到新 .png 路径并展示/导出新图。
+    expect(ops.files.containsKey(oldCover), isFalse);
+    expect(ops.files.containsKey(newCover), isTrue);
+    final viewerProvider =
+        tester.widget<PhotoView>(find.byType(PhotoView)).imageProvider
+            as CachedImageProvider;
+    expect(viewerProvider.url, newCover);
+    final viewerRawImage = await _waitForRenderedRawImage(
+      tester,
+      find.descendant(
+        of: find.byType(PhotoView),
+        matching: find.byType(RawImage),
+      ),
+      expectedWidth: 24,
+      expectedHeight: 30,
+    );
+    expect(await _firstPixelRgb(tester, viewerRawImage), (40, 90, 220));
+
+    await tester.tap(find.byTooltip('Save Image'));
+    await _waitForFile(tester, exported);
+    final savedBytes = await tester.runAsync(exported.readAsBytes);
+    final savedImage = img.decodePng(savedBytes!)!;
+    expect((savedImage.width, savedImage.height), (24, 30));
+    final savedPixel = savedImage.getPixel(0, 0);
+    expect((savedPixel.r, savedPixel.g, savedPixel.b), (40, 90, 220));
+
+    // 返回真实 ComicPage 详情页，必须切到新路径加载新图且不请求已删旧路径 404。
+    App.rootNavigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(_cachedCoverWithUrl(oldCover), findsNothing);
+    final detailCover = _cachedCoverWithUrl(newCover);
+    expect(detailCover, findsOneWidget);
+    final detailRawImage = await _waitForRenderedRawImage(
+      tester,
+      find.descendant(of: detailCover, matching: find.byType(RawImage)),
+      expectedWidth: 24,
+      expectedHeight: 30,
+    );
+    expect(await _firstPixelRgb(tester, detailRawImage), (40, 90, 220));
+    expect(requestedAfterUpload, isNot(contains(oldCover)));
+  }, skip: !isSqliteAvailable());
+
+  for (final scenario in [
+    (
+      label: '503带too many requests文本',
+      error: const RemoteStorageException(
+        'HTTP 503: too many requests',
+        code: '503',
+      ),
+    ),
+    (label: '上传超时', error: TimeoutException('upload timed out')),
+  ]) {
+    testWidgets(
+      '云端换图结果不确定（${scenario.label}）时不回滚旧缓存且查看器不保留可保存旧图',
+      (tester) async {
+        const cover = '${_remoteCoverDirectory}cover.png';
+        final oldImage = img.Image(width: 10, height: 14);
+        img.fill(oldImage, color: img.ColorRgb8(210, 40, 40));
+        final oldBytes = img.encodePng(oldImage);
+        final newImage = img.Image(width: 24, height: 30);
+        img.fill(newImage, color: img.ColorRgb8(50, 170, 210));
+        final newBytes = img.encodePng(newImage);
+        final fixture = await _createFixture(
+          tester,
+          grouped: false,
+          sourceKey: RemoteLibrarySource.sourceKey,
+          loadComicDetails: RemoteLibrarySource.loadComicInfo,
+        );
+        final ops = _CoverActionOps()
+          ..files[cover] = oldBytes
+          ..files['${_remoteCoverDirectory}001.png'] = oldBytes
+          ..onUpload = (_, _) async {
+            throw scenario.error;
+          };
+
+        final localFile = File('${App.cachePath}/uncertain-cover.png')
+          ..writeAsBytesSync(newBytes);
+        const picker = MethodChannel('plugins.flutter.io/file_selector');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        final imageCache = PaintingBinding.instance.imageCache;
+        Completer<String>? pendingNotice;
+        registerShowMessageHandler((_, message) {
+          final notice = pendingNotice;
+          if (notice != null && !notice.isCompleted) notice.complete(message);
+        });
+        addTearDown(() async {
+          messenger.setMockMethodCallHandler(picker, null);
+          registerShowMessageHandler(
+            (context, message) => showToast(context: context, message: message),
+          );
+          await tester.pumpWidget(const SizedBox.shrink());
+          ImageDownloader.cancelAllLoadingImages();
+          await runWidgetIo(tester, () async {
+            await ImageDownloader.debugFlushImageCacheWrites();
+            await CacheManager.resetForTesting();
+            await RemoteLibrarySource.resetCacheForTesting();
+          });
+          RemoteLibrarySource.resetOps();
+          ImageDownloader.debugResetSourceImageLoading();
+          imageCache.clear();
+          imageCache.clearLiveImages();
+        });
+        await runWidgetIo(tester, () async {
+          await RemoteLibrarySource.resetCacheForTesting();
+          await CacheManager.resetForTesting();
+        });
+        CacheManager.debugDisableInitialScan = true;
+        RemoteLibrarySource.ops = ops;
+        appdata.settings['webdavComicLibrary'] = [
+          'https://example.com/dav',
+          'user',
+          'pass',
+        ];
+        appdata.settings['webdavComicLibraryPath'] = '/manga/';
+        messenger.setMockMethodCallHandler(
+          picker,
+          (call) async => [localFile.path],
+        );
+        ImageDownloader.configureSourceImageLoading(
+          thumbnailLoadingConfig: (_, path) => {
+            'loadBytes': (CancelToken _) async => ops.files[path]!,
+          },
+        );
+
+        final diskKeyWithCid = ThumbnailCacheVersion.diskKey(
+          cover,
+          fixture.sourceKey,
+          fixture.comicId,
+        );
+        final diskKeyWithoutCid = ThumbnailCacheVersion.diskKey(
+          cover,
+          fixture.sourceKey,
+          null,
+        );
+        await runWidgetIo(tester, () async {
+          await CacheManager().writeCache(diskKeyWithCid, oldBytes);
+          await CacheManager().writeCache(diskKeyWithoutCid, oldBytes);
+        });
+
+        await tester.pumpWidget(fixture.page);
+        await _waitForText(tester, 'Read');
+        await tester.tap(
+          find.ancestor(
+            of: _cachedCoverWithUrl(cover),
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is GestureDetector &&
+                  widget.onTap != null &&
+                  widget.onLongPress != null,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        final oldProvider =
+            tester.widget<PhotoView>(find.byType(PhotoView)).imageProvider
+                as CachedImageProvider;
+        final versionBefore = ThumbnailCacheVersion.of(
+          cover,
+          fixture.sourceKey,
+        );
+        await _waitForRenderedRawImage(
+          tester,
+          find.descendant(
+            of: find.byType(PhotoView),
+            matching: find.byType(RawImage),
+          ),
+          expectedWidth: 10,
+          expectedHeight: 14,
+        );
+
+        final errorNotice = pendingNotice = Completer<String>();
+        await tester.tap(find.byTooltip('Replace cover'));
+        expect(
+          await _pumpAsyncWork(tester, errorNotice.future),
+          contains('Could not replace cover'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        // 503/超时不得误判为 remoteUnchanged：版本必须推进，旧内存与磁盘缓存均失效。
+        expect(
+          ThumbnailCacheVersion.of(cover, fixture.sourceKey),
+          isNot(same(versionBefore)),
+        );
+        expect(imageCache.containsKey(oldProvider), isFalse);
+        await runWidgetIo(tester, () async {
+          expect(await CacheManager().findCache(diskKeyWithCid), isNull);
+          expect(await CacheManager().findCache(diskKeyWithoutCid), isNull);
+        });
+
+        // 查看器不得保留旧图且保存按钮禁用，提供可重试入口。
+        expect(find.byType(PhotoView), findsNothing);
+        final saveButton = tester.widget<IconButton>(
+          find.byWidgetPredicate(
+            (widget) => widget is IconButton && widget.tooltip == 'Save Image',
+          ),
+        );
+        expect(saveButton.onPressed, isNull);
+        expect(find.text('Retry'), findsOneWidget);
+
+        // 服务端恢复后点击 Retry 可重新查询并恢复查看器与保存能力。
+        ops.files[cover] = newBytes;
+        await tester.tap(find.text('Retry'));
+        final recoveredRawImage = await _waitForRenderedRawImage(
+          tester,
+          find.descendant(
+            of: find.byType(PhotoView),
+            matching: find.byType(RawImage),
+          ),
+          expectedWidth: 24,
+          expectedHeight: 30,
+        );
+        expect(find.byType(PhotoView), findsOneWidget);
+        expect(await _firstPixelRgb(tester, recoveredRawImage), (50, 170, 210));
+        final reenabledSave = tester.widget<IconButton>(
+          find.byWidgetPredicate(
+            (widget) => widget is IconButton && widget.tooltip == 'Save Image',
+          ),
+        );
+        expect(reenabledSave.onPressed, isNotNull);
+        await tester.pump(const Duration(milliseconds: 300));
+      },
+      skip: !isSqliteAvailable(),
+    );
+  }
+}
+
+Future<RawImage> _waitForRenderedRawImage(
+  WidgetTester tester,
+  Finder finder, {
+  required int expectedWidth,
+  required int expectedHeight,
+}) async {
+  for (var i = 0; i < 100; i++) {
+    await tester.pump(const Duration(milliseconds: 20));
+    final elements = finder.evaluate();
+    for (final element in elements) {
+      final widget = element.widget as RawImage;
+      final image = widget.image;
+      if (image != null &&
+          image.width == expectedWidth &&
+          image.height == expectedHeight) {
+        return widget;
+      }
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+  }
+  final found = finder.evaluate().map((e) {
+    final imgObj = (e.widget as RawImage).image;
+    return imgObj == null ? 'null' : '${imgObj.width}x${imgObj.height}';
+  }).toList();
+  fail(
+    'Timed out waiting for RawImage ${expectedWidth}x$expectedHeight (found: $found)',
+  );
+}
+
+Future<(int, int, int)> _firstPixelRgb(
+  WidgetTester tester,
+  RawImage rawImage,
+) async {
+  final byteData = await tester.runAsync(
+    () => rawImage.image!.toByteData(format: ImageByteFormat.rawRgba),
+  );
+  final bytes = byteData!.buffer.asUint8List();
+  return (bytes[0], bytes[1], bytes[2]);
+}
+
+Future<void> _waitForFile(WidgetTester tester, File file) async {
+  for (var i = 0; i < 100 && !file.existsSync(); i++) {
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+  }
+  expect(file.existsSync(), isTrue, reason: 'Expected file ${file.path}');
+}
+
+Finder _cachedCoverWithUrl(String path) => find.byWidgetPredicate(
+  (widget) => switch (widget) {
+    AnimatedImage(
+      image: ResizeImage(imageProvider: CachedImageProvider(:final url)),
+    ) =>
+      url == path,
+    _ => false,
+  },
+);
+
+Finder _rawCoverWithWidth(int width) => find.byWidgetPredicate(
+  (widget) => widget is RawImage && widget.image?.width == width,
+);
+
+Rect _paintedImageRect(WidgetTester tester, Finder finder) {
+  final raw = tester.widget<RawImage>(finder);
+  final bounds = tester.renderObject<RenderBox>(finder);
+  final image = raw.image!;
+  final fitted = applyBoxFit(
+    raw.fit ?? BoxFit.scaleDown,
+    Size(image.width / raw.scale, image.height / raw.scale),
+    bounds.size,
+  );
+  final rect = Alignment.center.inscribe(
+    fitted.destination,
+    Offset.zero & bounds.size,
+  );
+  return Rect.fromPoints(
+    bounds.localToGlobal(rect.topLeft),
+    bounds.localToGlobal(rect.bottomRight),
+  );
+}
+
+Future<Size> _decodedImageSize(
+  WidgetTester tester,
+  ImageProvider provider,
+) async {
+  final result = Completer<Size>();
+  final stream = provider.resolve(ImageConfiguration.empty);
+  final listener = ImageStreamListener((info, _) {
+    final size = Size(
+      info.image.width.toDouble(),
+      info.image.height.toDouble(),
+    );
+    info.dispose();
+    if (!result.isCompleted) result.complete(size);
+  }, onError: result.completeError);
+  stream.addListener(listener);
+  try {
+    return await _pumpAsyncWork(tester, result.future);
+  } finally {
+    stream.removeListener(listener);
+  }
+}
+
+class _GatedCoverImage extends BaseImageProvider<_GatedCoverImage> {
+  _GatedCoverImage(this.bytes);
+
+  final Uint8List bytes;
+  final fullImage = Completer<void>();
+  int _loads = 0;
+
+  @override
+  String get key => 'test-cover:${identityHashCode(this)}';
+
+  @override
+  Future<_GatedCoverImage> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture(this);
+
+  @override
+  Future<Uint8List> load(chunkEvents, checkStop) async {
+    if (++_loads > 1) await fullImage.future;
+    checkStop();
+    return bytes;
+  }
 }
 
 Future<_ComicDetailsFixture> _createFixture(
@@ -2333,6 +4074,9 @@ class _TestFavorites extends ChangeNotifier implements LocalFavoritesManager {
   void onRead(String id, ComicType type) {}
 
   @override
+  void updateCover(String id, ComicType type, String cover) {}
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -2379,6 +4123,9 @@ class _MetadataRetryOps implements RemoteLibraryOps {
 class _CoverActionOps extends Fake
     implements RemoteLibraryOps, RemoteLibraryFileTransferOps {
   final files = <String, Uint8List>{};
+  Future<void> Function(String localPath, String remotePath)? onUpload;
+  Future<List<RemoteLibraryEntry>> Function(String remotePath, bool refresh)?
+  onReadDir;
 
   @override
   Future<List<RemoteLibraryEntry>> readDir(
@@ -2386,6 +4133,9 @@ class _CoverActionOps extends Fake
     String remotePath, {
     bool refresh = false,
   }) async {
+    if (onReadDir case final custom?) {
+      return custom(remotePath, refresh);
+    }
     if (remotePath == '/manga/') {
       return const [
         RemoteLibraryEntry(
@@ -2413,6 +4163,10 @@ class _CoverActionOps extends Fake
     String localPath,
     String remotePath,
   ) async {
+    if (onUpload case final custom?) {
+      await custom(localPath, remotePath);
+      return;
+    }
     files[remotePath] = await File(localPath).readAsBytes();
   }
 

@@ -1,6 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show HttpDate;
+import 'dart:io'
+    show
+        FileSystemException,
+        HandshakeException,
+        HttpDate,
+        HttpException,
+        SocketException,
+        TlsException;
 import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
 
@@ -1114,6 +1121,7 @@ class RemoteLibraryEngine {
     String id, {
     required String localPath,
     required String extension,
+    void Function(Iterable<String>)? onCoverPaths,
   }) async {
     final normalized = extension.trim().toLowerCase().replaceFirst(
       RegExp(r'^\.'),
@@ -1125,22 +1133,30 @@ class RemoteLibraryEngine {
     return _updateCover(
       id,
       replacement: (localPath: localPath, extension: normalized),
+      onCoverPaths: onCoverPaths,
     );
   }
 
-  Future<Res<RemoteLibraryCoverUpdateResult>> restoreDefaultCover(String id) =>
-      _updateCover(id);
+  Future<Res<RemoteLibraryCoverUpdateResult>> restoreDefaultCover(
+    String id, {
+    void Function(Iterable<String>)? onCoverPaths,
+  }) => _updateCover(id, onCoverPaths: onCoverPaths);
 
   Future<Res<RemoteLibraryCoverUpdateResult>> _updateCover(
     String id, {
     ({String localPath, String extension})? replacement,
+    void Function(Iterable<String>)? onCoverPaths,
   }) {
     final previous = _state.coverUpdates[id];
     late final Future<Res<RemoteLibraryCoverUpdateResult>> update;
     update = RemoteReadContext(priority: RemoteReadPriority.foreground)
         .run(() async {
           if (previous != null) await previous;
-          return _editCover(id, replacement: replacement);
+          return _editCover(
+            id,
+            replacement: replacement,
+            onCoverPaths: onCoverPaths,
+          );
         })
         .whenComplete(() {
           if (identical(_state.coverUpdates[id], update)) {
@@ -1154,10 +1170,16 @@ class RemoteLibraryEngine {
   Future<Res<RemoteLibraryCoverUpdateResult>> _editCover(
     String id, {
     ({String localPath, String extension})? replacement,
+    void Function(Iterable<String>)? onCoverPaths,
   }) async {
     var changed = false;
+    var remoteWriteAttempted = false;
+    String? confirmedUploadedCover;
+    String? memoryKey;
+    var oldPaths = const <String>[];
     final failedRemovals = <String>[];
     Object? firstRestoreError;
+    var allRestoreErrorsUnchanged = true;
 
     String restoreErrorMessage(Object error) =>
         '未能删除封面文件 ${failedRemovals.join('、')}。\n首个失败原因是 $error';
@@ -1166,7 +1188,11 @@ class RemoteLibraryEngine {
       _ensureActive();
       final config = _config;
       if (!config.isValid) {
-        return const Res.error('Invalid remote comic library configuration');
+        return const Res(
+          null,
+          errorMessage: 'Invalid remote comic library configuration',
+          subData: RemoteLibraryCoverUpdateFailure.remoteUnchanged(),
+        );
       }
       final target = _coverTarget(config, id);
       final entries = await _readDirectory(
@@ -1176,27 +1202,32 @@ class RemoteLibraryEngine {
       );
       _ensureActive();
       final oldCovers = _matchingCoverEntries(entries, target.prefix);
-      final oldPaths = [
+      oldPaths = [
         for (final entry in oldCovers)
           config.childFilePath(target.directory, entry.name),
       ];
-      final memoryKey = jsonEncode([config.cacheKey, id]);
+      memoryKey = jsonEncode([config.cacheKey, id]);
       final cachedCover =
           _snapshotCache[memoryKey]?.cover ??
           (await _cache.find(config.cacheKey, id))?.cover;
       final previousCover = cachedCover == null || cachedCover.isEmpty
           ? oldPaths.firstOrNull
           : cachedCover;
-      String? uploadedName;
-      String? uploadedPath;
+      final prefix = target.prefix;
+      final stem = prefix == null || prefix.isEmpty ? 'cover' : '$prefix.cover';
+      final uploadedName = replacement == null
+          ? null
+          : '$stem.${replacement.extension}';
+      final uploadedPath = uploadedName == null
+          ? null
+          : config.childFilePath(target.directory, uploadedName);
+      if (uploadedPath != null || oldPaths.isNotEmpty) {
+        onCoverPaths?.call({?previousCover, ...oldPaths, ?uploadedPath});
+      }
       if (replacement != null) {
-        final prefix = target.prefix;
-        final stem = prefix == null || prefix.isEmpty
-            ? 'cover'
-            : '$prefix.cover';
-        uploadedName = '$stem.${replacement.extension}';
-        uploadedPath = config.childFilePath(target.directory, uploadedName);
-        await _uploadFile(config, replacement.localPath, uploadedPath);
+        remoteWriteAttempted = true;
+        await _uploadFile(config, replacement.localPath, uploadedPath!);
+        confirmedUploadedCover = uploadedPath;
         changed = true;
       }
 
@@ -1204,11 +1235,17 @@ class RemoteLibraryEngine {
         if (entry.name.toLowerCase() == uploadedName?.toLowerCase()) continue;
         final path = config.childFilePath(target.directory, entry.name);
         try {
+          remoteWriteAttempted = true;
           await _deleteFile(config, path);
           changed = true;
         } catch (error) {
           failedRemovals.add(entry.name);
-          if (replacement == null) firstRestoreError ??= error;
+          if (replacement == null) {
+            firstRestoreError ??= error;
+            if (!_isConfirmedRemoteUnchangedError(error)) {
+              allRestoreErrorsUnchanged = false;
+            }
+          }
           _ensureActive();
           Log.warning('Remote Library', '删除旧封面失败 $path\n$error');
         }
@@ -1240,10 +1277,21 @@ class RemoteLibraryEngine {
       }
       _state.missingCovers.remove(snapshot.cover);
       if (changed || previousCover != snapshot.cover) {
+        onCoverPaths?.call({...invalidatedCoverPaths, snapshot.cover});
         _notifyContent(immediate: true);
       }
       if (firstRestoreError != null) {
-        return Res.error(restoreErrorMessage(firstRestoreError));
+        final unchanged =
+            !changed &&
+            allRestoreErrorsUnchanged &&
+            previousCover == snapshot.cover;
+        return Res(
+          null,
+          errorMessage: restoreErrorMessage(firstRestoreError),
+          subData: unchanged
+              ? const RemoteLibraryCoverUpdateFailure.remoteUnchanged()
+              : const RemoteLibraryCoverUpdateFailure.uncertain(),
+        );
       }
       return Res(
         RemoteLibraryCoverUpdateResult(
@@ -1255,14 +1303,139 @@ class RemoteLibraryEngine {
         ),
       );
     } catch (error) {
-      if (firstRestoreError != null) {
-        if (changed) _notifyContent(immediate: true);
-        return Res.error(
-          '${restoreErrorMessage(firstRestoreError)}\n刷新漫画索引失败。$error',
+      if (changed) {
+        if (memoryKey != null) _snapshotCache.remove(memoryKey);
+        _notifyContent(immediate: true);
+      }
+      if (confirmedUploadedCover != null) {
+        _state.missingCovers.remove(confirmedUploadedCover);
+        for (final path in oldPaths) {
+          _state.missingCovers.remove(path);
+        }
+        return Res(
+          null,
+          errorMessage: '远端封面已变更，但刷新漫画索引失败。$error',
+          subData: RemoteLibraryCoverUpdateFailure.uploadedButRefreshFailed(
+            cover: confirmedUploadedCover,
+            failedOldCoverRemovals: List.unmodifiable(failedRemovals),
+          ),
         );
       }
-      return Res.error(changed ? '远端封面已变更，但刷新漫画索引失败。$error' : error.toString());
+      if (firstRestoreError != null) {
+        final unchanged = !changed && allRestoreErrorsUnchanged;
+        if (!unchanged && memoryKey != null) _snapshotCache.remove(memoryKey);
+        return Res(
+          null,
+          errorMessage:
+              '${restoreErrorMessage(firstRestoreError)}\n刷新漫画索引失败。$error',
+          subData: unchanged
+              ? const RemoteLibraryCoverUpdateFailure.remoteUnchanged()
+              : const RemoteLibraryCoverUpdateFailure.uncertain(),
+        );
+      }
+      final unchanged =
+          !changed &&
+          (!remoteWriteAttempted || _isConfirmedRemoteUnchangedError(error));
+      if (!unchanged && memoryKey != null) _snapshotCache.remove(memoryKey);
+      return Res(
+        null,
+        errorMessage: changed ? '远端封面已变更，但刷新漫画索引失败。$error' : error.toString(),
+        subData: unchanged
+            ? const RemoteLibraryCoverUpdateFailure.remoteUnchanged()
+            : const RemoteLibraryCoverUpdateFailure.uncertain(),
+      );
     }
+  }
+
+  static const _confirmedUnchangedHttpStatuses = <int>{
+    401,
+    403,
+    405,
+    412,
+    413,
+    415,
+    422,
+    429,
+  };
+
+  static const _confirmedUnchangedStorageCodes = <String>{
+    'unauthorized',
+    'invalid_token',
+    'invalid_client',
+    'invalid_grant',
+    'forbidden',
+    'permission_denied',
+    'access_denied',
+    'unsupported',
+    'method_not_allowed',
+    'precondition_failed',
+    'payload_too_large',
+    'unsupported_media_type',
+    'unprocessable_entity',
+    'rate_limited',
+  };
+
+  static bool _isUncertainTransportOrServerError(Object error) {
+    if (error is TimeoutException ||
+        error is SocketException ||
+        error is HttpException ||
+        error is HandshakeException ||
+        error is TlsException) {
+      return true;
+    }
+    if (error is DioException) {
+      if (error.type != DioExceptionType.badResponse) return true;
+      final status = error.response?.statusCode;
+      return status == null || status >= 500 || status == 408;
+    }
+    if (error is RemoteLibraryException) {
+      final status = error.statusCode;
+      if (status != null && (status >= 500 || status == 408)) return true;
+      if (error.cause case final cause?) {
+        if (_isUncertainTransportOrServerError(cause)) return true;
+      }
+      return error is RemoteLibraryTransientException && status == null;
+    }
+    return false;
+  }
+
+  static bool _isConfirmedRemoteUnchangedError(Object error) {
+    if (_isUncertainTransportOrServerError(error)) return false;
+    if (error is DioException) {
+      final status = error.response?.statusCode;
+      return status != null && _confirmedUnchangedHttpStatuses.contains(status);
+    }
+    if (error is RemoteLibraryException) {
+      final status = error.statusCode;
+      if (status != null) {
+        return _confirmedUnchangedHttpStatuses.contains(status);
+      }
+      return error is RemoteLibraryAuthenticationException ||
+          error is RemoteLibraryUnsupportedException ||
+          error is RemoteLibraryPreconditionFailedException;
+    }
+    if (error is RemoteStorageException) {
+      if (error.cause case final cause?) {
+        if (_isUncertainTransportOrServerError(cause)) return false;
+      }
+      final code = error.code?.trim().toLowerCase();
+      if (code != null && code.isNotEmpty) {
+        final status = int.tryParse(code);
+        if (status != null) {
+          if (status >= 500 || status == 408) return false;
+          return _confirmedUnchangedHttpStatuses.contains(status);
+        }
+        return _confirmedUnchangedStorageCodes.contains(code);
+      }
+      if (error.cause case final cause?) {
+        return _isConfirmedRemoteUnchangedError(cause);
+      }
+      return false;
+    }
+    return error is ArgumentError ||
+        error is UnsupportedError ||
+        error is FileSystemException ||
+        (error is StateError && error.message.contains('不支持文件上传和删除'));
   }
 
   Future<_RemoteComicSnapshot> _refreshCoverSnapshot(
@@ -1374,13 +1547,20 @@ class RemoteLibraryEngine {
     return fullPath;
   }
 
-  Future<Res<ComicDetails>> loadComicInfo(String id) async {
+  Future<Res<ComicDetails>> loadComicInfo(
+    String id, {
+    bool forceRefresh = false,
+  }) async {
     final config = _config;
     if (!config.isValid) {
       return const Res.error('Invalid remote comic library configuration');
     }
     try {
-      final snapshot = await _loadSnapshot(config, id);
+      final snapshot = await _loadSnapshot(
+        config,
+        id,
+        forceRefresh: forceRefresh,
+      );
       _notifyMetadataSubject(config, id, snapshot.bangumiSubjectId);
       return Res(_comicDetailsFromSnapshot(id, snapshot));
     } catch (e) {

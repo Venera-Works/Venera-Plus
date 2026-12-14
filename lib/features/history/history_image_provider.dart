@@ -6,6 +6,7 @@ import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/network/images.dart';
 import 'package:venera_plus/features/history/history_manager.dart';
 import 'package:venera_plus/foundation/image_provider/base_image_provider.dart';
+import 'package:venera_plus/foundation/image_provider/cached_image.dart';
 import 'history_image_provider.dart' as image_provider;
 
 class HistoryImageProvider
@@ -13,26 +14,55 @@ class HistoryImageProvider
   /// Image provider for normal image.
   ///
   /// [url] is the url of the image. Local file path is also supported.
-  const HistoryImageProvider(this.history);
+  HistoryImageProvider(this.history)
+    : _localCoverVersion = LocalManager().indexedCoverVersion(
+        history.id,
+        history.type,
+      );
 
   final History history;
+  final int _localCoverVersion;
+
+  static bool _isThumbnailKey(String cover) =>
+      cover.contains('/') ||
+      cover.startsWith('remote-zip:') ||
+      cover.startsWith('remote-work-image:');
+
+  static ImageProvider? forTile(History history) {
+    final local = LocalManager().findIndexedCover(history.id, history.type);
+    if (local != null) return local;
+    final cover = history.cover;
+    if (cover.trim().isEmpty) return null;
+    if (!_isThumbnailKey(cover) || cover.startsWith('file://')) {
+      return HistoryImageProvider(history);
+    }
+    return CachedImageProvider(
+      cover,
+      sourceKey: history.type.sourceKey,
+      cid: history.id,
+    );
+  }
 
   @override
   Future<Uint8List> load(chunkEvents, checkStop) async {
-    var url = history.cover;
-    if (!url.contains('/') &&
-        !url.startsWith('remote-zip:') &&
-        !url.startsWith('remote-work-image:')) {
-      final local = LocalManager().find(history.id, history.type);
-      if (local != null) {
-        return local.cloudOriginal == null
-            ? local.coverFile.readAsBytes()
-            : (await readLocalComicCover(local, checkStop: checkStop)).bytes;
+    final local = LocalManager();
+    void checkCurrent() {
+      checkStop();
+      if (_localCoverVersion !=
+          local.indexedCoverVersion(history.id, history.type)) {
+        throw StateError('History cover changed during loading');
       }
+    }
+
+    checkCurrent();
+    var url = history.cover;
+    if (!_isThumbnailKey(url)) {
+      final cover = local.findIndexedCover(history.id, history.type);
+      if (cover != null) return cover.load(chunkEvents, checkStop);
       var comicSource =
           history.type.comicSource ?? (throw "Comic source not found.");
       var comic = await comicSource.loadComicInfo!(history.id);
-      checkStop();
+      checkCurrent();
       url = comic.data.cover;
       history.cover = url;
       HistoryManager().addHistory(history);
@@ -43,7 +73,7 @@ class HistoryImageProvider
       history.id,
       BaseImageProvider.cancelSignalOf(checkStop),
     )) {
-      checkStop();
+      checkCurrent();
       chunkEvents.add(
         ImageChunkEvent(
           cumulativeBytesLoaded: progress.currentBytes,
@@ -64,5 +94,6 @@ class HistoryImageProvider
   }
 
   @override
-  String get key => "history${history.id}${history.type.value}";
+  String get key =>
+      'history:${history.type.value}:$_localCoverVersion:${history.id}';
 }

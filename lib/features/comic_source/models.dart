@@ -229,6 +229,64 @@ class ComicDetails with HistoryMixin {
     };
   }
 
+  const ComicDetails._({
+    required this.title,
+    required this.subTitle,
+    required this.cover,
+    required this.description,
+    required this.tags,
+    required this.chapters,
+    required this.chapterPageCounts,
+    required this.chapterGroups,
+    required this.thumbnails,
+    required this.recommend,
+    required this.sourceKey,
+    required this.comicId,
+    required this.isFavorite,
+    required this.subId,
+    required this.externalIds,
+    required this.isLiked,
+    required this.likesCount,
+    required this.commentCount,
+    required this.uploader,
+    required this.uploadTime,
+    required this.updateTime,
+    required this.url,
+    required this.stars,
+    required this.maxPage,
+    required this.comments,
+  });
+
+  ComicDetails copyWith({String? cover}) {
+    return ComicDetails._(
+      title: title,
+      subTitle: subTitle,
+      cover: cover ?? this.cover,
+      description: description,
+      tags: tags,
+      chapters: chapters,
+      chapterPageCounts: chapterPageCounts,
+      chapterGroups: chapterGroups,
+      thumbnails: thumbnails,
+      recommend: recommend,
+      sourceKey: sourceKey,
+      comicId: comicId,
+      isFavorite: isFavorite,
+      subId: subId,
+      externalIds: externalIds,
+      isLiked: isLiked,
+      likesCount: likesCount,
+      commentCount: commentCount,
+      uploader: uploader,
+      uploadTime: uploadTime,
+      updateTime: updateTime,
+      url: url,
+      stars: stars,
+      maxPage: maxPage,
+      comments: comments,
+    );
+  }
+
   ComicDetails.fromJson(Map<String, dynamic> json)
     : title = json["title"],
       subTitle = json["subtitle"],

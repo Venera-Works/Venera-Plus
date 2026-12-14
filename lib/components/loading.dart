@@ -139,21 +139,29 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
 
   String? error;
 
+  int _loadGeneration = 0;
+  VoidCallback? _removeTransitionListener;
+
+  @protected
+  int get loadGeneration => _loadGeneration;
+
   Future<Res<S>> loadData();
 
   Future<Res<S>> loadDataWithRetry() async {
+    final generation = _loadGeneration;
     int retry = 0;
     while (true) {
       var res = await loadData();
       if (res.success) {
         return res;
       } else {
-        if (!mounted) return res;
+        if (!mounted || generation != _loadGeneration) return res;
         if (retry >= 3) {
           return res;
         }
         retry++;
         await Future.delayed(const Duration(milliseconds: 200));
+        if (!mounted || generation != _loadGeneration) return res;
       }
     }
   }
@@ -177,22 +185,65 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
       isLoading = true;
       error = null;
     });
-    loadDataWithRetry().then((value) async {
-      if (!mounted) return;
-      if (value.success) {
-        data = value.data;
-        await onDataLoaded();
-        if (!mounted) return;
-        setState(() {
-          isLoading = false;
-        });
-      } else {
-        setState(() {
-          isLoading = false;
-          error = value.errorMessage!;
-        });
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    _removePendingTransitionListener();
+    final generation = ++_loadGeneration;
+    try {
+      final result = await loadDataWithRetry();
+      if (!mounted || generation != _loadGeneration) return;
+      if (result.error) {
+        _showLoadError(result.errorMessage!);
+        return;
       }
+      data = result.data;
+      await onDataLoaded();
+    } catch (error, stack) {
+      if (!mounted || generation != _loadGeneration) return;
+      Log.error('Page loading', error, stack);
+      _showLoadError(error.toString());
+      return;
+    }
+    if (!mounted || generation != _loadGeneration) return;
+
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isActive) return;
+    final animation = route?.animation;
+    if (route == null ||
+        animation == null ||
+        animation.status == AnimationStatus.completed) {
+      setState(() => isLoading = false);
+      return;
+    }
+
+    void onTransitionEnd(AnimationStatus status) {
+      if (!mounted || !route.isActive || generation != _loadGeneration) {
+        _removePendingTransitionListener();
+        return;
+      }
+      if (status != AnimationStatus.completed) return;
+      _removePendingTransitionListener();
+      setState(() => isLoading = false);
+    }
+
+    _removeTransitionListener = () =>
+        animation.removeStatusListener(onTransitionEnd);
+    animation.addStatusListener(onTransitionEnd);
+  }
+
+  void _showLoadError(String message) {
+    _removePendingTransitionListener();
+    setState(() {
+      isLoading = false;
+      error = message;
     });
+  }
+
+  void _removePendingTransitionListener() {
+    _removeTransitionListener?.call();
+    _removeTransitionListener = null;
   }
 
   Widget buildError() {
@@ -202,26 +253,19 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
   @override
   @mustCallSuper
   void initState() {
-    isLoading = true;
-    Future.microtask(() {
-      loadDataWithRetry().then((value) async {
-        if (!mounted) return;
-        if (value.success) {
-          data = value.data;
-          await onDataLoaded();
-          if (!mounted) return;
-          setState(() {
-            isLoading = false;
-          });
-        } else {
-          setState(() {
-            isLoading = false;
-            error = value.errorMessage!;
-          });
-        }
-      });
-    });
     super.initState();
+    isLoading = true;
+    unawaited(
+      Future.microtask(() async {
+        if (mounted && _loadGeneration == 0) await _load();
+      }),
+    );
+  }
+
+  @override
+  void dispose() {
+    _removePendingTransitionListener();
+    super.dispose();
   }
 
   @override

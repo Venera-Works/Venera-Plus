@@ -18,6 +18,12 @@ class BlurEffect extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (blur <= 0) {
+      final radius = borderRadius;
+      return radius == null
+          ? child
+          : ClipRRect(borderRadius: radius, child: child);
+    }
     return ClipRRect(
       borderRadius: borderRadius ?? BorderRadius.zero,
       child: BackdropFilter(
