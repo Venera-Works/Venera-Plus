@@ -20,15 +20,15 @@ VeneraPlus 是一款跨平台开源漫画阅读器，支持在手机、平板与
 
 ## 下载安装
 
-当前最新正式版为 **v3.2.3**，完整变更说明见 [GitHub Releases](https://github.com/Venera-Works/Venera-Plus/releases/latest)：
+当前最新正式版为 **v3.2.4**，完整变更说明见 [GitHub Releases](https://github.com/Venera-Works/Venera-Plus/releases/latest)：
 
 | 平台 | 安装包下载与选择说明 |
 |---|---|
-| Android 手机 / 平板 | 绝大多数新设备选 [arm64-v8a](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-android-arm64-v8a.apk)；旧款 32 位设备选 [armeabi-v7a](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-android-armeabi-v7a.apk)；模拟器或 x86 设备选 [x86_64](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-android-x86_64.apk)；不确定架构时下载 [通用版](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-android.apk) |
-| Windows | [安装版（.exe）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-windows-installer.exe) 或解压即用的 [便携版（.zip）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-windows-portable.zip) |
-| macOS | Apple 芯片（M 系列）选 [arm64 DMG](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-macos-arm64.dmg)；Intel 芯片选 [x86_64 DMG](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-3.2.3-macos-x86_64.dmg) |
-| Linux | Ubuntu / Debian：[.deb（x64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/venera-plus_3.2.3_amd64.deb)、[.deb（ARM64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/venera-plus_3.2.3_arm64.deb)<br>Arch Linux：[.pkg.tar.zst（x64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/venera-plus-3.2.3-43-x86_64.pkg.tar.zst) |
-| iPhone / iPad | [.ipa 安装包](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.3/VeneraPlus-ios-3.2.3%2B43.ipa)（需使用自备工具签名安装） |
+| Android 手机 / 平板 | 绝大多数新设备选 [arm64-v8a](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/VeneraPlus-3.2.4-android-arm64-v8a.apk)；旧款 32 位设备选 [armeabi-v7a](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/VeneraPlus-3.2.4-android-armeabi-v7a.apk)；模拟器或 x86 设备选 [x86_64](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/VeneraPlus-3.2.4-android-x86_64.apk)；不确定架构时下载 [通用版](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/VeneraPlus-3.2.4-android.apk) |
+| Windows | [安装版（.exe）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/VeneraPlus-3.2.4-windows-installer.exe) 或解压即用的 [便携版（.zip）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/VeneraPlus-3.2.4-windows-portable.zip) |
+| macOS | Apple 芯片（M 系列）选 [arm64 DMG](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/VeneraPlus-3.2.4-macos-arm64.dmg)；Intel 芯片选 [x86_64 DMG](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/VeneraPlus-3.2.4-macos-x86_64.dmg) |
+| Linux | Ubuntu / Debian：[.deb（x64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/venera-plus_3.2.4_amd64.deb)、[.deb（ARM64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/venera-plus_3.2.4_arm64.deb)<br>Arch Linux：[.pkg.tar.zst（x64）](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/venera-plus-3.2.4-44-x86_64.pkg.tar.zst) |
+| iPhone / iPad | [.ipa 安装包](https://github.com/Venera-Works/Venera-Plus/releases/download/v3.2.4/VeneraPlus-ios-3.2.4%2B44.ipa)（需使用自备工具签名安装） |
 
 > [!NOTE]
 > 发布页底部的 `Source code` 为项目源代码，安装使用请下载上表对应系统的安装包。
