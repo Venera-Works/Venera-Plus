@@ -1,4 +1,6 @@
 import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:venera_plus/network/app_dio.dart';
 
 class NetworkCache {
@@ -14,6 +16,8 @@ class NetworkCache {
 
   final int size;
 
+  final int statusCode;
+
   const NetworkCache({
     required this.uri,
     required this.requestHeaders,
@@ -21,48 +25,58 @@ class NetworkCache {
     required this.data,
     required this.time,
     required this.size,
+    this.statusCode = 200,
   });
 }
 
 class NetworkCacheManager extends Interceptor {
-  NetworkCacheManager._();
+  NetworkCacheManager._() : _headClient = null;
+
+  @visibleForTesting
+  NetworkCacheManager.forTesting(this._headClient);
+
+  final Dio? _headClient;
 
   static final NetworkCacheManager instance = NetworkCacheManager._();
 
   factory NetworkCacheManager() => instance;
 
-  final Map<Uri, NetworkCache> _cache = {};
+  static const _requestGeneration = 'venera.networkCache.startGeneration';
+  int _generation = 0;
+  final _cache = <Uri, ({NetworkCache entry, int generation})>{};
 
   int size = 0;
 
   NetworkCache? getCache(Uri uri) {
-    return _cache[uri];
+    return _cache[uri]?.entry;
   }
 
   static const _maxCacheSize = 10 * 1024 * 1024;
 
   void setCache(NetworkCache cache) {
-    if (_cache.containsKey(cache.uri)) {
-      size -= _cache[cache.uri]!.size;
-      _cache.remove(cache.uri);
-    }
+    removeCache(cache.uri);
     if (cache.size > _maxCacheSize) {
       return;
     }
     while (_cache.isNotEmpty && size + cache.size > _maxCacheSize) {
-      size -= _cache.values.first.size;
-      _cache.remove(_cache.keys.first);
+      removeCache(_cache.keys.first);
     }
-    _cache[cache.uri] = cache;
+    _cache[cache.uri] = (entry: cache, generation: ++_generation);
     size += cache.size;
   }
 
   void removeCache(Uri uri) {
-    var cache = _cache[uri];
-    if (cache != null) {
-      size -= cache.size;
+    final removed = _cache.remove(uri);
+    if (removed != null) size -= removed.entry.size;
+  }
+
+  void _invalidateIfUnchanged(RequestOptions options) {
+    final start = options.extra[_requestGeneration];
+    final existing = _cache[options.uri];
+    // Another request may have refreshed this URI while this one was in flight.
+    if (existing != null && start is int && existing.generation <= start) {
+      removeCache(options.uri);
     }
-    _cache.remove(uri);
   }
 
   void clear() {
@@ -72,8 +86,11 @@ class NetworkCacheManager extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
-    if (err.requestOptions.method != "GET") {
-      return handler.next(err);
+    final statusCode = err.response?.statusCode;
+    if (err.requestOptions.method == "GET" &&
+        statusCode != null &&
+        statusCode != 200) {
+      _invalidateIfUnchanged(err.requestOptions);
     }
     return handler.next(err);
   }
@@ -86,6 +103,7 @@ class NetworkCacheManager extends Interceptor {
     if (options.method != "GET") {
       return handler.next(options);
     }
+    options.extra = {...options.extra, _requestGeneration: _generation};
     var cache = getCache(options.uri);
     if (cache == null ||
         !compareHeaders(options.headers, cache.requestHeaders)) {
@@ -110,7 +128,7 @@ class NetworkCacheManager extends Interceptor {
           data: cache.data,
           headers: Headers.fromMap(cache.responseHeaders)
             ..set('venera-cache', 'true'),
-          statusCode: 200,
+          statusCode: cache.statusCode,
         ),
       );
     } else if (diff < const Duration(seconds: 5)) {
@@ -120,12 +138,12 @@ class NetworkCacheManager extends Interceptor {
           data: cache.data,
           headers: Headers.fromMap(cache.responseHeaders)
             ..set('venera-cache', 'true'),
-          statusCode: 200,
+          statusCode: cache.statusCode,
         ),
       );
     } else if (diff < const Duration(hours: 2)) {
       var o = options.copyWith(method: "HEAD");
-      var dio = AppDio();
+      var dio = _headClient ?? AppDio();
       var response = await dio.fetch(o);
       if (response.statusCode == 200 &&
           compareHeaders(cache.responseHeaders, response.headers.map)) {
@@ -135,12 +153,12 @@ class NetworkCacheManager extends Interceptor {
             data: cache.data,
             headers: Headers.fromMap(cache.responseHeaders)
               ..set('venera-cache', 'true'),
-            statusCode: 200,
+            statusCode: cache.statusCode,
           ),
         );
       }
     }
-    removeCache(options.uri);
+    _invalidateIfUnchanged(options);
     handler.next(options);
   }
 
@@ -197,11 +215,9 @@ class NetworkCacheManager extends Interceptor {
     if (response.requestOptions.method != "GET") {
       return handler.next(response);
     }
-    if (response.statusCode != null && response.statusCode! >= 400) {
-      return handler.next(response);
-    }
-    if (isMalformedExpectedJsonResponse(response)) {
-      removeCache(response.requestOptions.uri);
+    final statusCode = response.statusCode;
+    if (statusCode != 200 || isMalformedExpectedJsonResponse(response)) {
+      _invalidateIfUnchanged(response.requestOptions);
       return handler.next(response);
     }
     var size = _calculateSize(response.data);
@@ -213,6 +229,7 @@ class NetworkCacheManager extends Interceptor {
         data: response.data,
         time: DateTime.now(),
         size: size,
+        statusCode: statusCode!,
       );
       setCache(cache);
     }

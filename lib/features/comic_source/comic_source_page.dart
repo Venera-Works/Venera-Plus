@@ -561,7 +561,11 @@ class _CheckUpdatesButtonState extends State<_CheckUpdatesButton> {
 }
 
 class _CallbackSetting extends StatefulWidget {
-  const _CallbackSetting({required this.setting, required this.sourceKey});
+  const _CallbackSetting({
+    super.key,
+    required this.setting,
+    required this.sourceKey,
+  });
 
   final MapEntry<String, Map<String, dynamic>> setting;
 
@@ -581,18 +585,23 @@ class _CallbackSettingState extends State<_CallbackSetting> {
   bool isLoading = false;
 
   Future<void> onClick() async {
-    var func = widget.setting.value['callback'];
-    var result = func([]);
-    if (result is Future) {
-      setState(() {
-        isLoading = true;
-      });
-      try {
+    if (isLoading) return;
+    try {
+      final func = widget.setting.value['callback'];
+      if (func is! Function) {
+        throw StateError('Invalid callback: $key');
+      }
+      final result = func([]);
+      if (result is Future) {
+        if (mounted) setState(() => isLoading = true);
         await result;
-      } finally {
-        setState(() {
-          isLoading = false;
-        });
+      }
+    } catch (e, s) {
+      Log.error("ComicSourcePage", e, s);
+      if (mounted) context.showMessage(message: e.toString());
+    } finally {
+      if (mounted && isLoading) {
+        setState(() => isLoading = false);
       }
     }
   }
@@ -726,13 +735,18 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
     } else if (source.data['settings'] == null) {
       source.data['settings'] = {};
     }
-    for (var item in settingsMap.entries) {
-      var key = item.key;
-      String type = item.value['type'];
+    // A cast map may throw while reading a value, even before checking its type.
+    for (final key in settingsMap.keys) {
       try {
+        final Object? value = settingsMap[key];
+        if (value is! Map<String, dynamic> || value['type'] is! String) {
+          Log.error("ComicSourcePage", "Invalid setting: $key");
+          continue;
+        }
+        final type = value['type'];
         if (type == "select") {
-          final options = item.value['options'] as List;
-          final defaultValue = item.value['default'];
+          final options = value['options'] as List;
+          final defaultValue = value['default'];
           final savedValue = source.data['settings'][key] ?? defaultValue;
           var index = options.indexWhere(
             (option) => option['value'] == savedValue,
@@ -751,7 +765,7 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
               )
               .toList();
           yield ListTile(
-            title: Text((item.value['title'] as String).ts(source.key)),
+            title: Text((value['title'] as String).ts(source.key)),
             trailing: Select(
               current: labels.isEmpty ? null : labels[index],
               selectedIndex: index,
@@ -764,9 +778,9 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
             ),
           );
         } else if (type == "switch") {
-          var current = source.data['settings'][key] ?? item.value['default'];
+          var current = source.data['settings'][key] ?? value['default'];
           yield ListTile(
-            title: Text((item.value['title'] as String).ts(source.key)),
+            title: Text((value['title'] as String).ts(source.key)),
             trailing: Switch(
               value: current,
               onChanged: (v) {
@@ -777,10 +791,9 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
             ),
           );
         } else if (type == "input") {
-          var current =
-              source.data['settings'][key] ?? item.value['default'] ?? '';
+          var current = source.data['settings'][key] ?? value['default'] ?? '';
           yield ListTile(
-            title: Text((item.value['title'] as String).ts(source.key)),
+            title: Text((value['title'] as String).ts(source.key)),
             subtitle: Text(
               current,
               maxLines: 1,
@@ -791,13 +804,13 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
               onPressed: () {
                 showInputDialog(
                   context: context,
-                  title: (item.value['title'] as String).ts(source.key),
+                  title: (value['title'] as String).ts(source.key),
                   initialValue: current,
-                  inputValidator: item.value['validator'] == null
+                  inputValidator: value['validator'] == null
                       ? null
-                      : RegExp(item.value['validator']),
-                  onConfirm: (value) {
-                    source.data['settings'][key] = value;
+                      : RegExp(value['validator']),
+                  onConfirm: (input) {
+                    source.data['settings'][key] = input;
                     source.saveData();
                     setState(() {});
                     return null;
@@ -807,10 +820,21 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
             ),
           );
         } else if (type == "callback") {
-          yield _CallbackSetting(setting: item, sourceKey: source.key);
+          final buttonText = value['buttonText'];
+          if (value['title'] is! String ||
+              (buttonText != null && buttonText is! String) ||
+              value['callback'] is! Function) {
+            Log.error("ComicSourcePage", "Invalid callback setting: $key");
+            continue;
+          }
+          yield _CallbackSetting(
+            key: ValueKey(key),
+            setting: MapEntry(key, value),
+            sourceKey: source.key,
+          );
         }
       } catch (e, s) {
-        Log.error("ComicSourcePage", "Failed to build a setting\n$e\n$s");
+        Log.error("ComicSourcePage", "Failed to build setting $key\n$e\n$s");
       }
     }
   }

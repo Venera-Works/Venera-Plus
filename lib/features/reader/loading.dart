@@ -36,6 +36,9 @@ class ReaderWithLoading extends StatefulWidget {
 class _ReaderWithLoadingState
     extends LoadingState<ReaderWithLoading, ReaderProps> {
   @override
+  int get maxAutoRetries => 0;
+
+  @override
   Widget buildLoading() => ReaderStatusFrame(child: super.buildLoading());
 
   @override

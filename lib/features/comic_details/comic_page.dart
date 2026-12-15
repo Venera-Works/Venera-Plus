@@ -110,6 +110,9 @@ class ComicPage extends StatefulWidget {
 class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     with ComicPageActions {
   @override
+  int get maxAutoRetries => 0;
+
+  @override
   History? history;
 
   late HistoryManager _historyManager;

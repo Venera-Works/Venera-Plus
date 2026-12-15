@@ -6,6 +6,30 @@ import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/foundation/res.dart';
 
 void main() {
+  testWidgets('default policy retries a failed result three times', (
+    tester,
+  ) async {
+    var calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: _LoadingPage(
+          loadData: () async {
+            calls++;
+            return const Res.error('failed');
+          },
+          onDataLoaded: () async {},
+        ),
+      ),
+    );
+    expect(calls, 1);
+    for (var i = 1; i <= 3; i++) {
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(calls, i + 1);
+    }
+    await tester.pump();
+    expect(find.byType(NetworkError), findsOneWidget);
+  });
+
   for (final postLoad in [false, true]) {
     testWidgets('加载异常显示可重试错误（onDataLoaded=$postLoad）', (tester) async {
       var attempt = 0;

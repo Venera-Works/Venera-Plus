@@ -1,6 +1,11 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/js_engine.dart';
 
 class _FakeJSInvokable extends JSInvokable {
@@ -21,7 +26,174 @@ class _FakeJSInvokable extends JSInvokable {
   }
 }
 
+class _SettingsSource extends Fake implements ComicSource {
+  _SettingsSource(this.entries);
+
+  final Map<String, Object?> entries;
+
+  @override
+  String get key => 'settings_test';
+  @override
+  String get name => 'Test source';
+  @override
+  String get filePath => 'settings_test.js';
+  @override
+  String get version => '1.0.0';
+  @override
+  AccountConfig? get account => null;
+  @override
+  Map<String, Map<String, String>>? get translations => null;
+  @override
+  final Map<String, dynamic> data = {};
+
+  @override
+  Map<String, Map<String, dynamic>> getSettingsDynamic() =>
+      entries.cast<String, Map<String, dynamic>>();
+}
+
+Future<void> _expandSettings(
+  WidgetTester tester,
+  Map<String, Object?> entries,
+) async {
+  final source = _SettingsSource(entries);
+  ComicSourceManager().add(source);
+  addTearDown(() => ComicSourceManager().remove(source.key));
+  await tester.pumpWidget(
+    MaterialApp(
+      builder: (context, child) => OverlayWidget(child!),
+      home: const Scaffold(
+        body: CustomScrollView(slivers: [ComicSourcesSliverList()]),
+      ),
+    ),
+  );
+  await tester.tap(find.text(source.name));
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  testWidgets('invalid settings do not hide later callbacks or switches', (
+    tester,
+  ) async {
+    await _expandSettings(tester, {
+      'before': {'type': 'switch', 'title': 'Before', 'default': false},
+      'broken': 'not an object',
+      'missing': <String, dynamic>{},
+      'wrong': {'type': 12},
+      'action': {'type': 'callback', 'title': 'Action', 'callback': (_) {}},
+      'after': {'type': 'switch', 'title': 'After', 'default': true},
+    });
+    expect(find.text('Before'), findsOneWidget);
+    expect(find.text('Action'), findsOneWidget);
+    expect(find.text('After'), findsOneWidget);
+    expect(find.byType(Switch), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('bad callback fields are skipped before building the tile', (
+    tester,
+  ) async {
+    await _expandSettings(tester, {
+      'badTitle': {
+        'type': 'callback',
+        'title': 12,
+        'buttonText': 'Invalid title',
+        'callback': (_) {},
+      },
+      'badButton': {
+        'type': 'callback',
+        'title': 'Invalid button',
+        'buttonText': 12,
+        'callback': (_) {},
+      },
+      'missingCallback': {
+        'type': 'callback',
+        'title': 'Missing callback',
+        'callback': null,
+      },
+      'valid': {'type': 'callback', 'title': 'Valid', 'callback': (_) {}},
+      'after': {'type': 'switch', 'title': 'After', 'default': true},
+    });
+    expect(find.text('Invalid title'), findsNothing);
+    expect(find.text('Invalid button'), findsNothing);
+    expect(find.text('Missing callback'), findsNothing);
+    expect(find.text('Valid'), findsOneWidget);
+    expect(find.text('Click'), findsOneWidget);
+    expect(find.text('After'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final asyncFailure in [false, true]) {
+    testWidgets(
+      'callback shows the error and can run again (async=$asyncFailure)',
+      (tester) async {
+        registerShowMessageHandler((context, message) {
+          showToast(message: message, context: context);
+        });
+        addTearDown(() => registerShowMessageHandler((_, _) {}));
+        var calls = 0;
+        final pending = Completer<void>();
+        final error = StateError('Callback failed');
+        await _expandSettings(tester, {
+          'action': {
+            'type': 'callback',
+            'title': 'Action',
+            'buttonText': 'Start',
+            'callback': (_) {
+              calls++;
+              if (calls > 1) return null;
+              if (!asyncFailure) throw error;
+              return pending.future;
+            },
+          },
+        });
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        if (asyncFailure) {
+          expect(find.byType(CircularProgressIndicator), findsOneWidget);
+          pending.completeError(error);
+          await tester.pump();
+        }
+        await tester.pump();
+        expect(find.text(error.toString()), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pump(const Duration(seconds: 3));
+        await tester.tap(find.text('Start'));
+        await tester.pump();
+        expect(calls, 2);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('a pending callback can finish after settings collapse', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    var calls = 0;
+    await _expandSettings(tester, {
+      'action': {
+        'type': 'callback',
+        'title': 'Action',
+        'buttonText': 'Start',
+        'callback': (_) {
+          calls++;
+          return pending.future;
+        },
+      },
+    });
+    await tester.tap(find.text('Start'));
+    await tester.pump();
+    expect(calls, 1);
+    await tester.tap(find.text('Test source'));
+    await tester.pumpAndSettle();
+    expect(find.text('Action'), findsNothing);
+    pending.complete();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
   test('normalize settings filters invalid keys and wraps callbacks', () {
     final callback = _FakeJSInvokable((args) => 'called:${args.single}');
 

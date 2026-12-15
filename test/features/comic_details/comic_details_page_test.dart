@@ -400,6 +400,86 @@ void main() {
     },
   );
 
+  for (final reader in [false, true]) {
+    testWidgets(
+      'source failure loads once per attempt (reader=$reader)',
+      (tester) async {
+        var calls = 0;
+        final fixture = await _createFixture(
+          tester,
+          grouped: false,
+          loadComicDetails: (id) async {
+            calls++;
+            return const Res.error('Source rejected request');
+          },
+        );
+        await tester.pumpWidget(
+          reader
+              ? fixture.withHome(
+                  ReaderWithLoading(
+                    id: fixture.comicId,
+                    sourceKey: fixture.sourceKey,
+                  ),
+                )
+              : fixture.page,
+        );
+        for (var attempt = 1; attempt <= 2; attempt++) {
+          if (attempt == 2) await tester.tap(find.text('Retry'));
+          await tester.pump();
+          await tester.pump();
+          expect(find.text('Source rejected request'), findsOneWidget);
+          expect(calls, attempt);
+          await tester.pump(const Duration(milliseconds: 800));
+          expect(calls, attempt);
+        }
+      },
+      skip: !isSqliteAvailable(),
+    );
+  }
+
+  testWidgets(
+    'source failure keeps downloaded details and manual retry',
+    (tester) async {
+      var calls = 0;
+      final fixture = await _createFixture(
+        tester,
+        grouped: false,
+        loadComicDetails: (id) async {
+          calls++;
+          return const Res.error('Source unavailable');
+        },
+      );
+      final local = LocalComic(
+        id: fixture.comicId,
+        title: 'Downloaded comic',
+        subtitle: '',
+        tags: const [],
+        directory: File(fixture.imageUrls.first.substring(7)).parent.path,
+        chapters: null,
+        cover: 'page-1.png',
+        comicType: fixture.type,
+        downloadedChapters: const [],
+        createdAt: DateTime(2026),
+      );
+      await runWidgetIo(tester, () => LocalManager().add(local));
+      await tester.pumpWidget(fixture.page);
+      await _waitForText(tester, 'Showing downloaded details');
+      expect(find.text('Read'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+      expect(find.byType(NetworkError), findsNothing);
+      expect(calls, 1);
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      await tester.pump();
+      expect(calls, 2);
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(calls, 2);
+      expect(find.text('Showing downloaded details'), findsOneWidget);
+      expect(find.text('Read'), findsOneWidget);
+    },
+    skip: !isSqliteAvailable(),
+  );
+
   for (final entry in ['details', 'reader', 'direct-reader']) {
     final fromReader = entry != 'details';
     final directReader = entry == 'direct-reader';

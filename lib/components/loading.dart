@@ -145,6 +145,9 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
   @protected
   int get loadGeneration => _loadGeneration;
 
+  @protected
+  int get maxAutoRetries => 3;
+
   Future<Res<S>> loadData();
 
   Future<Res<S>> loadDataWithRetry() async {
@@ -156,7 +159,7 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
         return res;
       } else {
         if (!mounted || generation != _loadGeneration) return res;
-        if (retry >= 3) {
+        if (retry >= maxAutoRetries) {
           return res;
         }
         retry++;
