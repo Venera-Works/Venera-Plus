@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
+import 'package:uuid/uuid.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
@@ -326,8 +327,22 @@ class LocalManager with ChangeNotifier {
   }
 
   LocalManager._();
-  (String, String)? _relocatedRoot;
   Future<void>? _storageMove;
+  bool _storageOperation = false;
+  final _deferredDownloads = Map<DownloadTask, bool>.identity();
+  bool _queueIncomplete = false;
+  bool get downloadWaitingForStorage =>
+      _storageOperation || LocalComicStorageGuard.instance.publicationPending;
+
+  String get downloadAddedMessage => downloadWaitingForStorage
+      ? 'Download queued. Finish the storage switch to start it.'.tl
+      : 'Download started'.tl;
+  bool _storageNotWritable = false;
+  bool get storageNotWritable => _storageNotWritable;
+  bool get storageOperation => _storageOperation;
+  LocalStorageCleanupStatus? _storageCleanup;
+
+  LocalStorageCleanupStatus? get storageCleanup => _storageCleanup;
 
   factory LocalManager() {
     return _instance ??= LocalManager._();
@@ -349,6 +364,111 @@ class LocalManager with ChangeNotifier {
 
   Directory get directory => Directory(path);
 
+  Future<T> _runStorageOperation<T>(
+    Future<T> Function() action, {
+    bool recovery = false,
+  }) => LocalComicStorageGuard.instance.runExclusive(
+    () async {
+      _storageOperation = true;
+      notifyListeners();
+      return action();
+    },
+    recoveringStorage: recovery,
+    onRelease: () {
+      _storageOperation = false;
+      if (!LocalComicStorageGuard.instance.publicationPending &&
+          _deferredDownloads.isNotEmpty) {
+        final requested = downloadingTasks
+            .where(
+              (task) =>
+                  _deferredDownloads[task] == true && !task.isPausedByUser,
+            )
+            .firstOrNull;
+        final next = requested ?? _nextDownloadTask;
+        final resume = next != null && _deferredDownloads.containsKey(next);
+        _deferredDownloads.clear();
+        if (resume && activeDownloadTask == null && _downloadHandoff == null) {
+          _resumeDownloadTask(next, requestedByUser: requested != null);
+        }
+      }
+      notifyListeners();
+    },
+  );
+
+  Future<void> _withPausedDownloads(
+    Future<void> Function() action, {
+    bool recovery = false,
+  }) async {
+    final tasks = downloadingTasks.toList();
+    for (final task in tasks) {
+      if (!task.isPaused) _deferredDownloads.putIfAbsent(task, () => false);
+      task.pause();
+    }
+    // 先捕获已有的停写及取消，再安装屏障。之后发起的取消等待本次迁移，
+    // 不能反过来把这些取消也计入本次等待。
+    final stopped = [
+      for (final task in tasks) task.pendingCleanup,
+      ?downloadTransition,
+    ];
+    final move = Completer<void>();
+    _storageMove = move.future;
+    try {
+      await Future.wait(stopped);
+      try {
+        await pendingDownloadTaskWrites;
+      } catch (error, stack) {
+        if (!recovery) rethrow;
+        Log.error('Download checkpoint', error, stack);
+      }
+      await action();
+    } finally {
+      _storageMove = null;
+      move.complete();
+    }
+  }
+
+  Future<void> resolveStorageCleanup({
+    required bool ignore,
+    bool rollback = false,
+  }) => _runStorageOperation(() async {
+    final previous = _storageCleanup;
+    if (previous == null) return;
+    await _withPausedDownloads(() async {
+      final migration = _storageMigration;
+      if (_queueIncomplete) restoreDownloadingTasks();
+      try {
+        if (rollback) {
+          _recordStorageCleanup(await migration.rollback());
+        } else if (ignore) {
+          await migration.ignoreCleanup();
+          _recordStorageCleanup(null);
+        } else {
+          _recordStorageCleanup(await migration.recover());
+        }
+      } catch (_) {
+        if (!previous.blocksWrites) {
+          _recordStorageCleanup(
+            migration.interruptedStatus(previous.source, previous.destination),
+          );
+        }
+        rethrow;
+      }
+      if (_storageCleanup?.blocksWrites != true) await _checkPathValidation();
+    }, recovery: true);
+  }, recovery: true);
+
+  void _recordStorageCleanup(LocalStorageCleanupStatus? status) {
+    _storageCleanup = status;
+    LocalComicStorageGuard.instance.publicationPending =
+        status?.blocksWrites == true;
+    if (status == null) return;
+    Log.warning(
+      'Local storage cleanup',
+      '${status.source} → ${status.destination}\n'
+          '${status.issues.entries.map((entry) => '${entry.key.name}: ${entry.value}').join(', ')}',
+    );
+  }
+
   void _checkNoMedia() {
     if (!App.isAndroid) return;
     try {
@@ -368,28 +488,15 @@ class LocalManager with ChangeNotifier {
     void Function(LocalStorageMigrationProgress)? onMigrationProgress,
     VoidCallback? onMigrationCancelled,
   }) async {
-    DownloadTask? pausedDownload;
     try {
-      return await LocalComicStorageGuard.instance.runExclusive(
+      return await _runStorageOperation(
         () => _setNewPath(
           newPath,
           confirmRebind: confirmRebind,
           migrationCancellation: migrationCancellation,
           onMigrationProgress: onMigrationProgress,
-          onMigrationCancelled: (task) {
-            pausedDownload = task;
-            onMigrationCancelled?.call();
-          },
+          onMigrationCancelled: onMigrationCancelled,
         ),
-        onRelease: () {
-          // 下载任务在存储独占期间会拒绝续传。
-          final task = pausedDownload;
-          if (task != null &&
-              activeDownloadTask == null &&
-              identical(_nextDownloadTask, task)) {
-            _resumeDownloadTask(task);
-          }
-        },
       );
     } on LocalComicStorageBusy catch (error) {
       return error.message.tl;
@@ -398,12 +505,15 @@ class LocalManager with ChangeNotifier {
 
   Future<String?> _setNewPath(
     String newPath, {
-    required void Function(DownloadTask?) onMigrationCancelled,
+    VoidCallback? onMigrationCancelled,
     Future<bool> Function()? confirmRebind,
     LocalStorageMigrationCancellation? migrationCancellation,
     void Function(LocalStorageMigrationProgress)? onMigrationProgress,
   }) async {
     try {
+      if (_storageCleanup != null) {
+        return 'Finish the previous library cleanup before moving again.'.tl;
+      }
       final source = path;
       final newDir = Directory(newPath);
       if (!await newDir.exists()) {
@@ -411,8 +521,12 @@ class LocalManager with ChangeNotifier {
       }
       final safSource = source.startsWith('android://');
       final safChange = safSource || newPath.startsWith('android://');
-      final rebind =
-          safSource && !await LocalStorageMigration.canReadSafRoot(source);
+      if (_queueIncomplete) restoreDownloadingTasks();
+      if (_queueIncomplete) {
+        return 'Restore the missing download sources and retry. The original queue was kept.'
+            .tl;
+      }
+      final rebind = !await LocalStorageMigration.canReadRoot(source);
       const unavailable =
           'Local comic files are unavailable. Check the storage location or restore the files.';
       if (safChange) {
@@ -421,7 +535,7 @@ class LocalManager with ChangeNotifier {
         if (safSource && sourceKey == targetKey) {
           if (rebind ||
               (source != newPath &&
-                  !await LocalStorageMigration.canReadSafRoot(newPath))) {
+                  !await LocalStorageMigration.canReadRoot(newPath))) {
             return unavailable.tl;
           }
           notifyListeners();
@@ -438,26 +552,9 @@ class LocalManager with ChangeNotifier {
         if (confirmRebind == null) return unavailable.tl;
         if (!await confirmRebind()) return null;
       }
-      final originalHead = !rebind && migrationCancellation != null
-          ? activeDownloadTask
-          : null;
-      DownloadTask? pausedDownload;
-      for (final task in downloadingTasks.toList()) {
-        if (identical(task, originalHead) && !task.isPaused) {
-          pausedDownload = task;
-        }
-        task.pause();
-        await task.pendingCleanup;
-      }
-      final previousDownloads = downloadTransition;
-      final move = Completer<void>();
-      _storageMove = move.future;
-      try {
-        await previousDownloads;
-        await pendingDownloadTaskWrites;
-        if (safChange) {
-          _checkStorageDestinationReferences(newPath);
-        }
+      await _withPausedDownloads(() async {
+        // 回退时只允许将本次搬过去的下载路径还原，目标不能已有独立引用。
+        _checkStorageDestinationReferences(newPath);
         if (rebind) {
           try {
             await _storageMigration.rebind(source, newDir);
@@ -468,29 +565,39 @@ class LocalManager with ChangeNotifier {
             _reloadCoverIndex();
           }
         } else {
-          final result = await _storageMigration.move(
+          final migration = _storageMigration;
+          final result = await migration.move(
             directory,
             newDir,
             cancellation: migrationCancellation,
             onProgress: onMigrationProgress,
           );
-          if (result == LocalStorageMigrationResult.cancelled) {
-            onMigrationCancelled(pausedDownload);
-            return null;
+          if (result.cancelled) {
+            onMigrationCancelled?.call();
+            return;
           }
+          _recordStorageCleanup(result.cleanup);
         }
-      } finally {
-        _storageMove = null;
-        move.complete();
-      }
+        if (_storageCleanup?.blocksWrites != true) {
+          await _checkPathValidation();
+        }
+      });
     } catch (e, s) {
       Log.error("IO", e, s);
+      // 数据库若已经提交，任何后续异常都不能令旧根恢复可写。
+      if (_storageCleanup == null &&
+          (LocalComicStorageGuard.instance.publicationPending ||
+              _storageMigration.hasPendingCleanup)) {
+        _recordStorageCleanup(
+          _storageMigration.interruptedStatus(path, newPath),
+        );
+      }
       if (e is LocalStorageMigrationConflict) {
         return '${e.message.tl}\n${e.path}';
       }
       return e.toString();
     }
-    _checkNoMedia();
+    if (_storageCleanup == null && !_storageNotWritable) _checkNoMedia();
     notifyListeners();
     return null;
   }
@@ -537,19 +644,49 @@ class LocalManager with ChangeNotifier {
     db: _db,
     pathFile: File(FilePath.join(App.dataPath, 'local_path')),
     persistRelated: saveCurrentDownloadingTasks,
+    currentPath: () => path,
+    queueReady: () => !_queueIncomplete,
+    onCommitted: () =>
+        LocalComicStorageGuard.instance.publicationPending = true,
+    downloadReferences: () => [
+      for (final task in downloadsWithUnfinishedOutput) ?task.path,
+      ..._cancelledDownloadOutputs,
+    ],
     publish: (source, destination) {
       path = destination;
       _reloadCoverIndex();
-      _relocatedRoot = (source, destination);
       for (final task in downloadsWithUnfinishedOutput) {
-        task.relocateOutput(source, destination);
+        if (task.path != null &&
+            !LocalStorageMigration.ownsReference(source, task.path!) &&
+            !LocalStorageMigration.hasExactPrefix(source, task.path!)) {
+          continue;
+        }
+        if (task.path != null && p.equals(source, task.path!)) {
+          task.path = destination;
+        } else {
+          task.relocateOutput(source, destination);
+        }
       }
       final cancelledOutputs = _cancelledDownloadOutputs.toList();
       for (final output in cancelledOutputs) {
-        if (p.isWithin(source, output)) {
+        if (LocalStorageMigration.ownsReference(source, output) ||
+            LocalStorageMigration.hasExactPrefix(source, output)) {
           _cancelledDownloadOutputs.remove(output);
           _cancelledDownloadOutputs.add(
-            p.join(destination, p.relative(output, from: source)),
+            p.equals(source, output)
+                ? destination
+                : p.join(destination, p.relative(output, from: source)),
+          );
+        }
+      }
+      // 自定义任务可能拒绝重定位。内存队列未切齐时禁止保存检查点及清理。
+      for (final task in downloadsWithUnfinishedOutput) {
+        final output = task.path;
+        if (output != null &&
+            LocalStorageMigration.hasExactPrefix(source, output)) {
+          throw FileSystemException(
+            'Download still references the previous folder',
+            output,
           );
         }
       }
@@ -579,26 +716,17 @@ class LocalManager with ChangeNotifier {
   }
 
   Future<void> _checkPathValidation() async {
+    _storageNotWritable = false;
     try {
-      final testFile = File(FilePath.join(path, 'venera_test'));
-      testFile.createSync();
+      // 迁移后的库中可能已有用户的同名文件，验证写权限时只删除本次探针。
+      final testFile = directory.joinFile(
+        'venera-test-${const Uuid().v4()}.tmp',
+      );
+      testFile.createSync(exclusive: true);
       testFile.deleteSync();
     } catch (error, stack) {
-      if (_relocatedRoot != null) rethrow;
-      if (path.startsWith('android://')) {
-        Log.error(
-          'IO',
-          'SAF storage unavailable; keeping configured path: $error',
-          stack,
-        );
-        return;
-      }
-      Log.error(
-        'IO',
-        'Failed to create test file in local path: $error\nUsing default path instead.',
-        stack,
-      );
-      path = await findDefaultPath();
+      _storageNotWritable = true;
+      Log.error('IO', 'Keeping configured storage path: $error', stack);
     }
   }
 
@@ -669,16 +797,26 @@ class LocalManager with ChangeNotifier {
         );
       }
     }
-    if (File(FilePath.join(App.dataPath, 'local_path')).existsSync()) {
-      path = File(FilePath.join(App.dataPath, 'local_path')).readAsStringSync();
-      if (!path.startsWith('android://') && !directory.existsSync()) {
+    final migration = _storageMigration;
+    final hasPendingCleanup = migration.hasPendingCleanup;
+    LocalComicStorageGuard.instance.publicationPending = hasPendingCleanup;
+    final configured = File(FilePath.join(App.dataPath, 'local_path'));
+    final hasConfiguredPath = configured.existsSync();
+    if (hasConfiguredPath) {
+      try {
+        path = configured.readAsStringSync();
+      } on FileSystemException {
+        if (!hasPendingCleanup) rethrow;
         path = await findDefaultPath();
       }
     } else {
       path = await findDefaultPath();
     }
     try {
-      if (!path.startsWith('android://') && !directory.existsSync()) {
+      if (!hasConfiguredPath &&
+          !hasPendingCleanup &&
+          !path.startsWith('android://') &&
+          !directory.existsSync()) {
         await directory.create();
       }
     } catch (e, s) {
@@ -688,10 +826,10 @@ class LocalManager with ChangeNotifier {
       await ComicSourceManager().ensureInit();
     }
     restoreDownloadingTasks();
-    await _storageMigration.recover();
-    await _checkPathValidation();
+    _recordStorageCleanup(await migration.recover());
+    if (_storageCleanup?.blocksWrites != true) await _checkPathValidation();
     _reloadCoverIndex();
-    _checkNoMedia();
+    if (_storageCleanup == null && !_storageNotWritable) _checkNoMedia();
     ImageDownloader.configureLocalDocumentImageReader(readLocalComicPage);
   }
 
@@ -841,6 +979,12 @@ class LocalManager with ChangeNotifier {
     String? replacingOriginalPath,
     String? downloadOutput,
   }) {
+    LocalComicStorageGuard.instance.requirePublished();
+    if (_storageMove != null) {
+      throw const LocalComicStorageBusy(
+        'Local comic storage is busy. Try again later.',
+      );
+    }
     var directory = comic.directory;
     if (comic._hasRelativeDirectory) {
       if (downloadOutput != null &&
@@ -1264,6 +1408,9 @@ class LocalManager with ChangeNotifier {
 
   @override
   void dispose() {
+    if (identical(_instance, this)) {
+      LocalComicStorageGuard.instance.publicationPending = false;
+    }
     for (final cover in _coverIndex.values) {
       if (cover.image case final image?) {
         unawaited(evictComicCover(image));
@@ -1699,6 +1846,11 @@ class LocalManager with ChangeNotifier {
   }
 
   void _resumeDownloadTask(DownloadTask task, {bool requestedByUser = false}) {
+    if (downloadWaitingForStorage) {
+      _deferredDownloads[task] =
+          requestedByUser || _deferredDownloads[task] == true;
+      return;
+    }
     final blocked = _resumesBlockedByChapterDeletion;
     if (blocked == null) {
       task.resume();
@@ -1722,6 +1874,7 @@ class LocalManager with ChangeNotifier {
   }
 
   Future<void> pauseTask(DownloadTask task, {bool byUser = true}) {
+    if (byUser) _deferredDownloads.remove(task);
     final wasActive = identical(activeDownloadTask, task);
     if (byUser) task.isPausedByUser = true;
     task.pause();
@@ -1810,6 +1963,7 @@ class LocalManager with ChangeNotifier {
     String name, {
     bool preserveOriginalName = false,
   }) {
+    LocalComicStorageGuard.instance.requirePublished();
     final comic = find(id, type);
     if (comic != null) {
       return (directory: Directory(comic.baseDir), local: comic);
@@ -1940,6 +2094,8 @@ class LocalManager with ChangeNotifier {
   Future<void> get pendingDownloadTaskWrites => _downloadTaskWrites;
 
   Future<void> saveCurrentDownloadingTasks() {
+    // 未完整恢复的队列不能被部分内存快照覆盖，恢复后再由发布步骤统一落盘。
+    if (_queueIncomplete) return Future.value();
     final cancelledOutputs = {
       ..._cancelledDownloadOutputs,
       for (final task in _cancellingDownloads.keys)
@@ -1964,32 +2120,45 @@ class LocalManager with ChangeNotifier {
   }
 
   void restoreDownloadingTasks() {
-    var file = File(FilePath.join(App.dataPath, 'downloading_tasks.json'));
-    if (file.existsSync()) {
-      try {
-        final entries = jsonDecode(file.readAsStringSync()) as List;
-        for (final entry in entries.whereType<Map<String, dynamic>>()) {
-          if (entry['type'] == _cancelledDownloadOutputType) {
-            if (entry['path'] case final String output when output.isNotEmpty) {
-              _cancelledDownloadOutputs.add(output);
-            }
-            continue;
+    final file = File(FilePath.join(App.dataPath, 'downloading_tasks.json'));
+    if (!file.existsSync()) return;
+    final restored = <DownloadTask>[];
+    final cancelled = <String>{};
+    try {
+      final entries = jsonDecode(file.readAsStringSync()) as List;
+      for (final raw in entries) {
+        final entry = raw as Map<String, dynamic>;
+        if (entry['type'] == _cancelledDownloadOutputType) {
+          final output = entry['path'] as String;
+          if (output.isEmpty) {
+            throw const FormatException('Missing download path');
           }
-          try {
-            final task = DownloadTask.fromJson(entry);
-            if (task != null) downloadingTasks.add(task);
-          } catch (error, stack) {
-            Log.error('Download checkpoint', error, stack);
+          cancelled.add(output);
+        } else {
+          final task = DownloadTask.fromJson(entry);
+          if (task == null) {
+            throw const FormatException('Unknown download task');
           }
+          restored.add(task);
         }
-      } catch (e) {
-        file.delete();
-        Log.error("LocalManager", "Failed to restore downloading tasks: $e");
       }
+    } catch (error, stack) {
+      _queueIncomplete = true;
+      Log.error('Download checkpoint', error, stack);
+      return;
     }
+    // 完整解析成功后一次性恢复。重试期间新排队的任务保留在后面。
+    downloadingTasks.insertAll(0, restored);
+    _cancelledDownloadOutputs.addAll(cancelled);
+    _queueIncomplete = false;
   }
 
   void addTask(DownloadTask task) {
+    if (_storageMove != null && task.path != null) {
+      throw const LocalComicStorageBusy(
+        'Local comic storage is busy. Try again later.',
+      );
+    }
     downloadingTasks.add(task);
     notifyListeners();
     saveCurrentDownloadingTasks();

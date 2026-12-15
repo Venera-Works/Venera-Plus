@@ -244,6 +244,7 @@ class ReaderState extends State<Reader>
 
   @override
   void update() {
+    if (!mounted) return;
     _syncScreenAwake();
     setState(() {});
   }
@@ -702,6 +703,7 @@ class ReaderState extends State<Reader>
 
   @override
   void dispose() {
+    resetPageAnimation();
     diagnostics.dispose();
     WidgetsBinding.instance.removeObserver(this);
     if (isFullscreen) {
@@ -731,6 +733,7 @@ class ReaderState extends State<Reader>
 
   @override
   void onReaderContentLoading({bool keepImageViewController = false}) {
+    if (!mounted) return;
     super.onReaderContentLoading(
       keepImageViewController: keepImageViewController,
     );
@@ -741,6 +744,7 @@ class ReaderState extends State<Reader>
   }
 
   void onReaderContentReady() {
+    if (!mounted) return;
     isLoading = false;
     _readerContentReady = images?.isNotEmpty ?? false;
     if (_readerContentReady &&
@@ -856,7 +860,7 @@ class ReaderState extends State<Reader>
     }
     _checkImagesPerPageChange();
     _syncScreenAwake();
-    return KeyboardListener(
+    return Focus(
       focusNode: focusNode,
       autofocus: true,
       onKeyEvent: onKeyEvent,
@@ -880,11 +884,42 @@ class ReaderState extends State<Reader>
     toChapter(selectedChapter, source: ReadingNavigationSource.userSeek);
   }
 
-  void onKeyEvent(KeyEvent event) {
+  KeyEventResult onKeyEvent(FocusNode node, KeyEvent event) {
+    if (event.logicalKey == LogicalKeyboardKey.space) {
+      final keyboard = HardwareKeyboard.instance;
+      // 子控件拥有焦点时，空格仍交给文本输入和按钮的激活动作。
+      if (!App.isDesktop ||
+          (event is! KeyDownEvent && event is! KeyRepeatEvent) ||
+          keyboard.isControlPressed ||
+          keyboard.isAltPressed ||
+          keyboard.isMetaPressed ||
+          !node.hasPrimaryFocus ||
+          !_foreground ||
+          isLoading ||
+          imageViewController == null ||
+          _toolbarOpen ||
+          isOnChapterCommentsPage) {
+        return KeyEventResult.ignored;
+      }
+      // 菜单和弹窗可以由外层导航器打开，内层阅读路由仍可能是当前路由。
+      for (BuildContext? scope = context; scope != null;) {
+        final route = ModalRoute.of(scope);
+        if (route == null) break;
+        if (!route.isCurrent) return KeyEventResult.ignored;
+        scope = route.navigator?.context;
+      }
+      if (keyboard.isShiftPressed) {
+        toPrevPage();
+      } else {
+        toNextPage();
+      }
+      return KeyEventResult.handled;
+    }
     if (event.logicalKey == LogicalKeyboardKey.f12 && event is KeyUpEvent) {
       fullscreen();
     }
     imageViewController?.handleKeyEvent(event);
+    return KeyEventResult.ignored;
   }
 
   @override
@@ -1593,6 +1628,8 @@ abstract mixin class ReaderLocation {
 
   ReadingNavigationSource? get pendingNavigationSource =>
       _pendingNavigation?.source;
+
+  String? get pendingNavigationCommandId => _pendingNavigation?.commandId;
 
   int? get pendingNavigationPage => _pendingNavigation?.page;
 

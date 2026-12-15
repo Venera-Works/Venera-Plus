@@ -25,6 +25,85 @@ void main() {
     }
   });
 
+  test('阅读和探索显示偏好兼容旧备份并清洗无效值', () async {
+    final directory = Directory.systemTemp.createTempSync('venera-display-');
+    final previousSettings = Map<String, dynamic>.from(
+      appdata.toJson()['settings'],
+    );
+    final previousSearch = appdata.fullSearchHistory;
+    final previousEntries = List.of(appdata.searchHistoryEntries);
+    App.dataPath = directory.path;
+    addTearDown(() async {
+      appdata.settings.replaceAll(previousSettings);
+      appdata.setFullSearchHistory(previousSearch);
+      appdata.searchHistoryEntries
+        ..clear()
+        ..addAll(previousEntries);
+      App.dataPath = fallbackDataDir.path;
+      await directory.delete(recursive: true);
+    });
+    const divider = 'showChapterDividers';
+    const displayMode = 'explorePageDisplayMode';
+    final primary = File(p.join(directory.path, 'appdata.json'));
+    await File(
+      '${primary.path}.bak',
+    ).writeAsString(jsonEncode({'settings': {}}));
+    await appdata.loadDataForTesting(directory.path);
+    expect(appdata.settings[divider], isTrue);
+    expect(appdata.settings[displayMode], 'tabs');
+    expect(appdata.settings.containsKey(divider), isFalse);
+    expect(appdata.settings.containsKey(displayMode), isFalse);
+
+    for (final invalidMode in [null, false, 1, 'list']) {
+      await primary.writeAsString(
+        jsonEncode({
+          'settings': {
+            divider: 'false',
+            displayMode: invalidMode,
+            'cacheSize': 768,
+          },
+        }),
+      );
+      await appdata.loadDataForTesting(directory.path);
+      expect(appdata.settings[divider], isTrue);
+      expect(appdata.settings[displayMode], 'tabs');
+      expect(appdata.settings['cacheSize'], 768);
+    }
+
+    appdata.applySyncSetting(divider, false);
+    appdata.applySyncSetting(displayMode, 'dropdown');
+    await appdata.saveData(false);
+    await appdata.loadDataForTesting(directory.path);
+    expect(appdata.exportSyncSettings(), containsPair(divider, false));
+    expect(appdata.exportSyncSettings(), containsPair(displayMode, 'dropdown'));
+
+    appdata.applySyncSetting(divider, 1);
+    appdata.applySyncSetting(displayMode, ['dropdown']);
+    expect(appdata.settings[divider], isTrue);
+    expect(appdata.settings[displayMode], 'tabs');
+  });
+
+  test('章节提示沿用漫画和设备设置优先级', () {
+    final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
+    final settings = appdata.settings;
+    addTearDown(() => settings.replaceAll(previous));
+    const key = 'showChapterDividers';
+    settings.replaceAll({});
+    settings[key] = false;
+    settings.setEnabledDeviceSpecificSettings(true);
+    settings.setDeviceReaderSetting(key, 'false');
+    settings.setEnabledComicSpecificSettings('book', 'source', true);
+    settings.setReaderSetting('book', 'source', key, 1);
+    expect(settings.getReaderSetting('book', 'source', key), isFalse);
+    settings.setDeviceReaderSetting(key, true);
+    expect(settings.getReaderSetting('book', 'source', key), isTrue);
+    settings.setReaderSetting('book', 'source', key, false);
+    expect(settings.getReaderSetting('book', 'source', key), isFalse);
+    expect(settings.getReaderSetting('other', 'source', key), isTrue);
+    expect(appdata.isSettingSyncAllowed('deviceSpecificSettings'), isFalse);
+    expect(appdata.isSettingSyncAllowed('comicSpecificSettings'), isTrue);
+  });
+
   test('入队前拒绝非有限数和循环，并允许跨分支复用同一容器', () async {
     final directory = Directory.systemTemp.createTempSync(
       'venera-invalid-settings-',

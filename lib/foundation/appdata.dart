@@ -50,7 +50,7 @@ class Appdata with Init {
   final Settings settings = Settings._create();
 
   var searchHistory = <String>[];
-  var _overflowSearchHistory = <String>[];
+  final _overflowSearchHistory = <String>[];
   final _searchHistoryOrders = <String, num>{};
   int _nextSearchHistoryOrder = -1;
   final searchHistoryEntries = <SearchHistoryEntry>[];
@@ -492,7 +492,10 @@ class Appdata with Init {
   /// Validates known setting roots against their existing default value types.
   /// Unknown extension settings remain JSON-valued rather than a new allowlist.
   void validateSyncSetting(String key, Object? value) {
-    Settings.validateValue(key, value);
+    Settings.validateValue(
+      key,
+      Settings._normalizeDisplayPreference(key, value),
+    );
   }
 
   /// Applies a single root setting if permitted.
@@ -835,7 +838,10 @@ class Appdata with Init {
           entry.key != appdataObsoleteComicLibrarySyncSetting) {
         final value = entry.key == 'initialPage'
             ? normalizeStartupPage(entry.value)
-            : entry.value;
+            : Settings._normalizeDisplayPreference(
+                entry.key as String,
+                entry.value,
+              );
         Settings.validateValue(entry.key as String, value);
         normalizedSettings[entry.key as String] = value;
       }
@@ -1019,6 +1025,7 @@ class Settings with ChangeNotifier {
     'moveFavoriteAfterRead': 'none', // none, end, start
     'proxy': 'system', // direct, system, proxy string
     'explore_pages': [],
+    'explorePageDisplayMode': 'tabs',
     'categories': [],
     'favorites': [],
     'searchSources': null,
@@ -1041,6 +1048,7 @@ class Settings with ChangeNotifier {
     'autoReadingImageWaitSeconds': 10,
     'autoReadingKeepScreenOn': true,
     'showImagePixelDimensions': false,
+    'showChapterDividers': true,
     'readerMode': 'waterfallTopToBottom', // values of [ReaderMode]
     'autoReaderMode': false,
     'pagedReaderMode': 'galleryRightToLeft',
@@ -1121,6 +1129,13 @@ class Settings with ChangeNotifier {
     'bangumiBindings': <String, Map<String, dynamic>>{},
   };
 
+  static dynamic _normalizeDisplayPreference(String key, dynamic value) =>
+      switch (key) {
+        'explorePageDisplayMode' => value == 'dropdown' ? 'dropdown' : 'tabs',
+        'showChapterDividers' => value is bool ? value : true,
+        _ => value,
+      };
+
   static void validateValue(String key, Object? value) {
     if (!_defaults.containsKey(key)) {
       jsonEncode(value);
@@ -1175,7 +1190,7 @@ class Settings with ChangeNotifier {
     jsonEncode(value);
   }
 
-  operator [](String key) {
+  dynamic operator [](String key) {
     if (_data.containsKey(key)) return _data[key];
     final value = _defaults[key];
     if (value is! Map && value is! List) return value;
@@ -1208,11 +1223,10 @@ class Settings with ChangeNotifier {
     notifyListeners();
   }
 
-  operator []=(String key, dynamic value) {
-    if (key == 'initialPage') {
-      value = normalizeStartupPage(value);
-    }
-    _data[key] = value;
+  void operator []=(String key, dynamic value) {
+    _data[key] = key == 'initialPage'
+        ? normalizeStartupPage(value)
+        : _normalizeDisplayPreference(key, value);
     _readDefaults.remove(key);
     if (key != "dataVersion") {
       notifyListeners();
@@ -1236,6 +1250,11 @@ class Settings with ChangeNotifier {
       ..addAll(values);
     if (_data.containsKey('initialPage')) {
       _data['initialPage'] = normalizeStartupPage(_data['initialPage']);
+    }
+    for (final key in const ['explorePageDisplayMode', 'showChapterDividers']) {
+      if (_data.containsKey(key)) {
+        _data[key] = _normalizeDisplayPreference(key, _data[key]);
+      }
     }
     notifyListeners();
   }
@@ -1271,7 +1290,8 @@ class Settings with ChangeNotifier {
     if (isComicSpecificSettingsEnabled(comicId, sourceKey)) {
       var comicValue =
           this['comicSpecificSettings']["$comicId@$sourceKey"]?[key];
-      if (comicValue != null) {
+      if (comicValue != null &&
+          (key != 'showChapterDividers' || comicValue is bool)) {
         return comicValue;
       }
     }
@@ -1400,7 +1420,10 @@ class Settings with ChangeNotifier {
       return this[key];
     }
     var deviceId = this['deviceId'] as String;
-    return this['deviceSpecificSettings'][deviceId]?[key] ?? this[key];
+    final value = this['deviceSpecificSettings'][deviceId]?[key];
+    return key == 'showChapterDividers' && value is! bool
+        ? this[key]
+        : value ?? this[key];
   }
 
   void setDeviceReaderSetting(String key, dynamic value) {

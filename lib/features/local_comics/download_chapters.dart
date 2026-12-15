@@ -120,7 +120,7 @@ Future<void> downloadComicChapters(
       asImages: chosen.asImages,
     ),
   );
-  context.showMessage(message: "Download started".tl);
+  context.showMessage(message: manager.downloadAddedMessage);
 }
 
 class DownloadAsImagesTile extends StatelessWidget {

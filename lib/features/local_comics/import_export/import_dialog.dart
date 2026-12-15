@@ -10,6 +10,7 @@ import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
+import '../local_storage_guard.dart';
 import 'import_comic.dart';
 
 void showImportComicsDialog(BuildContext context) {
@@ -193,6 +194,8 @@ class _ImportComicsDialogState extends State<ImportComicsDialog> {
         int() => true,
       };
       if (mounted && imported) context.pop();
+    } on LocalComicStorageBusy catch (error) {
+      if (mounted) context.showMessage(message: error.message.tl);
     } catch (error, stack) {
       Log.error('Import Comics', error, stack);
       if (mounted) {

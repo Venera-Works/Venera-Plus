@@ -2667,26 +2667,34 @@ class ContinuousModeState extends State<_ContinuousMode>
     }
     var isInitialChapter = imageRef.chapter == _waterfallFlow.firstChapter;
     if (isInitialChapter) return const SizedBox();
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
-      child: Center(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: context.colorScheme.surfaceContainerHighest.toOpacity(0.72),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: context.colorScheme.outlineVariant.toOpacity(0.7),
+    return ListenableBuilder(
+      listenable: appdata.settings,
+      builder: (context, child) => reader.readerSetting('showChapterDividers')
+          ? child!
+          : const SizedBox(height: 8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+        child: Center(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: context.colorScheme.surfaceContainerHighest.toOpacity(
+                0.72,
+              ),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: context.colorScheme.outlineVariant.toOpacity(0.7),
+              ),
             ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-            child: Text(
-              'Continue to @chapter'.tlParams({
-                'chapter': _chapterTitle(imageRef.chapter),
-              }),
-              style: TextStyle(
-                color: context.colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              child: Text(
+                'Continue to @chapter'.tlParams({
+                  'chapter': _chapterTitle(imageRef.chapter),
+                }),
+                style: TextStyle(
+                  color: context.colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ),
@@ -3053,9 +3061,24 @@ class ContinuousModeState extends State<_ContinuousMode>
   }
 
   @override
-  Future<void> animateToPage(int page) {
+  Future<void> animateToPage(int page) async {
     _releaseResumePosition();
-    _invalidateWaterfallRequests();
+    final generation = _invalidateWaterfallRequests();
+    if (!reader.mode.isTopToBottom) {
+      // 横向图片解码后宽度可能已变，等本次翻页触发的布局更新列表位置，
+      // 避免按占位图宽度滚动而停在原页。
+      final commandId = reader.pendingNavigationCommandId;
+      await SchedulerBinding.instance.endOfFrame;
+      if (!reader.mounted || reader.pendingNavigationCommandId != commandId) {
+        return;
+      }
+      if (!_isCurrentWaterfallRequest(generation) ||
+          reader.isLoading ||
+          !itemScrollController.isAttached) {
+        if (commandId != null) reader.cancelNavigationCommand(commandId);
+        return;
+      }
+    }
     var index = _waterfallIndexOfChapterPage(reader.chapter, page) ?? page;
     return itemScrollController.scrollTo(
       index: index,

@@ -94,7 +94,7 @@ abstract mixin class ComicPageActions {
           await (engine?.loadComicInfo(target.id, forceRefresh: true) ??
               RemoteLibrarySource.loadComicInfo(target.id, forceRefresh: true));
       if (response.error) {
-        if (rootContext.mounted) {
+        if (pageContext.mounted && rootContext.mounted) {
           rootContext.showMessage(
             message: (response.errorMessage ?? 'Error').tl,
           );
@@ -121,7 +121,7 @@ abstract mixin class ComicPageActions {
       );
     } catch (error, stackTrace) {
       Log.error('Remote Library cover refresh', error, stackTrace);
-      if (rootContext.mounted) {
+      if (pageContext.mounted && rootContext.mounted) {
         rootContext.showMessage(message: error.toString());
       }
       return null;
@@ -228,7 +228,7 @@ abstract mixin class ComicPageActions {
         switch (failure.kind) {
           case RemoteLibraryCoverUpdateFailureKind.remoteUnchanged:
             cacheUpdate.rollback();
-            if (rootContext.mounted) {
+            if (pageContext.mounted && rootContext.mounted) {
               rootContext.showMessage(
                 message: errorMessage.tlParams({
                   'error': (response.errorMessage ?? 'Error').tl,
@@ -251,7 +251,7 @@ abstract mixin class ComicPageActions {
             if (pageContext.mounted) {
               applyRemoteCoverUpdate(cover: confirmedCover);
             }
-            if (rootContext.mounted) {
+            if (pageContext.mounted && rootContext.mounted) {
               rootContext.showMessage(
                 message: errorMessage.tlParams({
                   'error': (response.errorMessage ?? 'Error').tl,
@@ -272,7 +272,7 @@ abstract mixin class ComicPageActions {
             if (pageContext.mounted) {
               applyRemoteCoverUpdate();
             }
-            if (rootContext.mounted) {
+            if (pageContext.mounted && rootContext.mounted) {
               rootContext.showMessage(
                 message: errorMessage.tlParams({
                   'error': (response.errorMessage ?? 'Error').tl,
@@ -302,7 +302,7 @@ abstract mixin class ComicPageActions {
         cacheUpdate.finish();
       }
       if (pageContext.mounted) await refreshDetails(coverOnly: true);
-      if (rootContext.mounted) {
+      if (pageContext.mounted && rootContext.mounted) {
         final message = switch (result) {
           RemoteLibraryCoverUpdateResult(changed: false) =>
             'Already using default cover'.tl,
@@ -328,7 +328,7 @@ abstract mixin class ComicPageActions {
       );
     } catch (error, stackTrace) {
       Log.error('Remote Library cover update', error, stackTrace);
-      if (rootContext.mounted) {
+      if (pageContext.mounted && rootContext.mounted) {
         final message = coverChanged
             ? 'The cloud cover changed, but the local update failed. @error'
             : errorMessage;
@@ -482,19 +482,41 @@ abstract mixin class ComicPageActions {
 
   bool isLiked = false;
 
-  void likeOrUnlike() async {
+  Future<void> likeOrUnlike() async {
     final like = comicSource?.likeOrUnlikeComic;
     if (isLiking || like == null) return;
+    final pageContext = context;
+    // 内层路由仍可能是当前页，但外层导航器已经打开阅读器。
+    final routes = <ModalRoute<dynamic>>[];
+    for (BuildContext? scope = pageContext; scope != null;) {
+      final route = ModalRoute.of(scope);
+      if (route == null) break;
+      routes.add(route);
+      scope = route.navigator?.context;
+    }
+    final comicId = comic.id;
+    final wasLiked = isLiked;
     isLiking = true;
     update();
-    var res = await like(comic.id, isLiked);
-    if (res.error) {
-      App.rootContext.showMessage(message: res.errorMessage!);
-    } else {
-      isLiked = !isLiked;
+    String? message;
+    try {
+      final result = await like(comicId, wasLiked);
+      if (!pageContext.mounted) return;
+      message = result.errorMessage;
+      if (message == null) isLiked = !wasLiked;
+    } catch (error, stack) {
+      if (!pageContext.mounted) return;
+      Log.error('Comic like', error, stack);
+      message = error.toString();
+    } finally {
+      isLiking = false;
+      if (pageContext.mounted) update();
     }
-    isLiking = false;
-    update();
+    if (message != null &&
+        pageContext.mounted &&
+        routes.every((route) => route.isActive && route.isCurrent)) {
+      pageContext.showMessage(message: message);
+    }
   }
 
   /// whether the comic is added to local favorite
@@ -568,14 +590,15 @@ abstract mixin class ComicPageActions {
   Future<void> changeSource() async {
     if (_switchingSource) return;
     _switchingSource = true;
+    final pageContext = context;
     try {
       final selected = await switchComicSource(
-        context,
+        pageContext,
         id: comic.id,
         sourceKey: comic.sourceKey,
         title: comic.title,
       );
-      if (selected != null && context.mounted) {
+      if (selected != null && pageContext.mounted) {
         replaceSourcePage(selected);
       }
     } finally {
@@ -661,6 +684,7 @@ abstract mixin class ComicPageActions {
       maxPage: comic.maxPage,
       chapterPageCounts: comic.chapterPageCounts,
     );
+    final pageContext = context;
     App.rootContext
         .to<ComicDetails>(
           () => Reader(
@@ -682,7 +706,7 @@ abstract mixin class ComicPageActions {
           ),
         )
         .then((selected) {
-          if (!context.mounted) return;
+          if (!pageContext.mounted) return;
           if (selected != null) {
             replaceSourcePage(selected, read: true);
           } else {
@@ -723,6 +747,7 @@ abstract mixin class ComicPageActions {
       int selected = -1;
       bool isLoading = false;
       bool isGettingLink = false;
+      var cancelled = false;
       String? archiveLoadError;
       await showDialog(
         context: App.rootContext,
@@ -759,6 +784,10 @@ abstract mixin class ComicPageActions {
 
               return ContentDialog(
                 title: "Download".tl,
+                onClose: () {
+                  cancelled = true;
+                  context.pop();
+                },
                 content: RadioGroup<int>(
                   groupValue: selected,
                   onChanged: (v) {
@@ -819,38 +848,52 @@ abstract mixin class ComicPageActions {
                         context.pop();
                         return;
                       }
-                      setState(() {
-                        isGettingLink = true;
-                      });
+                      if (isGettingLink || cancelled) return;
+                      final route = ModalRoute.of(context);
+                      if (route == null ||
+                          !route.isCurrent ||
+                          !route.isActive) {
+                        return;
+                      }
                       if (archives == null ||
                           selected < 0 ||
                           selected >= archives!.length) {
-                        App.rootContext.showMessage(
+                        context.showMessage(
                           message: "Select an archive option".tl,
                         );
-                      } else {
+                        return;
+                      }
+                      setState(() => isGettingLink = true);
+                      try {
                         final res = await loadArchiveDownloadLink(
                           archiveDownloader,
                           comic.id,
                           archives![selected].id,
                         );
+                        if (cancelled ||
+                            !context.mounted ||
+                            !pageContext.mounted ||
+                            !route.isActive ||
+                            !route.isCurrent) {
+                          return;
+                        }
                         if (res.error) {
-                          App.rootContext.showMessage(
+                          context.showMessage(
                             message: (res.errorMessage ?? "Error").tl,
                           );
-                        } else if (context.mounted) {
+                        } else {
                           LocalManager().addTask(
                             ArchiveDownloadTask(res.data, comic),
                           );
-                          App.rootContext.showMessage(
-                            message: "Download started".tl,
+                          context.showMessage(
+                            message: LocalManager().downloadAddedMessage,
                           );
-                          context.pop();
+                          if (route.isCurrent) context.pop();
                         }
-                      }
-                      if (context.mounted) {
-                        isGettingLink = false;
-                        setState(() {});
+                      } finally {
+                        if (context.mounted) {
+                          setState(() => isGettingLink = false);
+                        }
                       }
                     },
                     child: Text("Confirm".tl),
@@ -861,7 +904,8 @@ abstract mixin class ComicPageActions {
           );
         },
       );
-      if (!useNormalDownload) {
+      cancelled = true;
+      if (!useNormalDownload || !pageContext.mounted) {
         return;
       }
     }
@@ -1063,6 +1107,7 @@ abstract mixin class ComicPageActions {
     }
     var rating = 1.0;
     var isLoading = false;
+    final pageContext = context;
     showDialog(
       context: App.rootContext,
       builder: (dialogContext) => StatefulBuilder(
@@ -1088,25 +1133,39 @@ abstract mixin class ComicPageActions {
                       const Spacer(),
                       Button.filled(
                         isLoading: isLoading,
-                        onPressed: () {
-                          setState(() {
-                            isLoading = true;
-                          });
-                          rate(comic.id, rating.round()).then((value) {
-                            if (value.success) {
-                              App.rootContext.showMessage(
-                                message: "Success".tl,
-                              );
-                              Navigator.of(dialogContext).pop();
-                            } else {
-                              App.rootContext.showMessage(
-                                message: value.errorMessage!,
-                              );
-                              setState(() {
-                                isLoading = false;
-                              });
+                        onPressed: () async {
+                          final route = ModalRoute.of(dialogContext);
+                          if (isLoading || route == null || !route.isCurrent) {
+                            return;
+                          }
+                          setState(() => isLoading = true);
+                          try {
+                            final value = await rate(comic.id, rating.round());
+                            if (!pageContext.mounted ||
+                                !context.mounted ||
+                                !route.isActive ||
+                                !route.isCurrent) {
+                              return;
                             }
-                          });
+                            context.showMessage(
+                              message: value.success
+                                  ? "Success".tl
+                                  : value.errorMessage!,
+                            );
+                            if (value.success && route.isCurrent) context.pop();
+                          } catch (error, stack) {
+                            Log.error('Comic rating', error, stack);
+                            if (pageContext.mounted &&
+                                context.mounted &&
+                                route.isActive &&
+                                route.isCurrent) {
+                              context.showMessage(message: error.toString());
+                            }
+                          } finally {
+                            if (context.mounted) {
+                              setState(() => isLoading = false);
+                            }
+                          }
                         },
                         child: Text("Submit".tl),
                       ),

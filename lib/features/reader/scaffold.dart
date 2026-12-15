@@ -47,6 +47,8 @@ class ReaderScaffold extends StatefulWidget {
 class ReaderScaffoldState extends State<ReaderScaffold>
     with ReaderOrientationState {
   bool _isOpen = false;
+  final _topBarFocus = FocusNode(canRequestFocus: false);
+  final _bottomBarFocus = FocusNode(canRequestFocus: false);
   final _imageSelectionPause = Object();
   ReaderState? _selectionReader;
 
@@ -112,6 +114,8 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     _pageChanges.dispose();
     _eInkRefreshController.dispose();
     sliderFocus.dispose();
+    _topBarFocus.dispose();
+    _bottomBarFocus.dispose();
     super.dispose();
   }
 
@@ -128,6 +132,10 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   void openOrClose() {
+    if (!mounted) return;
+    if (_isOpen && (_topBarFocus.hasFocus || _bottomBarFocus.hasFocus)) {
+      context.reader.focusNode.requestFocus();
+    }
     setState(() {
       _isOpen = !_isOpen;
     });
@@ -136,10 +144,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   void update() {
+    if (!mounted) return;
     setState(() {});
   }
 
   void updatePage() {
+    if (!mounted) return;
     if (_isOnChapterCommentsPage != context.reader.isOnChapterCommentsPage) {
       update();
     } else {
@@ -219,22 +229,14 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           left: 0,
           right: 0,
           height: kTopBarHeight + padding.top,
-          child: ListenableBuilder(
-            listenable: _pageChanges,
-            builder: (context, child) => child ?? buildTop(),
-            child: _isOpen ? null : buildTop(),
-          ),
+          child: _buildToolbar(_topBarFocus, buildTop),
         ),
         AnimatedPositioned(
           duration: const Duration(milliseconds: 180),
           bottom: _isOpen ? 0 : -(kBottomBarHeight + padding.bottom),
           left: 0,
           right: 0,
-          child: ListenableBuilder(
-            listenable: _pageChanges,
-            builder: (context, child) => child ?? buildBottom(),
-            child: _isOpen ? null : buildBottom(),
-          ),
+          child: _buildToolbar(_bottomBarFocus, buildBottom),
         ),
         if (App.isMobile)
           Positioned(
@@ -274,6 +276,20 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           child: EInkRefreshOverlay(controller: _eInkRefreshController),
         ),
       ],
+    );
+  }
+
+  Widget _buildToolbar(FocusNode node, Widget Function() buildBar) {
+    return Focus(
+      focusNode: node,
+      child: ExcludeFocus(
+        excluding: !_isOpen,
+        child: ListenableBuilder(
+          listenable: _pageChanges,
+          builder: (context, child) => child ?? buildBar(),
+          child: _isOpen ? null : buildBar(),
+        ),
+      ),
     );
   }
 

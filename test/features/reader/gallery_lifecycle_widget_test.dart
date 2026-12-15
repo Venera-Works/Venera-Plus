@@ -11,6 +11,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
+import 'package:venera_plus/features/reader/auto_reading.dart';
 import 'package:venera_plus/features/reader/comic_image.dart';
 import 'package:venera_plus/features/reader/images.dart';
 import 'package:venera_plus/features/reader/reader.dart';
@@ -141,6 +142,210 @@ void main() {
       );
       return reader;
     }
+
+    for (final mode in [
+      ReaderMode.galleryLeftToRight,
+      ReaderMode.galleryRightToLeft,
+      ReaderMode.continuousTopToBottom,
+      ReaderMode.waterfallTopToBottom,
+      ReaderMode.continuousLeftToRight,
+      ReaderMode.continuousRightToLeft,
+    ]) {
+      testWidgets('Space 和 Shift+Space 向前和向后翻页 $mode', (tester) async {
+        appdata.settings['readerMode'] = mode.key;
+        final reader = await openReader(tester);
+        final view = reader.imageViewController;
+        if (view is ContinuousModeState) {
+          // 横向翻页按图片实际宽度定位，等首屏占位图完成解码。
+          await _waitFor(
+            tester,
+            () => view.autoReadingImages.state == AutoReadingImageState.ready,
+          );
+        }
+        final position = view is ContinuousModeState && mode.isTopToBottom
+            ? view.scrollController.position
+            : null;
+        final start = position?.pixels;
+        expect(reader.focusNode.hasPrimaryFocus, isTrue);
+        expect(await tester.sendKeyDownEvent(LogicalKeyboardKey.space), isTrue);
+        await tester.pumpAndSettle();
+        if (position != null) {
+          expect(
+            position.pixels - start!,
+            closeTo(position.viewportDimension * .9, .1),
+          );
+        } else {
+          expect(reader.page, 2);
+        }
+        final page = reader.page;
+        final pixels = position?.pixels;
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect(reader.page, page);
+        expect(position?.pixels, pixels);
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pumpAndSettle();
+        expect(reader.page, 1);
+        if (position != null) expect(position.pixels, closeTo(start!, .1));
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('横向空格翻页等待布局时退出，不再更新已销毁的阅读器', (tester) async {
+      appdata.settings['readerMode'] = 'continuousLeftToRight';
+      final reader = await openReader(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      expect(reader.isPageAnimating, isTrue);
+      expect(reader.pendingNavigationPage, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(reader.mounted, isFalse);
+      expect(reader.isPageAnimating, isFalse);
+      expect(reader.pendingNavigationSource, isNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('横向翻页等待期间控制器失效只取消原命令，重连后可继续翻页', (tester) async {
+      appdata.settings['readerMode'] = 'continuousRightToLeft';
+      final reader = await openReader(tester);
+      final view = reader.imageViewController as ContinuousModeState;
+      await _waitFor(
+        tester,
+        () => view.autoReadingImages.state == AutoReadingImageState.ready,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      expect(reader.pendingNavigationPage, 2);
+      reader.onReaderContentLoading();
+      await tester.pumpAndSettle();
+      expect(reader.mounted, isTrue);
+      expect(reader.isPageAnimating, isFalse);
+      expect(reader.pendingNavigationSource, isNull);
+      expect(reader.page, 1);
+      reader.imageViewController = view;
+      reader.onReaderContentReady();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      final newer = reader.beginNavigationCommand(
+        ReadingNavigationSource.userSeek,
+        chapter: 1,
+        page: 3,
+      );
+      await tester.pumpAndSettle();
+      expect(reader.page, 1);
+      expect(reader.isPageAnimating, isFalse);
+      expect(reader.pendingNavigationPage, 3);
+      expect(reader.pendingNavigationCommandId, newer);
+      reader.cancelNavigationCommand(newer);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(reader.page, 2);
+      expect(reader.pendingNavigationSource, isNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('上下工具栏收起后交还焦点，隐藏按钮无法响应空格', (tester) async {
+      final reader = await openReader(tester);
+      final scaffold = tester.state<_ScaffoldState>(find.byType(_Scaffold));
+      for (final icon in [Icons.play_circle_outline, Icons.favorite_border]) {
+        scaffold.openOrClose();
+        await tester.pumpAndSettle();
+        final button = Focus.of(tester.element(find.byIcon(icon)));
+        button.requestFocus();
+        await tester.pumpAndSettle();
+        expect(button.hasPrimaryFocus, isTrue);
+        final before = reader.page;
+        scaffold.openOrClose();
+        await tester.pumpAndSettle();
+        expect(reader.focusNode.hasPrimaryFocus, isTrue);
+        expect(button.canRequestFocus, isFalse);
+        button.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect(reader.page, before + 1);
+        expect(reader.autoReading.isActive, isFalse);
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    testWidgets('修饰键、输入框、工具栏和覆盖阅读器的对话框保留空格', (tester) async {
+      final reader = await openReader(tester);
+      for (final modifier in [
+        LogicalKeyboardKey.controlLeft,
+        LogicalKeyboardKey.altLeft,
+        LogicalKeyboardKey.metaLeft,
+      ]) {
+        await tester.sendKeyDownEvent(modifier);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.sendKeyUpEvent(modifier);
+        await tester.pumpAndSettle();
+        expect(reader.page, 1);
+      }
+      const down = KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.space,
+        logicalKey: LogicalKeyboardKey.space,
+        timeStamp: Duration.zero,
+      );
+      final scaffold = tester.state<_ScaffoldState>(find.byType(_Scaffold));
+      scaffold.openOrClose();
+      await tester.pumpAndSettle();
+      expect(reader.onKeyEvent(reader.focusNode, down), KeyEventResult.ignored);
+      scaffold.openOrClose();
+      await tester.pumpAndSettle();
+
+      final entry = OverlayEntry(
+        builder: (_) => const Material(child: TextField(autofocus: true)),
+      );
+      final overlay = Overlay.of(tester.element(find.byType(_Scaffold)));
+      overlay.insert(entry);
+      await tester.pumpAndSettle();
+      await tester.showKeyboard(find.byType(TextField));
+      await tester.pumpAndSettle();
+      final inputFocus = tester
+          .widget<EditableText>(find.byType(EditableText))
+          .focusNode;
+      expect(inputFocus.hasPrimaryFocus, isTrue);
+      scaffold.openOrClose();
+      await tester.pumpAndSettle();
+      scaffold.openOrClose();
+      await tester.pumpAndSettle();
+      expect(inputFocus.hasPrimaryFocus, isTrue);
+      expect(reader.focusNode.hasFocus, isTrue);
+      expect(reader.focusNode.hasPrimaryFocus, isFalse);
+      expect(reader.onKeyEvent(reader.focusNode, down), KeyEventResult.ignored);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(reader.page, 1);
+      entry.remove();
+      entry.dispose();
+      reader.focusNode.requestFocus();
+      await tester.pumpAndSettle();
+
+      unawaited(
+        showDialog<void>(
+          context: reader.context,
+          requestFocus: false,
+          builder: (_) => const AlertDialog(content: Text('Menu')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reader.focusNode.hasPrimaryFocus, isTrue);
+      expect(reader.onKeyEvent(reader.focusNode, down), KeyEventResult.ignored);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(reader.page, 1);
+      Navigator.of(reader.context).pop();
+      await tester.pumpAndSettle();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(await tester.sendKeyRepeatEvent(LogicalKeyboardKey.space), isTrue);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(reader.page, 3);
+    });
 
     for (final keyboard in [false, true]) {
       testWidgets(
@@ -428,6 +633,28 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(EmbeddedChapterCommentsPage), findsOneWidget);
         expect(reader.isOnChapterCommentsPage, isTrue);
+        final comment = find.descendant(
+          of: find.byType(EmbeddedChapterCommentsPage),
+          matching: find.byType(TextField),
+        );
+        await tester.showKeyboard(comment);
+        await tester.pumpAndSettle();
+        final input = tester.widget<TextField>(comment).focusNode!;
+        expect(input.hasPrimaryFocus, isTrue);
+        final scaffold = tester.state<_ScaffoldState>(find.byType(_Scaffold));
+        scaffold.openOrClose();
+        await tester.pumpAndSettle();
+        scaffold.openOrClose();
+        await tester.pumpAndSettle();
+        expect(input.hasPrimaryFocus, isTrue);
+        reader.focusNode.requestFocus();
+        await tester.pumpAndSettle();
+        expect(reader.focusNode.hasPrimaryFocus, isTrue);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pumpAndSettle();
+        expect(reader.isOnChapterCommentsPage, isTrue);
         expect(tester.takeException(), isNull);
       },
     );
@@ -496,10 +723,17 @@ class _ReaderState extends ReaderState {
   }
 
   @override
-  Widget build(BuildContext context) => _Scaffold(
-    child: mode.isGallery
-        ? const GalleryMode()
-        : const ContinuousMode(crossChapter: true),
+  Widget build(BuildContext context) => Focus(
+    focusNode: focusNode,
+    autofocus: true,
+    onKeyEvent: onKeyEvent,
+    child: Overlay.wrap(
+      child: _Scaffold(
+        child: mode.isGallery
+            ? const GalleryMode()
+            : ContinuousMode(crossChapter: mode.isWaterfall),
+      ),
+    ),
   );
 }
 
@@ -533,7 +767,8 @@ class _Source extends Fake implements ComicSource {
   @override
   get updateReadProgressFunc => null;
   @override
-  get sendChapterCommentFunc => null;
+  SendChapterCommentFunc get sendChapterCommentFunc =>
+      (_, _, _, _) async => const Res(true);
   @override
   ChapterCommentsLoader get chapterCommentsLoader =>
       (_, _, _, _) async => const Res<List<Comment>>([], subData: 1);

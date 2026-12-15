@@ -6,6 +6,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
+import 'package:venera_plus/features/local_comics/local_storage_guard.dart';
 import 'package:venera_plus/features/local_comics/local_storage_migration.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
@@ -37,7 +38,7 @@ class _StorageSettingsState extends State<StorageSettings> {
   }
 
   Future<void> _changeStoragePath() async {
-    if (_changingStoragePath) return;
+    if (_changingStoragePath || LocalManager().storageCleanup != null) return;
     setState(() => _changingStoragePath = true);
     VoidCallback? closeProgress;
     LoadingDialogController? rebindLoading;
@@ -201,42 +202,224 @@ class _StorageSettingsState extends State<StorageSettings> {
       if (mounted) setState(() => _changingStoragePath = false);
     }
     if (!mounted || rebindDeclined) return;
-    final message = switch ((error, migrationCancelled)) {
-      (final error?, _) => 'Failed to change storage path: @error'.tlParams({
+    final cleanup = LocalManager().storageCleanup;
+    final message = switch ((error, migrationCancelled, cleanup)) {
+      (final error?, _, _) => 'Failed to change storage path: @error'.tlParams({
         'error': error,
       }),
-      (null, true) =>
+      (null, true, _) =>
         'Storage migration cancelled. Your library remains in its original folder. Select the same destination to resume.'
             .tl,
-      (null, false) => 'Path set successfully'.tl,
+      (null, false, final cleanup?) => _cleanupMessage(cleanup),
+      (null, false, null) => 'Path set successfully'.tl,
     };
     context.showMessage(message: message);
   }
 
+  String _cleanupTitle(LocalStorageCleanupStatus cleanup) => cleanup.damaged
+      ? 'Damaged migration record. Check both folders before clearing it.'.tl
+      : cleanup.rollingBack
+      ? 'Restoring the old storage folder'.tl
+      : cleanup.pendingPublish
+      ? 'Storage switch incomplete. Imports and downloads are paused.'.tl
+      : cleanup.published && LocalManager().path == cleanup.destination
+      ? 'Storage path changed. Items were kept in the old folder.'.tl
+      : 'Storage cleanup requires attention'.tl;
+
+  String _cleanupMessage(LocalStorageCleanupStatus cleanup) =>
+      [_cleanupTitle(cleanup), ..._cleanupReasons(cleanup)].join('\n');
+
+  Iterable<String> _cleanupReasons(LocalStorageCleanupStatus cleanup) => cleanup
+      .issues
+      .entries
+      .map((entry) => '${entry.value} · ${_cleanupIssueLabel(entry.key).tl}');
+
+  String _cleanupDetails(LocalStorageCleanupStatus cleanup) => [
+    if (cleanup.source.isNotEmpty)
+      'Old folder: @path'.tlParams({'path': cleanup.source}),
+    if (cleanup.pendingFiles case final count?)
+      '@count migrated files still pending'.tlParams({'count': count}),
+    ..._cleanupReasons(cleanup),
+    if (cleanup.damaged ||
+        (cleanup.pendingPublish &&
+            !cleanup.canRollback &&
+            !cleanup.rollingBack))
+      'Automatic recovery is unavailable. Check your files and restore the storage configuration manually.'
+          .tl
+    else if (cleanup.pendingPublish)
+      'New folder: @path'.tlParams({'path': cleanup.destination})
+    else
+      'Only files that still match the verified copy will be removed on retry or restart.'
+          .tl,
+  ].join('\n');
+
+  String _cleanupIssueLabel(LocalStorageCleanupIssue issue) => switch (issue) {
+    LocalStorageCleanupIssue.publicationFailed =>
+      'Could not save the storage switch',
+    LocalStorageCleanupIssue.queueIncomplete =>
+      'Restore the missing download sources and retry. The original queue was kept.',
+    LocalStorageCleanupIssue.rollbackUnsafe =>
+      'The old library could not be verified. Restore missing files and check comic and download paths.',
+    LocalStorageCleanupIssue.legacy =>
+      'Older migration record. Check the old folder manually.',
+    LocalStorageCleanupIssue.invalidRecord => 'Invalid migration record',
+    LocalStorageCleanupIssue.unsafePath =>
+      'Path or file identity could not be verified',
+    LocalStorageCleanupIssue.sourceUnavailable =>
+      'Source missing or unreadable',
+    LocalStorageCleanupIssue.sourceChanged => 'Source file changed',
+    LocalStorageCleanupIssue.targetUnavailable =>
+      'Destination missing or unreadable',
+    LocalStorageCleanupIssue.targetChanged => 'Destination file changed',
+    LocalStorageCleanupIssue.unlistedEntry =>
+      'Items outside the migration manifest',
+    LocalStorageCleanupIssue.fileDeleteFailed =>
+      'Could not delete the source file',
+    LocalStorageCleanupIssue.interruptedDeletion =>
+      'Deletion interrupted. Check the remaining file manually.',
+    LocalStorageCleanupIssue.referenced =>
+      'Still used by a comic or unfinished download',
+    LocalStorageCleanupIssue.directoryDeleteFailed =>
+      'Check empty folders that could not be removed',
+    LocalStorageCleanupIssue.cleanupFailed => 'Safe cleanup could not finish',
+  };
+
+  Future<void> _resolveCleanup({
+    required bool ignore,
+    bool rollback = false,
+  }) async {
+    final manager = LocalManager();
+    final before = manager.storageCleanup;
+    if (_changingStoragePath || manager.storageOperation || before == null) {
+      return;
+    }
+    setState(() => _changingStoragePath = true);
+    try {
+      if (ignore || rollback) {
+        var confirmed = false;
+        await showConfirmDialog(
+          context: context,
+          title: before.damaged
+              ? 'Clear damaged record'.tl
+              : rollback
+              ? 'Restore the old storage folder'.tl
+              : 'Ignore cleanup record'.tl,
+          content: before.damaged
+              ? 'Clear the damaged migration record and unlock storage? No files will be deleted.'
+                    .tl
+              : rollback
+              ? 'Restore comic and download paths to @path? Files in both folders will be kept.'
+                    .tlParams({'path': before.source})
+              : 'Clear the migration record and keep the remaining files for manual review?'
+                    .tl,
+          onConfirm: () => confirmed = true,
+        );
+        if (!mounted || !confirmed || manager.storageCleanup != before) return;
+      }
+      await manager.resolveStorageCleanup(ignore: ignore, rollback: rollback);
+      if (!mounted) return;
+      final cleanup = manager.storageCleanup;
+      context.showMessage(
+        message: switch ((ignore, cleanup)) {
+          (true, _) => 'Cleanup record cleared. Remaining files were kept.'.tl,
+          (false, final cleanup?) => _cleanupMessage(cleanup),
+          (false, null) when rollback || before.rollingBack =>
+            'Restored the old storage path. No files were deleted.'.tl,
+          (false, null) => 'Storage cleanup completed'.tl,
+        },
+      );
+    } catch (error, stack) {
+      Log.error('Local storage cleanup', error, stack);
+      if (mounted) {
+        context.showMessage(
+          message: error is LocalComicStorageBusy
+              ? error.message.tl
+              : error.toString(),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _changingStoragePath = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final manager = LocalManager();
     return SmoothCustomScrollView(
       slivers: [
         SliverAppbar(title: Text('Storage'.tl)),
         SettingPartTitle(title: 'Local Comics'.tl, icon: Icons.folder_outlined),
-        ListTile(
-          title: Text('Storage Path'.tl),
-          subtitle: Text(LocalManager().path, softWrap: false),
-          trailing: IconButton(
-            tooltip: 'Copy path'.tl,
-            icon: const Icon(Icons.copy),
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: LocalManager().path));
-              context.showMessage(message: 'Path copied to clipboard'.tl);
-            },
-          ),
-        ).toSliver(),
-        CallbackSetting(
-          title: 'Change Storage Path'.tl,
-          actionTitle: 'Set'.tl,
-          isLoading: _changingStoragePath,
-          callback: _changeStoragePath,
-        ).toSliver(),
+        ListenableBuilder(
+          listenable: manager,
+          builder: (_, _) {
+            final cleanup = manager.storageCleanup;
+            final busy = _changingStoragePath || manager.storageOperation;
+            return SliverMainAxisGroup(
+              slivers: [
+                ListTile(
+                  title: Text('Storage Path'.tl),
+                  subtitle: Text(manager.path, softWrap: cleanup != null),
+                  trailing: IconButton(
+                    tooltip: 'Copy path'.tl,
+                    icon: const Icon(Icons.copy),
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: manager.path));
+                      context.showMessage(
+                        message: 'Path copied to clipboard'.tl,
+                      );
+                    },
+                  ),
+                ).toSliver(),
+                if (manager.storageNotWritable)
+                  ListTile(
+                    leading: const Icon(Icons.warning_amber_rounded),
+                    title: Text(
+                      'Cannot write to the configured storage folder. Check its permissions.'
+                          .tl,
+                    ),
+                  ).toSliver(),
+                if (cleanup == null)
+                  CallbackSetting(
+                    title: 'Change Storage Path'.tl,
+                    actionTitle: 'Set'.tl,
+                    isLoading: busy,
+                    callback: _changeStoragePath,
+                  ).toSliver()
+                else ...[
+                  ListTile(
+                    title: Text(_cleanupTitle(cleanup)),
+                    subtitle: Text(_cleanupDetails(cleanup)),
+                  ).toSliver(),
+                  CallbackSetting(
+                    title: cleanup.pendingPublish
+                        ? 'Retry storage switch'.tl
+                        : 'Retry safe cleanup'.tl,
+                    actionTitle: 'Retry'.tl,
+                    isLoading: busy,
+                    callback: () => _resolveCleanup(ignore: false),
+                  ).toSliver(),
+                  if (cleanup.canRollback)
+                    CallbackSetting(
+                      title: 'Restore the old storage folder'.tl,
+                      actionTitle: 'Restore'.tl,
+                      isLoading: busy,
+                      callback: () =>
+                          _resolveCleanup(ignore: false, rollback: true),
+                    ).toSliver()
+                  else if (!cleanup.pendingPublish)
+                    CallbackSetting(
+                      title: cleanup.damaged
+                          ? 'Clear damaged record'.tl
+                          : 'Ignore cleanup record'.tl,
+                      actionTitle: 'Ignore'.tl,
+                      isLoading: busy,
+                      callback: () => _resolveCleanup(ignore: true),
+                    ).toSliver(),
+                ],
+              ],
+            );
+          },
+        ),
         SettingPartTitle(title: 'Downloads'.tl, icon: Icons.download_outlined),
         SliderSetting(
           title: 'Download Threads'.tl,

@@ -240,6 +240,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   @override
   void update() {
+    if (!mounted) return;
     setState(() {});
   }
 
@@ -414,6 +415,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   void _onLocalDetailsChanged() {
+    if (!mounted) return;
     final previous = localComic;
     if (previous == null) return;
     final current = LocalManager().find(previous.id, previous.comicType);

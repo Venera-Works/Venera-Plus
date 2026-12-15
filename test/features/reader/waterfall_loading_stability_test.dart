@@ -16,6 +16,8 @@ import 'package:venera_plus/features/reader/images.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
 import 'package:venera_plus/features/reader/scaffold.dart';
+import 'package:venera_plus/features/settings/reader.dart';
+import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
@@ -24,6 +26,7 @@ import 'package:venera_plus/foundation/image_provider/reader_image.dart';
 import 'package:venera_plus/foundation/res.dart';
 
 import '../../support/sqlite.dart';
+import '../../widget_test_io.dart';
 
 const _sourceKey = 'waterfall_loading_fixture';
 const _pageCount = 8;
@@ -301,6 +304,90 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+
+    testWidgets('章节交界开关实时生效并保留预载、原图索引和跨章进度', (tester) async {
+      const key = 'showChapterDividers';
+      appdata.settings.remove(key);
+      final reader = await openReader(tester);
+      final flow = reader.imageViewController as ContinuousModeState;
+      final label = find.text('Continue to Two');
+      expect(label, findsNothing);
+      source.complete('one');
+      await _frames(tester);
+      expect(label, findsOneWidget);
+      expect(itemCount(tester), 2 * _pageCount + 2);
+      expect((reader.chapter, reader.page), (2, 1));
+      reader.navigationEvents.clear();
+
+      tester.state<_ScaffoldState>(find.byType(_Scaffold)).openSetting();
+      tester.binding.scheduleFrame();
+      await tester.pumpAndSettle();
+      final setting = find.byWidgetPredicate(
+        (widget) => widget is SwitchSetting && widget.settingKey == key,
+      );
+      await tester.scrollUntilVisible(
+        setting,
+        300,
+        maxScrolls: 40,
+        scrollable: find
+            .descendant(
+              of: find.byType(ReaderSettings),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      final toggle = find.descendant(
+        of: setting,
+        matching: find.byType(Switch),
+      );
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      await tester.runAsync(() => tester.tap(toggle));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      Navigator.of(tester.element(setting)).pop();
+      await tester.pumpAndSettle();
+      await runWidgetIo(tester, () async {
+        await appdata.waitForQueuedDataSaves();
+      });
+      final saved = jsonDecode(
+        File('${directory.path}/appdata.json').readAsStringSync(),
+      );
+      expect(saved['settings'][key], isFalse);
+      expect(label, findsNothing);
+      final column = find
+          .ancestor(of: _image(2, 1), matching: find.byType(Column))
+          .first;
+      expect(
+        tester.getTopLeft(_image(2, 1)).dy - tester.getTopLeft(column).dy,
+        8,
+      );
+      expect(reader.navigationEvents, isEmpty);
+      expect(flow.getImageReferenceByIndex(0)?.imageKey, _images(2).first);
+      expect(
+        flow.getImageReferenceByOffset(tester.getCenter(_image(2, 1)))?.eid,
+        'two',
+      );
+
+      flow.itemScrollController.jumpTo(index: _pageCount);
+      await _frames(tester);
+      expect((reader.chapter, reader.page), (1, _pageCount));
+      expect(
+        flow.getImageReferenceByIndex(_pageCount - 1)?.imageKey,
+        _images(1).last,
+      );
+      flow.itemScrollController.jumpTo(index: _pageCount + 1);
+      await _frames(tester);
+      expect((reader.chapter, reader.page), (2, 1));
+      expect(reader.navigationEvents.last.chapter, 2);
+      expect(reader.navigationEvents.last.page, 1);
+      appdata.settings[key] = true;
+      await _frames(tester);
+      expect(label, findsOneWidget);
+      expect(source.requests['one'], hasLength(1));
+      expect(itemCount(tester), 2 * _pageCount + 2);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('保留请求期间滚到的最新图片及部分偏移', (tester) async {
       final reader = await openReader(tester);

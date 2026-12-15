@@ -565,6 +565,13 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           ),
         ),
         SettingPartTitle(title: 'Chapters'.tl, icon: Icons.comment_outlined),
+        SwitchSetting(
+          title: 'Show chapter dividers'.tl,
+          settingKey: 'showChapterDividers',
+          comicId: isEnabledSpecificSettings ? comicId : null,
+          comicSource: isEnabledSpecificSettings ? sourceKey : null,
+          useDeviceSettings: useDeviceSpecificSettings,
+        ).toSliver(),
         if (comicId == null)
           SwitchSetting(
             title: "Reverse default chapter order".tl,

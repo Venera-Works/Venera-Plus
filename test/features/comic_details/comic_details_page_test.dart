@@ -30,6 +30,7 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
+import 'package:venera_plus/features/local_comics/local_storage_guard.dart';
 import 'package:venera_plus/features/reader/comic_image.dart';
 import 'package:venera_plus/features/reader/brightness.dart';
 import 'package:venera_plus/features/reader/chapters.dart';
@@ -52,6 +53,7 @@ import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/sync_records.dart';
+import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/cache.dart';
 import 'package:venera_plus/network/images.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart'
@@ -65,6 +67,304 @@ const _testRoundId = '00000000-0000-4000-8000-000000000001';
 const _remoteCoverDirectory = '/manga/flat-comic/';
 
 void main() {
+  List<String> captureNotices() {
+    final notices = <String>[];
+    registerShowMessageHandler((_, message) => notices.add(message));
+    addTearDown(
+      () => registerShowMessageHandler(
+        (context, message) => showToast(context: context, message: message),
+      ),
+    );
+    return notices;
+  }
+
+  Future<void> coverDialog(WidgetTester tester) async {
+    unawaited(
+      App.rootNavigatorKey.currentState!.push<void>(
+        MaterialPageRoute(builder: (_) => const Scaffold(body: Text('临时覆盖'))),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+  }
+
+  testWidgets('嵌套详情页被根阅读路由覆盖时，点赞失败不跨页提示且可再次点赞', (tester) async {
+    final like = Completer<Res<bool>>();
+    var calls = 0;
+    final fixture = await _createFixture(
+      tester,
+      grouped: false,
+      like: (_, _) {
+        return ++calls == 1 ? like.future : Future.value(const Res(true));
+      },
+    );
+    final notices = captureNotices();
+    await tester.pumpWidget(
+      fixture.withHome(
+        Navigator(
+          onGenerateRoute: (_) => MaterialPageRoute(
+            builder: (_) =>
+                ComicPage(id: fixture.comicId, sourceKey: fixture.sourceKey),
+          ),
+        ),
+      ),
+    );
+    await _waitForText(tester, 'Like');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Like'));
+    await tester.pump();
+    await coverDialog(tester);
+    like.complete(const Res.error('点赞失败'));
+    await tester.pumpAndSettle();
+    expect(notices, isEmpty);
+    expect(find.text('临时覆盖'), findsOneWidget);
+    App.rootNavigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Like'));
+    await tester.pumpAndSettle();
+    expect(find.text('Liked'), findsOneWidget);
+  });
+
+  for (final archive in [false, true]) {
+    testWidgets('存储切换未完成时提示排队且不启动下载，归档=$archive', (tester) async {
+      final fixture = await _createFixture(
+        tester,
+        grouped: false,
+        chapterless: true,
+        archive: archive
+            ? ArchiveDownloader(
+                (_) async => Res([
+                  ArchiveInfo.fromJson({
+                    'id': 'id',
+                    'title': '测试归档',
+                    'description': '说明',
+                  }),
+                ]),
+                (_, _) async => const Res('https://example.com/archive.zip'),
+              )
+            : null,
+      );
+      final notices = captureNotices();
+      await tester.pumpWidget(fixture.page);
+      await _waitForText(tester, 'Download');
+      LocalComicStorageGuard.instance.publicationPending = true;
+      addTearDown(
+        () => LocalComicStorageGuard.instance.publicationPending = false,
+      );
+      await tester.tap(find.text('Download'));
+      await tester.pumpAndSettle();
+      if (archive) {
+        await tester.tap(find.text('Archive'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('测试归档'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Confirm'));
+        await tester.pumpAndSettle();
+      }
+      expect(notices, [
+        'Download queued. Finish the storage switch to start it.',
+      ]);
+      expect(LocalManager().downloadingTasks.single.isPaused, isTrue);
+      await _pumpAsyncWork(tester, LocalManager().pendingDownloadTaskWrites);
+    });
+  }
+
+  testWidgets('导入阻写提示显示简体中文译文', (tester) async {
+    final fixture = await _createFixture(tester, grouped: false);
+    final notices = captureNotices();
+    final previous = AppTranslation.translations;
+    addTearDown(() {
+      AppTranslation.translations = previous;
+      LocalComicStorageGuard.instance.publicationPending = false;
+    });
+    await AppTranslation.init();
+    appdata.settings['language'] = 'zh-CN';
+    LocalComicStorageGuard.instance.publicationPending = true;
+    await tester.pumpWidget(
+      fixture.withHome(const Scaffold(body: ImportComicsDialog())),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select'.tl));
+    await tester.pumpAndSettle();
+    expect(notices, ['请先在存储设置中完成路径切换或恢复旧目录，再写入书库。']);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final cancel in [true, false]) {
+    for (final success in [true, false]) {
+      testWidgets('归档链接返回时弹窗已取消=$cancel，成功=$success，不入队不跨页', (tester) async {
+        final link = Completer<Res<String>>();
+        var calls = 0;
+        final fixture = await _createFixture(
+          tester,
+          grouped: false,
+          archive: ArchiveDownloader(
+            (_) async => Res([
+              ArchiveInfo.fromJson({
+                'id': 'id',
+                'title': '测试归档',
+                'description': '归档说明',
+              }),
+            ]),
+            (_, _) {
+              calls++;
+              return link.future;
+            },
+          ),
+        );
+        final notices = captureNotices();
+        await tester.pumpWidget(fixture.page);
+        await _waitForText(tester, 'Download');
+        await tester.tap(find.text('Download'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Archive'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('测试归档'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Confirm'));
+        await tester.pump();
+        expect(calls, 1);
+        if (cancel) {
+          // 在退出动画结束前完成，弹窗的 context 此时仍 mounted。
+          App.rootNavigatorKey.currentState!.pop();
+        } else {
+          await coverDialog(tester);
+        }
+        link.complete(
+          success
+              ? const Res('https://example.com/a.zip')
+              : const Res.error('链接失败'),
+        );
+        await tester.pumpAndSettle();
+        expect(notices, isEmpty);
+        expect(LocalManager().downloadingTasks, isEmpty);
+        if (!cancel) {
+          expect(find.text('临时覆盖'), findsOneWidget);
+          App.rootNavigatorKey.currentState!.pop();
+          await tester.pumpAndSettle();
+          expect(find.text('Confirm'), findsOneWidget);
+          expect(find.byType(CircularProgressIndicator), findsNothing);
+        } else {
+          expect(find.byType(ComicPage), findsOneWidget);
+          expect(find.text('Confirm'), findsNothing);
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  for (final throws in [true, false]) {
+    testWidgets('评分被覆盖后恢复提交按钮，抛异常=$throws', (tester) async {
+      final result = Completer<Res<bool>>();
+      var calls = 0;
+      final fixture = await _createFixture(
+        tester,
+        grouped: false,
+        rating: (_, _) {
+          return ++calls == 1 ? result.future : Future.value(const Res(true));
+        },
+      );
+      final notices = captureNotices();
+      await tester.pumpWidget(fixture.page);
+      await _waitForText(tester, 'Read');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byType(StarRating));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(StarRating));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Submit'));
+      await tester.pump();
+      expect(calls, 1);
+      await coverDialog(tester);
+      if (throws) {
+        result.completeError(StateError('评分失败'));
+      } else {
+        result.complete(const Res(true));
+      }
+      await tester.pumpAndSettle();
+      expect(notices, isEmpty);
+      expect(find.text('临时覆盖'), findsOneWidget);
+      App.rootNavigatorKey.currentState!.pop();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Submit'));
+      await tester.pumpAndSettle();
+      expect(calls, 2);
+      expect(notices, ['Success']);
+      expect(find.byType(SimpleDialog), findsNothing);
+    });
+  }
+
+  for (final leave in [false, true]) {
+    for (final outcome in ['success', 'failure', 'exception']) {
+      testWidgets('点赞请求 $outcome，退出详情页=$leave', (tester) async {
+        final response = Completer<Res<bool>>();
+        final calls = <(String, bool)>[];
+        final notices = <String>[];
+        final fixture = await _createFixture(
+          tester,
+          grouped: false,
+          like: (id, liked) {
+            calls.add((id, liked));
+            return response.future;
+          },
+        );
+        registerShowMessageHandler((_, message) => notices.add(message));
+        addTearDown(
+          () => registerShowMessageHandler(
+            (context, message) => showToast(context: context, message: message),
+          ),
+        );
+        await tester.pumpWidget(
+          fixture.withHome(const Scaffold(body: Text('书库'))),
+        );
+        final navigator = App.rootNavigatorKey.currentState!;
+        unawaited(
+          navigator.push<void>(
+            MaterialPageRoute(
+              builder: (_) =>
+                  ComicPage(id: fixture.comicId, sourceKey: fixture.sourceKey),
+            ),
+          ),
+        );
+        await _waitForText(tester, 'Like');
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Like'));
+        await tester.pump();
+        expect(calls, [(fixture.comicId, false)]);
+        expect(find.byIcon(Icons.favorite_border), findsNothing);
+        if (leave) {
+          navigator.pop();
+          await tester.pumpAndSettle();
+          expect(find.byType(ComicPage, skipOffstage: false), findsNothing);
+          expect(find.text('书库'), findsOneWidget);
+        }
+        switch (outcome) {
+          case 'success':
+            response.complete(const Res(true));
+          case 'failure':
+            response.complete(const Res.error('点赞失败'));
+          default:
+            response.completeError(StateError('点赞失败'));
+        }
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        if (leave || outcome == 'success') {
+          expect(notices, isEmpty);
+        } else {
+          expect(notices.single, contains('点赞失败'));
+        }
+        if (!leave) {
+          final liked = outcome == 'success';
+          expect(find.text(liked ? 'Liked' : 'Like'), findsOneWidget);
+          expect(
+            find.byIcon(liked ? Icons.favorite : Icons.favorite_border),
+            findsOneWidget,
+          );
+        }
+      });
+    }
+  }
+
   test('封面解码宽度使用固定分桶并封顶', () {
     expect(
       [
@@ -169,8 +469,9 @@ void main() {
                 )
               : fixture.page,
         );
-        if (!directReader)
+        if (!directReader) {
           await _waitForText(tester, fromReader ? 'Continue' : 'Read');
+        }
         if (fromReader) {
           if (!directReader) await tester.tap(find.text('Continue'));
           final reader = await _waitForReaderRoute(tester);
@@ -3583,6 +3884,9 @@ Future<_ComicDetailsFixture> _createFixture(
   bool chapterless = false,
   bool includeThirdChapter = false,
   bool withChapterComments = false,
+  LikeOrUnlikeComicFunc? like,
+  ArchiveDownloader? archive,
+  StarRatingFunc? rating,
   FavoriteData? favoriteData,
   String? sourceKey,
   Future<Res<ComicDetails>> Function(String id)? loadComicDetails,
@@ -3661,6 +3965,8 @@ Future<_ComicDetailsFixture> _createFixture(
     'thumbnails': imageUrls,
     'sourceKey': effectiveSourceKey,
     'comicId': comicId,
+    if (like != null) 'isLiked': false,
+    if (rating != null) 'stars': 4.0,
     'maxPage': 4,
   });
   final requestedChapterIds = <String>[];
@@ -3669,6 +3975,9 @@ Future<_ComicDetailsFixture> _createFixture(
     details: details,
     imageUrls: imageUrls,
     requestedChapterIds: requestedChapterIds,
+    like: like,
+    archive: archive,
+    rating: rating,
     favoriteData: favoriteData,
     loadComicDetails: loadComicDetails,
     chapterCommentsLoader: withChapterComments
@@ -3676,6 +3985,7 @@ Future<_ComicDetailsFixture> _createFixture(
               const Res(<Comment>[], subData: 1)
         : null,
   );
+  if (rating != null) source.data['account'] = ['user', 'test'];
   ComicSourceManager().add(source);
 
   App.dataPath = temporary.path;
@@ -3799,6 +4109,9 @@ ComicSource _comicSource({
   required List<String> imageUrls,
   required List<String> requestedChapterIds,
   ChapterCommentsLoader? chapterCommentsLoader,
+  LikeOrUnlikeComicFunc? like,
+  ArchiveDownloader? archive,
+  StarRatingFunc? rating,
   FavoriteData? favoriteData,
   SearchPageData? searchPageData,
   Future<Res<ComicDetails>> Function(String id)? loadComicDetails,
@@ -3827,7 +4140,7 @@ ComicSource _comicSource({
   null,
   chapterCommentsLoader,
   null,
-  null,
+  like,
   null,
   null,
   null,
@@ -3837,8 +4150,8 @@ ComicSource _comicSource({
   null,
   false,
   false,
-  null,
-  null,
+  rating,
+  archive,
 );
 
 class _ComicDetailsFixture {
@@ -4048,6 +4361,9 @@ Future<void> _popReader(
 }
 
 class _TestFavorites extends ChangeNotifier implements LocalFavoritesManager {
+  @override
+  List<String> get folderNames => [];
+
   final replacements = <(String, ComicType, String)>[];
 
   @override
