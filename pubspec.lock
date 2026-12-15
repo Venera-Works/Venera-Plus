@@ -494,8 +494,8 @@ packages:
     dependency: "direct main"
     description:
       path: "packages/flutter_saf"
-      ref: "a5545b17d6a7f4c18f0d612239b56de624cd5738"
-      resolved-ref: "a5545b17d6a7f4c18f0d612239b56de624cd5738"
+      ref: a5545b17d6a7f4c18f0d612239b56de624cd5738
+      resolved-ref: a5545b17d6a7f4c18f0d612239b56de624cd5738
       url: "https://github.com/venera-app/venera-prime"
     source: git
     version: "0.0.1"

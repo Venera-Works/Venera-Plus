@@ -272,6 +272,8 @@ jobs:
           persist-credentials: false
       - name: 安装 Inno Setup
         run: choco install innosetup --version=6.7.1 --no-progress -y
+      - name: 准备 Flutter SDK 解压工具
+        run: choco install unzip --version=6.0.0.20250209 --no-progress -y
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: "stable"
