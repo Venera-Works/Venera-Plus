@@ -10,6 +10,7 @@ import 'download_page_scan.dart';
 import 'download_retry.dart';
 import 'import_export/cbz.dart';
 import 'local_storage_guard.dart';
+import 'local_comic_document.dart' show localPdfRangeReader;
 import 'package:path/path.dart' as p;
 
 import 'package:flutter/foundation.dart'

@@ -11,6 +11,7 @@ import 'package:flutter/services.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as image;
 import 'package:path/path.dart' as p;
+import 'package:pdfrx/pdfrx.dart' show PdfOutlineNode;
 import 'package:venera_plus/app_runtime/android_downloads.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
@@ -245,6 +246,115 @@ void main() {
       keys.map(ImageDownloader.readLocalComicImage),
     );
     expect(pages, book.pages);
+  }
+
+  for (final mode in ['续传', '顺序', '取消', '页数不符']) {
+    test('PDF 原件补齐后切换索引，不批量渲染临时页（$mode）', () async {
+      const id = '/library/画册/原件.pdf';
+      const count = 249;
+      final bytes = Uint8List(3 * 1024 * 1024)
+        ..fillRange(0, 3 * 1024 * 1024, 37);
+      cloud.files[id] = _ZipFixture(
+        bytes,
+        const [],
+        DateTime.utc(2026, 10, 20),
+        const [],
+        0,
+      );
+      cloud.sendValidator = mode != '顺序';
+      final rendered = <int>[];
+      final inspecting = Completer<void>();
+      final release = Completer<void>();
+      final preview = image.encodeJpg(image.Image(width: 8, height: 8));
+      late CloudOriginalDownloadTask task;
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+        RemotePdfReader.debugOpenDocument = null;
+      });
+      RemotePdfReader.debugOpenDocument =
+          ({
+            required read,
+            required size,
+            required sourceName,
+            cancelToken,
+          }) async {
+            await read(0, 4096);
+            final check = task.isFinalizing && task.progress == 1;
+            if (check) {
+              if (!inspecting.isCompleted) inspecting.complete();
+              await release.future;
+            }
+            return _DownloadPdf(check && mode == '页数不符' ? count - 1 : count, (
+              page,
+            ) async {
+              rendered.add(page);
+              if (page == 3) throw const RemotePdfFullDownloadRequired();
+              await read(page * 8192, 4096);
+              return preview;
+            });
+          };
+      task = enqueue(id);
+      final stopped = task.pendingCleanup;
+      await Future.any([
+        inspecting.future,
+        stopped.then((_) {
+          if (!inspecting.isCompleted) fail('原件未校验便已结束：${task.message}');
+        }),
+      ]).timeout(_deadline);
+      expect(task.isFinalizing, isTrue);
+      expect(task.progress, 1);
+      expect(rendered, [1, 2, 3]);
+      final before = shelved(task);
+      expect(before.isIncomplete, isTrue);
+      expect(before.originalFile!.existsSync(), isFalse);
+      final oldPath = before.cloudOriginal!.chapters.values.single.indexPath!;
+      final old = await CloudOriginalLocalIndex.load(oldPath);
+      expect(old.availablePages, {'pdf:1', 'pdf:2'});
+      final images = old.pdfImages.values.map(cloudOriginalDataFile).toList();
+      expect(images, hasLength(2));
+      expect(images.every((file) => file.existsSync()), isTrue);
+      final keys = await manager.getImages(before.id, before.comicType, 1);
+      expect(keys, hasLength(count));
+      expect(await ImageDownloader.readLocalComicImage(keys.first), preview);
+      expect(keys.last, startsWith(missingCloudOriginalPagePrefix));
+      if (mode == '取消') task.cancel();
+      release.complete();
+      await task.pendingCleanup.timeout(_deadline);
+      expect(rendered, [1, 2, 3], reason: '整件校验后不应逐页渲染');
+      final after = shelved(task);
+      final chapter = after.cloudOriginal!.chapters.values.single;
+      if (mode == '取消' || mode == '页数不符') {
+        expect(task.isError, mode == '页数不符', reason: task.message);
+        expect(after.isIncomplete, isTrue);
+        expect(chapter.indexPath, oldPath);
+        expect(after.originalFile!.existsSync(), isFalse);
+        expect(await ImageDownloader.readLocalComicImage(keys.first), preview);
+        return;
+      }
+      await expectFinished(task);
+      expect(await after.originalFile!.readAsBytes(), bytes);
+      expect(chapter.complete, isTrue);
+      expect(chapter.pageCount, count);
+      expect(chapter.indexPath, isNot(oldPath));
+      final current = await CloudOriginalLocalIndex.load(chapter.indexPath!);
+      expect(current.availablePages, hasLength(count));
+      expect(current.pdfImages, isEmpty);
+      expect(images.any((file) => file.existsSync()), isFalse);
+      expect(cloudOriginalDataFile(oldPath).existsSync(), isFalse);
+      final stage = cloudOriginalDataFile(chapter.indexPath!).parent;
+      expect(
+        stage.listSync().whereType<File>().map((f) => p.basename(f.path)),
+        [p.posix.basename(chapter.indexPath!)],
+      );
+      final complete = await manager.getImages(after.id, after.comicType, 1);
+      expect(complete, hasLength(count));
+      expect(
+        complete.where((key) => key.startsWith(missingCloudOriginalPagePrefix)),
+        isEmpty,
+      );
+      expect(await ImageDownloader.readLocalComicImage(complete.last), preview);
+      expect(rendered.last, count);
+    });
   }
 
   test('云端原件在下载页暂停后重启，仍可下载下一部作品', () async {
@@ -673,6 +783,7 @@ class _LoopbackArchiveStore extends Fake implements RemoteFileStore {
   var operations = 0;
   Future<void> Function(String directory)? beforeList;
   var connected = true;
+  var sendValidator = true;
   int? _gateOffset;
   Completer<_Request>? _heldRequest;
   Completer<void>? _releaseRequest;
@@ -739,7 +850,9 @@ class _LoopbackArchiveStore extends Fake implements RemoteFileStore {
       }
       final file = files[path]!;
       final ifUnmodified = request.ifUnmodifiedSince;
-      response.headers.set(HttpHeaders.lastModifiedHeader, file.validator);
+      if (sendValidator) {
+        response.headers.set(HttpHeaders.lastModifiedHeader, file.validator);
+      }
       if (request.ifMatch != null ||
           ifUnmodified != null &&
               file.modifiedAt.isAfter(HttpDate.parse(ifUnmodified))) {
@@ -830,4 +943,19 @@ class _LoopbackArchiveStore extends Fake implements RemoteFileStore {
 
   @override
   Future<void> cancelAll() async {}
+}
+
+class _DownloadPdf implements RemotePdfDocument {
+  _DownloadPdf(this.pageCount, this.render);
+  @override
+  final int pageCount;
+  final Future<Uint8List> Function(int) render;
+  @override
+  bool get isEncrypted => false;
+  @override
+  Future<List<PdfOutlineNode>> loadOutline() async => const [];
+  @override
+  Future<Uint8List> renderPage(int pageNumber) => render(pageNumber);
+  @override
+  Future<void> dispose() async {}
 }

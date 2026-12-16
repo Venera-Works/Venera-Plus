@@ -11,6 +11,10 @@ import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final modulePath = _existingPdfiumModule();
+  final folder = Platform.environment['VENERA_PDF_SAMPLES'];
+  if (folder != null && folder.isNotEmpty && modulePath == null) {
+    fail('指定了外部样本目录，但找不到本机 PDFium 动态库');
+  }
 
   group(
     'remote PDF with native PDFium',
@@ -217,6 +221,118 @@ void main() {
         },
         timeout: const Timeout(Duration(seconds: 45)),
       );
+      for (final linear in [false, true]) {
+        test(
+          linear ? '线性化提示要求整件时按需读取' : '多层页树提示停滞时按需读取',
+          () async {
+            final bytes = _pagedFixture(linear: linear);
+            final file = await File(
+              '${cacheDirectory.path}/pages-$linear.pdf',
+            ).writeAsBytes(bytes);
+            final boundary = linear ? 3 : 6;
+            // 禁用兼容读取时必须命中下载任务使用的补齐信号。
+            await expectLater(
+              RemotePdfReader.renderPage(
+                size: bytes.length,
+                read: _RangeReader(bytes).read,
+                sourceName: file.path,
+                pageNumber: boundary,
+                allowRandomAccess: false,
+              ),
+              throwsA(isA<RemotePdfFullDownloadRequired>()),
+            );
+            for (final number in [boundary - 1, boundary, 8, 10]) {
+              final calls = await _comparePage(file, number, 10);
+              if (number >= boundary) {
+                expect(calls.any((item) => item.$2 == 4096), isTrue);
+              }
+            }
+          },
+          timeout: const Timeout(Duration(seconds: 45)),
+        );
+      }
+
+      test('随机读取出错、短读或取消时丢弃页面并保留真实错误', () async {
+        final bytes = _pagedFixture(linear: false);
+        for (final fault in ['cancel', 'error', 'short']) {
+          final token = CancelToken();
+          final error = StateError('Range failed');
+          final originalStack = StackTrace.current;
+          var failures = 0;
+          final request = RemotePdfReader.renderPage(
+            size: bytes.length,
+            sourceName: 'nested.pdf',
+            pageNumber: 6,
+            cancelToken: token,
+            read: (offset, length) async {
+              if (length == 4096) {
+                failures++;
+                if (fault == 'cancel') token.cancel('Closed');
+                if (fault == 'error') {
+                  Error.throwWithStackTrace(error, originalStack);
+                }
+                if (fault == 'short') length--;
+              }
+              return Uint8List.sublistView(bytes, offset, offset + length);
+            },
+          );
+          if (fault == 'error') {
+            try {
+              await request;
+              fail('读取失败时不应返回占位图');
+            } catch (actual, stack) {
+              expect(actual, same(error));
+              expect(stack.toString(), originalStack.toString());
+            }
+          } else {
+            await expectLater(
+              request,
+              throwsA(
+                fault == 'cancel'
+                    ? isA<DioException>().having(
+                        (e) => e.type,
+                        'type',
+                        DioExceptionType.cancel,
+                      )
+                    : isA<FormatException>(),
+              ),
+            );
+          }
+          expect(failures, 1);
+        }
+        expect(
+          await RemotePdfReader.renderPage(
+            size: bytes.length,
+            read: _RangeReader(bytes).read,
+            sourceName: 'nested.pdf',
+            pageNumber: 6,
+          ),
+          isNotEmpty,
+        );
+      });
+
+      if (folder != null && folder.isNotEmpty) {
+        test('外部 PDF 离线分段与完整原件逐页对照', () async {
+          final files = Directory(folder).listSync().whereType<File>().where(
+            (file) => file.path.toLowerCase().endsWith('.pdf'),
+          );
+          final counts = <int>[];
+          for (final file in files) {
+            final index = await RemotePdfReader.inspect(
+              size: await file.length(),
+              read: (_, _) async => throw StateError('原件应走本地路径'),
+              sourceName: 'sample.pdf',
+              localPath: file.path,
+            );
+            final count = index.pageCount;
+            counts.add(count);
+            for (final number in [2, 3, 5, 6, count ~/ 2, count]) {
+              await _comparePage(file, number, count);
+            }
+          }
+          expect(counts, unorderedEquals([249, 303]));
+        }, timeout: const Timeout(Duration(minutes: 6)));
+      }
     },
     skip: modulePath == null
         ? 'No existing native PDFium library is available on this platform.'
@@ -369,4 +485,155 @@ _PdfFixture _pdfFixture() {
   }
   text('trailer\n<< /Size 13 /Root 1 0 R >>\nstartxref\n$xrefOffset\n%%EOF\n');
   return _PdfFixture(output.takeBytes(), unusedPayload);
+}
+
+Future<List<(int, int)>> _comparePage(File file, int number, int count) async {
+  final size = await file.length();
+  final calls = <(int, int)>[];
+  final remote = await RemotePdfReader.renderPage(
+    size: size,
+    read: (offset, length) async {
+      calls.add((offset, length));
+      final input = await file.open();
+      try {
+        await input.setPosition(offset);
+        return await input.read(length);
+      } finally {
+        await input.close();
+      }
+    },
+    sourceName: 'sample.pdf',
+    pageNumber: number,
+    expectedPageCount: count,
+  );
+  final local = await RemotePdfReader.renderPage(
+    size: size,
+    read: (_, _) async => throw StateError('原件应走本地路径'),
+    sourceName: 'sample.pdf',
+    pageNumber: number,
+    expectedPageCount: count,
+    localPath: file.path,
+  );
+  expect(remote, orderedEquals(local));
+  final total = calls.fold(0, (sum, call) => sum + call.$2);
+  printOnFailure(
+    '$count 页，第 $number 页，读取 $total / $size 字节，${calls.length} 次请求',
+  );
+  if (Platform.environment.containsKey('VENERA_PDF_SAMPLES')) {
+    stdout.writeln(
+      'PDF $count / $number: $total / $size bytes, ${calls.length} requests',
+    );
+  }
+  expect(total, greaterThan(0));
+  expect(total, lessThan(size ~/ 2));
+  expect(total, lessThanOrEqualTo(32 * 1024 * 1024));
+  var end = 0;
+  calls.sort((a, b) => a.$1.compareTo(b.$1));
+  for (final (offset, length) in calls) {
+    expect(offset, greaterThanOrEqualTo(end), reason: '不应重复请求缓存区间');
+    expect(length, inInclusiveRange(1, 2 * 1024 * 1024));
+    end = offset + length;
+    expect(end, lessThanOrEqualTo(size));
+  }
+  return calls;
+}
+
+// 每页的色块和尺寸均不同，内容流分散在独立窗口，防止只读到字典就返回白页。
+Uint8List _pagedFixture({required bool linear}) {
+  final data = BytesBuilder(copy: false);
+  final offsets = List.filled(linear ? 25 : 28, 0);
+  void text(String value) => data.add(ascii.encode(value));
+  void object(int id, String body) {
+    offsets[id] = data.length;
+    text('$id 0 obj\n$body\nendobj\n');
+  }
+
+  String fixed(int n) => n.toString().padLeft(10, '0');
+  String xref() =>
+      'xref\n0 ${offsets.length}\n0000000000 65535 f \n'
+      '${offsets.skip(1).map((n) => '${fixed(n)} 00000 n \n').join()}'
+      'trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\n';
+  text('%PDF-1.7\n');
+  final header = data.length;
+  var firstXref = 0;
+  var hint = 0;
+  var hintLength = 0;
+  String linearization(int size, int end, int table) =>
+      '23 0 obj\n<< /Linearized 1 /L ${fixed(size)} /O 3 /E ${fixed(end)} '
+      '/N 10 /T ${fixed(table)} /H [${fixed(hint)} ${fixed(hintLength)}] >>\nendobj\n';
+  if (linear) {
+    offsets[23] = header;
+    text(linearization(0, 0, 0));
+    firstXref = data.length;
+    text(xref());
+    text('startxref\n0\n%%EOF\n');
+    hint = data.length;
+    // 提示表的每页对象数差值位宽为零。首页交叉引用表已列出所有对象，
+    // 无 Prev 链，PDFium 无法从提示继续定位非首页，转而要求全文。
+    final bits = ByteData(64)
+      ..setUint32(0, 2)
+      ..setUint32(4, 1024)
+      ..setUint32(10, 100);
+    object(
+      24,
+      '<< /Length 64 /S 36 >>\nstream\n${ascii.decode(bits.buffer.asUint8List())}\nendstream',
+    );
+    hintLength = data.length - hint;
+  }
+  object(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  String kids(int first, int count) =>
+      List.generate(count, (i) => '${first + i} 0 R').join(' ');
+  if (linear) {
+    object(2, '<< /Type /Pages /Kids [${kids(3, 10)}] /Count 10 >>');
+  } else {
+    object(2, '<< /Type /Pages /Kids [${kids(23, 5)}] /Count 10 >>');
+    object(
+      23,
+      '<< /Type /Pages /Parent 2 0 R /Kids [${kids(3, 6)}] /Count 6 >>',
+    );
+    for (var i = 24; i <= 27; i++) {
+      object(
+        i,
+        '<< /Type /Pages /Parent 2 0 R /Kids [${i - 15} 0 R] /Count 1 >>',
+      );
+    }
+  }
+  for (var i = 0; i < 10; i++) {
+    final parent = linear
+        ? 2
+        : i < 6
+        ? 23
+        : i + 18;
+    object(
+      3 + i,
+      '<< /Type /Page /Parent $parent 0 R /MediaBox [0 0 ${80 + i} 80] '
+      '/Resources << >> /Contents ${13 + i} 0 R >>',
+    );
+  }
+  final gap = Uint8List(384 * 1024)..fillRange(0, 384 * 1024, 32);
+  var firstEnd = 0;
+  for (var i = 0; i < 10; i++) {
+    if (i > 0) data.add(gap);
+    final stream = '0.$i 0.4 0.7 rg 0 0 90 80 re f';
+    object(
+      13 + i,
+      '<< /Length ${stream.length} >>\nstream\n$stream\nendstream',
+    );
+    if (i == 0) firstEnd = data.length;
+  }
+  data.add(gap);
+  final table = data.length;
+  text(xref());
+  text('startxref\n${linear ? firstXref : table}\n%%EOF\n');
+  final bytes = data.takeBytes();
+  if (linear) {
+    bytes.setAll(
+      header,
+      ascii.encode(
+        linearization(bytes.length, firstEnd, table + 'xref\n0 25\n'.length),
+      ),
+    );
+    bytes.setAll(firstXref, ascii.encode(xref()));
+  }
+  return bytes;
 }

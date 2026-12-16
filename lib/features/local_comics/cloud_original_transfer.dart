@@ -40,6 +40,10 @@ class _CloudOriginalTransfer {
   File get _checkpoint => cloudOriginalDataFile('$directory/ranges.json');
   final _ranges = <_SavedByteRange>[];
   Future<void> _pendingReads = Future.value();
+
+  // 原始错误由 read 的调用者接收，交接只等待已排队的写入、检查点和句柄关闭。
+  Future<void> get pendingReads => _pendingReads;
+
   int _savedBytes = 0;
   bool get isComplete => _savedBytes == size;
   int get savedBytes => _savedBytes;

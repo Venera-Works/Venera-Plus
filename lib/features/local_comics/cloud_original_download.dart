@@ -37,6 +37,16 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
   Future<void>? _cancellation;
   bool _cancelled = false;
   String _message = 'Paused'.tl;
+  bool _finalizing = false;
+  bool get isFinalizing => _finalizing && !isPaused && !isWaitingToRetry;
+
+  void _setFinalizing(bool value) {
+    if (_finalizing == value) return;
+    _finalizing = value;
+    _message = value ? 'Finalizing original file...'.tl : 'Downloading...'.tl;
+    notifyListeners();
+  }
+
   String? _managedCover;
   String? _originalCover;
   String? _pendingSafFile;
@@ -61,7 +71,8 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
     final pieces = path.substring(_workspace.length + 1).split('/');
     return pieces.length == 2 &&
         RegExp(r'^[0-9a-f]{64}$').hasMatch(pieces.first) &&
-        (pieces.last == 'stage' || int.tryParse(pieces.last) != null);
+        (pieces.last == 'stage' ||
+            RegExp(r'^[1-9][0-9]*$').hasMatch(pieces.last));
   }
 
   @override
@@ -130,6 +141,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
       onWaitingChanged: notifyListeners,
     );
     _errorMessage = null;
+    _finalizing = false;
     _message = 'Resuming...'.tl;
     _running = () async {
       try {
@@ -242,6 +254,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
             cancelToken: token,
           ),
         );
+    _checkActive(token);
     if (_plan == null || _accountKey == null) {
       final account = plan.toJson()['accountKey'] as String;
       if (_accountKey != null && _accountKey != account) {
@@ -249,7 +262,6 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
       }
       _accountKey = account;
     }
-    _checkActive(token);
     if (plan.sourceKey != sourceKey || plan.comicId != id) {
       throw const FormatException('Invalid original download identity');
     }
@@ -294,6 +306,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
     _downloadedBytes = 0;
     await manager.saveCurrentDownloadingTasks();
     _checkActive(token);
+    _finalizing = false;
     _message = 'Downloading...'.tl;
     notifyListeners();
 
@@ -371,6 +384,8 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
   ) async {
     Future<void> process() async {
       _checkActive(token);
+      _message = 'Downloading...'.tl;
+      _setFinalizing(false);
       final root = _assetDirectory(plan, file);
       final receipt = cloudOriginalDataFile('$root/published.json');
       final target = _outputFile(file.relativePath);
@@ -380,9 +395,11 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
         root,
         file,
       );
+      _checkActive(token);
       if (publishedStage == null && !file.canResume) {
         // 重连仅保留仍被书架读取的上一份响应。
         await _pruneUnreferencedStages(assetRoot: root);
+        _checkActive(token);
       }
       final stage =
           publishedStage ??
@@ -395,6 +412,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
               !_keepsOutput)) {
         await LocalManager().saveCurrentDownloadingTasks();
       }
+      _checkActive(token);
       final transfer = _CloudOriginalTransfer(
         directory: stage,
         size: file.size,
@@ -406,16 +424,25 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
             length,
             cancelToken: token,
           );
+          _checkActive(token);
           onData(bytes.length);
           return bytes;
         }),
         checkActive: () => _checkActive(token),
-        onSaved: (bytes) => _reportFileBytes(file.relativePath, bytes),
+        onSaved: (bytes) {
+          if (!_isActive(token)) return;
+          _reportFileBytes(file.relativePath, bytes);
+          if (_isActive(token) &&
+              comicFileExtension(file.relativePath) == 'pdf') {
+            _setFinalizing(bytes == file.size);
+          }
+        },
       );
       if (publishedStage != null) {
         _reportFileBytes(file.relativePath, file.size);
       } else {
         await transfer.restore();
+        _checkActive(token);
         if (file.canResume && transfer.savedBytes > 0) {
           await retry.run(
             () => engine.validateOriginalDownloadFile(
@@ -426,15 +453,21 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
           );
         }
       }
-      await action(
-        _CloudOriginalAsset(
-          file: file,
-          transfer: transfer,
-          receipt: receipt,
-          target: target,
-          published: publishedStage != null,
-        ),
-      );
+      _checkActive(token);
+      try {
+        await action(
+          _CloudOriginalAsset(
+            file: file,
+            transfer: transfer,
+            receipt: receipt,
+            target: target,
+            published: publishedStage != null,
+          ),
+        );
+      } finally {
+        // PDF 预览取消可早于区段写盘结束。暂停重启、重试或清理都须等本轮停写。
+        await transfer.pendingReads;
+      }
     }
 
     if (file.canResume) {
@@ -445,24 +478,99 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
     }
   }
 
+  bool _stageInOtherTask(String stage) => LocalManager()
+      .downloadsWithUnfinishedOutput
+      .whereType<CloudOriginalDownloadTask>()
+      .any(
+        (task) =>
+            !identical(task, this) &&
+            (task._stages.contains(stage) ||
+                task._chaptersOnDisk.values.any(
+                  (chapter) =>
+                      chapter.indexPath != null &&
+                      p.posix.dirname(chapter.indexPath!) == stage,
+                )),
+      );
+
+  String? _managedPdfStage(String oldIndex) {
+    final stage = p.posix.dirname(oldIndex);
+    final name = p.posix.basename(oldIndex);
+    if (!_isStagePath(stage) ||
+        oldIndex != '$stage/$name' ||
+        (name != 'reading.json' &&
+            !RegExp(r'^complete(?:-[0-9a-f]{64})?\.json$').hasMatch(name))) {
+      return null;
+    }
+    return stage;
+  }
+
+  Future<void> _retirePdfIndex(String oldIndex, String original) async {
+    final stage = _managedPdfStage(oldIndex);
+    if (stage == null || p.posix.basename(oldIndex) == 'reading.json') return;
+    final local = LocalManager().find(id, comicType);
+    final state = local?.cloudOriginal;
+    if (state == null ||
+        state.sourceKey != sourceKey ||
+        !state.chapters.values.any(
+          (chapter) => chapter.originalPath == original,
+        ) ||
+        _stageInOtherTask(stage)) {
+      return;
+    }
+    final indexes = {
+      for (final chapter in state.chapters.values.followedBy(
+        _chaptersOnDisk.values,
+      ))
+        ?chapter.indexPath,
+    };
+    // 同代换分章只回收不再使用的完整索引。跨代目录交给已持久化的 _stages 清理。
+    if (!indexes.contains(oldIndex) &&
+        indexes.any((index) => p.posix.dirname(index) == stage)) {
+      await cloudOriginalDataFile(oldIndex).deleteIfExists();
+    }
+  }
+
+  // 只移除受管的直接子文件，保留其他内容及链接。
+  Future<void> _deleteUnusedStage(String stage) async {
+    if (!_isStagePath(stage)) return;
+    final directory = cloudOriginalDataFile('$stage/original.part').parent;
+    if (!await directory.exists()) return;
+    final managed = RegExp(
+      r'^(?:original\.part|page-[1-9][0-9]*\.jpg|(?:reading|available|ranges|complete(?:-[0-9a-f]{64})?)\.json(?:\.new)?)$',
+    );
+    await for (final entry in directory.list(followLinks: false)) {
+      if (entry is File && managed.hasMatch(p.basename(entry.path))) {
+        await entry.deleteIfExists();
+      }
+    }
+    if (await directory.list(followLinks: false).isEmpty) {
+      await directory.delete();
+    }
+  }
+
   Future<void> _pruneUnreferencedStages({String? assetRoot}) async {
     final local = LocalManager().find(id, comicType);
     if (local == null && super._keepsOutput) return;
+    final owner = local?.cloudOriginal?.sourceKey;
+    if (owner != null && owner != sourceKey) return;
     final retained = {
       for (final chapter
           in local?.cloudOriginal?.chapters.values ??
               const <CloudOriginalLocalChapter>[])
         if (chapter.indexPath case final String indexPath)
           p.posix.dirname(indexPath),
+      for (final chapter in _chaptersOnDisk.values)
+        if (chapter.indexPath case final String indexPath)
+          p.posix.dirname(indexPath),
     };
     for (final stage in _stages.toList()) {
-      if (retained.contains(stage) ||
+      if (!_isStagePath(stage) ||
+          retained.contains(stage) ||
+          _stageInOtherTask(stage) ||
           assetRoot != null && !stage.startsWith('$assetRoot/')) {
         continue;
       }
-      await cloudOriginalDataFile(
-        '$stage/original.part',
-      ).parent.deleteIfExists(recursive: true);
+      await _deleteUnusedStage(stage);
       _stages.remove(stage);
     }
   }
@@ -470,6 +578,14 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
   void _reportFileBytes(String relative, int bytes) {
     _downloadedBytes += bytes - (_fileBytes[relative] ?? 0);
     _fileBytes[relative] = bytes;
+    if (!isPaused &&
+        _totalBytes > 0 &&
+        _downloadedBytes == _totalBytes &&
+        _plan!.files.any(
+          (file) => comicFileExtension(file.relativePath) == 'pdf',
+        )) {
+      _setFinalizing(true);
+    }
   }
 
   File _outputFile(String relative) {
@@ -536,10 +652,12 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
     Future<void> flush() async {
       if (buffer.isEmpty) return;
       await asset.transfer.appendStreamed(buffer.takeBytes());
+      _checkActive(token);
       await onSaved?.call();
     }
 
     await engine.streamOriginalDownloadFile(plan, asset.file, (bytes) async {
+      _checkActive(token);
       onData(bytes.length);
       buffer.add(bytes);
       final probe = nextProbe?.call();
@@ -575,9 +693,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
     final hadPages = isPdf || transfer.savedBytes > 0 || asset.published;
     final available = <String>{if (hadPages) ...?saved?.availablePages};
     final extensions = <String, String>{...?saved?.imageExtensions};
-    final pdfImages = <String, String>{
-      if (!asset.published) ...?saved?.pdfImages,
-    };
+    final pdfImages = <String, String>{...?saved?.pdfImages};
     if (isPdf && !asset.published) {
       available.removeWhere(
         (page) =>
@@ -589,6 +705,15 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
         file.archive ??
         RemoteArchiveComic(path: file.sourcePath, size: file.size);
     var pages = saved?.pages ?? _archivePages(file, archive);
+    // 旁车已换版时不把旧预览按新的目录发布，也不提前覆盖旧入口。
+    final changedLayout =
+        isPdf &&
+        saved != null &&
+        archive.pdfPageCount != null &&
+        _originalDownloadKey(saved.pages) !=
+            _originalDownloadKey(_archivePages(file, archive));
+    // 同一份原件可搭配不同的旁车分章，完整索引不能覆盖书架正在使用的页序。
+    late final String completeIndex;
     var zip = saved?.zip ?? archive.index;
     var indexWritten = saved != null;
 
@@ -616,12 +741,22 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
             chapter.key: CloudOriginalLocalChapter(
               pageCount: chapter.value.length,
               originalPath: file.relativePath,
-              indexPath: relativeIndex,
+              indexPath: isPdf && complete ? completeIndex : relativeIndex,
               complete: complete,
             ),
       };
       if (updates.isEmpty) return;
-      if (complete && indexWritten) {
+      if (complete && isPdf) {
+        // 旧索引仍指向可读的 JPEG。先单独落盘完整页序，再由书架一次切换。
+        await _writeOriginalCheckpoint(
+          cloudOriginalDataFile(completeIndex),
+          CloudOriginalLocalIndex(
+            pages: pages,
+            availablePages: pages.values.expand((refs) => refs).toSet(),
+          ).toJson(),
+        );
+      }
+      if (complete && (isPdf || indexWritten)) {
         // 先把阅读入口切换到完整原件，期间旧入口仍能读取暂存。
         await _publishChapters(
           updates,
@@ -669,9 +804,8 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
     Future<void> verifyPage(
       String page,
       ZipRangeRead read,
-      Map<String, RemoteZipEntry> entries, {
-      String? pdfPath,
-    }) async {
+      Map<String, RemoteZipEntry> entries,
+    ) async {
       _checkActive(token);
       final Uint8List data;
       if (isPdf) {
@@ -682,7 +816,8 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
           pageNumber: int.parse(page.substring('pdf:'.length)),
           expectedPageCount: archive.pdfPageCount,
           cancelToken: token,
-          localPath: pdfPath,
+          // 预览只使用正常的分段路径，页提示失效后优先补齐原件。
+          allowRandomAccess: false,
         );
       } else {
         final entry = entries[page];
@@ -691,7 +826,9 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
         }
         data = await zip!.readEntry(entry, read, prefetch: false);
       }
+      _checkActive(token);
       final ext = _imageExtension(data);
+      if (isPdf && transfer.isComplete) return;
       if (isPdf) {
         final relative = '${transfer.directory}/page-${page.substring(4)}.$ext';
         final image = cloudOriginalDataFile(relative);
@@ -703,10 +840,20 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
       await _saveManagedCover(data, ext);
       available.add(page);
       await savePages();
+      if (isPdf &&
+          _isActive(token) &&
+          _chaptersOnDisk.values.any(
+            (chapter) => chapter.indexPath == relativeIndex,
+          )) {
+        _message = 'Downloading PDF, @count pages available'.tlParams({
+          'count': available.length,
+        });
+        notifyListeners();
+      }
     }
 
     Future<void> inspectPdf(ZipRangeRead read, {String? localPath}) async {
-      if (archive.pdfPageCount != null) return;
+      if (localPath == null && archive.pdfPageCount != null) return;
       final inspected = await RemotePdfReader.inspect(
         size: file.size,
         read: read,
@@ -715,10 +862,16 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
         localPath: localPath,
         cancelToken: token,
       );
+      if (archive.pdfPageCount != null &&
+          archive.pdfPageCount != inspected.pageCount) {
+        throw const FormatException('PDF page count changed');
+      }
+      // 旧检查点的 pages 只用于预览。按本次清单的有效元数据重新校验页码并分章。
       archive = RemoteArchiveComic.fromJson({
         ...archive.toJson(),
         'pdfPageCount': inspected.pageCount,
       }).withMetadata(archive.metadata ?? inspected.metadata);
+      if (file.volumeId == null) _inspectedCatalog = null;
       pages = _archivePages(file, archive);
     }
 
@@ -744,7 +897,11 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
 
         Future<void> visitAvailablePages() async {
           if (isPdf) {
-            if (needsCompletePdf || transfer.savedBytes < pdfOffset) return;
+            if (transfer.isComplete ||
+                needsCompletePdf ||
+                transfer.savedBytes < pdfOffset) {
+              return;
+            }
             try {
               await inspectPdf(transfer.readSaved);
               if (pdfPages == null) {
@@ -794,7 +951,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
               : pendingZip.firstKey(),
           onSaved: visitAvailablePages,
         );
-      } else if (file.requiresCompleteFile) {
+      } else if (file.requiresCompleteFile || changedLayout) {
         await transfer.fill();
       }
       final read = file.canResume ? transfer.read : transfer.readSaved;
@@ -804,29 +961,30 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
         pages = _archivePages(file, archive);
       }
       final entries = zipEntries();
-      Future<void> verifyRemaining(ZipRangeRead read, {String? pdfPath}) async {
-        if (isPdf) await inspectPdf(read, localPath: pdfPath);
-        for (final page in _orderedArchivePages(pages)) {
-          if (!available.contains(page)) {
-            await verifyPage(page, read, entries, pdfPath: pdfPath);
+      if (isPdf) {
+        if (!transfer.isComplete) {
+          try {
+            await inspectPdf(read);
+            for (final page in _orderedArchivePages(pages)) {
+              if (transfer.isComplete) break;
+              if (!available.contains(page)) {
+                await verifyPage(page, read, entries);
+              }
+            }
+          } on RemotePdfFullDownloadRequired {
+            // 文档修复或页面提示无法推进时，下面统一补齐并校验本地文件。
           }
         }
-      }
-
-      try {
-        await verifyRemaining(
-          read,
-          pdfPath: isPdf && transfer.isComplete ? transfer.file.path : null,
-        );
-      } on RemotePdfFullDownloadRequired {
-        await transfer.fill();
-        await verifyRemaining(transfer.readSaved, pdfPath: transfer.file.path);
-      }
-      if (pages.isEmpty ||
-          pages.values
-              .expand((entries) => entries)
-              .any((page) => !available.contains(page))) {
-        throw const FormatException('Original comic pages are incomplete');
+      } else {
+        for (final page in _orderedArchivePages(pages)) {
+          if (!available.contains(page)) await verifyPage(page, read, entries);
+        }
+        if (pages.isEmpty ||
+            pages.values
+                .expand((entries) => entries)
+                .any((page) => !available.contains(page))) {
+          throw const FormatException('Original comic pages are incomplete');
+        }
       }
       await transfer.fill();
       if (zip case final expected?) {
@@ -844,16 +1002,48 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
       }
     }
 
+    if (isPdf) {
+      _checkActive(token);
+      _setFinalizing(true);
+      // 发布回执可能早于书架写入，恢复时也必须重新打开实际文件。
+      final original = asset.published ? asset.target : transfer.file;
+      await inspectPdf(
+        asset.published ? localPdfRangeReader(original) : transfer.readSaved,
+        localPath: original.path,
+      );
+      completeIndex =
+          '${transfer.directory}/complete-${_originalDownloadKey(pages)}.json';
+      if (pages.isEmpty || pages.values.any((refs) => refs.isEmpty)) {
+        throw const FormatException('Original comic pages are incomplete');
+      }
+    }
     for (final sidecar in sidecars) {
       await _copyStandalone(engine, plan, sidecar, token, retry);
     }
+    _checkActive(token);
+    if (isPdf) _setFinalizing(true);
     await _publishFile(asset, token);
     await savePages(complete: true);
+    if (isPdf && _stageInOtherTask(transfer.directory)) return;
     await transfer.removeStagedBytes();
-    for (final pdfImage in pdfImages.values) {
-      await cloudOriginalDataFile(pdfImage).deleteIfExists();
+    if (isPdf &&
+        !_chaptersOnDisk.values.any(
+          (chapter) => chapter.indexPath == relativeIndex,
+        )) {
+      // 只清理这一代的预览文件，保留完整索引和仍由其他章节引用的目录。
+      for (final pdfImage in pdfImages.values) {
+        if (p.posix.dirname(pdfImage) == transfer.directory &&
+            RegExp(
+              r'^page-[1-9][0-9]*\.jpg$',
+            ).hasMatch(p.posix.basename(pdfImage))) {
+          await cloudOriginalDataFile(pdfImage).deleteIfExists();
+        }
+      }
+      await indexFile.deleteIfExists();
+      await cloudOriginalDataFile(relativeReady).deleteIfExists();
     }
-    await _pruneUnreferencedStages();
+    // 后续卷可能已收齐但尚未发布，整项成功后再统一回收其他代。
+    await _pruneUnreferencedStages(assetRoot: _assetDirectory(plan, file));
   }
 
   Map<String, List<String>> _archivePages(
@@ -1032,6 +1222,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
         ...chapter.value,
       }) {
         await copyOnce(files[image]!);
+        _checkActive(token);
         _originalCover ??= image;
         if (available.add(image) || !_chaptersOnDisk.containsKey(key)) {
           await publish();
@@ -1074,6 +1265,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
       await asset.transfer.removeStagedBytes();
       _stages.remove(stage);
     }
+    _checkActive(token);
     if (file.kind == RemoteOriginalDownloadFileKind.cover &&
         (file.volumeId == null || _originalCover == null)) {
       _originalCover = file.relativePath;
@@ -1109,6 +1301,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
     _CloudOriginalAsset asset,
     CancelToken token,
   ) async {
+    _checkActive(token);
     if (asset.published) {
       if (_pendingSafFile == asset.file.relativePath) {
         _pendingSafFile = null;
@@ -1116,7 +1309,6 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
       }
       return;
     }
-    _checkActive(token);
     final relative = asset.file.relativePath;
     final target = asset.target;
     final source = asset.transfer.file;
@@ -1268,6 +1460,7 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
     CancelToken token, {
     String? replacingOriginalPath,
   }) async {
+    _checkActive(token);
     final removesChapter =
         replacingOriginalPath != null &&
         _chaptersOnDisk.entries.any(
@@ -1294,7 +1487,57 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
           entry.key: entry.value,
       ...chapters,
     };
+    // 新建任务不会继承取消任务的 _stages，切换前只记录即将被同一原件替换的索引。
+    final replaced = <String, String>{};
+    for (final entry in _chaptersOnDisk.entries) {
+      final old = entry.value;
+      final path = old.originalPath;
+      final index = old.indexPath;
+      if (path == null || index == null || comicFileExtension(path) != 'pdf') {
+        continue;
+      }
+      final replacement = chapters[entry.key];
+      if ((replacingOriginalPath == path ||
+              replacement?.originalPath == path) &&
+          replacement?.indexPath != index) {
+        replaced[index] = path;
+      }
+    }
     final manager = LocalManager();
+    var addedStage = false;
+    if (replaced.isNotEmpty) {
+      final current = manager.find(id, comicType)?.cloudOriginal;
+      if (current != null && current.sourceKey == sourceKey) {
+        for (final entry in replaced.entries) {
+          final stage = _managedPdfStage(entry.key);
+          if (stage == null || _stages.contains(stage)) continue;
+          final original = entry.value;
+          if (!current.chapters.values.any(
+            (old) => old.originalPath == original && old.indexPath == entry.key,
+          )) {
+            continue;
+          }
+          // 同一原件的新代确实接替旧代，且其他章节也不再沿用旧目录。
+          if (next.values.any(
+            (chapter) =>
+                chapter.indexPath != null &&
+                p.posix.dirname(chapter.indexPath!) == stage,
+          )) {
+            continue;
+          }
+          if (chapters.values.any(
+            (chapter) =>
+                chapter.originalPath == original &&
+                chapter.indexPath != null &&
+                _managedPdfStage(chapter.indexPath!) != null,
+          )) {
+            _stages.add(stage);
+            addedStage = true;
+          }
+        }
+      }
+    }
+
     Future<void> publish() {
       _checkActive(token);
       final comic = _localComic(next);
@@ -1313,12 +1556,17 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
         _publishingOutput = false;
       }
     } else {
+      // 切库后旧路径不再能从书架取得。先记入任务，删除失败时重启仍可重试。
+      if (addedStage) await manager.saveCurrentDownloadingTasks();
       await publish();
     }
     _chaptersOnDisk
       ..clear()
       ..addAll(next);
     notifyListeners();
+    for (final entry in replaced.entries) {
+      await _retirePdfIndex(entry.key, entry.value);
+    }
   }
 
   ComicChapters? get _catalog {

@@ -161,6 +161,19 @@ class LocalComicDocument {
     LocalComic comic,
     String chapterId,
   ) async {
+    try {
+      return await _cloudImageKeys(comic, chapterId);
+    } on FileSystemException {
+      final current = _replacementFor(comic, chapterId);
+      if (current == null) rethrow;
+      return _cloudImageKeys(current, chapterId);
+    }
+  }
+
+  static Future<List<String>> _cloudImageKeys(
+    LocalComic comic,
+    String chapterId,
+  ) async {
     final chapter = comic.cloudOriginal!.chapters[chapterId];
     if (chapter == null) {
       throw FileSystemException(
@@ -379,13 +392,8 @@ Future<Uint8List> readLocalComicPage(
     try {
       bytes = await _readCloudPage(comic, page, hasPdfDigest);
     } on FileSystemException {
-      final current = LocalManager().find(page.id, page.type);
-      if (current == null ||
-          current.createdAt != comic.createdAt ||
-          comic.cloudOriginal?.chapters[chapterId]?.complete == true ||
-          current.cloudOriginal?.chapters[chapterId]?.complete != true) {
-        rethrow;
-      }
+      final current = _replacementFor(comic, chapterId);
+      if (current == null) rethrow;
       bytes = await _readCloudPage(current, page, hasPdfDigest);
     }
     if (hasPdfDigest && _pdfPageStamp(bytes) != page.stamp) {
@@ -433,6 +441,25 @@ Future<Uint8List> readLocalComicPage(
   }
   checkStop?.call();
   return bytes;
+}
+
+// 读取旧索引或预览时，下载器可能刚切换并清理旧代。仅同一作品同一原件的
+// 同章入口确已更新时重取一次，路径未变、作品重建等情况保留原异常。
+LocalComic? _replacementFor(LocalComic comic, String chapterId) {
+  final old = comic.cloudOriginal?.chapters[chapterId];
+  if (old == null || old.indexPath == null) return null;
+  final current = LocalManager().find(comic.id, comic.comicType);
+  final next = current?.cloudOriginal?.chapters[chapterId];
+  if (current == null ||
+      next == null ||
+      current.createdAt != comic.createdAt ||
+      current.isVolumeWork != comic.isVolumeWork ||
+      current.cloudOriginal?.sourceKey != comic.cloudOriginal?.sourceKey ||
+      next.originalPath != old.originalPath ||
+      (next.indexPath == old.indexPath && (old.complete || !next.complete))) {
+    return null;
+  }
+  return current;
 }
 
 class _CloudChapterIndex {
@@ -592,7 +619,7 @@ Future<Uint8List> _readCloudPage(
   }
   return RemotePdfReader.renderPage(
     size: (await _LocalDocumentIndex._revisionOf(original)).size,
-    read: _readPdfRange(original),
+    read: localPdfRangeReader(original),
     sourceName: original.path,
     localPath: original.path,
     pageNumber: number,
@@ -645,7 +672,7 @@ class _LocalDocumentIndex {
     if (entry == null) {
       return RemotePdfReader.renderPage(
         size: revision.size,
-        read: _readPdfRange(original),
+        read: localPdfRangeReader(original),
         sourceName: original.path,
         localPath: original.path,
         pageNumber: position + 1,
@@ -711,7 +738,7 @@ class _LocalDocumentIndex {
     if (extension == 'pdf') {
       final pdf = await RemotePdfReader.inspect(
         size: revision.size,
-        read: _readPdfRange(file),
+        read: localPdfRangeReader(file),
         sourceName: file.path,
         fallbackTitle: comicFileStem(file.name),
         localPath: file.path,
@@ -761,7 +788,7 @@ class _LocalDocumentIndex {
 }
 
 // PDFium 的 SAF 分段请求可以并发，每段使用各自的随机访问文件。
-ZipRangeRead _readPdfRange(File file) =>
+ZipRangeRead localPdfRangeReader(File file) =>
     (offset, length) => _withRangeReader(file, (read) => read(offset, length));
 
 Future<T> _withRangeReader<T>(

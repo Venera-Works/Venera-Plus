@@ -95,9 +95,18 @@ class _DownloadingPageState extends State<DownloadingPage> {
             Text("Error".tl, style: ts.s18.bold)
           else if (first?.isPaused == true)
             Text("Paused".tl, style: ts.s18.bold)
+          else if (first is CloudOriginalDownloadTask && first.isFinalizing)
+            Expanded(
+              child: Text(
+                first.message,
+                style: ts.s18.bold,
+                overflow: TextOverflow.ellipsis,
+              ),
+            )
           else
             Text("${bytesToReadableString(speed)}/s", style: ts.s18.bold),
-          const Spacer(),
+          if (first is! CloudOriginalDownloadTask || !first.isFinalizing)
+            const Spacer(),
           if (first != null && (isError || first.isPaused))
             OutlinedButton(
               child: Row(
