@@ -13,12 +13,29 @@ abstract class OpenListRpcClient {
   );
 }
 
+// beta.9 的在线刷新接口在没有返回 OAuth 错误码时使用这一条固定错误。
+bool isOpenListEmptyTokenError(String driver, String? message) =>
+    const {'BaiduNetdisk', 'Onedrive', 'GoogleDrive'}.contains(driver) &&
+    message != null &&
+    RegExp(
+      r'^(?:(?:failed init storage(?: but storage is already created)?|'
+      r'failed get dir|failed to list objs|failed get root obj|failed to get obj|'
+      r'failed to get file|failed get link|failed to get object): )*'
+      r'empty token returned from official API, '
+      r'a wrong refresh token may have been used$',
+    ).hasMatch(message.trim());
+
 RemoteStorageException openListRpcError(
   Map<Object?, Object?> error, {
   String? driver,
 }) {
   final message = error['message'] as String? ?? 'OpenList operation failed';
   final code = error['code']?.toString();
+  if ((code == 'operation_failed' || code == null) &&
+      driver != null &&
+      isOpenListEmptyTokenError(driver, message)) {
+    return RemoteStorageException(message, code: 'invalid_token');
+  }
   if (driver == 'GoogleDrive') {
     final oauthCode = code == 'operation_failed'
         ? message.split(': ').last

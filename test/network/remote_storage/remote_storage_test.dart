@@ -428,6 +428,327 @@ void main() {
     expect(refreshed.status, StorageAuthorizationStatus.unknown);
   });
 
+  for (final driver in [
+    'BaiduNetdisk',
+    '115 Open',
+    'Onedrive',
+    'GoogleDrive',
+  ]) {
+    test('$driver 按版本整组恢复，旧快照仅能修复已失效的旧授权', () {
+      StorageAccount grant(String label, [int? version]) => StorageAccount(
+        id: 'same',
+        backend: StorageBackend.openlist,
+        driver: driver,
+        name: 'Drive',
+        oauthCallbackUrl: 'https://example.invalid/$label',
+        authorization: {
+          'refresh_token': 'refresh-$label',
+          if (driver == '115 Open') 'access_token': 'access-$label',
+          if (driver == 'BaiduNetdisk' && label == 'local')
+            'AccessToken': 'access-$label',
+          'token_updated_at': ?version,
+          if (label == 'local') 'root_folder_id': 'local-only',
+        },
+      );
+      StorageAccount merge(StorageAccount local, StorageAccount remote) =>
+          mergeRemoteStorageAccounts(
+            [local],
+            [remote],
+            replaceUnmatchedLocal: true,
+          ).single;
+      final newer = grant('new', 20);
+      for (final status in [
+        StorageAuthorizationStatus.valid,
+        StorageAuthorizationStatus.unknown,
+      ]) {
+        final local = grant(
+          'local',
+          10,
+        ).copyWith(status: status, statusMessage: 'old status');
+        expect(merge(local, newer).toJson(), newer.toJson());
+        expect(merge(newer, local).toJson(), newer.toJson());
+        expect(merge(local, grant('old')).toJson(), local.toJson());
+        expect(
+          merge(
+            local,
+            newer.copyWith(status: StorageAuthorizationStatus.invalid),
+          ).toJson(),
+          local.toJson(),
+        );
+        for (final invalid in [
+          {'refresh_token': '  '},
+          {'refresh_token': 42},
+          {'driver_txt': 'wrong-provider'},
+          if (driver == '115 Open') {'access_token': ''},
+          if (driver == 'GoogleDrive')
+            {'use_online_api': false, 'client_id': 'incomplete'},
+        ]) {
+          expect(
+            merge(
+              local,
+              newer.copyWith(
+                authorization: {...newer.authorization, ...invalid},
+              ),
+            ).toJson(),
+            local.toJson(),
+          );
+        }
+      }
+      final legacy = grant('local');
+      final invalid = legacy.copyWith(
+        status: StorageAuthorizationStatus.invalid,
+      );
+      expect(merge(legacy, grant('other')).toJson(), legacy.toJson());
+      expect(merge(legacy, newer).toJson(), newer.toJson());
+      expect(merge(invalid, grant('other')).toJson(), grant('other').toJson());
+      expect(merge(invalid, legacy).toJson(), invalid.toJson());
+      final wrong = StorageAccount(
+        id: legacy.id,
+        backend: legacy.backend,
+        driver: 'Quark',
+        name: 'Drive',
+        authorization: newer.authorization,
+      );
+      expect(merge(legacy, wrong).toJson(), legacy.toJson());
+    });
+  }
+
+  test('Google 自建客户端整组替换，不能从不完整快照或内核旧公共挂载拼接', () {
+    StorageAccount client(String label, int version) => _account.copyWith(
+      authorization: {
+        'client_id': 'id-$label',
+        'client_secret': 'secret-$label',
+        'refresh_token': 'refresh-$label',
+        'use_online_api': false,
+        'api_url_address': '',
+        'token_updated_at': version,
+      },
+    );
+    final local = client('old', 1);
+    final newer = client('new', 2);
+    expect(
+      mergeRemoteStorageAccounts([local], [newer]).single.toJson(),
+      newer.toJson(),
+    );
+    for (final bad in [
+      {...newer.authorization, 'client_secret': ''},
+      {...newer.authorization, 'use_online_api': true},
+      {'refresh_token': 'public', 'token_updated_at': 3},
+    ]) {
+      expect(
+        mergeRemoteStorageAccounts(
+          [local],
+          [newer.copyWith(authorization: bad)],
+        ).single.toJson(),
+        local.toJson(),
+      );
+    }
+    for (final stale in [
+      newer.authorization,
+      {'refresh_token': 'public'},
+      {...local.authorization, 'access_token': 'memory-only'},
+    ]) {
+      expect(applyNativeAuthorization(local, stale).toJson(), local.toJson());
+    }
+  });
+
+  test('Google 旧公共方案仅在明确使用官方在线地址时忽略闲置客户端字段', () {
+    final legacy = _account.copyWith(
+      authorization: {
+        'refresh_token': 'old',
+        'use_online_api': true,
+        'api_url_address': 'https://api.oplist.org/googleui/renewapi',
+        'client_uid': 'unused-id',
+        'client_key': 'unused-key',
+        'token_updated_at': 1,
+      },
+    );
+    final next = legacy.copyWith(
+      authorization: {
+        ...legacy.authorization,
+        'refresh_token': 'new',
+        'token_updated_at': 2,
+      },
+    );
+    expect(
+      mergeRemoteStorageAccounts([legacy], [next]).single.toJson(),
+      next.toJson(),
+    );
+    final wrong = next.copyWith(
+      authorization: {
+        ...next.authorization,
+        'api_url_address': 'https://example.invalid/renew',
+      },
+    );
+    expect(
+      mergeRemoteStorageAccounts([legacy], [wrong]).single.toJson(),
+      legacy.toJson(),
+    );
+    expect(
+      applyNativeAuthorization(legacy, {
+        'refresh_token': 'old',
+        'use_online_api': true,
+        'client_id': 'unused-id',
+        'client_secret': 'unused-key',
+        'api_url_address': 'https://api.oplist.org/googleui/renewapi',
+      }).toJson(),
+      legacy.toJson(),
+    );
+  });
+
+  test('同 ID 的 QuarkOpen 只允许升级到带有效 Cookie 的 Quark', () {
+    const old = StorageAccount(
+      id: 'q',
+      backend: StorageBackend.openlist,
+      driver: 'QuarkOpen',
+      name: 'Quark',
+      authorization: {'refresh_token': 'old'},
+    );
+    const upgraded = StorageAccount(
+      id: 'q',
+      backend: StorageBackend.openlist,
+      driver: 'Quark',
+      name: 'Quark',
+      authorization: {'cookie': 'session=fake'},
+    );
+    expect(
+      mergeRemoteStorageAccounts([old], [upgraded]).single.toJson(),
+      upgraded.toJson(),
+    );
+    expect(
+      mergeRemoteStorageAccounts([upgraded], [old]).single.toJson(),
+      upgraded.toJson(),
+    );
+    for (final bad in [
+      upgraded.copyWith(authorization: {'cookie': '  '}),
+      upgraded.copyWith(status: StorageAuthorizationStatus.invalid),
+    ]) {
+      expect(
+        mergeRemoteStorageAccounts([old], [bad]).single.toJson(),
+        old.toJson(),
+      );
+    }
+  });
+
+  test('仅支持在线刷新且明确报告空令牌的驱动判定为授权失败', () {
+    const message =
+        'failed init storage: empty token returned from official API, a wrong refresh token may have been used';
+    for (final driver in [
+      'BaiduNetdisk',
+      'Onedrive',
+      'GoogleDrive',
+      '115 Open',
+      '123 Open',
+      'Quark',
+    ]) {
+      final error = openListRpcError({
+        'code': 'operation_failed',
+        'message': message,
+      }, driver: driver);
+      expect(
+        error.isAuthorizationFailure,
+        ['BaiduNetdisk', 'Onedrive', 'GoogleDrive'].contains(driver),
+      );
+    }
+    final cause = message.substring('failed init storage: '.length);
+    for (final prefix in [
+      'failed to list objs',
+      'failed get link',
+      'failed to get file: failed get dir: failed to list objs',
+    ]) {
+      expect(
+        openListRpcError({
+          'code': 'operation_failed',
+          'message': '$prefix: $cause',
+        }, driver: 'BaiduNetdisk').isAuthorizationFailure,
+        isTrue,
+      );
+    }
+    for (final (code, detail) in [
+      ('rate_limited', message),
+      ('403', message),
+      ('429', message),
+      ('operation_failed', 'HTTP 403: $message'),
+      ('operation_failed', 'failed get link: HTTP 429: $cause'),
+      ('operation_failed', 'failed to list objs: $cause: network timeout'),
+      ('operation_failed', 'failed init storage: network timeout'),
+      ('operation_failed', 'too many requests'),
+    ]) {
+      expect(
+        openListRpcError({
+          'code': code,
+          'message': detail,
+        }, driver: 'BaiduNetdisk').isAuthorizationFailure,
+        isFalse,
+      );
+    }
+    const old = StorageAccount(
+      id: 'drive',
+      backend: StorageBackend.openlist,
+      driver: 'BaiduNetdisk',
+      name: 'Drive',
+      authorization: {'refresh_token': 'old'},
+      statusMessage: message,
+    );
+    final fresh = old.copyWith(
+      authorization: {'refresh_token': 'fresh'},
+      clearStatusMessage: true,
+    );
+    expect(
+      mergeRemoteStorageAccounts([old], [fresh]).single.toJson(),
+      fresh.toJson(),
+    );
+    expect(
+      mergeRemoteStorageAccounts([fresh], [old]).single.toJson(),
+      fresh.toJson(),
+    );
+  });
+
+  test('123 保留整组过期时间和旧客户端配置，夸克与 WebDAV 不跟随时间戳切换', () {
+    const previous = StorageAccount(
+      id: 'drive',
+      backend: StorageBackend.openlist,
+      driver: '123 Open',
+      name: 'Drive',
+      authorization: {'ClientID': 'old-id', 'ClientSecret': 'old-key'},
+    );
+    final next = previous.copyWith(
+      authorization: {
+        ...previous.authorization,
+        'AccessToken': 'new',
+        'token_updated_at': 10,
+        'access_token_expires_at': 50,
+      },
+    );
+    expect(
+      mergeRemoteStorageAccounts([previous], [next]).single.toJson(),
+      next.toJson(),
+    );
+    expect(
+      mergeRemoteStorageAccounts([next], [previous]).single.toJson(),
+      next.toJson(),
+    );
+    for (final (backend, driver, key) in [
+      (StorageBackend.openlist, 'Quark', 'cookie'),
+      (StorageBackend.webdav, 'webdav', 'password'),
+    ]) {
+      final local = StorageAccount(
+        id: 'local',
+        backend: backend,
+        driver: driver,
+        name: 'Drive',
+        authorization: {key: 'local'},
+      );
+      final remote = local.copyWith(
+        authorization: {key: 'remote', 'token_updated_at': 100},
+      );
+      expect(
+        mergeRemoteStorageAccounts([local], [remote]).single.toJson(),
+        local.toJson(),
+      );
+    }
+  });
+
   test('transfer reports native error even when task is marked done', () async {
     final rpc = _Rpc();
     final store = OpenListFileStore(_account, rpc);

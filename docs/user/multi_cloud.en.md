@@ -68,7 +68,8 @@ After selecting a cloud library in **Explore**, tap **Sort** in the toolbar to s
 - **Cross-device account sync & merging**:
   - Saved cloud/WebDAV accounts and credentials (including Google Drive client secrets) sync inside `.venera` snapshots; see [App Data Synchronization](data_sync.en.md#sync-boundaries).
   - **Naming rule**: Account names are case-insensitively unique (trimmed). Use the **same account name** for the same cloud drive across devices so snapshots merge matching provider accounts automatically while preserving library and favorite links; same-named accounts of different provider types are kept with a suffix.
-  - **Token precedence & deletion sync**: 123 Pan syncs its access token, refresh token, and expiry timestamp as a unit and keeps whichever copy is newer; other providers prefer valid local credentials on restore. Accounts deleted on another synced device are removed when restoring a snapshot, except the account actively used by this device's **App Data Sync** target.
+  - **Authorization updates**. Baidu Netdisk, 115, OneDrive, Google Drive and 123 Pan prefer the newer complete set of credentials. This includes the token expiry for 123 Pan and the matching OAuth client credentials for Google Drive. A token change first discovered at startup keeps the previous update time. When neither copy has an update time, the local credentials take priority. If they have failed, a different usable set from an older app can restore access. Quark cookies and WebDAV passwords still favor local settings.
+  - **Account removal**. Accounts deleted on another synced device are removed when restoring a snapshot, except the account actively used by this device's **App Data Sync** target.
 
 ## Platform support
 

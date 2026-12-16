@@ -39,11 +39,22 @@ class _SettingsSource extends Fake implements ComicSource {
 }
 
 class _LibraryPickerRpc implements OpenListRpcClient {
+  final mounted = <String, Map<String, dynamic>>{};
+
   @override
   Future<Map<String, dynamic>> invoke(
     String method,
     Map<String, dynamic> request,
   ) async {
+    if (method == 'saveAccount') {
+      mounted[request['id'] as String] = Map.of(request);
+    } else if (method == 'accounts') {
+      return {
+        'data': {'accounts': mounted.values.toList()},
+      };
+    } else if (method == 'deleteAccount') {
+      mounted.remove(request['id']);
+    }
     if (method == 'list') {
       final path = request['path'];
       final entries = switch (path) {

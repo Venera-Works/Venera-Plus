@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -356,6 +357,271 @@ void main() {
       expect(rendered.last, count);
     });
   }
+
+  for (final canResume in [true, false]) {
+    test(
+      '重建任务采用新分章，发布回执恢复补齐短读并接续在途旧索引（${canResume ? '同代续传' : '顺序换代'}）',
+      () async {
+        const id = '/library/重建/画册.pdf';
+        const metadata = '$id.metadata.json';
+        cloud.sendValidator = canResume;
+        final bytes = Uint8List(3 * 1024 * 1024);
+        for (var i = 0; i < bytes.length; i++) {
+          bytes[i] = i % 251;
+        }
+        cloud.files[id] = _originalFixture(bytes);
+        void chapters(int split) {
+          cloud.files[metadata] = _originalFixture(
+            utf8.encode(
+              jsonEncode({
+                'title': '画册',
+                'author': '',
+                'tags': [],
+                'chapters': [
+                  {'title': '前篇 $split', 'start': 1, 'end': split},
+                  {'title': '后篇 $split', 'start': split + 1, 'end': 6},
+                ],
+              }),
+            ),
+            revision: split,
+          );
+        }
+
+        chapters(2);
+        final pages = List.generate(6, (i) {
+          final page = image.Image(width: 8 + i, height: 8);
+          return image.encodeJpg(page);
+        });
+        var firstRun = true;
+        addTearDown(() => RemotePdfReader.debugOpenDocument = null);
+        RemotePdfReader.debugOpenDocument =
+            ({
+              required read,
+              required size,
+              required sourceName,
+              cancelToken,
+            }) async {
+              // 用非零偏移和非恒定字节验证短读后的拼接内容。
+              expect(
+                await read(17, 4096),
+                Uint8List.sublistView(bytes, 17, 4113),
+              );
+              return _DownloadPdf(6, (page) async {
+                if (firstRun && page == 3) throw StateError('中断第三页以保留上一代预览');
+                await read(page * 8192, 4096);
+                return pages[page - 1];
+              });
+            };
+        final first = enqueue(id);
+        await first.pendingCleanup.timeout(_deadline);
+        expect(first.isError, isTrue);
+        expect(first.message, contains('中断第三页'));
+        final before = shelved(first);
+        final chapterId = before.chapters!.ids.first;
+        final oldPath = before.cloudOriginal!.chapters[chapterId]!.indexPath!;
+        final previous = await CloudOriginalLocalIndex.load(oldPath);
+        expect(previous.pages[chapterId], ['pdf:1', 'pdf:2']);
+        final preview = cloudOriginalDataFile(previous.pdfImages['pdf:1']!);
+        expect(await preview.readAsBytes(), pages.first);
+        first.cancel();
+        await first.pendingCleanup.timeout(_deadline);
+        expect(manager.downloadingTasks, isEmpty);
+        expect(preview.existsSync(), isTrue);
+
+        // 只改旁车。可续传时复用原件检查点，无校验器时必须另起一代。
+        await closeRuntime();
+        chapters(3);
+        firstRun = false;
+        await openRuntime();
+        final failure = _FailCompleteIndex();
+        final second = IOOverrides.runWithIOOverrides(
+          () => enqueue(id),
+          failure,
+        );
+        await second.pendingCleanup.timeout(_deadline);
+        expect(second, isNot(same(first)));
+        expect(second.isError, isTrue, reason: second.message);
+        expect(second.message, contains('模拟完整索引写入失败'));
+        final interrupted = shelved(second);
+        final original = interrupted.originalFile!;
+        expect(await original.readAsBytes(), bytes);
+        final oldStage = p.posix.dirname(oldPath);
+        final candidates = List<String>.from(second.toJson()['stages'] as List);
+        final published = candidates.singleWhere(
+          (stage) => cloudOriginalDataFile(
+            '${p.posix.dirname(stage)}/published.json',
+          ).existsSync(),
+        );
+        final receipt = cloudOriginalDataFile(
+          '${p.posix.dirname(published)}/published.json',
+        );
+        expect(jsonDecode(await receipt.readAsString())['stage'], published);
+        expect(published == oldStage, canResume);
+        expect(
+          cloudOriginalDataFile('$oldStage/original.part').existsSync(),
+          isTrue,
+        );
+        expect(interrupted.isIncomplete, isTrue);
+        expect(
+          interrupted.cloudOriginal!.chapters[chapterId]!.indexPath,
+          oldPath,
+        );
+        final oldKeys = await manager.getImages(
+          id,
+          second.comicType,
+          chapterId,
+        );
+        expect(oldKeys, hasLength(2));
+        expect(
+          await ImageDownloader.readLocalComicImage(oldKeys.first),
+          pages.first,
+        );
+        expect(preview.existsSync(), isTrue);
+
+        await closeRuntime();
+        await openRuntime();
+        final restored =
+            manager.downloadingTasks.single as CloudOriginalDownloadTask;
+        expect(restored, isNot(same(second)));
+        final delayed = _HoldIndexStat(cloudOriginalDataFile(oldPath).path);
+        final inFlight = IOOverrides.runWithIOOverrides(
+          () => manager.getImages(id, restored.comicType, chapterId),
+          delayed,
+        );
+        try {
+          await delayed.started.future.timeout(_deadline);
+          expect(preview.existsSync(), isTrue);
+          final requests = cloud.requests.length;
+          final short = _ShortOriginalReads(original.path);
+          await IOOverrides.runWithIOOverrides(() async {
+            await manager.resumeTask(restored);
+            await expectFinished(restored);
+          }, short);
+          expect(short.continuations, greaterThan(1));
+          expect(short.opened, greaterThan(0));
+          expect(short.closed, short.opened);
+          expect(cloud.requests.length, requests, reason: '回执已存在，不应重取原件或旁车');
+          expect(cloudOriginalDataFile(oldPath).existsSync(), isFalse);
+          expect(preview.existsSync(), isFalse);
+          expect(
+            cloudOriginalDataFile('$oldStage/original.part').existsSync(),
+            isFalse,
+          );
+          if (!canResume) {
+            expect(cloudOriginalDataFile(oldPath).parent.existsSync(), isFalse);
+          }
+        } finally {
+          delayed.release.complete();
+        }
+        final current = shelved(restored);
+        expect(current.createdAt, before.createdAt);
+        expect(current.chapters!.allChapters.values, ['前篇 3', '后篇 3']);
+        final ids = current.chapters!.ids.toList();
+        expect(ids.first, chapterId);
+        final index = await CloudOriginalLocalIndex.load(
+          current.cloudOriginal!.chapters[chapterId]!.indexPath!,
+        );
+        expect(index.pages, {
+          ids.first: ['pdf:1', 'pdf:2', 'pdf:3'],
+          ids.last: ['pdf:4', 'pdf:5', 'pdf:6'],
+        });
+        final resumed = await inFlight.timeout(_deadline);
+        expect(
+          resumed,
+          await manager.getImages(id, current.comicType, ids.first),
+        );
+        expect(resumed, hasLength(3));
+        expect(
+          await ImageDownloader.readLocalComicImage(resumed.last),
+          pages[2],
+        );
+        final last = await manager.getImages(id, current.comicType, ids.last);
+        expect(await ImageDownloader.readLocalComicImage(last.first), pages[3]);
+        expect(await original.readAsBytes(), bytes);
+      },
+      timeout: const Timeout(Duration(seconds: 45)),
+    );
+  }
+
+  test('多卷恢复处理已发布首卷时保留无预览的后卷完整断点', () async {
+    const directory = '/library/多卷画册/';
+    const first = '$directory卷 01.pdf';
+    const second = '$directory卷 02.pdf';
+    final id = RemoteComicWork(
+      directory: directory,
+      title: '多卷画册',
+      volumes: const [],
+    ).id;
+    final a = Uint8List(512 * 1024)..fillRange(0, 512 * 1024, 41);
+    final b = Uint8List(768 * 1024)..fillRange(0, 768 * 1024, 42);
+    cloud.files[first] = _originalFixture(a);
+    cloud.files[second] = _originalFixture(b);
+    final preview = image.encodeJpg(image.Image(width: 8, height: 8));
+    late CloudOriginalDownloadTask task;
+    var failFinalCheck = true;
+    addTearDown(() => RemotePdfReader.debugOpenDocument = null);
+    RemotePdfReader.debugOpenDocument =
+        ({
+          required read,
+          required size,
+          required sourceName,
+          cancelToken,
+        }) async {
+          final header = await read(0, 4096);
+          expect(header, everyElement(size == a.length ? 41 : 42));
+          if (sourceName == second && task.isFinalizing && failFinalCheck) {
+            throw StateError('第二卷已收齐，校验中断');
+          }
+          return _DownloadPdf(2, (page) async {
+            if (sourceName == second) {
+              throw const RemotePdfFullDownloadRequired();
+            }
+            return preview;
+          });
+        };
+    task = enqueue(id, chapters: [first, second]);
+    await task.pendingCleanup.timeout(_deadline);
+    expect(task.isError, isTrue);
+    expect(task.message, contains('第二卷已收齐'), reason: task.message);
+    final shelf = shelved(task);
+    expect(shelf.downloadedChapters, [first]);
+    expect(shelf.hasReadableChapter(second), isFalse);
+    expect(await shelf.volumeFile(first)!.readAsBytes(), a);
+    final stages = List<String>.from(task.toJson()['stages'] as List);
+    final pending = stages.singleWhere(
+      (stage) => cloudOriginalDataFile('$stage/original.part').existsSync(),
+    );
+    final part = cloudOriginalDataFile('$pending/original.part');
+    final ranges = cloudOriginalDataFile('$pending/ranges.json');
+    expect(await part.readAsBytes(), b);
+    expect(jsonDecode(await ranges.readAsString()), [
+      [0, b.length],
+    ]);
+    await closeRuntime();
+    await openRuntime();
+    failFinalCheck = false;
+    final resumed =
+        manager.downloadingTasks.single as CloudOriginalDownloadTask;
+    expect(resumed, isNot(same(task)));
+    task = resumed;
+    final start = cloud.requests.length;
+    await manager.resumeTask(task);
+    await expectFinished(task);
+    final verified = cloud.requests.skip(start).toList();
+    expect(verified, isNotEmpty, reason: '必须复核第二卷的来源版本');
+    expect(verified.map((request) => request.path).toSet(), {second});
+    expect(
+      verified.map((request) => request.range!.length),
+      everyElement(lessThanOrEqualTo(4096)),
+      reason: '已收齐的后卷只能做版本复核，不能重新下载正文',
+    );
+    final complete = shelved(task);
+    expect(complete.downloadedChapters, unorderedEquals([first, second]));
+    expect(await complete.volumeFile(first)!.readAsBytes(), a);
+    expect(await complete.volumeFile(second)!.readAsBytes(), b);
+    expect(part.existsSync(), isFalse);
+    expect(ranges.existsSync(), isFalse);
+  });
 
   test('云端原件在下载页暂停后重启，仍可下载下一部作品', () async {
     final book = cloud.files[_originalId] = await _ZipFixture.create(
@@ -958,4 +1224,119 @@ class _DownloadPdf implements RemotePdfDocument {
   Future<Uint8List> renderPage(int pageNumber) => render(pageNumber);
   @override
   Future<void> dispose() async {}
+}
+
+_ZipFixture _originalFixture(Uint8List bytes, {int revision = 1}) =>
+    _ZipFixture(
+      bytes,
+      const [],
+      DateTime.utc(2026, 10, 20, 12, 0, revision),
+      const [],
+      0,
+    );
+
+// 只让完整索引的临时文件创建失败。原件和 published.json 均由真实下载器写入。
+final class _FailCompleteIndex extends IOOverrides {
+  @override
+  File createFile(String path) {
+    if (p.split(path).contains('cloud-original-downloads') &&
+        p.basename(path).startsWith('complete-') &&
+        path.endsWith('.json.new')) {
+      throw FileSystemException('模拟完整索引写入失败', path);
+    }
+    return super.createFile(path);
+  }
+}
+
+final class _HoldIndexStat extends IOOverrides {
+  _HoldIndexStat(this.path);
+  final String path;
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    return p.equals(path, this.path) ? _DelayedIndex(file, this) : file;
+  }
+}
+
+class _DelayedIndex extends Fake implements File {
+  _DelayedIndex(this.file, this.gate);
+  final File file;
+  final _HoldIndexStat gate;
+  @override
+  String get path => file.path;
+  @override
+  Future<FileStat> stat() async {
+    gate.started.complete();
+    await gate.release.future.timeout(_deadline);
+    return file.stat();
+  }
+}
+
+// 保留真实文件和文件位置，仅模拟文档提供者每次返回较短的一段。
+final class _ShortOriginalReads extends IOOverrides {
+  _ShortOriginalReads(this.path);
+  final String path;
+  int opened = 0;
+  int closed = 0;
+  int continuations = 0;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    return p.equals(path, this.path) ? _ShortFile(file, this) : file;
+  }
+}
+
+class _ShortFile extends Fake implements File {
+  _ShortFile(this.file, this.reads);
+  final File file;
+  final _ShortOriginalReads reads;
+  @override
+  String get path => file.path;
+  @override
+  Future<int> length() => file.length();
+  @override
+  Future<FileStat> stat() => file.stat();
+  @override
+  bool existsSync() => file.existsSync();
+  @override
+  Future<bool> exists() => file.exists();
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    final input = await file.open(mode: mode);
+    reads.opened++;
+    return _ShortInput(input, reads);
+  }
+}
+
+class _ShortInput extends Fake implements RandomAccessFile {
+  _ShortInput(this.input, this.reads);
+  final RandomAccessFile input;
+  final _ShortOriginalReads reads;
+  @override
+  Future<RandomAccessFile> setPosition(int position) async {
+    await input.setPosition(position);
+    return this;
+  }
+
+  @override
+  Future<Uint8List> read(int count) => input.read(count.clamp(0, 113));
+  @override
+  Future<int> readInto(List<int> buffer, [int start = 0, int? end]) {
+    reads.continuations++;
+    return input.readInto(
+      buffer,
+      start,
+      (end ?? buffer.length).clamp(start, start + 509),
+    );
+  }
+
+  @override
+  Future<void> close() async {
+    await input.close();
+    reads.closed++;
+  }
 }

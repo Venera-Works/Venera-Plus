@@ -910,6 +910,7 @@ class _CloudBackupRpc implements OpenListRpcClient {
 
   final FutureOr<Map<String, dynamic>?> Function(String, Map<String, dynamic>)?
   handleRequest;
+  final mounted = <String, Map<String, dynamic>>{};
   final files = <_CloudFile>[];
   final uploaded = <String>[];
   final downloaded = <String>[];
@@ -927,6 +928,16 @@ class _CloudBackupRpc implements OpenListRpcClient {
       if (handled != null) return handled;
     }
     switch (method) {
+      case 'accounts':
+        return {
+          'data': {'accounts': mounted.values.toList()},
+        };
+      case 'saveAccount':
+        mounted[request['id'] as String] = Map.of(request);
+        return const {'data': {}};
+      case 'deleteAccount':
+        mounted.remove(request['id']);
+        return const {'data': {}};
       case 'list':
         return {
           'data': {

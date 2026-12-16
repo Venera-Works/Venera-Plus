@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -7,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as image;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
+import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -251,6 +253,188 @@ void main() {
           timeout: const Timeout(Duration(seconds: 45)),
         );
       }
+
+      test(
+        '同账号冷却探针可先渲染另一本书，挂起的缺段取消后允许迟到响应和重开',
+        () async {
+          const deadline = Duration(seconds: 10);
+          final bytes = _pagedFixture(linear: false);
+          final token = CancelToken();
+          final queued = Completer<void>();
+          final started = Completer<void>();
+          final release = Completer<void>();
+          final delivered = Completer<void>();
+          var now = DateTime.utc(2026, 1, 1);
+          final scheduler = RemoteReadScheduler(
+            minInterval: Duration.zero,
+            now: () => now,
+          );
+          await scheduler.defer(retryAfter: '1');
+          expect(scheduler.cooldownUntil, isNotNull);
+          now = now.add(const Duration(seconds: 2));
+          final reference = await File(
+            '${cacheDirectory.path}/reopen.pdf',
+          ).writeAsBytes(bytes);
+          final expected = await RemotePdfReader.renderPage(
+            sourceName: 'nested.pdf',
+            size: bytes.length,
+            pageNumber: 6,
+            localPath: reference.path,
+            read: (_, _) async => fail('本地对照不应请求分段'),
+          );
+          addTearDown(() {
+            if (!token.isCancelled) token.cancel();
+            if (!queued.isCompleted) queued.complete();
+            if (!release.isCompleted) release.complete();
+          });
+          final probeStarted = Completer<void>();
+          // 同账号首个请求持有冷却探针，模拟顺序下载过程中用已到达的字节生成预览。
+          final probe = scheduler.run(() async {
+            probeStarted.complete();
+            await queued.future.timeout(deadline);
+            final page = await RemotePdfReader.renderPage(
+              size: fixture.bytes.length,
+              read: _RangeReader(fixture.bytes).read,
+              sourceName: 'other.pdf',
+              pageNumber: 2,
+            );
+            expect(started.isCompleted, isFalse, reason: '探针结束前不应放行下一次网络请求');
+            return page;
+          });
+          await probeStarted.future.timeout(deadline);
+          final reader = _RangeReader(bytes);
+          Future<Uint8List> read(int offset, int length) async {
+            // 首尾窗口视作已缓存，只有兼容缺块需要调度网络。底层故意不响应取消。
+            if (length != 4096 || queued.isCompleted) {
+              return reader.read(offset, length);
+            }
+            queued.complete();
+            final result = await scheduler.run(() async {
+              started.complete();
+              await release.future.timeout(deadline);
+              return reader.read(offset, length);
+            });
+            delivered.complete();
+            return result;
+          }
+
+          final pending = RemotePdfReader.renderPage(
+            size: bytes.length,
+            read: read,
+            sourceName: 'nested.pdf',
+            pageNumber: 6,
+            expectedPageCount: 10,
+            cancelToken: token,
+          );
+          final cancelled = expectLater(
+            pending,
+            throwsA(
+              isA<DioException>().having(
+                (error) => error.type,
+                'type',
+                DioExceptionType.cancel,
+              ),
+            ),
+          );
+          final other = image.decodeJpg(await probe.timeout(deadline))!;
+          expect((other.width, other.height), (720, 360));
+          expect(other.getPixel(180, 180).r, greaterThan(240));
+          expect(other.getPixel(540, 180).b, greaterThan(240));
+          await started.future.timeout(deadline);
+          token.cancel('关闭等待中的书');
+          await cancelled.timeout(const Duration(seconds: 3));
+          expect(delivered.isCompleted, isFalse);
+          release.complete();
+          await delivered.future.timeout(deadline);
+          final reopened = await RemotePdfReader.renderPage(
+            size: bytes.length,
+            read: reader.read,
+            sourceName: 'nested.pdf',
+            pageNumber: 6,
+            expectedPageCount: 10,
+          ).timeout(deadline);
+          expect(reopened, orderedEquals(expected));
+        },
+        timeout: const Timeout(Duration(seconds: 45)),
+      );
+
+      test('兼容页冷热缓存只统计底层读取，重复打开不重复取段', () async {
+        final bytes = _pagedFixture(linear: true);
+        final cache = RemoteRangeCache();
+        final network = _RangeReader(bytes);
+        Future<Uint8List> render() => RemotePdfReader.renderPage(
+          size: bytes.length,
+          sourceName: 'cached.pdf',
+          pageNumber: 10,
+          read: (offset, length) => cache.read(
+            'book-v1',
+            offset,
+            length,
+            load: (_, _) => network.read(offset, length),
+          ),
+        );
+        final cold = await render();
+        final coldBytes = network.calls.fold(0, (sum, call) => sum + call.$2);
+        expect(coldBytes, inInclusiveRange(1, bytes.length ~/ 2));
+        expect(network.calls.any((call) => call.$2 == 4096), isTrue);
+        network.calls.clear();
+        final warm = await render();
+        expect(network.calls, isEmpty, reason: '冷读 $coldBytes 字节，热读应为 0 字节');
+        expect(warm, orderedEquals(cold));
+        final saf = _RangeReader(bytes);
+        final local = await RemotePdfReader.renderPage(
+          size: bytes.length,
+          sourceName: 'cached.pdf',
+          pageNumber: 10,
+          localPath: 'android://test/cached.pdf',
+          read: saf.read,
+        );
+        expect(local, orderedEquals(cold));
+        expect(saf.calls.fold(0, (sum, call) => sum + call.$2), coldBytes);
+      });
+
+      test('中间窗口是整本最后的缺口时远端拒绝补齐，本地 SAF 可读同一页', () async {
+        final bytes = _pagedFixture(linear: false, fillMiddle: true);
+        final remote = _RangeReader(bytes);
+        await expectLater(
+          RemotePdfReader.renderPage(
+            size: bytes.length,
+            read: remote.read,
+            sourceName: 'middle.pdf',
+            pageNumber: 6,
+          ),
+          throwsA(isA<RemotePdfFullDownloadRequired>()),
+        );
+        final fetched = remote.calls.fold(0, (sum, call) => sum + call.$2);
+        expect(fetched, inInclusiveRange(1, bytes.length - 1));
+        final saf = _RangeReader(bytes);
+        final actual = await RemotePdfReader.renderPage(
+          size: bytes.length,
+          read: saf.read,
+          sourceName: 'middle.pdf',
+          localPath: 'android://test/middle.pdf',
+          pageNumber: 6,
+        );
+        expect(saf.calls.fold(0, (sum, call) => sum + call.$2), bytes.length);
+        expect(
+          saf.calls.map((call) => call.$2),
+          everyElement(lessThanOrEqualTo(2 * 1024 * 1024)),
+        );
+        final file = await File(
+          '${cacheDirectory.path}/middle.pdf',
+        ).writeAsBytes(bytes);
+        final expected = await RemotePdfReader.renderPage(
+          size: bytes.length,
+          sourceName: 'middle.pdf',
+          pageNumber: 6,
+          localPath: file.path,
+          read: (_, _) async => fail('原生路径不应触发分段读取'),
+        );
+        expect(actual, orderedEquals(expected));
+        final center = image.decodeJpg(actual)!.getPixel(100, 100);
+        expect(center.r, closeTo(128, 4));
+        expect(center.b, closeTo(179, 4));
+      });
 
       test('随机读取出错、短读或取消时丢弃页面并保留真实错误', () async {
         final bytes = _pagedFixture(linear: false);
@@ -539,7 +723,7 @@ Future<List<(int, int)>> _comparePage(File file, int number, int count) async {
 }
 
 // 每页的色块和尺寸均不同，内容流分散在独立窗口，防止只读到字典就返回白页。
-Uint8List _pagedFixture({required bool linear}) {
+Uint8List _pagedFixture({required bool linear, bool fillMiddle = false}) {
   final data = BytesBuilder(copy: false);
   final offsets = List.filled(linear ? 25 : 28, 0);
   void text(String value) => data.add(ascii.encode(value));
@@ -613,15 +797,21 @@ Uint8List _pagedFixture({required bool linear}) {
   final gap = Uint8List(384 * 1024)..fillRange(0, 384 * 1024, 32);
   var firstEnd = 0;
   for (var i = 0; i < 10; i++) {
-    if (i > 0) data.add(gap);
-    final stream = '0.$i 0.4 0.7 rg 0 0 90 80 re f';
+    if (i > 0 && !fillMiddle) data.add(gap);
+    var stream = '0.$i 0.4 0.7 rg 0 0 90 80 re f';
+    if (fillMiddle && i == 5) {
+      // 让第六页的内容流横跨整个中间窗口，两端的字典和 xref 可分别读取。
+      const window = 256 * 1024;
+      text(' ' * (window - 1024 - data.length));
+      stream = stream.padLeft(window + 2048);
+    }
     object(
       13 + i,
       '<< /Length ${stream.length} >>\nstream\n$stream\nendstream',
     );
     if (i == 0) firstEnd = data.length;
   }
-  data.add(gap);
+  data.add(fillMiddle ? Uint8List.sublistView(gap, 0, 8192) : gap);
   final table = data.length;
   text(xref());
   text('startxref\n${linear ? firstXref : table}\n%%EOF\n');

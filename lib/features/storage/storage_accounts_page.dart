@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:venera_plus/components/button.dart';
@@ -17,7 +18,11 @@ import 'quark_login.dart';
 
 enum StorageAccountPurpose { library, sync, archive }
 
-typedef _AccountDraft = ({StorageAccount account, bool testAfterSave});
+typedef _AccountDraft = ({
+  StorageAccount account,
+  bool testAfterSave,
+  bool renameOnly,
+});
 
 Future<StorageAccount?> showStorageAccountEditor(
   BuildContext context, {
@@ -44,7 +49,40 @@ Future<StorageAccount?> showStorageAccountEditor(
         ).push<_AccountDraft>(AppPageRoute(builder: (_) => page))
       : await context.to<_AccountDraft>(() => page, animatePreviousPage: false);
   if (result == null) return null;
-  var saved = await storage.save(result.account);
+  var candidate = result.account;
+  late StorageAccount saved;
+  try {
+    if (initial != null &&
+        initial.backend == StorageBackend.openlist &&
+        const {
+          'BaiduNetdisk',
+          '115 Open',
+          'Onedrive',
+          'GoogleDrive',
+        }.contains(initial.driver)) {
+      final current = storage.account(initial.id);
+      if (current == null ||
+          current.driver != initial.driver ||
+          (!result.renameOnly &&
+              !mapEquals(initial.authorization, current.authorization))) {
+        throw const RemoteStorageException(
+          'Storage account changed',
+          code: 'cancelled',
+        );
+      }
+      if (result.renameOnly) {
+        candidate = current.copyWith(
+          name: candidate.name,
+          clearStatusMessage: result.testAfterSave,
+        );
+      }
+    }
+    saved = await storage.save(candidate);
+  } on RemoteStorageException catch (error) {
+    if (error.code != 'cancelled') rethrow;
+    if (context.mounted) context.showMessage(message: error.message.tl);
+    return null;
+  }
   if (!result.testAfterSave || saved.statusMessage != null) return saved;
   final store = storage.storeFor(saved.id);
   try {
@@ -430,9 +468,22 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
           (_googleCredentials['client_id'] as String? ?? '').trim() &&
       _clientSecret.text.trim() ==
           (_googleCredentials['client_secret'] as String? ?? '').trim();
+  bool get _unchangedTokens {
+    if (_isGoogleDrive) return _canRenameGoogleDrive;
+    if (!const {'BaiduNetdisk', '115 Open', 'Onedrive'}.contains(_driver)) {
+      return false;
+    }
+    final refresh = _tokenValue('refresh_token', 'RefreshToken').trim();
+    final access = _tokenValue('access_token', 'AccessToken').trim();
+    return !_reauthorized &&
+        _refreshToken.text.trim() == refresh &&
+        (_driver != '115 Open' || _accessToken.text.trim() == access);
+  }
+
   String? _error;
   String? _urlError;
   bool _loggingIn = false;
+  bool _reauthorized = false;
   bool _testingConnection = false;
   CancelToken? _googleLogin;
   final _visibleSecrets = <TextEditingController>{};
@@ -649,12 +700,12 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
     final quark = _driver == 'Quark';
     try {
       final name = _validatedName();
-      if (refreshToken == null && _canRenameGoogleDrive) {
-        final current =
-            widget.accounts.account(widget.initial!.id) ?? widget.initial!;
+      final initial = widget.initial;
+      if (initial != null && refreshToken == null && _unchangedTokens) {
         Navigator.pop(context, (
-          account: current.copyWith(name: name),
-          testAfterSave: false,
+          account: initial.copyWith(name: name),
+          renameOnly: true,
+          testAfterSave: !_isGoogleDrive,
         ));
         return;
       }
@@ -750,6 +801,7 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
       Navigator.pop(context, (
         account: candidate,
         testAfterSave: !testInEditor,
+        renameOnly: false,
       ));
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -859,6 +911,7 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
 
   void _applyAuthorization(Map<String, dynamic> authorization) {
     setState(() {
+      _reauthorized = true;
       _authorization = authorization;
       _cookie.text = authorization['cookie'] as String? ?? '';
       _accessToken.text =

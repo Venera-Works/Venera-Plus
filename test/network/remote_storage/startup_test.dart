@@ -475,7 +475,14 @@ class _StartupRpc implements OpenListRpcClient {
   final configurations = <Map<String, dynamic>>[];
   final taskCalls = <(String, String)>[];
   final pendingResponses = <String, Completer<Map<String, dynamic>>>{};
-  var nativeRefreshToken = 'rotated';
+  final mounted = <String, Map<String, dynamic>>{
+    _account.id: {
+      'id': _account.id,
+      'addition': {'refresh_token': 'rotated'},
+    },
+  };
+  set nativeRefreshToken(String value) =>
+      mounted[_account.id]!['addition'] = {'refresh_token': value};
 
   @override
   Future<Map<String, dynamic>> invoke(
@@ -492,17 +499,14 @@ class _StartupRpc implements OpenListRpcClient {
     }
     if (method == 'accounts') {
       return {
-        'data': {
-          'accounts': [
-            {
-              'id': _account.id,
-              'addition': {'refresh_token': nativeRefreshToken},
-            },
-          ],
-        },
+        'data': {'accounts': mounted.values.toList()},
       };
     }
-    if (method == 'saveAccount') saved.add(request);
+    if (method == 'saveAccount') {
+      saved.add(request);
+      mounted[request['id'] as String] = Map.of(request);
+    }
+    if (method == 'deleteAccount') mounted.remove(request['id']);
     return const {
       'data': {'entries': []},
     };

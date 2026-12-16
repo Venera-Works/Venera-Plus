@@ -1,21 +1,8 @@
 import 'dart:convert';
 
-const openListSupportedDrivers = <String>{
-  'BaiduNetdisk',
-  'Quark',
-  '115 Open',
-  '123 Open',
-  'Onedrive',
-  'GoogleDrive',
-};
+import 'package:venera_plus/network/remote_storage/openlist_authorization.dart';
 
-const openListLoginDrivers = <String, String>{
-  '115 Open': '115cloud_go',
-  '123 Open': '123cloud_oa',
-  'BaiduNetdisk': 'baiduyun_go',
-  'Onedrive': 'onedrive_pr',
-  'GoogleDrive': 'googleui_go',
-};
+export 'package:venera_plus/network/remote_storage/openlist_authorization.dart';
 
 Uri openListLoginUri(
   String driver, {
@@ -190,49 +177,6 @@ Map<String, dynamic> buildOpenListAuthorization({
   return result;
 }
 
-/// Maps api.oplist.org callback fields and saved authorization to OpenList's
-/// actual driver addition field names, with a single canonical token per key.
-Map<String, dynamic> normalizeOpenListAuthorization(
-  Map<String, dynamic> source, {
-  required String driver,
-}) {
-  if (!openListSupportedDrivers.contains(driver)) {
-    throw ArgumentError.value(driver, 'driver', 'Unsupported OpenList driver');
-  }
-  final value = <String, dynamic>{...source};
-  if (driver == 'Quark') {
-    _move(value, 'Cookie', 'cookie');
-    return value;
-  }
-  final callbackDriver = value.remove('driver') ?? value['driver_txt'];
-  if (callbackDriver is String && callbackDriver.isNotEmpty) {
-    value['driver_txt'] = callbackDriver;
-  }
-  _move(value, 'AccessToken', 'access_token');
-  _move(value, 'RefreshToken', 'refresh_token');
-  _move(value, 'ClientID', 'client_id');
-  _move(value, 'ClientSecret', 'client_secret');
-  _move(value, 'client_uid', 'client_id');
-  _move(value, 'client_key', 'client_secret');
-  if (driver != '115 Open') value['use_online_api'] ??= true;
-  if (driver == '123 Open') {
-    _move(value, 'access_token', 'AccessToken');
-    _move(value, 'refresh_token', 'RefreshToken');
-    _move(value, 'client_id', 'ClientID');
-    _move(value, 'client_secret', 'ClientSecret');
-    value['driver_txt'] ??= '123cloud_oa';
-    value['server_use'] ??= true;
-    return value;
-  }
-  if (driver == 'BaiduNetdisk') {
-    // Baidu's AccessToken has no JSON tag in the pinned driver; keep its
-    // Pascal spelling while RefreshToken remains the driver's snake field.
-    _move(value, 'access_token', 'AccessToken');
-    return value;
-  }
-  return value;
-}
-
 Map<String, dynamic> _decodePayload(String value) {
   final hash = value.indexOf('#');
   if (hash >= 0) {
@@ -250,16 +194,4 @@ Map<String, dynamic> _decodePayload(String value) {
     if (result is Map) return result.map((key, item) => MapEntry('$key', item));
   } catch (_) {}
   throw const FormatException('Invalid authorization response');
-}
-
-void _move(Map<String, dynamic> value, String source, String destination) {
-  if (source == destination) {
-    return;
-  }
-  final token = value.remove(source);
-  if (token != null &&
-      token != '' &&
-      (value[destination] == null || value[destination] == '')) {
-    value[destination] = token;
-  }
 }
