@@ -1,5 +1,5 @@
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:venera_plus/foundation/sync_records.dart' show syncValuesEqual;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:venera_plus/components/button.dart';
@@ -57,6 +57,7 @@ Future<StorageAccount?> showStorageAccountEditor(
         const {
           'BaiduNetdisk',
           '115 Open',
+          '123 Open',
           'Onedrive',
           'GoogleDrive',
         }.contains(initial.driver)) {
@@ -64,7 +65,7 @@ Future<StorageAccount?> showStorageAccountEditor(
       if (current == null ||
           current.driver != initial.driver ||
           (!result.renameOnly &&
-              !mapEquals(initial.authorization, current.authorization))) {
+              !syncValuesEqual(initial.authorization, current.authorization))) {
         throw const RemoteStorageException(
           'Storage account changed',
           code: 'cancelled',
@@ -79,7 +80,7 @@ Future<StorageAccount?> showStorageAccountEditor(
     }
     saved = await storage.save(candidate);
   } on RemoteStorageException catch (error) {
-    if (error.code != 'cancelled') rethrow;
+    if (error.code != 'cancelled' && error.code != 'auth_conflict') rethrow;
     if (context.mounted) context.showMessage(message: error.message.tl);
     return null;
   }
@@ -102,7 +103,7 @@ Future<StorageAccount?> showStorageAccountEditor(
     storage.release(store);
   }
   await storage.updateStatus(saved);
-  return saved;
+  return storage.account(saved.id) ?? saved;
 }
 
 class StorageAccountsPage extends StatefulWidget {
@@ -470,7 +471,12 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
           (_googleCredentials['client_secret'] as String? ?? '').trim();
   bool get _unchangedTokens {
     if (_isGoogleDrive) return _canRenameGoogleDrive;
-    if (!const {'BaiduNetdisk', '115 Open', 'Onedrive'}.contains(_driver)) {
+    if (!const {
+      'BaiduNetdisk',
+      '115 Open',
+      '123 Open',
+      'Onedrive',
+    }.contains(_driver)) {
       return false;
     }
     final refresh = _tokenValue('refresh_token', 'RefreshToken').trim();
@@ -895,7 +901,17 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
           ? await showQuarkLogin(context)
           : await showOpenListLogin(context, driver: _driver);
       if (mounted && authorization != null) {
-        _applyAuthorization({..._authorization, ...authorization});
+        final combined = {..._authorization, ...authorization};
+        if (_driver == '123 Open' || _driver == 'BaiduNetdisk') {
+          // 回调省略访问令牌时不能从编辑前的账号补齐。
+          combined
+            ..remove('access_token')
+            ..remove('AccessToken')
+            ..remove('RefreshToken')
+            ..remove('refresh_token');
+          combined.addAll(authorization);
+        }
+        _applyAuthorization(combined);
         if (_autoSaveAfterLogin) await _save();
       }
     } catch (error) {

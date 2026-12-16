@@ -36,6 +36,793 @@ void main() {
     await dataDir.delete(recursive: true);
   });
 
+  for (final rename in [false, true]) {
+    test('账号导入落盘失败撤销退役，仅允许新建连接，改 ID=$rename', () async {
+      final local = _account.copyWith(id: 'z');
+      appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+      final rpc = _MergeRpc()..values['z'] = local.authorization;
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      await storage.ensureInitialized();
+      final old = storage.storeFor('z');
+      final inaccessible = Directory('${dataDir.path}/blocked')..createSync();
+      final io = Zone.current;
+      await expectLater(
+        IOOverrides.runZoned(
+          () => storage.mergeImportedSettings([
+            if (rename) local.copyWith(id: 'a').toJson(),
+          ]),
+          createFile: (path) => io.run(
+            () => File(
+              path.endsWith('appdata.json.tmp') ? inaccessible.path : path,
+            ),
+          ),
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(storage.accounts.single.id, 'z');
+      await expectLater(old.list('/'), cancelled);
+      final fresh = storage.storeFor('z');
+      addTearDown(() => storage.release(fresh));
+      await fresh.list('/');
+      expect(rpc.calls.where((c) => c.$1 == 'list'), hasLength(1));
+      expect(rpc.values.keys, ['z']);
+    });
+  }
+
+  for (final code in ['auth_service_error', 'rate_limited']) {
+    test('本机兑换观察与 $code 结清共享 ID，不误阻止后续读取', () async {
+      final rpc = _MergeRpc()
+        ..protocol = true
+        ..revision = 1
+        ..values[_account.id] = _account.authorization;
+      appdata.settings[remoteStorageAccountsSetting] = [_account.toJson()];
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      await storage.ensureInitialized();
+      rpc.unconfirmed = true;
+      rpc.exchange = 'attempt';
+      rpc.refreshFields = {
+        'auth_state': 'unknown',
+        'refresh_error_code': 'auth_refresh_uncertain',
+      };
+      final observing = (await storage.beforeExportSettings()).single;
+      expect(observing['auth_unconfirmed'], true);
+      expect(observing['auth_exchange_id'], 'attempt');
+      rpc.unconfirmed = false;
+      rpc.refreshFields = {};
+      expect(
+        (await storage.beforeExportSettings()).single['auth_unconfirmed'],
+        true,
+      );
+      rpc.settled = true;
+      rpc.refreshFields = {'auth_state': 'unknown', 'refresh_error_code': code};
+      final settled = (await storage.beforeExportSettings()).single;
+      expect(settled.containsKey('auth_unconfirmed'), isFalse);
+      expect(settled['auth_exchange_settled'], true);
+      final store = storage.storeFor(_account.id);
+      addTearDown(() => storage.release(store));
+      await store.list('/');
+      expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
+    });
+  }
+
+  test('外部未确认覆盖同凭据的旧 ready，只有相同兑换结清才解除', () async {
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..revision = 1
+      ..values[_account.id] = _account.authorization;
+    appdata.settings[remoteStorageAccountsSetting] = [_account.toJson()];
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    final store = storage.storeFor(_account.id);
+    addTearDown(() => storage.release(store));
+    final pending = _account.copyWith(
+      authUnconfirmed: true,
+      authExchangeId: 'external',
+    );
+    await storage.mergeImportedSettings([pending.toJson()]);
+    await storage.mergeImportedSettings([
+      _account.copyWith(status: StorageAuthorizationStatus.valid).toJson(),
+    ]);
+    await storage.mergeImportedSettings([
+      _account
+          .copyWith(authExchangeId: 'other', authExchangeSettled: true)
+          .toJson(),
+    ]);
+    await expectLater(store.list('/'), throwsA(isA<RemoteStorageException>()));
+    expect(
+      rpc.calls.where((c) => c.$1 == 'list' || c.$1 == 'saveAccount'),
+      isEmpty,
+    );
+    expect(
+      (await storage.beforeExportSettings()).single['auth_unconfirmed'],
+      true,
+    );
+    await storage.mergeImportedSettings([
+      _account
+          .copyWith(authExchangeId: 'external', authExchangeSettled: true)
+          .toJson(),
+    ]);
+    await store.list('/');
+    expect(storage.accounts.single.authUnconfirmed, isFalse);
+    expect(storage.accounts.single.authExchangeSettled, isTrue);
+  });
+
+  test('旧版同凭据补齐版本时保留原时间下界，结清不触发注册', () async {
+    final local = _account.copyWith(
+      authorization: {'refresh_token': 'A', 'token_updated_at': 99},
+    );
+    appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..revision = 1
+      ..values[local.id] = {'refresh_token': 'A', 'auth_version': 'base'}
+      ..unconfirmed = true
+      ..exchange = 'initial';
+    var changes = 0;
+    storage.onAuthorizationChanged = () => changes++;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    final observed = storage.accounts.single;
+    expect(observed.authUnconfirmed, isTrue);
+    expect(observed.authorization['auth_version'], 'base');
+    expect(observed.authorization['token_updated_at'], 99);
+    expect(changes, 0);
+    rpc.unconfirmed = false;
+    rpc.settled = true;
+    await storage.beforeExportSettings();
+    await storage.beforeExportSettings();
+    expect(storage.accounts.single.authUnconfirmed, isFalse);
+    expect(storage.accounts.single.authorization['token_updated_at'], 99);
+    expect(changes, 1);
+    expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+    expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
+  });
+
+  test('旧版无版本 A 首次补齐基线后救回 B，重启只提交已确认的后继', () async {
+    const account = StorageAccount(
+      id: 'old',
+      backend: StorageBackend.openlist,
+      driver: 'BaiduNetdisk',
+      name: 'Baidu',
+      authorization: {'refresh_token': 'A', 'token_updated_at': 999},
+    );
+    appdata.settings[remoteStorageAccountsSetting] = [account.toJson()];
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..values['old'] = {'refresh_token': 'A'};
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    rpc.committedVersion = 'base';
+    rpc.revision = 2;
+    rpc.persisted = false;
+    rpc.values['old'] = {
+      'refresh_token': 'B',
+      'auth_version': 'child',
+      'auth_parents': ['base'],
+      'token_updated_at': 10,
+    };
+    await expectLater(
+      storage.beforeExportSettings(),
+      throwsA(isA<RemoteStorageException>()),
+    );
+    expect(storage.accounts.single.authorization['token_updated_at'], 10);
+    await appdata.loadDataForTesting(dataDir.path);
+    storage.dispose();
+    rpc.persisted = true;
+    rpc.unconfirmed = true;
+    rpc.revision = 1;
+    rpc.values['old'] = {'refresh_token': 'A', 'auth_version': 'base'};
+    rpc.refreshFields = {
+      'auth_state': 'unknown',
+      'refresh_error_code': 'auth_refresh_uncertain',
+    };
+    rpc.onSave = (_, next) {
+      expect(next['refresh_token'], 'B');
+      rpc.unconfirmed = false;
+      rpc.refreshFields = {};
+      return next;
+    };
+    storage = RemoteStorageAccounts()
+      ..configureOpenList(rpc, dataDir: dataDir.path);
+    final store = storage.storeFor('old');
+    addTearDown(() => storage.release(store));
+    await store.list('/');
+    expect(
+      rpc.calls
+          .singleWhere((c) => c.$1 == 'saveAccount')
+          .$2['expected_auth_revision'],
+      1,
+    );
+    expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+  });
+
+  test('beta.9 等旧别名实际请求结束再迁移最后的轮换', () async {
+    final old = _account.copyWith(id: 'z');
+    final rpc = _MergeRpc()..values['z'] = old.authorization;
+    final started = Completer<void>();
+    final release = Completer<void>();
+    rpc.onList = (request) async {
+      if (request['accountId'] == 'z') {
+        started.complete();
+        await release.future;
+        rpc.values['z'] = {'refresh_token': 'B'};
+      }
+      return {'data': {}};
+    };
+    appdata.settings[remoteStorageAccountsSetting] = [old.toJson()];
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    final reading = expectLater(storage.storeFor('z').list('/'), cancelled);
+    await started.future;
+    await storage.mergeImportedSettings([old.copyWith(id: 'a').toJson()]);
+    final next = storage.storeFor('a');
+    addTearDown(() => storage.release(next));
+    final migration = next.list('/');
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      rpc.calls.where((c) => c.$1 == 'saveAccount' || c.$1 == 'deleteAccount'),
+      isEmpty,
+    );
+    release.complete();
+    await reading;
+    await migration;
+    expect(rpc.values.keys, ['a']);
+    expect(rpc.values['a']?['refresh_token'], 'B');
+  });
+
+  test('排空后允许可信后继替代旧别名的未确认授权', () async {
+    final old = _account.copyWith(
+      id: 'z',
+      authorization: {
+        'refresh_token': 'A',
+        'auth_version': 'a',
+        'token_updated_at': 1,
+      },
+    );
+    final next = old.copyWith(
+      id: 'a',
+      authorization: {
+        'refresh_token': 'B',
+        'auth_version': 'b',
+        'auth_parents': ['a'],
+        'token_updated_at': 2,
+      },
+    );
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..values['z'] = old.authorization
+      ..unconfirmed = true;
+    rpc.onSave = (_, auth) {
+      rpc.unconfirmed = false;
+      return auth;
+    };
+    appdata.settings[remoteStorageAccountsSetting] = [old.toJson()];
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    await storage.mergeImportedSettings([next.toJson()]);
+    final store = storage.storeFor('a');
+    addTearDown(() => storage.release(store));
+    await store.list('/');
+    expect(rpc.values, {'a': next.authorization});
+    expect(
+      rpc.calls.map((c) => c.$1),
+      containsAllInOrder([
+        'quiesceAccount',
+        'accounts',
+        'saveAccount',
+        'deleteAccount',
+      ]),
+    );
+  });
+
+  for (final linked in [true, false]) {
+    test('Quark 崩溃后仅接续已证明的手工写入后继，关联=$linked', () async {
+      const local = StorageAccount(
+        id: 'q',
+        backend: StorageBackend.openlist,
+        driver: 'Quark',
+        name: 'Q',
+        authorization: {'cookie': 'C', 'auth_version': 'intent'},
+      );
+      appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+      appdata.settings[appdataPendingOpenListAccountsKey] = {
+        'q': {
+          'aliases': [],
+          'manual': true,
+          'expected': 2,
+          'cookieVersion': 'intent',
+        },
+      };
+      final rpc = _MergeRpc()
+        ..protocol = true
+        ..revision = 4
+        ..values['q'] = {
+          'cookie': 'C2',
+          'auth_version': 'child',
+          'auth_parents': [linked ? 'intent' : 'other'],
+        };
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      final store = storage.storeFor('q');
+      addTearDown(() => storage.release(store));
+      if (linked) {
+        await store.list('/');
+        expect(storage.accounts.single.authorization['cookie'], 'C2');
+        expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+      } else {
+        await expectLater(
+          store.list('/'),
+          throwsA(
+            isA<RemoteStorageException>().having(
+              (e) => e.code,
+              'code',
+              'auth_conflict',
+            ),
+          ),
+        );
+        expect(
+          appdata.settings[appdataPendingOpenListAccountsKey],
+          contains('q'),
+        );
+      }
+      expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
+    });
+  }
+
+  test('升级协议时接续 beta.9 尚未导出的轮换，保留时间下界且不反写', () async {
+    final local = _account.copyWith(
+      authorization: {'refresh_token': 'A', 'token_updated_at': 123},
+    );
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..values[local.id] = {'refresh_token': 'B'};
+    appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    expect(storage.accounts.single.authorization, {
+      'refresh_token': 'B',
+      'token_updated_at': 123,
+    });
+    expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+    final store = storage.storeFor(local.id);
+    addTearDown(() => storage.release(store));
+    await store.list('/');
+    expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
+  });
+
+  test('未确认兑换按当前版本保存，已确认后解除并允许新请求', () async {
+    final local = _account.copyWith(
+      authorization: {
+        'refresh_token': 'A',
+        'auth_version': 'a',
+        'token_updated_at': 10,
+      },
+    );
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..revision = 5
+      ..values[local.id] = local.authorization;
+    appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    final store = storage.storeFor(local.id);
+    addTearDown(() => storage.release(store));
+    rpc.unconfirmed = true;
+    rpc.refreshFields = {
+      'refresh_error_code': 'auth_service_error',
+      'auth_state': 'unknown',
+    };
+    rpc.onList = (_) async => {
+      'error': {'code': 'auth_service_error', 'auth_revision': 5},
+    };
+    await expectLater(store.list('/'), throwsA(isA<RemoteStorageException>()));
+    expect(storage.accounts.single.authUnconfirmed, isTrue);
+    expect(storage.accounts.single.authorizationIsKnownInvalid, isFalse);
+    expect(
+      (await storage.beforeExportSettings()).single['auth_unconfirmed'],
+      isTrue,
+    );
+    await expectLater(
+      store.list('/'),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (e) => e.code,
+          'code',
+          'auth_refresh_uncertain',
+        ),
+      ),
+    );
+    expect(rpc.calls.where((c) => c.$1 == 'list'), hasLength(1));
+    rpc.unconfirmed = false;
+    rpc.refreshFields = {};
+    rpc.onList = null;
+    await store.list('/');
+    expect(storage.accounts.single.authUnconfirmed, isFalse);
+    expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
+  });
+
+  test('115 旧别名在途兑换只更换刷新令牌，排空后再迁移并拒绝旧 store', () async {
+    const old = StorageAccount(
+      id: 'z',
+      name: '115',
+      backend: StorageBackend.openlist,
+      driver: '115 Open',
+      authorization: {
+        'access_token': 'access',
+        'refresh_token': 'A',
+        'auth_version': 'a',
+        'token_updated_at': 80,
+      },
+    );
+    final child = {
+      ...old.authorization,
+      'refresh_token': 'B',
+      'auth_version': 'b',
+      'auth_parents': ['a'],
+      'token_updated_at': 10,
+    };
+    final start = Completer<void>();
+    final finish = Completer<void>();
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..values[old.id] = old.authorization;
+    rpc.onList = (request) async {
+      if (request['accountId'] == 'z') {
+        start.complete();
+        await finish.future;
+        rpc.values[old.id] = child;
+      }
+      return {'data': {}};
+    };
+    appdata.settings[remoteStorageAccountsSetting] = [old.toJson()];
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    final oldStore = storage.storeFor('z');
+    final reading = expectLater(oldStore.list('/'), cancelled);
+    await start.future;
+    rpc.quiesce = () async {
+      finish.complete();
+      await reading;
+    };
+    await storage.mergeImportedSettings([old.copyWith(id: 'a').toJson()]);
+    await expectLater(oldStore.list('/later'), cancelled);
+    final next = storage.storeFor('a');
+    addTearDown(() => storage.release(next));
+    await next.list('/');
+    expect(storage.accounts.single.authorization, child);
+    expect(rpc.values, {'a': child});
+    expect(
+      rpc.calls.where((c) => c.$1 == 'saveAccount').single.$2['addition'],
+      child,
+    );
+    expect(
+      rpc.calls.map((c) => c.$1),
+      containsAllInOrder([
+        'quiesceAccount',
+        'accounts',
+        'saveAccount',
+        'deleteAccount',
+      ]),
+    );
+  });
+
+  test('同步删除后重新导入相同 ID 从零条件写，旧 store 不复活', () async {
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..revision = 6
+      ..values[_account.id] = _account.authorization;
+    appdata.settings[remoteStorageAccountsSetting] = [_account.toJson()];
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    final old = storage.storeFor(_account.id);
+    await storage.mergeImportedSettings([]);
+    rpc.revision = 0;
+    await storage.mergeImportedSettings([_account.toJson()]);
+    await expectLater(old.list('/'), cancelled);
+    final store = storage.storeFor(_account.id);
+    addTearDown(() => storage.release(store));
+    await store.list('/');
+    expect(
+      rpc.calls
+          .singleWhere((c) => c.$1 == 'saveAccount')
+          .$2['expected_auth_revision'],
+      0,
+    );
+    expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+  });
+
+  for (final protocol in [false, true]) {
+    test('夸克采纳本机 Cookie 轮换且不导入远端 Cookie，协议=$protocol', () async {
+      const local = StorageAccount(
+        id: 'q',
+        backend: StorageBackend.openlist,
+        driver: 'Quark',
+        name: 'Quark',
+        authorization: {'cookie': 'local'},
+      );
+      final rpc = _MergeRpc()
+        ..protocol = protocol
+        ..values[local.id] = {'cookie': 'rotated'};
+      appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      await storage.ensureInitialized();
+      await storage.mergeImportedSettings([
+        local.copyWith(authorization: {'cookie': 'remote'}).toJson(),
+      ]);
+      expect(storage.accounts.single.authorization['cookie'], 'rotated');
+      expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+    });
+  }
+
+  for (final scenario in ['可信后继', '同一刷新令牌', '不同版本', '不同序号', '不同客户端']) {
+    test('未落盘的后继仅在重启核对已提交中间版本后补写，$scenario', () async {
+      const drive = StorageAccount(
+        id: '',
+        backend: StorageBackend.openlist,
+        driver: 'BaiduNetdisk',
+        name: 'Baidu',
+        authorization: {'refresh_token': 'A', 'AccessToken': 'old-access'},
+      );
+      final rpc = _MergeRpc()..protocol = true;
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      late Map<String, dynamic> committed;
+      rpc.onSave = (id, addition) {
+        committed = addition;
+        rpc.committedVersion = addition['auth_version'] as String;
+        rpc.persisted = false;
+        rpc.revision = 1;
+        return {
+          'refresh_token': 'B',
+          'auth_version': 'b',
+          'AccessToken': 'next-access',
+          'auth_parents': [rpc.committedVersion],
+          'token_updated_at': 8,
+        };
+      };
+      final saved = await storage.save(drive);
+      expect(saved.authorization['auth_version'], 'b');
+      expect(saved.authorizationIsKnownInvalid, isFalse);
+      await appdata.loadDataForTesting(dataDir.path);
+      storage.dispose();
+      rpc.persisted = true;
+      rpc.unconfirmed = true;
+      rpc.refreshFields = {
+        'auth_state': 'unknown',
+        'refresh_error_code': 'auth_refresh_uncertain',
+      };
+      rpc.values[saved.id] = {
+        ...committed,
+        if (scenario == '同一刷新令牌') 'refresh_token': 'B',
+        if (scenario == '不同版本') 'auth_version': 'unexpected',
+        if (scenario == '不同客户端') ...{
+          'client_id': 'different',
+          'client_secret': 'different',
+          'use_online_api': false,
+        },
+      };
+      rpc.revision = scenario == '不同序号' ? 3 : 1;
+      rpc.onSave = (id, addition) {
+        expect(addition['refresh_token'], 'B');
+        expect(addition.containsKey('auth_unconfirmed'), isFalse);
+        rpc.unconfirmed = false;
+        rpc.refreshFields = {'refresh_error_code': ''};
+        return addition;
+      };
+      storage = RemoteStorageAccounts()
+        ..configureOpenList(rpc, dataDir: dataDir.path);
+      final store = storage.storeFor(saved.id);
+      addTearDown(() => storage.release(store));
+      if (scenario != '可信后继') {
+        await expectLater(
+          store.list('/'),
+          throwsA(isA<RemoteStorageException>()),
+        );
+        expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), hasLength(1));
+        expect(rpc.calls.where((c) => c.$1 == 'list'), isEmpty);
+        return;
+      }
+      await store.list('/');
+      expect(storage.accounts.single.authUnconfirmed, isFalse);
+      expect(storage.accounts.single.statusMessage, isNull);
+      final writes = rpc.calls.where((c) => c.$1 == 'saveAccount').toList();
+      expect(writes.map((e) => e.$2['expected_auth_revision']), [0, 1]);
+      expect(writes.last.$2['addition']['auth_version'], 'b');
+      expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+    });
+  }
+
+  for (final (label, fields) in <(String, Map<String, String?>)>[
+    ('Go 空字符串', {'refresh_error_code': ''}),
+    ('缺省', {}),
+    ('null', {'refresh_error_code': null}),
+    ('空白', {'refresh_error_code': ' \t '}),
+  ]) {
+    test('新协议成功回执为$label 时保存与冷启动确认均不残留待注册', () async {
+      final rpc = _MergeRpc()
+        ..protocol = true
+        ..refreshFields = fields;
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      final saved = await storage.save(_account.copyWith(id: ''));
+      expect(saved.statusMessage, isNull);
+      expect(saved.authorizationIsKnownInvalid, isFalse);
+      expect(storage.openListBinding(saved.id).retry, isFalse);
+      expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+
+      // 模拟内核已写入、应用尚未清除本机待注册记录时进程退出。
+      appdata.settings[appdataPendingOpenListAccountsKey] = {
+        saved.id: {'manual': true, 'expected': 0, 'aliases': <String>[]},
+      };
+      await appdata.saveData(false);
+      await appdata.loadDataForTesting(dataDir.path);
+      storage.dispose();
+      storage = RemoteStorageAccounts()
+        ..configureOpenList(rpc, dataDir: dataDir.path);
+      await storage.ensureInitialized();
+      expect(storage.accounts.single.statusMessage, isNull);
+      expect(storage.accounts.single.authorizationIsKnownInvalid, isFalse);
+      expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+      expect(await storage.beforeExportSettings(), [saved.toJson()]);
+      expect(rpc.calls.where((call) => call.$1 == 'saveAccount'), hasLength(1));
+    });
+  }
+
+  test('非空刷新错误保留服务故障与明确拒绝的分类', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [_account.toJson()];
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..revision = 1
+      ..values[_account.id] = _account.authorization
+      ..refreshFields = {
+        'refresh_error_code': 'auth_service_error',
+        'auth_state': 'unknown',
+      };
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    expect(storage.accounts.single.authorizationIsKnownInvalid, isFalse);
+    expect(
+      storage.accounts.single.statusMessage,
+      'The storage authorization service is unavailable.',
+    );
+    rpc.refreshFields = {
+      'refresh_error_code': ' invalid_grant ',
+      'auth_state': 'invalid',
+    };
+    await storage.beforeExportSettings();
+    expect(storage.accounts.single.authorizationIsKnownInvalid, isTrue);
+  });
+
+  test('新协议条件保存使用本机序号，读回真实祖先版本并合并并发通知', () async {
+    final rpc = _MergeRpc()..protocol = true;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    var changes = 0;
+    storage.onAuthorizationChanged = () => changes++;
+    final saved = await storage.save(_account.copyWith(id: ''));
+    final first = saved.authorization['auth_version'];
+    expect(first, isNotEmpty);
+    expect(
+      rpc.calls
+          .singleWhere((call) => call.$1 == 'saveAccount')
+          .$2['expected_auth_revision'],
+      0,
+    );
+    expect(changes, 1);
+    rpc.values[saved.id] = {
+      'refresh_token': 'updated',
+      'auth_version': 'child',
+      'auth_parents': [first],
+      'token_updated_at': 12,
+    };
+    rpc.revision = 2;
+    rpc.onList = (_) async => {
+      'data': {'auth_revision': rpc.revision},
+    };
+    final store = storage.storeFor(saved.id);
+    addTearDown(() => storage.release(store));
+    rpc.calls.clear();
+    await Future.wait([store.list('/'), store.list('/a')]);
+    await store.list('/b');
+    expect(rpc.calls.where((call) => call.$1 == 'accounts'), hasLength(1));
+    expect(storage.accounts.single.authorization, rpc.values[saved.id]);
+    expect(changes, 2);
+    rpc.saveError = {'code': 'auth_conflict', 'message': 'conflict'};
+    await expectLater(
+      storage.save(
+        storage.accounts.single.copyWith(
+          authorization: {'refresh_token': 'draft'},
+        ),
+      ),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (e) => e.code,
+          'code',
+          'auth_conflict',
+        ),
+      ),
+    );
+    expect(
+      rpc.calls
+          .lastWhere((call) => call.$1 == 'saveAccount')
+          .$2['expected_auth_revision'],
+      2,
+    );
+    expect(storage.accounts.single.authorization['auth_version'], 'child');
+    expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+  });
+
+  test('冷启动未落盘的轮换拦截旧快照，恢复落盘后只通知一次', () async {
+    final local = _account.copyWith(
+      authorization: {
+        'refresh_token': 'previous',
+        'token_updated_at': 900,
+        'auth_version': 'root',
+      },
+    );
+    appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..persisted = false
+      ..revision = 3;
+    rpc.values[local.id] = {
+      'refresh_token': 'rotated',
+      'token_updated_at': 80,
+      'auth_version': 'new',
+      'auth_parents': ['root'],
+    };
+    var changes = 0;
+    storage.onAuthorizationChanged = () => changes++;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    expect(storage.accounts.single.authorization['token_updated_at'], 80);
+    expect(changes, 0);
+    await expectLater(
+      storage.beforeExportSettings(),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (e) => e.code,
+          'code',
+          'auth_persist_failed',
+        ),
+      ),
+    );
+    rpc.persisted = true;
+    await storage.beforeExportSettings();
+    await storage.beforeExportSettings();
+    expect(changes, 1);
+    expect(storage.accounts.single.authorization, rpc.values[local.id]);
+  });
+
+  for (final protocol in [false, true]) {
+    test('123 已挂载只更换刷新令牌时清空残留访问令牌，协议=$protocol', () async {
+      const local = StorageAccount(
+        id: '123',
+        backend: StorageBackend.openlist,
+        driver: '123 Open',
+        name: 'Drive',
+        authorization: {
+          'RefreshToken': 'old',
+          'AccessToken': 'old-access',
+          'token_updated_at': 3,
+          'access_token_expires_at': 400,
+        },
+      );
+      appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+      final rpc = _MergeRpc()
+        ..protocol = protocol
+        ..revision = 4
+        ..values[local.id] = local.authorization;
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      await storage.save(
+        local.copyWith(
+          authorization: {...local.authorization, 'RefreshToken': 'new'},
+        ),
+      );
+      final request = rpc.calls
+          .singleWhere((call) => call.$1 == 'saveAccount')
+          .$2;
+      expect(request.containsKey('expected_auth_revision'), protocol);
+      expect(request['addition']['AccessToken'], '');
+      expect(request['addition']['access_token_expires_at'], 0);
+      expect(storage.accounts.single.authorization['RefreshToken'], 'new');
+    });
+  }
+
   test('115 新建漫画库默认手动更新，保留已有库明确开启的设置', () {
     const account115 = StorageAccount(
       id: 'account',
@@ -1541,6 +2328,37 @@ class _CachedDirectoryRpc implements OpenListRpcClient {
 class _MergeRpc implements OpenListRpcClient {
   _MergeRpc({this.initializationGate, this.onList});
 
+  bool protocol = false;
+  int revision = 0;
+  bool persisted = true;
+  bool unconfirmed = false;
+  String exchange = '';
+  bool settled = false;
+  String? committedVersion;
+  Future<void> Function()? quiesce;
+  Map<String, String?> refreshFields = const {'refresh_error_code': ''};
+  Map<String, dynamic> row(String id) => {
+    'id': id,
+    'addition': values[id],
+    'status': 'work',
+    'disabled': false,
+    'auth_revision': revision,
+    'persisted': persisted,
+    'auth_unconfirmed': unconfirmed,
+    if (exchange.isNotEmpty) ...{
+      'auth_exchange_id': exchange,
+      'auth_exchange_settled': settled,
+    },
+    if (committedVersion != null) ...{
+      'committed_auth_revision': 1,
+      'committed_auth_version': committedVersion,
+    },
+    'auth_state': persisted ? 'ready' : 'pending',
+    if (persisted)
+      ...refreshFields
+    else
+      'refresh_error_code': 'auth_persist_failed',
+  };
   final Future<void>? initializationGate;
   Future<Map<String, dynamic>> Function(Map<String, dynamic>)? onList;
   final values = <String, Map<String, dynamic>>{};
@@ -1558,7 +2376,45 @@ class _MergeRpc implements OpenListRpcClient {
     Map<String, dynamic> request,
   ) async {
     calls.add((method, request));
-    if (method == 'initialize') await initializationGate;
+    if (method == 'initialize') {
+      await initializationGate;
+      if (protocol) {
+        return {
+          'data': {'auth_protocol': 1},
+        };
+      }
+    }
+    if (protocol && method == 'accounts') {
+      return {
+        'data': {'accounts': values.keys.map(row).toList()},
+      };
+    }
+    if (protocol && method == 'quiesceAccount') {
+      final drain = quiesce;
+      quiesce = null;
+      await drain?.call();
+      return {
+        'data': {'quiesced': true},
+      };
+    }
+    if (protocol && method == 'saveAccount') {
+      if (saveError case final error?) return {'error': error};
+      final id = request['id'] as String;
+      if (request['expected_auth_revision'] != revision) {
+        return {
+          'error': {'code': 'auth_conflict'},
+        };
+      }
+      final addition = Map<String, dynamic>.from(request['addition'] as Map);
+      values[id] = onSave?.call(id, addition) ?? addition;
+      revision++;
+      if (!persisted) {
+        return {
+          'error': {'code': 'auth_persist_failed'},
+        };
+      }
+      return {'data': row(id)};
+    }
     final list = onList;
     if (method == 'list' && list != null) return list(request);
     if (method == 'accounts') {

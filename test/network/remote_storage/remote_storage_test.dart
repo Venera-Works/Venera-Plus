@@ -6,10 +6,219 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/storage/token_import.dart';
+import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 import 'package:venera_plus/network/webdav.dart';
 
 void main() {
+  test('同名异号的独立授权反复导入不改变原 ID，可信后继仍可迁移', () {
+    final local = _account.copyWith(
+      id: 'z',
+      authorization: {
+        'refresh_token': 'A',
+        'auth_version': 'a',
+        'token_updated_at': 1,
+      },
+    );
+    final other = local.copyWith(
+      id: 'a',
+      authorization: {
+        'refresh_token': 'other',
+        'auth_version': 'independent',
+        'token_updated_at': 999,
+      },
+    );
+    var current = local;
+    for (var i = 0; i < 3; i++) {
+      final aliases = <String, String>{};
+      current = mergeRemoteStorageAccounts(
+        [current],
+        [other],
+        idAliases: aliases,
+        replaceUnmatchedLocal: true,
+      ).single;
+      expect(current.toJson(), local.toJson());
+      expect(aliases['z'], 'z');
+      expect(aliases.containsKey('a'), isFalse);
+    }
+    final child = other.copyWith(
+      authorization: {
+        'refresh_token': 'B',
+        'auth_version': 'b',
+        'auth_parents': ['a'],
+        'token_updated_at': 2,
+      },
+    );
+    expect(
+      mergeRemoteStorageAccounts([current], [child]).single.toJson(),
+      child.toJson(),
+    );
+  });
+
+  test('beta.9 取消前台与排空分离，终态到达前不能释放或宣称已结束', () async {
+    final rpc = _WaitingRpc()..delayedTerminal = true;
+    final group = OpenListTasks();
+    final store = OpenListFileStore(_account, rpc, tasks: group);
+    final call = expectLater(
+      store.download('/remote', 'local'),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (e) => e.code,
+          'code',
+          'cancelled',
+        ),
+      ),
+    );
+    await rpc.started.future;
+    await store.cancelAll();
+    await call;
+    expect(await group.drain(Duration.zero), isFalse);
+    expect(group.needsConfirmation, isTrue);
+    expect(rpc.released.isCompleted, isFalse);
+    rpc.terminal.complete();
+    expect(await group.drain(const Duration(seconds: 2)), isTrue);
+    expect(group.needsConfirmation, isFalse);
+    expect(rpc.released.isCompleted, isTrue);
+  });
+
+  test('切换 RPC 时旧任务的迟到终态只能由原实例收尾', () async {
+    final temp = await Directory.systemTemp.createTemp('venera-rpc-replace-');
+    App.dataPath = temp.path;
+    addTearDown(() => temp.delete(recursive: true));
+    final old = _WaitingRpc()..delayedTerminal = true;
+    final next = _WaitingRpc();
+    final manager = RemoteStorageAccounts(openListRpc: old);
+    addTearDown(manager.dispose);
+    final previous = manager.open(_account);
+    final cancelled = throwsA(
+      isA<RemoteStorageException>().having(
+        (error) => error.code,
+        'code',
+        'cancelled',
+      ),
+    );
+    final call = expectLater(previous.download('/remote', 'local'), cancelled);
+    await old.started.future;
+    manager.configureOpenList(next);
+    await call;
+    await expectLater(previous.list('/'), cancelled);
+    final fresh = manager.open(_account);
+    await expectLater(
+      fresh.list('/'),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (error) => error.code,
+          'code',
+          'auth_refresh_uncertain',
+        ),
+      ),
+    );
+    expect(old.released.isCompleted, isFalse);
+    old.terminal.complete();
+    await old.released.future.timeout(const Duration(seconds: 2));
+    await Future<void>.delayed(Duration.zero);
+    expect(await fresh.list('/'), isEmpty);
+    expect(next.cancelled, isEmpty);
+  });
+
+  test('取消后后台消费异步终态及授权版本才释放任务', () async {
+    final rpc = _WaitingRpc()..delayedTerminal = true;
+    final results = <(int?, String?)>[];
+    final store = OpenListFileStore(
+      _account,
+      rpc,
+      hasAuthProtocol: () => true,
+      onAuthResult: (revision, code) async {
+        if (revision != null) results.add((revision, code));
+      },
+    );
+    final cancelled = expectLater(
+      store.download('/remote', 'local'),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (e) => e.code,
+          'code',
+          'cancelled',
+        ),
+      ),
+    );
+    await rpc.started.future;
+    await store.cancelAll();
+    await cancelled;
+    expect(rpc.released.isCompleted, isFalse);
+    rpc.terminal.complete();
+    await rpc.released.future.timeout(const Duration(seconds: 2));
+    expect(results, [(7, 'auth_refresh_uncertain')]);
+  });
+
+  test('跨端按祖先择新，逆时钟、同版和已分叉历史不会回退或串号', () {
+    StorageAccount version(String key, int at, List<String> parents) =>
+        _account.copyWith(
+          authorization: {
+            'refresh_token': key,
+            'token_updated_at': at,
+            'auth_version': key,
+            'auth_parents': parents,
+          },
+        );
+    final local = version('A', 900, ['base']);
+    final next = version('B', 10, ['A', 'base']);
+    StorageAccount merge(StorageAccount a, StorageAccount b) =>
+        mergeRemoteStorageAccounts([a], [b]).single;
+    expect(merge(local, next).authorization, next.authorization);
+    expect(merge(next, local).authorization, next.authorization);
+    for (final rejected in [
+      version('sibling', 1000, ['base']),
+      version('same', 1000, ['same']),
+      version('bad', 1000, ['A', 'A']),
+      version('different', 2000, []).copyWith(id: 'other'),
+      version('invalid', 1000, [
+        'A',
+      ]).copyWith(status: StorageAuthorizationStatus.invalid),
+      _account.copyWith(authorization: {'refresh_token': 'legacy'}),
+    ]) {
+      expect(merge(local, rejected).authorization, local.authorization);
+    }
+    final legacy = _account.copyWith(
+      authorization: {'refresh_token': 'legacy', 'token_updated_at': 1},
+    );
+    expect(merge(legacy, local).authorization, local.authorization);
+  });
+
+  test('新协议只按错误码区分拒绝、服务错误、限流与落盘失败', () {
+    for (final code in [
+      'invalid_grant',
+      'invalid_client',
+      'auth_refresh_required',
+      'rate_limited',
+      'auth_refresh_uncertain',
+      'auth_service_error',
+      'auth_persist_failed',
+      'auth_conflict',
+      'operation_failed',
+    ]) {
+      final error = openListRpcError(
+        {'code': code, 'message': 'HTTP 429: invalid_grant', 'retryAfter': 20},
+        driver: 'BaiduNetdisk',
+        structured: true,
+      );
+      expect(
+        error.isAuthorizationFailure,
+        ['invalid_client', 'invalid_grant'].contains(code),
+      );
+      expect(error.isRateLimited, code == 'rate_limited');
+      expect(error.retryAfter, '20');
+    }
+    expect(
+      openListRpcError(
+        {'code': 'operation_failed', 'message': 'invalid_grant'},
+        driver: 'GoogleDrive',
+        structured: true,
+      ).isAuthorizationFailure,
+      isFalse,
+    );
+  });
+
   test('快照传输仅列目录、上传和下载，内容保持完整', () async {
     final directory = await Directory.systemTemp.createTemp('snapshot-webdav-');
     final adapter = _SnapshotDavAdapter();
@@ -749,6 +958,48 @@ void main() {
     }
   });
 
+  test('异步终态保留限流与授权序号，写入不会因授权失败重放', () async {
+    for (final code in [
+      'rate_limited',
+      'invalid_grant',
+      'auth_refresh_uncertain',
+    ]) {
+      final rpc = _Rpc()..terminalCode = code;
+      var recoveries = 0;
+      int? observed;
+      final store = OpenListFileStore(
+        _account,
+        rpc,
+        hasAuthProtocol: () => true,
+        onAuthResult: (revision, _) async {
+          observed = revision;
+        },
+        canCheckBaidu: () => true,
+        checkBaidu: () async {
+          recoveries++;
+          return true;
+        },
+      );
+      await expectLater(
+        store.upload('local', '/remote'),
+        throwsA(
+          isA<RemoteStorageException>()
+              .having((e) => e.code, 'code', code)
+              .having((e) => e.retryAfter, 'retryAfter', '30')
+              .having(
+                (e) => e.isAuthorizationFailure,
+                'invalid',
+                code == 'invalid_grant',
+              ),
+        ),
+      );
+      expect(observed, 9);
+      expect(rpc.uploads, 1);
+      expect(recoveries, 0);
+      expect(rpc.released, isTrue);
+    }
+  });
+
   test('transfer reports native error even when task is marked done', () async {
     final rpc = _Rpc();
     final store = OpenListFileStore(_account, rpc);
@@ -871,6 +1122,8 @@ class _SnapshotDavAdapter implements HttpClientAdapter {
 }
 
 class _Rpc implements OpenListRpcClient {
+  String? terminalCode;
+  int uploads = 0;
   String? transferTaskId;
   var released = false;
   @override
@@ -879,14 +1132,20 @@ class _Rpc implements OpenListRpcClient {
     Map<String, dynamic> request,
   ) async {
     if (method == 'upload') {
+      uploads++;
       transferTaskId = request['taskId'] as String;
       return const {'data': {}};
     }
     if (method == 'taskStatus') {
-      return const {
+      return {
         'data': {
           'done': true,
-          'error': {'code': 'failed', 'message': 'failed'},
+          if (terminalCode != null) 'auth_revision': 9,
+          'error': {
+            'code': terminalCode ?? 'failed',
+            'message': 'failed',
+            if (terminalCode != null) 'retryAfter': '30',
+          },
         },
       };
     }
@@ -899,6 +1158,10 @@ class _Rpc implements OpenListRpcClient {
 }
 
 class _WaitingRpc implements OpenListRpcClient {
+  bool delayedTerminal = false;
+  final started = Completer<void>();
+  final released = Completer<void>();
+  final terminal = Completer<void>();
   final cancelled = <String>[];
   var _done = false;
   @override
@@ -907,6 +1170,18 @@ class _WaitingRpc implements OpenListRpcClient {
     Map<String, dynamic> request,
   ) async {
     if (method == 'download') return const {'data': {}};
+    if (delayedTerminal && method == 'taskStatus') {
+      if (!started.isCompleted) started.complete();
+      await terminal.future;
+      return {
+        'data': {
+          'done': true,
+          'auth_revision': 7,
+          'error': {'code': 'auth_refresh_uncertain'},
+        },
+      };
+    }
+    if (delayedTerminal && method == 'releaseTask') released.complete();
     if (method == 'cancel') {
       cancelled.add(request['taskId'] as String);
       _done = true;

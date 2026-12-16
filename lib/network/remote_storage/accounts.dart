@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -6,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/appdata_sync_policy.dart';
+import 'package:venera_plus/foundation/sync_records.dart' show syncValuesEqual;
 
 import 'models.dart';
 import 'openlist_authorization.dart';
@@ -46,6 +48,99 @@ class RemoteStorageAccounts with ChangeNotifier {
   OpenListRpcClient? _openListRpc;
   Future<void>? _initialization;
   bool _openListReady = false;
+  bool _protocol = false;
+  final _revisions = <String, int>{};
+  final _lifetimes = <String, int>{};
+  final _tasks = <String, OpenListTasks>{};
+  final _afterSession = <String>{};
+  bool _closing = false;
+  int _session = 0;
+  final _ambiguous = <String>{};
+  final _retired = <String>{};
+
+  void _retire(String id) {
+    _lifetimes[id] = (_lifetimes[id] ?? 0) + 1;
+    _retired.add(id);
+  }
+
+  void _forgetDeleted(String id) {
+    _revisions.remove(id);
+    _requested.remove(id);
+    _unpersisted.remove(id);
+    _observations.remove(id);
+    _readbacks.remove(id);
+    _recoveries.remove(id);
+    _ambiguous.remove(id);
+    _operationTimes.remove(id);
+    _afterSession.remove(id);
+    final tasks = _tasks.remove(id);
+    if (tasks?.busy == true) {
+      tasks!.cancelOutstanding();
+    } else {
+      tasks?.close();
+    }
+  }
+
+  final _requested = <String, int>{};
+  final _unpersisted = <String>{};
+  final _readbacks = <String, Future<void>>{};
+  final _observations = <String, int>{};
+  int _querySequence = 0;
+  final _recoveries = <String, Future<bool>>{};
+  bool Function(StorageAccount)? canCheckAuthorization;
+  Future<StorageAccount?> Function(StorageAccount)? readLatestAuthorization;
+  bool _rotationPending = false;
+  VoidCallback? _onAuthorizationChanged;
+  set onAuthorizationChanged(VoidCallback? callback) {
+    _onAuthorizationChanged = callback;
+    if (callback != null && _rotationPending) {
+      _rotationPending = false;
+      callback();
+    }
+  }
+
+  void _notifyRotation() {
+    final callback = _onAuthorizationChanged;
+    if (callback == null) {
+      _rotationPending = true;
+    } else {
+      callback();
+    }
+  }
+
+  void _resetProtocol() {
+    _session++;
+    _tasks.removeWhere((id, group) {
+      if (!group.busy) {
+        group.close();
+        return true;
+      }
+      _afterSession.add(id);
+      group.cancelOutstanding();
+      return false;
+    });
+    _protocol = false;
+    _rotationPending = false;
+    _revisions.clear();
+    _ambiguous.clear();
+    _retired.clear();
+    _requested.clear();
+    _unpersisted.clear();
+    _readbacks.clear();
+    _observations.clear();
+    _recoveries.clear();
+    _operationTimes.clear();
+  }
+
+  void _initialized(Map<String, dynamic> response) {
+    _throwRpcError(response);
+    final data = response['data'];
+    _protocol =
+        data is Map &&
+        data['auth_protocol'] is int &&
+        data['auth_protocol'] == 1;
+  }
+
   Future<void>? _proxyUpdate;
   String? _dataDir;
   String? _proxy;
@@ -174,7 +269,11 @@ class RemoteStorageAccounts with ChangeNotifier {
     String? proxy,
     Future<String?> Function()? proxyResolver,
   }) {
-    if (!identical(_openListRpc, rpc)) _operationTimes.clear();
+    if (!identical(_openListRpc, rpc)) {
+      _resetProtocol();
+      _initialization = null;
+      _openListReady = false;
+    }
     _openListRpc = rpc;
     _dataDir = dataDir;
     _proxy = proxy;
@@ -201,10 +300,11 @@ class RemoteStorageAccounts with ChangeNotifier {
     if (rpc == null) return Future.value();
     _dataDir = dataDir;
     _proxy = proxy;
+    final session = _session;
     return _initialization ??= _initialize(rpc, dataDir, proxy).catchError((
       Object error,
     ) {
-      _initialization = null;
+      if (session == _session) _initialization = null;
       throw error;
     });
   }
@@ -214,15 +314,16 @@ class RemoteStorageAccounts with ChangeNotifier {
     String dataDir,
     String? proxy,
   ) async {
-    _throwRpcError(
-      await rpc.invoke('initialize', {
-        'dataDir': dataDir,
-        if (proxy != null && proxy.isNotEmpty)
-          'proxy': proxy.contains('://') ? proxy : 'http://$proxy',
-      }),
-    );
+    final session = _session;
+    final response = await rpc.invoke('initialize', {
+      'dataDir': dataDir,
+      if (proxy != null && proxy.isNotEmpty)
+        'proxy': proxy.contains('://') ? proxy : 'http://$proxy',
+    });
+    if (session != _session) throw _retiredAccount;
+    _initialized(response);
     await _refreshNativeAccounts();
-    _openListReady = true;
+    if (session == _session) _openListReady = true;
   }
 
   Future<void> _updateProxy() async {
@@ -237,7 +338,7 @@ class RemoteStorageAccounts with ChangeNotifier {
       // 初始化和上一轮代理更新可能已耗时，取实际提交请求前的配置。
       final proxy = await resolve();
       if (_proxy == proxy) return;
-      _throwRpcError(
+      _initialized(
         await rpc.invoke('initialize', {
           'dataDir': dataDir,
           if (proxy != null && proxy.isNotEmpty)
@@ -411,13 +512,20 @@ class RemoteStorageAccounts with ChangeNotifier {
           )
         : value;
     var previous = this.account(account.id);
-    final versioned = _usesAppVersion(account);
+    final versioned = _isTokenAccount(account);
     final editingVersion = openListBinding(account.id).version;
     final replacesQuarkOpen =
         previous?.backend == StorageBackend.openlist &&
         account.backend == StorageBackend.openlist &&
         previous?.driver == 'QuarkOpen' &&
         account.driver == 'Quark';
+    if (previous?.authUnconfirmed == true &&
+        _isTokenAccount(account) &&
+        _grant(account.driver, previous!.authorization)?.refresh ==
+            _grant(account.driver, account.authorization)?.refresh &&
+        !_matchesGrant(previous, account.authorization)) {
+      throw _uncertain;
+    }
     if (previous != null &&
         (previous.backend != account.backend ||
             previous.driver != account.driver) &&
@@ -426,14 +534,7 @@ class RemoteStorageAccounts with ChangeNotifier {
         'Storage account backend and driver cannot be changed',
       );
     }
-    // 新登录由应用分配 ID。离线加载已有 ID 的旧记录不代表一次新登录。
-    if (versioned &&
-        (previous != null ||
-            value.id.isEmpty ||
-            _openListRpc != null ||
-            account.status == StorageAuthorizationStatus.valid)) {
-      account = _versionForSave(account, previous);
-    }
+
     RemoteStorageException? initializationError;
     if (account.backend == StorageBackend.openlist && _openListRpc != null) {
       try {
@@ -442,12 +543,20 @@ class RemoteStorageAccounts with ChangeNotifier {
         initializationError = error;
       }
     }
+    // 新登录由应用分配 ID。离线加载已有 ID 的旧记录不代表一次新登录。
+    if (versioned &&
+        (previous != null ||
+            value.id.isEmpty ||
+            _openListRpc != null ||
+            account.status == StorageAuthorizationStatus.valid)) {
+      account = _versionForSave(account, previous, protocol: _protocol);
+    }
     var refreshedDuringEdit = false;
     if (previous != null &&
         previous.backend == StorageBackend.openlist &&
         initializationError == null &&
         !openListBinding(account.id).retry) {
-      final unchanged = mapEquals(
+      final unchanged = syncValuesEqual(
         previous.authorization,
         account.authorization,
       );
@@ -455,17 +564,19 @@ class RemoteStorageAccounts with ChangeNotifier {
           versioned &&
           _grant(account.driver, previous.authorization) ==
               _grant(account.driver, account.authorization);
-      if (unchanged ||
+      if ((_protocol && versioned) ||
+          (account.driver == '123 Open' && _openListReady) ||
+          unchanged ||
           sameGrant ||
           (versioned &&
               _operationTimes[account.id]?.earliest != null &&
               _grant(account.driver, previous.authorization) != null)) {
-        await _refreshNativeAccounts();
+        await _refreshNativeAccounts(exportOnly: _protocol);
       }
       final refreshed = this.account(account.id);
       refreshedDuringEdit =
           refreshed != null &&
-          !mapEquals(previous.authorization, refreshed.authorization);
+          !syncValuesEqual(previous.authorization, refreshed.authorization);
       if (versioned && !sameGrant && refreshedDuringEdit) {
         throw const RemoteStorageException(
           'Storage account changed',
@@ -481,17 +592,40 @@ class RemoteStorageAccounts with ChangeNotifier {
         );
       }
     }
-    if (versioned && editingVersion != openListBinding(account.id).version) {
+    if (versioned &&
+        (editingVersion != openListBinding(account.id).version ||
+            openListBinding(account.id).changing)) {
       throw const RemoteStorageException(
         'Storage account changed',
         code: 'cancelled',
       );
     }
+    if (_protocol &&
+        account.driver == 'Quark' &&
+        previous?.authorization['cookie'] != account.authorization['cookie']) {
+      final history = previous == null
+          ? null
+          : authorizationHistory(previous.authorization);
+      account = account.copyWith(
+        authorization: {
+          ...account.authorization,
+          'auth_version': _uuid.v4(),
+          'auth_parents': <String>[
+            if (history != null) ...[
+              history.version,
+              ...history.parents.take(7),
+            ],
+          ],
+          'token_updated_at': DateTime.now().millisecondsSinceEpoch,
+        },
+      );
+    }
+    final expectedRevision = _revisions[account.id] ?? 0;
     final changed =
         previous != null &&
         (previous.driver != account.driver ||
             previous.backend != account.backend ||
-            !mapEquals(previous.authorization, account.authorization));
+            !syncValuesEqual(previous.authorization, account.authorization));
     final bindings =
         account.backend == StorageBackend.openlist &&
             (previous == null || changed || openListBinding(account.id).retry)
@@ -499,11 +633,12 @@ class RemoteStorageAccounts with ChangeNotifier {
         : const <String>{};
     _updateOpenListBindings(bindings, starting: true);
     var saved = false;
+    var conflicted = false;
     try {
       if (changed) {
         await _cancelStores(account.id);
         if (versioned &&
-            !mapEquals(
+            !syncValuesEqual(
               this.account(account.id)?.authorization,
               previous.authorization,
             )) {
@@ -513,7 +648,7 @@ class RemoteStorageAccounts with ChangeNotifier {
           );
         }
       }
-      if (versioned &&
+      if ((versioned || account.driver == 'Quark') &&
           (bindings.isNotEmpty ||
               (refreshedDuringEdit &&
                   _tokenUpdatedAt(account.authorization) == 0))) {
@@ -527,14 +662,28 @@ class RemoteStorageAccounts with ChangeNotifier {
         // 与本机凭据一起落盘。即使初始化或保存失败，重启也不能用旧挂载覆盖它。
         _writePendingNativeAccounts(
           _pendingNativeAccounts..putIfAbsent(account.id, () => {}),
+          migrated: {
+            if (changed || previous == null)
+              account.id: {
+                if (_protocol && initializationError == null)
+                  'expected': expectedRevision,
+                'manual': true,
+                if (account.driver == 'Quark' && _protocol)
+                  'cookieVersion': account.authorization['auth_version'],
+              },
+          },
         );
+      }
+      if (changed || previous == null) {
+        _ambiguous.remove(account.id);
+        _retired.remove(account.id);
       }
       final values = accounts.where((item) => item.id != account.id).toList()
         ..add(account);
       appdata.settings[remoteStorageAccountsSetting] = values
           .map((item) => item.toJson())
           .toList();
-      await appdata.saveData();
+      await appdata.saveData(!_protocol || !versioned || bindings.isEmpty);
       final rpc = _openListRpc;
       if (account.backend == StorageBackend.openlist && rpc != null) {
         try {
@@ -545,6 +694,24 @@ class RemoteStorageAccounts with ChangeNotifier {
             await _saveNativeAccount(rpc, account);
           }
         } on RemoteStorageException catch (error) {
+          if (error.code == 'auth_conflict') {
+            if (previous != null &&
+                openListBinding(account.id).version ==
+                    editingVersion + bindings.length &&
+                syncValuesEqual(
+                  this.account(account.id)?.authorization,
+                  account.authorization,
+                )) {
+              _replaceAccount(previous);
+              _writePendingNativeAccounts(
+                _pendingNativeAccounts..remove(account.id),
+              );
+              await appdata.saveData(false);
+              saved = true;
+              conflicted = true;
+            }
+            rethrow;
+          }
           if (versioned &&
               (this.account(account.id) == null ||
                   openListBinding(account.id).version !=
@@ -572,6 +739,9 @@ class RemoteStorageAccounts with ChangeNotifier {
           : result;
     } finally {
       _updateOpenListBindings(bindings, starting: false, retry: !saved);
+      if (conflicted) {
+        await _observe(account.id, null, 'auth_conflict');
+      }
     }
   }
 
@@ -591,6 +761,7 @@ class RemoteStorageAccounts with ChangeNotifier {
     try {
       await _cancelStores(id);
       _readSchedulers.remove('${App.dataPath}:$id');
+      _retire(id);
       final rpc = _openListRpc;
       if (previous?.backend == StorageBackend.openlist && rpc != null) {
         await _deleteNativeAccount(rpc, id);
@@ -639,12 +810,16 @@ class RemoteStorageAccounts with ChangeNotifier {
   /// Stops outstanding transfers and releases native OpenList drivers. The
   /// account manager remains reusable if this process later initializes again.
   Future<void> close() async {
+    _closing = true;
     _openListReady = false;
     _operationTimes.clear();
     final stores = _activeStores.values.expand((items) => items).toList();
     _activeStores.clear();
     try {
       await Future.wait(stores.map((store) => store.cancelAll()));
+      await Future.wait(
+        _tasks.values.map((tasks) => tasks.drain(const Duration(seconds: 10))),
+      );
     } finally {
       final rpc = _openListRpc;
       try {
@@ -656,8 +831,10 @@ class RemoteStorageAccounts with ChangeNotifier {
         }
         if (rpc != null) _throwRpcError(await rpc.invoke('close', const {}));
       } finally {
+        _resetProtocol();
         _initialization = null;
         _openListReady = false;
+        _closing = false;
         _dataDir = null;
         _proxy = null;
       }
@@ -667,8 +844,9 @@ class RemoteStorageAccounts with ChangeNotifier {
   Future<void> updateStatus(StorageAccount value) async {
     final current = account(value.id);
     if (current == null ||
+        current.authUnconfirmed ||
         current.driver != value.driver ||
-        !mapEquals(current.authorization, value.authorization)) {
+        !syncValuesEqual(current.authorization, value.authorization)) {
       return;
     }
     final updated = current.copyWith(
@@ -690,6 +868,24 @@ class RemoteStorageAccounts with ChangeNotifier {
     StorageAccount account, {
     bool optimizeWebDavTransfers = false,
   }) {
+    final lifetime = _lifetimes[account.id] ?? 0;
+    final managed = this.account(account.id) != null;
+    final session = _session;
+    final rpc = _openListRpc;
+    bool active() =>
+        session == _session &&
+        lifetime == (_lifetimes[account.id] ?? 0) &&
+        identical(rpc, _openListRpc) &&
+        !_retired.contains(account.id);
+    void checkBinding() {
+      if (_closing ||
+          !active() ||
+          openListBinding(account.id).changing ||
+          (managed && this.account(account.id) == null)) {
+        throw _retiredAccount;
+      }
+    }
+
     final delegate = switch (account.backend) {
       StorageBackend.webdav => WebDavFileStore(
         account,
@@ -699,8 +895,9 @@ class RemoteStorageAccounts with ChangeNotifier {
         account,
         _usesAppVersion(account) && _openListRpc != null
             ? _ObservedRpc(_openListRpc!, () {
-                if (openListBinding(account.id).changing ||
-                    _pendingData.containsKey(account.id)) {
+                if (_protocol ||
+                    openListBinding(account.id).changing ||
+                    _pendingNativeAccounts.containsKey(account.id)) {
                   return null;
                 }
                 return _operationTimes.putIfAbsent(
@@ -709,13 +906,37 @@ class RemoteStorageAccounts with ChangeNotifier {
                 );
               })
             : _openListRpc ?? _UnavailableOpenListRpc(),
-        waitForInitialization: () => _ensureAccountInitialized(account.id),
+        tasks: _tasks.putIfAbsent(account.id, OpenListTasks.new),
+        prepareAccount: (readOnly) =>
+            _ensureAccountInitialized(account.id, readOnly, checkBinding),
+        checkBinding: () {
+          checkBinding();
+          if (this.account(account.id)?.authUnconfirmed == true) {
+            throw _uncertain;
+          }
+        },
+        hasAuthProtocol: () => _protocol,
+        onAuthResult: (revision, code) async {
+          if (!active()) return;
+          if (!_protocol &&
+              code == 'cancelled' &&
+              managed &&
+              !_pendingNativeAccounts.containsKey(account.id)) {
+            await _refreshNativeAccounts(exportOnly: true, only: account.id);
+          } else {
+            await _observe(account.id, revision, code);
+          }
+        },
+        canCheckBaidu: () => active() && _canCheckBaidu(account.id),
+        checkBaidu: () => _recoverBaidu(account.id),
       ),
     };
     return _StatusTrackingStore(
       delegate,
       () => openListBinding(account.id).version,
-      _recordResult,
+      (value, version, error) async {
+        if (active()) await _recordResult(value, version, error);
+      },
       readSchedulerFor(account),
     );
   }
@@ -728,9 +949,10 @@ class RemoteStorageAccounts with ChangeNotifier {
     final binding = openListBinding(account.id);
     if (binding.version != version || binding.changing) return;
     final current = this.account(account.id);
-    if (current == null) return;
+    if (current == null || current.authUnconfirmed) return;
     StorageAccount? updated;
     if (error == null &&
+        !_unpersisted.contains(account.id) &&
         (_invalidGrant(current) ||
             (current.statusMessage != null && _usesAppVersion(current)))) {
       updated = current.copyWith(
@@ -761,21 +983,307 @@ class RemoteStorageAccounts with ChangeNotifier {
     }
     try {
       _throwRpcError(await rpc.invoke('cancelAccount', {'accountId': id}));
+      final lifetime = _lifetimes[id];
       _throwRpcError(await rpc.invoke('deleteAccount', {'id': id}));
+      if (lifetime == _lifetimes[id]) _forgetDeleted(id);
     } catch (_) {}
   }
 
+  bool _canCheckBaidu(String id) {
+    final local = account(id);
+    return _protocol &&
+        local != null &&
+        local.driver == 'BaiduNetdisk' &&
+        !openListBinding(id).changing &&
+        !_unpersisted.contains(id) &&
+        canCheckAuthorization?.call(local) == true;
+  }
+
+  Future<bool> _recoverBaidu(String id) {
+    final lifetime = _lifetimes[id];
+    final session = _session;
+    return _recoveries[id] ??= _readBaiduAuthorization(id).whenComplete(() {
+      if (session == _session && lifetime == _lifetimes[id]) {
+        _recoveries.remove(id);
+      }
+    });
+  }
+
+  Future<bool> _readBaiduAuthorization(String id) async {
+    if (!_canCheckBaidu(id)) throw _conflict;
+    final local = account(id)!;
+    final binding = openListBinding(id);
+    final revision = _revisions[id] ?? 0;
+    final session = _session;
+    final candidate = await readLatestAuthorization?.call(local);
+    final latest = account(id);
+    if (session != _session ||
+        latest?.authUnconfirmed != local.authUnconfirmed ||
+        latest?.authExchangeId != local.authExchangeId ||
+        latest?.authExchangeSettled != local.authExchangeSettled ||
+        !_canCheckBaidu(id) ||
+        openListBinding(id) != binding ||
+        !syncValuesEqual(account(id)?.authorization, local.authorization) ||
+        revision != (_revisions[id] ?? 0)) {
+      throw _conflict;
+    }
+    if (candidate != null) {
+      final evidence = mergeExchangeEvidence(local, candidate);
+      if (evidence != null) {
+        _observations[id] = ++_querySequence;
+        _replaceAccount(evidence);
+        _clearLocalObservation(id);
+        await appdata.saveData(false);
+        if (evidence.authUnconfirmed) throw _uncertain;
+        if (local.authUnconfirmed && !_revisions.containsKey(id)) {
+          _writePendingNativeAccounts(
+            _pendingNativeAccounts..putIfAbsent(id, () => {}),
+          );
+          await appdata.saveData(false);
+        }
+        return local.authUnconfirmed;
+      }
+    }
+    if (candidate == null ||
+        candidate.id != id ||
+        candidate.driver != local.driver ||
+        candidate.backend != local.backend ||
+        !_preferImported(local, candidate)) {
+      return false;
+    }
+    final current = local.authorization;
+    final next = candidate.authorization;
+    final before = _grant(local.driver, current);
+    final after = _grant(local.driver, next);
+    if (before == null ||
+        after == null ||
+        before == after ||
+        before.client != after.client ||
+        _tokenUpdatedAt(next) == 0 ||
+        (compareAuthorizationHistory(current, next) != 1 &&
+            (_tokenUpdatedAt(next) <= _tokenUpdatedAt(current) ||
+                (current.containsKey('auth_version') &&
+                    next.containsKey('auth_version'))))) {
+      return false;
+    }
+    // 快照只能提供凭据，不能改变本机目录、刷新地址、回调和客户端配置。
+    final auth = Map<String, dynamic>.of(current)
+      ..remove('RefreshToken')
+      ..remove('access_token')
+      ..remove('AccessToken')
+      ..remove('auth_version')
+      ..remove('auth_parents')
+      ..['refresh_token'] = after.refresh;
+    if (after.access.isNotEmpty &&
+        (before.refresh == after.refresh || before.access != after.access)) {
+      auth['AccessToken'] = after.access;
+    }
+    for (final key in [
+      'auth_version',
+      'auth_parents',
+      'token_updated_at',
+      'access_token_expires_at',
+    ]) {
+      auth.remove(key);
+      if (next.containsKey(key)) auth[key] = next[key];
+    }
+    final target = local.copyWith(
+      authorization: auth,
+      status: StorageAuthorizationStatus.unknown,
+      authUnconfirmed: false,
+      authExchangeId: candidate.authExchangeId,
+      authExchangeSettled: candidate.authExchangeSettled,
+      clearStatusMessage: true,
+    );
+    if (_pendingNativeAccounts.containsKey(id) ||
+        local.authUnconfirmed ||
+        _ambiguous.contains(id)) {
+      // 只暂存可信后继。由同一条待注册路径先排空旧别名，再做条件写。
+      final aliases = _pendingNativeAccounts[id] ?? <String>{};
+      _replaceAccount(target);
+      _ambiguous.remove(id);
+      appdata.settings[appdataPendingOpenListAccountsKey] = {
+        ..._pendingData,
+        id: {'aliases': aliases.toList(), 'expected': revision},
+      };
+      await appdata.saveData(false);
+      return true;
+    }
+    final rpc = _openListRpc!;
+    _NativeMount? saved;
+    try {
+      saved = await _saveNativeAccount(
+        rpc,
+        target,
+        expected: revision,
+        mounted: true,
+      );
+    } on RemoteStorageException catch (error) {
+      if (openListBinding(id) == binding && _needsAuthCheck(error.code)) {
+        await _observe(id, null, error.code);
+      }
+      rethrow;
+    }
+    if (saved == null ||
+        session != _session ||
+        openListBinding(id) != binding ||
+        !syncValuesEqual(account(id)?.authorization, current) ||
+        saved.revision < (_revisions[id] ?? 0) ||
+        saved.revision < (_requested[id] ?? 0)) {
+      throw _conflict;
+    }
+    final result = _fromMount(target, saved, receipt: true);
+    if (result == null) throw _conflict;
+    _revisions[id] = saved.revision;
+    _trackPersistence(id, saved);
+    if (result.authUnconfirmed) _saveLocalObservation(result);
+    _replaceAccount(result);
+    await appdata.saveData(false);
+    if (saved.unconfirmed ||
+        !saved.persisted ||
+        !saved.usable ||
+        saved.invalid ||
+        saved.state != 'ready' ||
+        saved.error != null) {
+      throw saved.failure;
+    }
+    if (!_matchesGrant(target, saved.addition)) _notifyRotation();
+    return true;
+  }
+
+  bool _trackPersistence(String id, _NativeMount mount) {
+    if (mount.persisted) return _unpersisted.remove(id);
+    _unpersisted.add(id);
+    return false;
+  }
+
+  Future<void> _observe(String id, int? revision, String? code) async {
+    if (!_protocol ||
+        openListBinding(id).changing ||
+        _pendingNativeAccounts.containsKey(id)) {
+      return;
+    }
+    if (revision != null && revision < (_revisions[id] ?? 0)) {
+      if (code == 'invalid_grant' || code == 'invalid_client') throw _conflict;
+      return;
+    }
+    final observedBinding = openListBinding(id);
+    final lifetime = _lifetimes[id];
+    final session = _session;
+    if (code == 'auth_persist_failed') _unpersisted.add(id);
+    if (code == 'auth_refresh_uncertain') {
+      final current = account(id);
+      if (current != null && !current.authUnconfirmed) {
+        _observations[id] = ++_querySequence;
+        _saveLocalObservation(current);
+        _replaceAccount(
+          current.copyWith(
+            authExchangeId: '',
+            authUnconfirmed: true,
+            status: StorageAuthorizationStatus.unknown,
+          ),
+        );
+        await appdata.saveData(false);
+      }
+    }
+    if (session != _session ||
+        _lifetimes[id] != lifetime ||
+        openListBinding(id) != observedBinding) {
+      return;
+    }
+    if (revision != null && revision > (_requested[id] ?? 0)) {
+      _requested[id] = revision;
+    }
+    if ((_requested[id] ?? 0) <= (_revisions[id] ?? 0) &&
+        !_unpersisted.contains(id) &&
+        !_needsAuthCheck(code) &&
+        code != 'cancelled' &&
+        account(id)?.authUnconfirmed != true) {
+      return;
+    }
+    // 并发操作只共享读回，不等待发起这些操作的同步任务。
+    // 同序号也可能刚刚结清。先前发出的查询不能替代这次终态核验。
+    if (_needsAuthCheck(code) || code == 'cancelled') {
+      await _readbacks[id];
+      if (session != _session ||
+          _lifetimes[id] != lifetime ||
+          openListBinding(id) != observedBinding) {
+        return;
+      }
+    }
+    await (_readbacks[id] ??= _readChanged(id).whenComplete(() {
+      if (session == _session && _lifetimes[id] == lifetime) {
+        _readbacks.remove(id);
+      }
+    }));
+    if (revision != null &&
+        revision < (_revisions[id] ?? 0) &&
+        (code == 'invalid_grant' || code == 'invalid_client')) {
+      throw _conflict;
+    }
+  }
+
+  Future<void> _readChanged(String id) async {
+    while (true) {
+      final target = _requested[id];
+      try {
+        await _refreshNativeAccounts(exportOnly: true, only: id);
+      } on RemoteStorageException {
+        // 下一次操作或导出重试读回。不能让已完成的写操作被重放。
+        return;
+      }
+      if (target == _requested[id] ||
+          (_requested[id] ?? 0) <= (_revisions[id] ?? 0)) {
+        return;
+      }
+    }
+  }
+
   /// 快照使用本机授权，并在内核就绪时读取它已保存的最新令牌。
-  Future<List<Map<String, dynamic>>> beforeExportSettings() async {
+  Future<List<Map<String, dynamic>>> beforeExportSettings({
+    bool forImport = false,
+  }) async {
+    for (final tasks in _tasks.values) {
+      tasks.resumeChecks();
+    }
     if (_openListReady &&
         accounts.any((item) => item.backend == StorageBackend.openlist)) {
       try {
         await _refreshNativeAccounts(exportOnly: true);
       } on RemoteStorageException {
-        // 读取失败时使用本机已有授权。
+        if (_protocol && !forImport) rethrow;
+        // 旧协议读取失败时使用本机已有授权。
       }
     }
+    if (!forImport) checkAuthorizationForExport();
     return accounts.map((item) => item.toJson()).toList();
+  }
+
+  void checkAuthorizationForExport() {
+    if (accounts.any(
+      (value) =>
+          _tasks[value.id]?.needsConfirmation == true ||
+          (_pendingNativeAccounts[value.id]?.any(
+                (id) => _tasks[id]?.busy == true,
+              ) ??
+              false),
+    )) {
+      throw _uncertain;
+    }
+    if (_protocol &&
+        accounts.any(
+          (value) =>
+              (!_openListReady && _isTokenAccount(value)) ||
+              _pendingNativeWrites.containsKey(value.id) ||
+              _recoveries.containsKey(value.id) ||
+              _unpersisted.contains(value.id) ||
+              _ambiguous.contains(value.id) ||
+              (_requested[value.id] ?? 0) > (_revisions[value.id] ?? 0) ||
+              (_pendingData[value.id] is Map &&
+                  _pendingData[value.id]['manual'] == true),
+        )) {
+      throw openListRpcError({'code': 'auth_persist_failed'}, structured: true);
+    }
   }
 
   Future<Map<String, _NativeMount>?> _readNativeMounts() async {
@@ -789,38 +1297,51 @@ class RemoteStorageAccounts with ChangeNotifier {
     final response = await rpc.invoke('accounts', const {});
     _throwRpcError(response);
     final data = response['data'];
-    if (data is! Map || data['accounts'] is! List) return null;
+    if (data is! Map || data['accounts'] is! List) {
+      if (_protocol) throw _unconfirmed;
+      return null;
+    }
     final additions = <String, _NativeMount>{};
     for (final item in data['accounts'] as List) {
+      if (_protocol &&
+          (item is! Map ||
+              item['id'] is! String ||
+              item['addition'] is! Map ||
+              additions.containsKey(item['id']))) {
+        throw _unconfirmed;
+      }
       if (item is Map && item['id'] is String && item['addition'] is Map) {
         final id = item['id'] as String;
         final driver = item['driver'];
         if (driver != null &&
             drivers.containsKey(id) &&
             driver != drivers[id]) {
+          if (pending.values.any((ids) => ids.contains(id))) {
+            throw _conflict;
+          }
           continue;
         }
-        additions[id] = (
-          addition: Map<String, dynamic>.from(item['addition'] as Map),
-          // 旧桥接没有状态字段。beta.9 在驱动初始化失败时也会保存令牌。
-          usable:
-              item['disabled'] != true &&
-              (!item.containsKey('status') || item['status'] == 'work'),
-        );
+        additions[id] = _NativeMount(item, protocol: _protocol);
       }
     }
     return additions;
   }
 
-  Future<void> _refreshNativeAccounts({bool exportOnly = false}) async {
+  Future<void> _refreshNativeAccounts({
+    bool exportOnly = false,
+    String? only,
+  }) async {
     final rpc = _openListRpc;
     if (rpc == null) return;
     // 查询期间可能完成导入、注册或另一次读回。只接受发起查询时已经稳定的同一组授权。
+    final session = _session;
+    final sequence = ++_querySequence;
     final pendingAtStart = _pendingNativeAccounts;
     final sources = {
       for (final item in accounts)
         if (item.backend == StorageBackend.openlist &&
-            !pendingAtStart.containsKey(item.id))
+            (only == null || only == item.id) &&
+            (_protocol || !pendingAtStart.containsKey(item.id)))
           item.id: (
             account: item,
             binding: openListBinding(item.id),
@@ -828,23 +1349,193 @@ class RemoteStorageAccounts with ChangeNotifier {
           ),
     };
     final additions = await _readNativeMounts();
-    if (additions == null || !identical(rpc, _openListRpc)) return;
+    if (additions == null ||
+        session != _session ||
+        !identical(rpc, _openListRpc)) {
+      return;
+    }
     final pending = _pendingNativeAccounts;
+    var rotated = false;
     final updated = accounts.map((item) {
       final source = sources[item.id];
       final binding = openListBinding(item.id);
       if (source == null ||
           binding != source.binding ||
           binding.changing ||
-          binding.retry ||
-          pending.containsKey(item.id) ||
+          (_pendingNativeWrites.containsKey(item.id) && _protocol) ||
+          (!_protocol && (binding.retry || pending.containsKey(item.id))) ||
           (source.time?.earliest == null &&
               _operationTimes[item.id]?.earliest != null) ||
-          !mapEquals(source.account.authorization, item.authorization)) {
+          ((source.account.authUnconfirmed != item.authUnconfirmed ||
+                  source.account.authExchangeId != item.authExchangeId) &&
+              sequence <= (_observations[item.id] ?? 0)) ||
+          !syncValuesEqual(source.account.authorization, item.authorization)) {
         return item;
       }
       final mount = additions[item.id];
       final addition = mount?.addition;
+      if (_protocol && _isTokenAccount(item)) {
+        final id = item.id;
+        if (mount == null) {
+          if (!item.authUnconfirmed &&
+              !_revisions.containsKey(id) &&
+              !exportOnly) {
+            pending.putIfAbsent(id, () => {});
+          }
+          return item;
+        }
+        if (mount.revision < (_revisions[id] ?? 0) ||
+            mount.revision < (_requested[id] ?? 0) ||
+            (mount.revision == _revisions[id] &&
+                sequence < (_observations[id] ?? 0))) {
+          return item;
+        }
+        _observations[id] = sequence;
+        final wasPending = pending.containsKey(id);
+        final attempt = _pendingData[id];
+        final manual = attempt is Map && attempt['manual'] == true;
+        final expected = attempt is Map ? attempt['expected'] : null;
+        if (wasPending &&
+            manual &&
+            mount.revision == expected &&
+            compareAuthorizationHistory(item.authorization, mount.addition) !=
+                1 &&
+            !_matchesGrant(item, mount.addition)) {
+          return item;
+        }
+        final legacy =
+            !wasPending &&
+            !binding.retry &&
+            !item.authUnconfirmed &&
+            !_revisions.containsKey(id) &&
+            mount.revision == 0 &&
+            mount.persisted &&
+            !mount.unconfirmed &&
+            mount.error == null &&
+            mount.usable &&
+            !item.authorization.containsKey('auth_version') &&
+            !mount.addition.containsKey('auth_version') &&
+            _tokenUpdatedAt(mount.addition) == 0 &&
+            _usesAppVersion(item) &&
+            _grant(item.driver, item.authorization) != null;
+        final localObservation =
+            attempt is Map &&
+            attempt['localObservation'] == _observationKey(item);
+        final result =
+            _fromMount(
+              item,
+              mount,
+              legacy: legacy,
+              localObservation: localObservation,
+            ) ??
+            _recoverInterruptedLegacyWrite(item, id, mount, attempt);
+        if (result == null) {
+          // 无法确定来源时禁止自动反写。只有可验证的后代或已落盘的明确意图允许注册。
+          final history = compareAuthorizationHistory(
+            mount.addition,
+            item.authorization,
+          );
+          if (!wasPending &&
+              !mount.unconfirmed &&
+              !item.authUnconfirmed &&
+              history == 1) {
+            pending[id] = {};
+          } else if (!wasPending) {
+            _ambiguous.add(id);
+          }
+          _revisions[id] = mount.revision;
+          if (!mount.persisted) _unpersisted.add(id);
+          return item;
+        }
+        _revisions[id] = mount.revision;
+        _ambiguous.remove(id);
+        if (result.authUnconfirmed &&
+            (!item.authUnconfirmed || localObservation)) {
+          _saveLocalObservation(result);
+        } else if (!result.authUnconfirmed && localObservation) {
+          _clearLocalObservation(id);
+        }
+        final persistedNow = _trackPersistence(id, mount);
+        if (!mount.persisted && !mount.unconfirmed) {
+          final recovery = _committedBase(result, mount);
+          if (recovery != null) {
+            pending.putIfAbsent(id, () => {});
+            _recordRecovery(id, recovery, pending[id]!);
+          }
+        }
+        if (wasPending &&
+            (manual ||
+                attempt is Map &&
+                    (attempt['successor'] != null ||
+                        attempt['uncertain'] == true)) &&
+            !mount.unconfirmed &&
+            mount.persisted &&
+            mount.usable &&
+            mount.state == 'ready' &&
+            mount.error == null &&
+            pending[id]!.isEmpty) {
+          pending.remove(id);
+          rotated = true;
+        }
+        if (mount.persisted &&
+            !mount.unconfirmed &&
+            (persistedNow ||
+                (result.authExchangeSettled &&
+                    (!item.authExchangeSettled ||
+                        item.authExchangeId != result.authExchangeId)) ||
+                (item.authUnconfirmed && !result.authUnconfirmed) ||
+                !_matchesGrant(item, mount.addition))) {
+          rotated = true;
+        }
+        if (!wasPending &&
+            !mount.unconfirmed &&
+            !item.authUnconfirmed &&
+            mount.persisted &&
+            !mount.usable &&
+            !mount.invalid &&
+            mount.error == null) {
+          pending[id] = {};
+        }
+        return result;
+      }
+      if (_protocol && mount != null) {
+        if (mount.revision < (_revisions[item.id] ?? 0)) return item;
+        _revisions[item.id] = mount.revision;
+      }
+      if (item.driver == 'Quark' && mount != null) {
+        final cookie = mount.addition['cookie'] ?? mount.addition['Cookie'];
+        final persistedNow = _trackPersistence(item.id, mount);
+        if (pending.containsKey(item.id) && _protocol) {
+          final intent = _pendingData[item.id];
+          if (intent is Map && intent['manual'] == true) {
+            final confirmed = _confirmedCookie(item, mount, intent);
+            if (confirmed != null && pending[item.id]!.isEmpty) {
+              pending.remove(item.id);
+              rotated = true;
+              return confirmed;
+            }
+          }
+          return item;
+        }
+        if (pending.containsKey(item.id) ||
+            mount.unconfirmed ||
+            cookie is! String ||
+            cookie.trim().isEmpty) {
+          return item;
+        }
+        if (mount.persisted &&
+            (persistedNow || cookie != item.authorization['cookie'])) {
+          rotated = true;
+        }
+        return item.copyWith(
+          authorization: {
+            ...item.authorization,
+            if (_protocol) ...mount.addition,
+            'cookie': cookie,
+          },
+        );
+      }
+      if (pending.containsKey(item.id) || item.authUnconfirmed) return item;
       if (addition == null ||
           (item.driver == '123 Open' &&
               _tokenUpdatedAt(item.authorization) >
@@ -858,6 +1549,11 @@ class RemoteStorageAccounts with ChangeNotifier {
         observedAt: source.time?.earliest,
       );
       source.time?.consume();
+      if (_isTokenAccount(item) &&
+          !_matchesGrant(item, refreshed.authorization) &&
+          !syncValuesEqual(refreshed.authorization, item.authorization)) {
+        rotated = true;
+      }
       if (_usesAppVersion(item) &&
           (mount?.usable == false ||
               (identical(refreshed, item) &&
@@ -867,11 +1563,12 @@ class RemoteStorageAccounts with ChangeNotifier {
       }
       return refreshed;
     }).toList();
-    _writePendingNativeAccounts(pending);
     appdata.settings[remoteStorageAccountsSetting] = updated
         .map((item) => item.toJson())
         .toList();
+    _writePendingNativeAccounts(pending);
     await appdata.saveData(false);
+    if (rotated) _notifyRotation();
     if (exportOnly) return;
     final localIds = {
       ...accounts.map((item) => item.id),
@@ -881,7 +1578,17 @@ class RemoteStorageAccounts with ChangeNotifier {
       (id) => !localIds.contains(id),
     )) {
       try {
-        await rpc.invoke('deleteAccount', {'id': nativeId});
+        if (account(nativeId) != null ||
+            _pendingNativeAccounts.values.any(
+              (ids) => ids.contains(nativeId),
+            )) {
+          continue;
+        }
+        final lifetime = _lifetimes[nativeId];
+        _throwRpcError(await rpc.invoke('deleteAccount', {'id': nativeId}));
+        if (lifetime == _lifetimes[nativeId] && account(nativeId) == null) {
+          _forgetDeleted(nativeId);
+        }
       } catch (_) {}
     }
   }
@@ -907,16 +1614,65 @@ class RemoteStorageAccounts with ChangeNotifier {
     return pending;
   }
 
+  // 与本机账号同一次写入，沿用不参与同步的待注册设置。仅有观察记录时没有 aliases，
+  // 因而不会触发注册。没有本机证据的未确认状态一律按外部保护处理。
+  String _observationKey(StorageAccount value) => _digest(
+    jsonEncode([
+      value.id,
+      value.driver,
+      value.authorization['auth_version'],
+      _grant(value.driver, value.authorization)?.refresh,
+    ]),
+  );
+
+  void _saveLocalObservation(StorageAccount value) {
+    final row = _pendingData[value.id];
+    appdata.settings[appdataPendingOpenListAccountsKey] = {
+      ..._pendingData,
+      value.id: {
+        if (row is Map) ...row,
+        if (row is List) 'aliases': row,
+        'localObservation': _observationKey(value),
+      },
+    };
+  }
+
+  void _clearLocalObservation(String id) {
+    final row = _pendingData[id];
+    if (row is! Map || !row.containsKey('localObservation')) return;
+    final data = Map.of(_pendingData);
+    final rest = Map.of(row)..remove('localObservation');
+    if (rest.isEmpty) {
+      data.remove(id);
+    } else {
+      data[id] = rest;
+    }
+    if (data.isEmpty) {
+      appdata.settings.remove(appdataPendingOpenListAccountsKey);
+    } else {
+      appdata.settings[appdataPendingOpenListAccountsKey] = data;
+    }
+  }
+
   void _writePendingNativeAccounts(
     Map<String, Set<String>> pending, {
     Map<String, Map> migrated = const {},
   }) {
-    if (pending.isEmpty) {
+    final raw = _pendingData;
+    final observations = {
+      for (final entry in raw.entries)
+        if (entry.value is Map &&
+            entry.value['localObservation'] != null &&
+            !pending.containsKey(entry.key) &&
+            account(entry.key)?.authUnconfirmed == true)
+          entry.key: {'localObservation': entry.value['localObservation']},
+    };
+    if (pending.isEmpty && observations.isEmpty) {
       appdata.settings.remove(appdataPendingOpenListAccountsKey);
       return;
     }
-    final raw = _pendingData;
     appdata.settings[appdataPendingOpenListAccountsKey] = {
+      ...observations,
       for (final entry in pending.entries)
         entry.key: switch (migrated[entry.key] ?? raw[entry.key]) {
           final Map attempt => {...attempt, 'aliases': entry.value.toList()},
@@ -925,31 +1681,519 @@ class RemoteStorageAccounts with ChangeNotifier {
     };
   }
 
-  Future<void> _saveNativeAccount(
+  Future<_NativeMount?> _saveNativeAccount(
     OpenListRpcClient rpc,
-    StorageAccount account,
-  ) async {
-    _throwRpcError(
-      await rpc.invoke('saveAccount', {
-        'id': account.id,
-        'driver': account.driver,
-        'name': account.name,
-        'addition': _usesAppVersion(account)
-            ? _nativeGrant(account)
-            : account.authorization,
-      }),
-      driver: account.driver,
+    StorageAccount value, {
+    int? expected,
+    bool mounted = false,
+  }) async {
+    final id = value.id;
+    if (value.authUnconfirmed ||
+        account(id)?.authUnconfirmed == true &&
+            _matchesGrant(value, account(id)!.authorization)) {
+      throw _uncertain;
+    }
+    final lifetime = _lifetimes[id];
+    final raw = value.authorization;
+    final addition = !_protocol && _usesAppVersion(value)
+        ? _nativeGrant(value)
+        : Map<String, dynamic>.of(raw);
+    addition
+      ..remove('auth_revision')
+      ..remove('auth_unconfirmed')
+      ..remove('auth_exchange_id')
+      ..remove('auth_exchange_settled')
+      ..remove('committed_auth_revision')
+      ..remove('committed_auth_version');
+    if (mounted &&
+        value.driver == '123 Open' &&
+        (raw['RefreshToken'] ?? raw['refresh_token'] ?? '') != '' &&
+        (raw['AccessToken'] ?? raw['access_token'] ?? '') == '') {
+      addition
+        ..remove('access_token')
+        ..['AccessToken'] = ''
+        ..['access_token_expires_at'] = 0;
+    }
+    final response = await rpc.invoke('saveAccount', {
+      'id': id,
+      'driver': value.driver,
+      'name': value.name,
+      'addition': addition,
+      if (_protocol) 'expected_auth_revision': expected ?? _revisions[id] ?? 0,
+    });
+    if (lifetime != _lifetimes[id] || !identical(rpc, _openListRpc)) {
+      throw _retiredAccount;
+    }
+    final error = response['error'];
+    if (error is Map) {
+      if (_protocol && error['code'] == 'auth_persist_failed') {
+        _unpersisted.add(id);
+      }
+      throw openListRpcError(
+        error,
+        driver: value.driver,
+        structured: _protocol,
+      );
+    }
+    if (!_protocol) return null;
+    final row = response['data'];
+    if (row is! Map ||
+        row['addition'] is! Map ||
+        (row['id'] != null && row['id'] != id) ||
+        (row['driver'] != null && row['driver'] != value.driver)) {
+      throw _unconfirmed;
+    }
+    final mount = _NativeMount(row, protocol: true);
+    if (mount.revision < (expected ?? _revisions[id] ?? 0) ||
+        (mount.revision == 0 && _isTokenAccount(value))) {
+      throw _conflict;
+    }
+    if (!_isTokenAccount(value)) {
+      _revisions[id] = mount.revision;
+      _trackPersistence(id, mount);
+      if (!mount.persisted ||
+          !mount.usable ||
+          mount.invalid ||
+          mount.unconfirmed) {
+        throw mount.failure;
+      }
+    }
+    return mount;
+  }
+
+  // 升级时 beta.9 可能已轮换且尚未返回。仅在待写摘要、来源、旧凭据排除项
+  // 均吻合时接续原有确认，不使用升级后的发现时间。
+  StorageAccount? _recoverInterruptedLegacyWrite(
+    StorageAccount value,
+    String source,
+    _NativeMount mount,
+    Object? prior,
+  ) {
+    if (!_usesAppVersion(value) ||
+        prior is! Map ||
+        prior['at'] is! int ||
+        prior['old'] is! List ||
+        (prior['source'] ?? value.id) != source ||
+        prior['version'] != _tokenUpdatedAt(value.authorization) ||
+        _tokenUpdatedAt(mount.addition) > 0 ||
+        mount.addition.containsKey('auth_version')) {
+      return null;
+    }
+    final expected = _grant(value.driver, value.authorization);
+    final actual = _grant(value.driver, mount.addition);
+    if (expected == null ||
+        actual == null ||
+        prior['target'] != _grantFingerprint(value.driver, expected)) {
+      return null;
+    }
+    final old = prior['old'] as List;
+    if (old.contains(_grantFingerprint(value.driver, actual)) ||
+        (actual.refresh != expected.refresh &&
+            old.contains(_digest(actual.refresh))) ||
+        (actual.access.isNotEmpty && old.contains(_digest(actual.access))) ||
+        !_isNativeRotation(value, expected, actual, mount.addition)) {
+      return null;
+    }
+    return applyNativeAuthorization(
+      value,
+      mount.addition,
+      observedAt: prior['at'] as int,
     );
   }
 
-  Future<void> _ensureAccountInitialized(String id) async {
+  // 只记录内核实际提交的中间版本。设备重启后必须同时核对版本和序号。
+  Map<String, dynamic>? _committedBase(
+    StorageAccount successor,
+    _NativeMount mount,
+  ) {
+    final revision = mount.committedRevision;
+    final version = mount.committedVersion;
+    final history = authorizationHistory(successor.authorization);
+    if (mount.persisted ||
+        mount.unconfirmed ||
+        revision == null ||
+        revision <= 0 ||
+        revision >= mount.revision ||
+        version == null ||
+        version.isEmpty ||
+        history == null ||
+        !history.parents.contains(version) ||
+        history.version != mount.addition['auth_version'] ||
+        !_matchesGrant(successor, mount.addition)) {
+      return null;
+    }
+    return {
+      'committedRevision': revision,
+      'committedVersion': version,
+      'successor': history.version,
+    };
+  }
+
+  void _recordRecovery(
+    String id,
+    Map<String, dynamic> recovery,
+    Set<String> aliases,
+  ) {
+    final prior = _pendingData[id];
+    appdata.settings[appdataPendingOpenListAccountsKey] = {
+      ..._pendingData,
+      id: {
+        if (prior is Map) ...prior,
+        ...recovery,
+        'aliases': aliases.toList(),
+      },
+    };
+  }
+
+  Future<void> _quiesceAliases(
+    OpenListRpcClient rpc,
+    String id,
+    Set<String> aliases,
+    bool Function() superseded,
+  ) async {
+    for (final alias in aliases) {
+      if (alias == id ||
+          account(alias) != null ||
+          !await appdata.waitForQueuedDataSaves()) {
+        throw _conflict;
+      }
+      await _cancelStores(alias);
+      _tasks[alias]?.cancelOutstanding();
+      try {
+        await _pendingNativeWrites[alias];
+      } on RemoteStorageException {
+        // 最终状态以下面排空后的账户查询为准。
+      }
+      if (superseded() ||
+          account(alias) != null ||
+          _pendingNativeAccounts[id]?.contains(alias) != true) {
+        throw _conflict;
+      }
+      if (!_protocol) {
+        final tasks = _tasks[alias];
+        if (tasks != null && !await tasks.drain(const Duration(seconds: 10))) {
+          throw _uncertain;
+        }
+        if (superseded() || account(alias) != null) throw _conflict;
+        continue;
+      }
+      final response = await rpc.invoke('quiesceAccount', {'accountId': alias});
+      _throwRpcError(response);
+      final data = response['data'];
+      if (data is! Map ||
+          data['quiesced'] != true ||
+          superseded() ||
+          account(alias) != null) {
+        throw _unconfirmed;
+      }
+      final tasks = _tasks[alias];
+      if (tasks != null && !await tasks.drain(const Duration(seconds: 10))) {
+        throw _uncertain;
+      }
+    }
+  }
+
+  /// 持久化条件写的基线，直到回执或重启后的同一版本证明保存完成。
+  Future<StorageAccount?> _registerProtocol(
+    OpenListRpcClient rpc,
+    StorageAccount value,
+    Set<String> aliases,
+    bool Function() superseded,
+  ) async {
+    final id = value.id;
+    final mounts = await _readNativeMounts();
+    if (superseded()) return null;
+    if (mounts == null) throw _unconfirmed;
+    final prior = _pendingData[id];
+    final manual = prior is Map && prior['manual'] == true;
+    var base = prior is Map ? prior['expected'] : null;
+    final current = mounts[id];
+    final revision = current?.revision ?? 0;
+    if (revision < (_revisions[id] ?? 0) || revision < (_requested[id] ?? 0)) {
+      throw _conflict;
+    }
+    // 崩溃时数据库可能仍是发出兑换前的未确认 A。仅允许不同刷新令牌的
+    // 已救回后继 B 以确切 A 为条件写入，绝不重新发出 A。
+    final repairing = prior is Map && prior['successor'] != null;
+    final matchesCommit =
+        repairing &&
+        current != null &&
+        current.persisted &&
+        prior['successor'] == value.authorization['auth_version'] &&
+        prior['committedRevision'] == revision &&
+        (current.committedRevision == null ||
+            current.committedRevision == revision) &&
+        (current.committedVersion == null ||
+            current.committedVersion == prior['committedVersion']) &&
+        prior['committedVersion'] == current.addition['auth_version'] &&
+        compareAuthorizationHistory(current.addition, value.authorization) == 1;
+    if (matchesCommit) {
+      if (!_differentRefresh(value, current)) throw _uncertain;
+      base = revision;
+    }
+    var target = value;
+    for (final source in [id, ...aliases]) {
+      if (source != id && account(source) != null) throw _conflict;
+      final mount = mounts[source];
+      if (mount == null) continue;
+      if (!mount.persisted) {
+        _unpersisted.add(id);
+        throw mount.failure;
+      }
+      final order = compareAuthorizationHistory(
+        target.authorization,
+        mount.addition,
+      );
+      if (mount.unconfirmed &&
+          (!_differentRefresh(target, mount) || (order != -1 && !manual))) {
+        if (source == id && _matchesGrant(target, mount.addition)) {
+          _replaceAccount(
+            target.copyWith(
+              authUnconfirmed: true,
+              status: StorageAuthorizationStatus.unknown,
+            ),
+          );
+          await appdata.saveData(false);
+        }
+        throw _uncertain;
+      }
+      // 已验证为不同刷新凭据的后继或手工换绑，不能再从未确认挂载选回旧授权。
+      if (mount.unconfirmed) continue;
+      final matched =
+          _fromMount(target, mount) ??
+          _recoverInterruptedLegacyWrite(target, source, mount, prior);
+      // 旧别名和当前挂载都不可被祖先、同版异凭据或分叉覆盖。
+      if (order == 1 && matched == null) throw _conflict;
+      if (order == 0 &&
+          (target.authorization['auth_version'] !=
+                  mount.addition['auth_version'] ||
+              !_matchesGrant(target, mount.addition))) {
+        throw _conflict;
+      }
+      if (source != id &&
+          !manual &&
+          matched == null &&
+          order == null &&
+          (target.authorization.containsKey('auth_version') ||
+              mount.addition.containsKey('auth_version')) &&
+          !_matchesGrant(target, mount.addition)) {
+        throw _conflict;
+      }
+      if (matched != null &&
+          (order == 1 ||
+              !manual ||
+              revision != base ||
+              _matchesGrant(value, mount.addition))) {
+        target = matched;
+      }
+    }
+    for (final source in [id, ...aliases]) {
+      final mount = mounts[source];
+      if (mount != null &&
+          compareAuthorizationHistory(target.authorization, mount.addition) ==
+              1) {
+        throw _conflict;
+      }
+    }
+    final confirmed =
+        current != null &&
+        _matchesGrant(target, current.addition) &&
+        _fromMount(target, current) != null;
+    if (confirmed &&
+        current.usable &&
+        !current.unconfirmed &&
+        current.state == 'ready' &&
+        current.error == null) {
+      _revisions[id] = revision;
+      _trackPersistence(id, current);
+      return target;
+    }
+    if (confirmed &&
+        (current.invalid || current.error == 'auth_refresh_uncertain')) {
+      if (!syncValuesEqual(value.authorization, target.authorization)) {
+        _replaceAccount(target);
+        await appdata.saveData(false);
+      }
+      throw current.failure;
+    }
+    if (base is int && base != revision && !confirmed) throw _conflict;
+    if (repairing && !confirmed && !matchesCommit) throw _conflict;
+    if (target.authUnconfirmed) throw _uncertain;
+    if (prior is Map &&
+        prior['uncertain'] == true &&
+        !(confirmed &&
+            target.authExchangeSettled &&
+            current.settled &&
+            current.exchangeId == target.authExchangeId)) {
+      throw openListRpcError({
+        'code': 'auth_refresh_uncertain',
+      }, structured: true);
+    }
+    // 旧别名上的刷新也必须先落到本机，不能在重启后再次消耗旧令牌。
+    if (!syncValuesEqual(target.authorization, value.authorization)) {
+      _replaceAccount(target);
+      await appdata.saveData(false);
+      _notifyRotation();
+      return null;
+    }
+    final attempt = {
+      if (repairing) ...prior,
+      'aliases': aliases.toList(),
+      'expected': revision,
+      if (manual) 'manual': true,
+    };
+    appdata.settings[appdataPendingOpenListAccountsKey] = {
+      ..._pendingData,
+      id: attempt,
+    };
+    await appdata.saveData(false);
+    if (superseded() || aliases.any((alias) => account(alias) != null)) {
+      throw _conflict;
+    }
+    _NativeMount? receipt;
+    try {
+      receipt = await _saveNativeAccount(
+        rpc,
+        target,
+        expected: revision,
+        mounted: current != null,
+      );
+    } on RemoteStorageException catch (error) {
+      if (superseded()) return null;
+      final failureBinding = openListBinding(id);
+      if (error.code == 'auth_refresh_uncertain') {
+        _saveLocalObservation(target);
+        _replaceAccount(
+          target.copyWith(
+            authExchangeId: '',
+            authUnconfirmed: true,
+            status: StorageAuthorizationStatus.unknown,
+          ),
+        );
+        appdata.settings[appdataPendingOpenListAccountsKey] = {
+          ..._pendingData,
+          id: {
+            ...attempt,
+            'uncertain': true,
+            'localObservation': _observationKey(target),
+          },
+        };
+        await appdata.saveData(false);
+      }
+      if (_needsAuthCheck(error.code) && error.code != 'auth_conflict') {
+        final latest = (await _readNativeMounts())?[id];
+        if (openListBinding(id) == failureBinding &&
+            latest != null &&
+            latest.revision >= revision &&
+            syncValuesEqual(account(id)?.authorization, target.authorization) &&
+            setEquals(_pendingNativeAccounts[id], aliases)) {
+          final recovered = _fromMount(target, latest);
+          if (recovered != null) {
+            final recovery = _committedBase(recovered, latest);
+            if (recovery != null) _recordRecovery(id, recovery, aliases);
+            _revisions[id] = latest.revision;
+            _trackPersistence(id, latest);
+            if (recovered.authUnconfirmed) _saveLocalObservation(recovered);
+            _replaceAccount(recovered);
+            await appdata.saveData(false);
+          }
+        }
+      }
+      rethrow;
+    }
+    if (superseded()) return null;
+    if (receipt == null) throw _unconfirmed;
+    final saved = _fromMount(target, receipt, receipt: true);
+    if (saved == null ||
+        receipt.revision < (_revisions[id] ?? 0) ||
+        receipt.revision < (_requested[id] ?? 0)) {
+      throw _conflict;
+    }
+    _revisions[id] = receipt.revision;
+    _trackPersistence(id, receipt);
+    if (receipt.unconfirmed ||
+        !receipt.persisted ||
+        !receipt.usable ||
+        receipt.invalid ||
+        receipt.state != 'ready' ||
+        receipt.error != null) {
+      final recovery = _committedBase(saved, receipt);
+      if (recovery != null) _recordRecovery(id, recovery, aliases);
+      if (saved.authUnconfirmed) _saveLocalObservation(saved);
+      _replaceAccount(saved);
+      await appdata.saveData(false);
+      if (!manual &&
+          !receipt.unconfirmed &&
+          receipt.persisted &&
+          !_matchesGrant(value, saved.authorization)) {
+        _notifyRotation();
+      }
+      throw receipt.failure;
+    }
+    return saved;
+  }
+
+  void _replaceAccount(StorageAccount value) {
+    appdata.settings[remoteStorageAccountsSetting] = [
+      for (final item in accounts)
+        (item.id == value.id ? value : item).toJson(),
+    ];
+  }
+
+  Future<bool> _ensureAccountInitialized(
+    String id,
+    bool readOnly,
+    void Function() checkBinding,
+  ) async {
+    checkBinding();
     await ensureInitialized();
+    checkBinding();
+    final tasks = _tasks[id];
+    if (tasks != null && tasks.needsConfirmation) {
+      tasks.resumeChecks();
+      throw _uncertain;
+    }
+    if (_afterSession.contains(id)) {
+      if (tasks?.busy == true) throw _uncertain;
+      await _refreshNativeAccounts(exportOnly: true, only: id);
+      checkBinding();
+      _afterSession.remove(id);
+    }
+    var checked = false;
+    final existing = _recoveries[id];
+    if (existing != null) {
+      await existing;
+      checked = true;
+    }
+    if (_protocol &&
+        (account(id)?.authUnconfirmed == true || _unpersisted.contains(id))) {
+      await _refreshNativeAccounts(exportOnly: true, only: id);
+      checkBinding();
+    }
+    if (!checked &&
+        readOnly &&
+        _canCheckBaidu(id) &&
+        (_pendingNativeAccounts.containsKey(id) ||
+            account(id)?.authUnconfirmed == true ||
+            account(id)?.authorizationIsKnownInvalid == true ||
+            _ambiguous.contains(id))) {
+      await _recoverBaidu(id);
+      checked = true;
+      checkBinding();
+    }
+    if (_ambiguous.contains(id)) throw _conflict;
+    if (_unpersisted.contains(id) && !_pendingNativeAccounts.containsKey(id)) {
+      throw openListRpcError({'code': 'auth_persist_failed'}, structured: true);
+    }
+    if (account(id)?.authUnconfirmed == true) throw _uncertain;
     final rpc = _openListRpc;
     if (rpc != null &&
-        (_pendingData.containsKey(id) ||
+        (_pendingNativeAccounts.containsKey(id) ||
             _pendingNativeWrites.containsKey(id))) {
       await _registerPendingNativeAccount(rpc, id);
     }
+    checkBinding();
+    return checked;
   }
 
   Future<void> _registerPendingNativeAccount(OpenListRpcClient rpc, String id) {
@@ -982,6 +2226,36 @@ class RemoteStorageAccounts with ChangeNotifier {
     if (superseded()) return null;
     if (before == null) throw _unconfirmed;
     final target = _grantFingerprint(value.driver, expected);
+    if (prior is Map && prior['activeAliases'] is Map) {
+      final active = prior['activeAliases'] as Map;
+      for (final alias in pendingAliases) {
+        final entry = active[alias];
+        if (entry is! Map) continue;
+        final raw = before[alias]?.addition;
+        final actual = raw == null ? null : _grant(value.driver, raw);
+        if (raw == null || actual == null) throw _unconfirmed;
+        if (entry['original'] == _grantFingerprint(value.driver, actual)) {
+          continue;
+        }
+        if (entry['original'] != target ||
+            !_isNativeRotation(value, expected, actual, raw)) {
+          throw _conflict;
+        }
+        final recovered = applyNativeAuthorization(
+          value,
+          raw,
+          observedAt: entry['at'] as int?,
+        );
+        _replaceAccount(recovered);
+        appdata.settings[appdataPendingOpenListAccountsKey] = {
+          ..._pendingData,
+          id: {...prior, 'activeAliases': Map.of(active)..remove(alias)},
+        };
+        await appdata.saveData(false);
+        _notifyRotation();
+        return null;
+      }
+    }
     final version = _tokenUpdatedAt(value.authorization);
     final resumed =
         prior is Map &&
@@ -1027,7 +2301,7 @@ class RemoteStorageAccounts with ChangeNotifier {
           mount.addition,
           observedAt: at,
         );
-        if (!mapEquals(recovered.authorization, value.authorization)) {
+        if (!syncValuesEqual(recovered.authorization, value.authorization)) {
           appdata.settings[remoteStorageAccountsSetting] = [
             for (final item in accounts)
               (item.id == id ? recovered : item).toJson(),
@@ -1079,21 +2353,61 @@ class RemoteStorageAccounts with ChangeNotifier {
     return (mount.addition, observedAt);
   }
 
+  StorageAccount? _confirmedCookie(
+    StorageAccount item,
+    _NativeMount mount,
+    Map intent,
+  ) {
+    if (!mount.persisted ||
+        !mount.usable ||
+        mount.unconfirmed ||
+        mount.error != null ||
+        mount.state != 'ready') {
+      return null;
+    }
+    final cookie = mount.addition['cookie'];
+    if (cookie is! String || cookie.trim().isEmpty) return null;
+    final expected = intent['expected'];
+    final version = intent['cookieVersion'];
+    if (cookie != item.authorization['cookie'] &&
+        (expected is! int ||
+            mount.revision <= expected ||
+            version == null ||
+            item.authorization['auth_version'] != version ||
+            compareAuthorizationHistory(item.authorization, mount.addition) !=
+                1)) {
+      return null;
+    }
+    return item.copyWith(
+      authorization: mount.addition,
+      clearStatusMessage: true,
+    );
+  }
+
   Future<void> _applyPendingNativeAccount(
     OpenListRpcClient rpc,
     String id,
   ) async {
+    final quiesced = <String>{};
+    final session = _session;
     while (true) {
+      if (session != _session) throw _retiredAccount;
       final pendingAliases = _pendingNativeAccounts[id];
       final value = account(id);
       if (pendingAliases == null || value == null) return;
+      if (_retired.contains(id)) throw _retiredAccount;
+      if (value.authUnconfirmed) throw _uncertain;
+      final lifetime = _lifetimes[id];
       _operationTimes.remove(id);
 
       bool superseded() {
         final current = account(id);
-        return current == null ||
+        return session != _session ||
+            current == null ||
+            lifetime != _lifetimes[id] ||
+            current.authUnconfirmed != value.authUnconfirmed ||
             current.name != value.name ||
-            !mapEquals(current.authorization, value.authorization) ||
+            !syncValuesEqual(current.authorization, value.authorization) ||
             !setEquals(_pendingNativeAccounts[id], pendingAliases);
       }
 
@@ -1101,10 +2415,74 @@ class RemoteStorageAccounts with ChangeNotifier {
           ? _grant(value.driver, value.authorization)
           : null;
       var registered = value;
+      StorageAccount? receipt;
+      final prior = _pendingData[id];
+      final manual = prior is Map && prior['manual'] == true;
+      final retryPersistence = _unpersisted.contains(id);
+      var mounted = false;
       Map<String, dynamic>? addition;
       int? observedAt;
       try {
-        if (expected != null) {
+        if (pendingAliases.isNotEmpty) {
+          final remaining = pendingAliases.difference(quiesced);
+          await _quiesceAliases(rpc, id, remaining, superseded);
+          quiesced.addAll(remaining);
+          if (value.driver == 'Quark') {
+            final mounts = await _readNativeMounts();
+            if (mounts == null || superseded()) throw _conflict;
+            for (final alias in pendingAliases) {
+              final old = mounts[alias];
+              if (old == null) continue;
+              if (!old.persisted || old.unconfirmed) throw old.failure;
+              final cookie = old.addition['cookie'];
+              if (!manual && cookie is String && cookie.isNotEmpty) {
+                registered = registered.copyWith(
+                  authorization: {
+                    ...registered.authorization,
+                    'cookie': cookie,
+                  },
+                );
+              }
+            }
+          }
+        }
+        if (_protocol && manual && value.driver == 'Quark') {
+          final current = (await _readNativeMounts())?[id];
+          if (superseded()) continue;
+          final base = prior['expected'];
+          if (current != null) {
+            receipt = _confirmedCookie(value, current, prior);
+            if (receipt != null) {
+              _revisions[id] = current.revision;
+              _trackPersistence(id, current);
+            } else if (!current.persisted ||
+                current.unconfirmed ||
+                base != current.revision) {
+              throw _conflict;
+            }
+          } else if (base != null && base != 0) {
+            throw _conflict;
+          }
+          if (receipt == null) {
+            final saved = await _saveNativeAccount(
+              rpc,
+              value,
+              expected: base as int?,
+            );
+            receipt = saved == null
+                ? null
+                : _confirmedCookie(value, saved, prior);
+            if (receipt == null) throw _unconfirmed;
+          }
+        } else if (_protocol && _isTokenAccount(value)) {
+          receipt = await _registerProtocol(
+            rpc,
+            value,
+            pendingAliases,
+            superseded,
+          );
+          if (receipt == null) continue;
+        } else if (expected != null) {
           final result = await _registerGrant(
             rpc,
             value,
@@ -1118,6 +2496,7 @@ class RemoteStorageAccounts with ChangeNotifier {
           // 仅 123 的内核版本可参与择新。
           if (value.driver == '123 Open' && !openListBinding(id).retry) {
             final additions = await _readNativeMounts();
+            mounted = additions?[id] != null;
             for (final sourceId in [id, ...pendingAliases]) {
               final latest = additions?[sourceId]?.addition;
               if (latest != null &&
@@ -1128,21 +2507,31 @@ class RemoteStorageAccounts with ChangeNotifier {
             }
           }
           if (superseded()) continue;
-          await _saveNativeAccount(rpc, registered);
-          final mount = (await _readNativeMounts())?[id];
+          final savedMount = await _saveNativeAccount(
+            rpc,
+            registered,
+            mounted: mounted || manual,
+          );
+          final mount = savedMount ?? (await _readNativeMounts())?[id];
           if (mount == null || !mount.usable) throw _unconfirmed;
           addition = mount.addition;
         }
       } on RemoteStorageException {
-        if (superseded()) continue;
+        // 新协议可能已将失败回执中的轮换写回。不能把自己的更新视作新请求再次提交。
+        if (!_protocol && superseded()) continue;
         rethrow;
       }
       if (superseded()) continue;
-      final updated = applyNativeAuthorization(
-        account(id)!,
-        addition,
-        observedAt: observedAt,
-      );
+      if (pendingAliases.any((alias) => account(alias) != null)) {
+        throw _conflict;
+      }
+      final updated =
+          receipt ??
+          applyNativeAuthorization(
+            account(id)!,
+            addition!,
+            observedAt: observedAt,
+          );
       appdata.settings[remoteStorageAccountsSetting] = [
         for (final item in accounts) (item.id == id ? updated : item).toJson(),
       ];
@@ -1151,7 +2540,7 @@ class RemoteStorageAccounts with ChangeNotifier {
       try {
         await appdata.saveData(false);
       } catch (_) {
-        if (!_pendingData.containsKey(id) && account(id) != null) {
+        if (!_pendingNativeAccounts.containsKey(id) && account(id) != null) {
           appdata.settings[appdataPendingOpenListAccountsKey] = {
             ..._pendingData,
             id: attempt,
@@ -1159,11 +2548,18 @@ class RemoteStorageAccounts with ChangeNotifier {
         }
         rethrow;
       }
+      if (_isTokenAccount(value) &&
+          ((_protocol && manual) ||
+              (prior is Map && prior['successor'] != null) ||
+              retryPersistence ||
+              !_matchesGrant(value, updated.authorization))) {
+        _notifyRotation();
+      }
       final binding = _openListBindings[id];
       if (binding != null &&
           binding.retry &&
           binding.writes == 0 &&
-          !_pendingData.containsKey(id)) {
+          !_pendingNativeAccounts.containsKey(id)) {
         _openListBindings[id] = (
           version: binding.version,
           writes: 0,
@@ -1176,8 +2572,14 @@ class RemoteStorageAccounts with ChangeNotifier {
         if (account(alias) != null) continue;
         try {
           await _cancelStores(alias);
-          if (account(alias) == null) {
-            await rpc.invoke('deleteAccount', {'id': alias});
+          if (account(alias) == null &&
+              account(id) != null &&
+              lifetime == _lifetimes[id]) {
+            final aliasLifetime = _lifetimes[alias];
+            _throwRpcError(await rpc.invoke('deleteAccount', {'id': alias}));
+            if (aliasLifetime == _lifetimes[alias] && account(alias) == null) {
+              _forgetDeleted(alias);
+            }
           }
         } on RemoteStorageException {
           // 未能清理的旧挂载在下次初始化时重试。
@@ -1190,11 +2592,27 @@ class RemoteStorageAccounts with ChangeNotifier {
   Future<void> mergeImportedSettings(
     Object? raw, {
     List<StorageAccount>? localBeforeImport,
+    Object? librariesBeforeImport,
   }) async {
     if (raw is! List) return;
     final incoming = raw
         .whereType<Map>()
-        .map((item) => StorageAccount.fromJson(item))
+        .map((item) {
+          final account = StorageAccount.fromJson(item);
+          for (final key in [
+            'auth_revision',
+            'committed_auth_revision',
+            'committed_auth_version',
+            'auth_unconfirmed',
+            'auth_exchange_id',
+            'auth_exchange_settled',
+          ]) {
+            if (account.authorization.containsKey(key)) {
+              account.authorization.remove(key);
+            }
+          }
+          return account;
+        })
         .where((item) => item.isConfigured)
         .toList();
     final local = localBeforeImport ?? accounts;
@@ -1207,6 +2625,26 @@ class RemoteStorageAccounts with ChangeNotifier {
       preservedLocalIds: _syncLocationAccountIds(),
     );
     final mergedIds = merged.map((item) => item.id).toSet();
+    final rejectedIds = incoming
+        .where(
+          (remote) =>
+              !mergedIds.contains(remote.id) && !aliases.containsKey(remote.id),
+        )
+        .map((a) => a.id)
+        .toSet();
+    final protectedIds = {
+      for (final item in local)
+        if (mergedIds.contains(item.id) &&
+            incoming.any(
+              (other) =>
+                  (rejectedIds.contains(other.id) &&
+                      other.driver == item.driver &&
+                      _accountNameKey(other.name) ==
+                          _accountNameKey(item.name)) ||
+                  (other.id == item.id && other.authUnconfirmed),
+            ))
+          item.id,
+    };
     final removed = local
         .where(
           (item) =>
@@ -1224,9 +2662,19 @@ class RemoteStorageAccounts with ChangeNotifier {
     for (final value in openListAccounts) {
       final existing = _accountById(local, value.id);
       if (existing == null ||
+          existing.authExchangeId != value.authExchangeId ||
+          existing.authExchangeSettled != value.authExchangeSettled ||
           existing.driver != value.driver ||
+          existing.authUnconfirmed != value.authUnconfirmed ||
+          (value.authUnconfirmed &&
+              incoming.any(
+                (remote) =>
+                    remote.id == value.id &&
+                    remote.authUnconfirmed &&
+                    mergeExchangeEvidence(value, remote) != null,
+              )) ||
           replacedIds.contains(value.id) ||
-          !mapEquals(existing.authorization, value.authorization)) {
+          !syncValuesEqual(existing.authorization, value.authorization)) {
         changedBindings.add(value.id);
       }
     }
@@ -1238,15 +2686,42 @@ class RemoteStorageAccounts with ChangeNotifier {
         if (_accountById(local, entry.key)?.backend == StorageBackend.openlist)
           entry.key,
     };
+    // 回滚只复原本次导入触及的绑定和设置，生命周期始终前进。
+    final previousTimes = {for (final id in bindings) id: _operationTimes[id]};
+    final wasRetired = _retired.intersection(bindings);
+    final wasAmbiguous = _ambiguous.intersection(bindings);
+    const keys = [
+      remoteStorageAccountsSetting,
+      appdataPendingOpenListAccountsKey,
+      remoteLibrariesSetting,
+      'syncRemoteLocation',
+      'backupRemoteLocation',
+    ];
+    final before = {
+      for (final key in keys)
+        if (appdata.settings.containsKey(key)) key: appdata.settings[key],
+    };
+    final written = <String, Object?>{};
+    final busyAliases = {
+      for (final entry in remapped)
+        if (!_protocol &&
+            (_tasks[entry.key]?.busy == true ||
+                _operationTimes[entry.key]?.earliest != null))
+          entry.key: _operationTimes[entry.key]?.earliest,
+    };
     _updateOpenListBindings(bindings, starting: true);
+    final epochs = {for (final id in bindings) id: openListBinding(id).version};
     var committed = false;
     try {
       for (final entry in remapped) {
-        if (!openListIds.contains(entry.value)) await _cancelStores(entry.key);
+        if (_accountById(local, entry.key) != null) {
+          _retire(entry.key);
+          await _cancelStores(entry.key);
+        }
       }
       for (final item in removed) {
+        _retire(item.id);
         await _cancelStores(item.id);
-        _readSchedulers.remove('${App.dataPath}:${item.id}');
       }
       final pending = _pendingNativeAccounts;
       final migrated = <String, Map>{};
@@ -1258,7 +2733,30 @@ class RemoteStorageAccounts with ChangeNotifier {
           },
       };
       for (final id in changedBindings) {
+        _retired.remove(id);
+        _ambiguous.remove(id);
+        final target = _accountById(merged, id)!;
+        final existing = _accountById(local, id);
+        if (target.authUnconfirmed) _clearLocalObservation(id);
+        if (existing != null &&
+            !replacedIds.contains(id) &&
+            _matchesGrant(existing, target.authorization) &&
+            (target.authUnconfirmed || _revisions.containsKey(id))) {
+          continue;
+        }
+        // 首次导入的未确认账号只保留身份和引用，不登记自动挂载意图。
+        if (_accountById(merged, id)?.authUnconfirmed == true &&
+            !replacedIds.contains(id)) {
+          pending.remove(id);
+          continue;
+        }
         pending.putIfAbsent(id, () => {});
+        if (_protocol ||
+            _pendingData[id] is Map && _pendingData[id]['uncertain'] == true) {
+          migrated[id] = {
+            if (_revisions[id] != null) 'expected': _revisions[id],
+          };
+        }
       }
       for (final entry in remapped) {
         if (openListIds.contains(entry.value)) {
@@ -1277,6 +2775,26 @@ class RemoteStorageAccounts with ChangeNotifier {
               };
             }
           }
+          final original = _accountById(local, entry.key);
+          if (original != null &&
+              _usesAppVersion(original) &&
+              busyAliases.containsKey(entry.key)) {
+            final grant = _grant(original.driver, original.authorization);
+            final priorTarget = migrated[entry.value] ?? {};
+            migrated[entry.value] = {
+              ...priorTarget,
+              'activeAliases': {
+                if (priorTarget['activeAliases'] is Map)
+                  ...priorTarget['activeAliases'] as Map,
+                entry.key: {
+                  'original': grant == null
+                      ? null
+                      : _grantFingerprint(original.driver, grant),
+                  'at': busyAliases[entry.key],
+                },
+              },
+            };
+          }
           final oldAliases = pending.remove(entry.key);
           pending[entry.value]!.addAll({entry.key, ...?oldAliases});
         }
@@ -1285,6 +2803,22 @@ class RemoteStorageAccounts with ChangeNotifier {
       removedNativeIds
         ..removeAll(openListIds)
         ..removeAll(pending.values.expand((ids) => ids));
+      if (protectedIds.isNotEmpty && librariesBeforeImport is List) {
+        final keep = librariesBeforeImport
+            .whereType<Map>()
+            .where((row) => protectedIds.contains(row['accountId']))
+            .toList();
+        final libraries = appdata.settings[remoteLibrariesSetting];
+        if (libraries is List) {
+          appdata.settings[remoteLibrariesSetting] = [
+            ...keep,
+            for (final row in libraries.whereType<Map>())
+              if (!rejectedIds.contains(row['accountId']) &&
+                  !keep.any((old) => old['id'] == row['id']))
+                row,
+          ];
+        }
+      }
       _remapAccountReferences(aliases);
       final backupLocation = appdata.settings['backupRemoteLocation'];
       if (backupLocation is Map &&
@@ -1295,8 +2829,14 @@ class RemoteStorageAccounts with ChangeNotifier {
           .map((item) => item.toJson())
           .toList();
       _writePendingNativeAccounts(pending, migrated: migrated);
+      for (final key in keys) {
+        written[key] = appdata.settings[key];
+      }
       await appdata.saveData(false);
       committed = true;
+      for (final item in removed) {
+        _readSchedulers.remove('${App.dataPath}:${item.id}');
+      }
 
       final rpc = _openListRpc;
       if (_openListReady && rpc != null) {
@@ -1306,11 +2846,54 @@ class RemoteStorageAccounts with ChangeNotifier {
       }
       notifyListeners();
     } finally {
+      if (!committed) {
+        for (final key in written.keys) {
+          if (!identical(appdata.settings[key], written[key])) continue;
+          if (before.containsKey(key)) {
+            appdata.settings[key] = before[key];
+          } else {
+            appdata.settings.remove(key);
+          }
+        }
+        for (final id in bindings) {
+          if (epochs[id] != openListBinding(id).version) continue;
+          _retire(id);
+          if (!wasRetired.contains(id)) _retired.remove(id);
+          if (wasAmbiguous.contains(id)) _ambiguous.add(id);
+          final times = previousTimes[id];
+          if (times != null) _operationTimes.putIfAbsent(id, () => times);
+          _recoveries.remove(id);
+          _readbacks.remove(id);
+        }
+      }
       _updateOpenListBindings(
         bindings,
         starting: false,
         retry: committed ? false : null,
       );
+    }
+  }
+
+  /// 外层导入恢复旧设置后，仅重新启用这次实际恢复的账号，不复用已取消的 store。
+  void restoreImportedBindings(List<StorageAccount> previous) {
+    for (final item in previous) {
+      final id = item.id;
+      if (!_retired.contains(id) ||
+          openListBinding(id).changing ||
+          !syncValuesEqual(account(id)?.toJson(), item.toJson())) {
+        continue;
+      }
+      _retired.remove(id);
+      _recoveries.remove(id);
+      _readbacks.remove(id);
+      if (_openListReady &&
+          !_revisions.containsKey(id) &&
+          item.backend == StorageBackend.openlist &&
+          !item.authUnconfirmed) {
+        _writePendingNativeAccounts(
+          _pendingNativeAccounts..putIfAbsent(id, () => {}),
+        );
+      }
     }
   }
 
@@ -1384,7 +2967,12 @@ class RemoteStorageAccounts with ChangeNotifier {
   );
 }
 
-// 这四个驱动不会持久化 token_updated_at。应用快照记录版本，内核只接收驱动字段。
+// beta.9 的四个驱动不保存授权时间，123 另有内核时间。
+bool _isTokenAccount(StorageAccount account) =>
+    _usesAppVersion(account) ||
+    (account.backend == StorageBackend.openlist &&
+        account.driver == '123 Open');
+
 bool _usesAppVersion(StorageAccount account) =>
     account.backend == StorageBackend.openlist &&
     const {
@@ -1404,6 +2992,9 @@ Map<String, dynamic> _nativeGrant(StorageAccount account) {
   }
   // UpdateStorage 在旧驱动上反序列化，缺字段会留下旧账号的访问令牌。
   if (account.driver == 'BaiduNetdisk') auth['AccessToken'] ??= '';
+  auth
+    ..remove('auth_version')
+    ..remove('auth_parents');
   return auth;
 }
 
@@ -1424,7 +3015,270 @@ String _grantFingerprint(String driver, _Grant grant) => _digest(
   ]),
 );
 
-typedef _NativeMount = ({Map<String, dynamic> addition, bool usable});
+/// Core 成功回执使用空字符串，旧桥接也可能省略该字段或返回 null。
+String? openListRefreshErrorCode(Map<Object?, Object?> row) {
+  final code = row['refresh_error_code']?.toString().trim();
+  return code == null || code.isEmpty ? null : code;
+}
+
+String _exchangeId(Map row) => row['auth_exchange_id'] is String
+    ? (row['auth_exchange_id'] as String).trim()
+    : '';
+
+class _NativeMount {
+  _NativeMount(Map row, {required bool protocol})
+    : addition = Map<String, dynamic>.from(row['addition'] as Map)
+        ..remove('auth_revision'),
+      usable =
+          row['disabled'] != true &&
+          (!row.containsKey('status') || row['status'] == 'work'),
+      revision = protocol && row['auth_revision'] is int
+          ? row['auth_revision'] as int
+          : 0,
+      persisted = !protocol || row['persisted'] == true,
+      state = row['auth_state']?.toString(),
+      exchangeId = _exchangeId(row),
+      settled =
+          row['auth_exchange_settled'] == true && _exchangeId(row).isNotEmpty,
+      unconfirmed =
+          row['auth_unconfirmed'] == true ||
+          openListRefreshErrorCode(row) == 'auth_refresh_uncertain',
+      committedRevision = row['committed_auth_revision'] is int
+          ? row['committed_auth_revision'] as int
+          : null,
+      committedVersion = row['committed_auth_version'] as String?,
+      error = openListRefreshErrorCode(row) {
+    if (protocol &&
+        (row['auth_revision'] is! int ||
+            revision < 0 ||
+            row['persisted'] is! bool ||
+            row['disabled'] is! bool ||
+            row['status'] is! String ||
+            !const {
+              'ready',
+              'invalid',
+              'pending',
+              'unknown',
+            }.contains(state))) {
+      throw _unconfirmed;
+    }
+  }
+  final Map<String, dynamic> addition;
+  final bool usable;
+  final int revision;
+  final bool persisted;
+  final bool unconfirmed;
+  final String exchangeId;
+  final bool settled;
+  final int? committedRevision;
+  final String? committedVersion;
+  final String? state;
+  final String? error;
+
+  bool get invalid =>
+      (state == 'invalid' && error == null) ||
+      error == 'invalid_grant' ||
+      error == 'invalid_client';
+
+  RemoteStorageException get failure => openListRpcError({
+    'code': !persisted
+        ? 'auth_persist_failed'
+        : error ??
+              (unconfirmed
+                  ? 'auth_refresh_uncertain'
+                  : invalid
+                  ? 'invalid_grant'
+                  : 'operation_failed'),
+    'message': 'Storage authorization was not updated',
+  }, structured: true);
+}
+
+bool _needsAuthCheck(String? code) => const {
+  'rate_limited',
+  'auth_conflict',
+  'auth_persist_failed',
+  'auth_refresh_uncertain',
+  'auth_service_error',
+  'invalid_grant',
+  'invalid_client',
+}.contains(code);
+
+const _uncertain = RemoteStorageException(
+  'Storage authorization refresh could not be confirmed.',
+  code: 'auth_refresh_uncertain',
+  structured: true,
+);
+const _retiredAccount = RemoteStorageException(
+  'Storage account changed',
+  code: 'cancelled',
+);
+
+const _conflict = RemoteStorageException(
+  'Storage account changed',
+  code: 'auth_conflict',
+  structured: true,
+);
+
+bool _differentRefresh(StorageAccount successor, _NativeMount source) {
+  final before = _grant(successor.driver, source.addition);
+  final after = _grant(successor.driver, successor.authorization);
+  return before != null &&
+      after != null &&
+      before.client == after.client &&
+      before.refresh.isNotEmpty &&
+      after.refresh.isNotEmpty &&
+      before.refresh != after.refresh;
+}
+
+bool _matchesGrant(StorageAccount value, Map<String, dynamic> raw) {
+  if (!_isTokenAccount(value)) {
+    return value.authorization['cookie'] == raw['cookie'];
+  }
+  final expected = _grant(value.driver, value.authorization);
+  return expected != null && expected == _grant(value.driver, raw);
+}
+
+// 新协议只接受内核报告的实际时间。缓存中的旧挂载、分叉和换绑不能被当作刷新。
+StorageAccount? _fromMount(
+  StorageAccount local,
+  _NativeMount mount, {
+  bool receipt = false,
+  bool legacy = false,
+  bool localObservation = false,
+}) {
+  final raw = mount.addition;
+  final prior = local.authorization;
+  final actual = _grant(local.driver, raw);
+  final previous = _grant(local.driver, prior);
+  if (actual == null ||
+      (previous != null && actual.client != previous.client) ||
+      (local.driver == 'GoogleDrive' &&
+          prior['use_online_api'] == false &&
+          actual.client.online)) {
+    return null;
+  }
+  final order = compareAuthorizationHistory(prior, raw);
+  final sameVersion = prior['auth_version'] == raw['auth_version'];
+  final changed = previous != actual;
+  final sameRefresh =
+      previous != null &&
+      actual.refresh == previous.refresh &&
+      actual.refresh.isNotEmpty;
+  final sameExchange =
+      local.authExchangeId.isNotEmpty &&
+      local.authExchangeId == mount.exchangeId;
+  if (local.authUnconfirmed && sameRefresh) {
+    // 旧 ready 无法证明另一设备的兑换未消耗。原设备明确结束，或相同兑换结清才可恢复。
+    final locallyFinished =
+        localObservation &&
+        local.authExchangeId.isEmpty &&
+        (mount.state == 'ready' ||
+            mount.error == 'rate_limited' ||
+            mount.error == 'auth_service_error');
+    if (!mount.persisted ||
+        (mount.unconfirmed && !localObservation) ||
+        (!mount.unconfirmed &&
+            !(sameExchange && mount.settled) &&
+            !locallyFinished)) {
+      return local;
+    }
+  }
+  if (sameRefresh &&
+      sameExchange &&
+      local.authExchangeSettled &&
+      mount.unconfirmed) {
+    return local;
+  }
+  if (local.authUnconfirmed &&
+      !sameRefresh &&
+      order != 1 &&
+      !receipt &&
+      prior.containsKey('auth_version')) {
+    return null;
+  }
+  if (changed) {
+    if (legacy &&
+        previous != null &&
+        _isNativeRotation(local, previous, actual, raw)) {
+      return applyNativeAuthorization(local, raw);
+    }
+    final upgradedSuccessor =
+        previous != null &&
+        !prior.containsKey('auth_version') &&
+        !mount.persisted &&
+        mount.committedVersion != null &&
+        mount.committedVersion!.isNotEmpty &&
+        mount.committedRevision != null &&
+        mount.committedRevision! > 0 &&
+        mount.revision > mount.committedRevision! &&
+        authorizationHistory(raw)?.parents.contains(mount.committedVersion) ==
+            true &&
+        _differentRefresh(local, mount);
+    if (order == -1 ||
+        order == 0 ||
+        _tokenUpdatedAt(raw) == 0 ||
+        (order == null &&
+            !upgradedSuccessor &&
+            (prior.containsKey('auth_version') ||
+                (!receipt &&
+                    _tokenUpdatedAt(raw) <= _tokenUpdatedAt(prior)))) ||
+        (local.driver != '115 Open' &&
+            previous != null &&
+            previous.refresh != actual.refresh &&
+            previous.access.isNotEmpty &&
+            previous.access == actual.access)) {
+      return null;
+    }
+  } else if (!sameVersion && prior.containsKey('auth_version') && order != 1) {
+    return null;
+  }
+  final adopt =
+      changed ||
+      (receipt && sameVersion && _tokenUpdatedAt(raw) > 0) ||
+      order == 1 ||
+      (prior['auth_version'] == null && authorizationHistory(raw) != null) ||
+      (!prior.containsKey('token_updated_at') && _tokenUpdatedAt(raw) > 0);
+  final invalid = mount.invalid;
+  final settled = mount.persisted && !mount.unconfirmed && mount.settled;
+  final preserveSettlement =
+      sameRefresh &&
+      local.authExchangeSettled &&
+      !mount.unconfirmed &&
+      !settled;
+  final recovered =
+      !mount.unconfirmed &&
+      (changed ||
+          (mount.state == 'ready' && mount.usable && mount.error == null));
+  return local.copyWith(
+    authorization: !adopt
+        ? prior
+        : !changed && _tokenUpdatedAt(raw) == 0 && _tokenUpdatedAt(prior) > 0
+        ? {...raw, 'token_updated_at': prior['token_updated_at']}
+        : raw,
+    authUnconfirmed: mount.unconfirmed,
+    authExchangeId: preserveSettlement
+        ? local.authExchangeId
+        : mount.exchangeId,
+    authExchangeSettled: preserveSettlement || settled,
+    status: mount.unconfirmed
+        ? StorageAuthorizationStatus.unknown
+        : invalid
+        ? StorageAuthorizationStatus.invalid
+        : recovered && local.authorizationIsKnownInvalid
+        ? StorageAuthorizationStatus.unknown
+        : local.status,
+    statusMessage:
+        mount.unconfirmed || invalid || !mount.persisted || mount.error != null
+        ? mount.failure.message
+        : null,
+    clearStatusMessage:
+        !mount.unconfirmed &&
+        !invalid &&
+        mount.persisted &&
+        mount.error == null &&
+        recovered,
+  );
+}
 
 typedef _Grant = ({
   String refresh,
@@ -1456,6 +3310,25 @@ _Grant? _grant(String driver, Map<String, dynamic> raw) {
     return null;
   }
   final auth = normalizeOpenListAuthorization(raw, driver: driver);
+  if (driver == '123 Open') {
+    final refresh = auth['RefreshToken'] ?? '';
+    final access = auth['AccessToken'] ?? '';
+    final id = auth['ClientID'] ?? '';
+    final secret = auth['ClientSecret'] ?? '';
+    if (refresh is! String ||
+        access is! String ||
+        id is! String ||
+        secret is! String ||
+        id.trim().isEmpty != secret.trim().isEmpty ||
+        (refresh.trim().isEmpty && id.trim().isEmpty)) {
+      return null;
+    }
+    return (
+      refresh: refresh,
+      access: access,
+      client: (online: id.isEmpty, id: id, secret: secret),
+    );
+  }
   final refresh = auth['refresh_token'];
   if (refresh is! String || refresh.trim().isEmpty) return null;
   final access = switch (driver) {
@@ -1513,6 +3386,7 @@ StorageAccount _withoutReusedAccess(
   }
   return value.copyWith(
     authorization: Map.of(value.authorization)
+      ..addAll({if (value.driver == '123 Open') 'access_token_expires_at': 0})
       ..remove('AccessToken')
       ..remove('access_token'),
   );
@@ -1520,9 +3394,13 @@ StorageAccount _withoutReusedAccess(
 
 StorageAccount _versionForSave(
   StorageAccount account,
-  StorageAccount? previous,
-) {
+  StorageAccount? previous, {
+  bool protocol = false,
+}) {
   final auth = Map<String, dynamic>.of(account.authorization)
+    ..remove('auth_revision')
+    ..remove('auth_version')
+    ..remove('auth_parents')
     ..remove('token_updated_at');
   final next = _grant(account.driver, auth);
   final old = previous == null
@@ -1532,12 +3410,38 @@ StorageAccount _versionForSave(
       ? 0
       : _tokenUpdatedAt(previous.authorization);
   if (next != null && next != old && !account.authorizationIsKnownInvalid) {
-    auth['token_updated_at'] = _nextVersion(version);
-  } else if (version > 0 && next == old) {
-    auth['token_updated_at'] = version;
+    if (protocol) {
+      final history = previous == null
+          ? null
+          : authorizationHistory(previous.authorization);
+      auth['auth_version'] = const Uuid().v4();
+      auth['auth_parents'] = <String>[
+        if (history != null) ...[history.version, ...history.parents.take(7)],
+      ];
+      auth['token_updated_at'] = DateTime.now().millisecondsSinceEpoch;
+    } else {
+      auth['token_updated_at'] = _nextVersion(version);
+    }
+  } else if (previous != null && next == old) {
+    for (final key in ['auth_version', 'auth_parents', 'token_updated_at']) {
+      if (previous.authorization.containsKey(key)) {
+        auth[key] = previous.authorization[key];
+      }
+    }
   }
-  final result = account.copyWith(authorization: auth);
-  return account.driver == 'BaiduNetdisk' && previous != null
+  final result = account.copyWith(
+    authorization: auth,
+    authUnconfirmed:
+        previous?.authUnconfirmed == true && old?.refresh == next?.refresh,
+    authExchangeId:
+        old == next ||
+            previous?.authUnconfirmed == true && old?.refresh == next?.refresh
+        ? previous?.authExchangeId ?? ''
+        : '',
+    authExchangeSettled: old == next && previous?.authExchangeSettled == true,
+  );
+  return (account.driver == 'BaiduNetdisk' || account.driver == '123 Open') &&
+          previous != null
       ? _withoutReusedAccess(result, previous)
       : result;
 }
@@ -1547,13 +3451,93 @@ bool _invalidGrant(StorageAccount account) =>
     (account.status == StorageAuthorizationStatus.unknown &&
         isOpenListEmptyTokenError(account.driver, account.statusMessage));
 
+/// 只移植同一账号、同一刷新凭据的兑换状态，不替换访问令牌或账号配置。
+StorageAccount? mergeExchangeEvidence(
+  StorageAccount local,
+  StorageAccount remote,
+) {
+  if (!_isTokenAccount(local) ||
+      local.id != remote.id ||
+      local.backend != remote.backend ||
+      local.driver != remote.driver) {
+    return null;
+  }
+  final a = _grant(local.driver, local.authorization);
+  final b = _grant(remote.driver, remote.authorization);
+  if (a == null ||
+      b == null ||
+      a.client != b.client ||
+      a.refresh.isEmpty ||
+      a.refresh != b.refresh) {
+    return null;
+  }
+  final same =
+      local.authExchangeId.isNotEmpty &&
+      local.authExchangeId == remote.authExchangeId;
+  if (remote.authUnconfirmed) {
+    if (same && local.authExchangeSettled) return local;
+    if (local.authUnconfirmed && local.authExchangeId.isNotEmpty && !same) {
+      return local;
+    }
+    return local.copyWith(
+      authUnconfirmed: true,
+      authExchangeId: remote.authExchangeId,
+      authExchangeSettled: false,
+      status: StorageAuthorizationStatus.unknown,
+      statusMessage: _uncertain.message,
+    );
+  }
+  if (same &&
+      remote.authExchangeSettled &&
+      !remote.authorizationIsKnownInvalid) {
+    return local.copyWith(
+      authUnconfirmed: false,
+      authExchangeSettled: true,
+      clearStatusMessage: true,
+    );
+  }
+  return null;
+}
+
 bool _preferImported(StorageAccount local, StorageAccount incoming) {
-  if (incoming.authorizationIsKnownInvalid) return false;
+  if (incoming.authorizationIsKnownInvalid || incoming.authUnconfirmed) {
+    return false;
+  }
   final current = local.authorization;
   final next = incoming.authorization;
-  final version = _tokenUpdatedAt(next).compareTo(_tokenUpdatedAt(current));
+  final history = compareAuthorizationHistory(current, next);
+  if (_isTokenAccount(local)) {
+    if (local.authUnconfirmed) {
+      final a = _grant(local.driver, current);
+      final b = _grant(incoming.driver, next);
+      if (history != 1 ||
+          a == null ||
+          b == null ||
+          a.refresh == b.refresh ||
+          a.client != b.client) {
+        return false;
+      }
+    }
+    if (history == 0 || history == -1) return false;
+    if (history == 1 && _tokenUpdatedAt(next) == 0) return false;
+    if (history == null &&
+        (current.containsKey('auth_version') ||
+            next.containsKey('auth_version'))) {
+      // 同名归并只统一 ID。不同授权链不能凭名称证明属于同一用户。
+      if (local.id != incoming.id || _tokenUpdatedAt(next) == 0) return false;
+      if (current.containsKey('auth_version') &&
+          next.containsKey('auth_version') &&
+          _grant(local.driver, current)?.client !=
+              _grant(local.driver, next)?.client) {
+        return false;
+      }
+    }
+  }
+  final version =
+      history ?? _tokenUpdatedAt(next).compareTo(_tokenUpdatedAt(current));
   if (local.driver == '123 Open') {
-    return _hasActualAuthorization(next) &&
+    return _grant(local.driver, next) != null &&
+        _hasActualAuthorization(next) &&
         (version > 0 ||
             (version == 0 &&
                 local.authorizationIsKnownInvalid &&
@@ -1632,7 +3616,7 @@ List<StorageAccount> mergeRemoteStorageAccounts(
               item.backend == value.backend &&
               item.driver == value.driver &&
               _accountNameKey(item.name) == _accountNameKey(value.name) &&
-              mapEquals(item.authorization, value.authorization),
+              syncValuesEqual(item.authorization, value.authorization),
         );
         if (duplicate >= 0) {
           aliases[value.id] = merged[duplicate].id;
@@ -1657,6 +3641,30 @@ List<StorageAccount> mergeRemoteStorageAccounts(
     if (existing.backend != value.backend || existing.driver != value.driver) {
       continue;
     }
+    if (existing.id != value.id &&
+        _isTokenAccount(existing) &&
+        (value.authUnconfirmed || existing.authUnconfirmed) &&
+        compareAuthorizationHistory(
+              existing.authorization,
+              value.authorization,
+            ) !=
+            1) {
+      continue;
+    }
+    if (existing.id != value.id &&
+        _isTokenAccount(existing) &&
+        (existing.authorization.containsKey('auth_version') ||
+            value.authorization.containsKey('auth_version')) &&
+        !_matchesGrant(existing, value.authorization) &&
+        !const {-1, 1}.contains(
+          compareAuthorizationHistory(
+            existing.authorization,
+            value.authorization,
+          ),
+        )) {
+      // 同名不能证明身份。保持本机 ID，重复导入也不能变成按 ID 换绑。
+      continue;
+    }
     // Both devices select the same survivor even when they import in reverse order.
     final id = existing.id.compareTo(value.id) <= 0 ? existing.id : value.id;
     for (final entry in aliases.entries.toList()) {
@@ -1664,9 +3672,13 @@ List<StorageAccount> mergeRemoteStorageAccounts(
     }
     aliases[existing.id] = id;
     aliases[value.id] = id;
-    if (_preferImported(existing, value)) {
+    final evidence = mergeExchangeEvidence(existing, value);
+    if (evidence != null) {
+      merged[index] = evidence;
+    } else if (_preferImported(existing, value)) {
       final selected = value.copyWith(id: id, name: value.name.trim());
-      merged[index] = value.driver == 'BaiduNetdisk'
+      merged[index] =
+          value.driver == 'BaiduNetdisk' || value.driver == '123 Open'
           ? _withoutReusedAccess(selected, existing)
           : selected;
     } else {

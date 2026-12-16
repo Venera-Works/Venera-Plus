@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -139,6 +140,14 @@ String? _historyTitle(String id) {
   }
 }
 
+class _RollbackRpc implements OpenListRpcClient {
+  @override
+  Future<Map<String, dynamic>> invoke(
+    String method,
+    Map<String, dynamic> request,
+  ) async => {'data': {}};
+}
+
 void main() {
   group('manual aggregate settings import', () {
     late Directory root;
@@ -193,6 +202,170 @@ void main() {
           ).writeAsString(history);
         }
       });
+    });
+
+    test('整包导入同刷新凭据的兑换保护，旧 valid 不清除，后继可恢复', () async {
+      const local = StorageAccount(
+        id: 'same-id',
+        name: '本机',
+        backend: StorageBackend.openlist,
+        driver: 'BaiduNetdisk',
+        authorization: {
+          'refresh_token': 'A',
+          'auth_version': 'a',
+          'token_updated_at': 10,
+        },
+      );
+      appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+      final manager = RemoteStorageAccounts.instance;
+      Future<void> restore(StorageAccount item) async {
+        await archive.writeAsString(
+          jsonEncode({
+            'settings': {
+              remoteStorageAccountsSetting: [item.toJson()],
+            },
+          }),
+        );
+        await importAppData(archive);
+        await appdata.loadDataForTesting(root.path);
+      }
+
+      await restore(
+        local.copyWith(authUnconfirmed: true, authExchangeId: 'one'),
+      );
+      expect(manager.accounts.single.authUnconfirmed, isTrue);
+      await restore(local.copyWith(status: StorageAuthorizationStatus.valid));
+      expect(manager.accounts.single.authUnconfirmed, isTrue);
+      await restore(
+        local.copyWith(
+          authorization: {
+            'refresh_token': 'B',
+            'auth_version': 'b',
+            'auth_parents': ['a'],
+            'token_updated_at': 3,
+          },
+        ),
+      );
+      expect(manager.accounts.single.authUnconfirmed, isFalse);
+      expect(manager.accounts.single.authorization['refresh_token'], 'B');
+    });
+
+    for (final rename in [false, true]) {
+      test('整包导入账号变更写盘失败后新连接可用，旧连接保持取消，改 ID=$rename', () async {
+        const local = StorageAccount(
+          id: 'z',
+          name: '本机',
+          backend: StorageBackend.openlist,
+          driver: 'BaiduNetdisk',
+          authorization: {'refresh_token': 'A'},
+        );
+        final manager = RemoteStorageAccounts.instance;
+        manager.configureOpenList(_RollbackRpc());
+        appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+        await appdata.saveData(false);
+        final old = manager.storeFor('z');
+        addTearDown(() => manager.release(old));
+        await archive.writeAsString(
+          jsonEncode({
+            'settings': {
+              remoteStorageAccountsSetting: [
+                if (rename) local.copyWith(id: 'a').toJson(),
+              ],
+            },
+          }),
+        );
+        final blocked = Directory(p.join(root.path, 'blocked'))..createSync();
+        final io = Zone.current;
+        var failed = false;
+        await expectLater(
+          IOOverrides.runZoned(
+            () => importAppData(archive),
+            createFile: (path) {
+              if (!failed &&
+                  path.endsWith('appdata.json.tmp') &&
+                  manager.account('z') == null) {
+                failed = true;
+                return io.run(() => File(blocked.path));
+              }
+              return io.run(() => File(path));
+            },
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(failed, isTrue);
+        expect(manager.accounts.single.id, 'z');
+        await expectLater(
+          old.list('/'),
+          throwsA(
+            isA<RemoteStorageException>().having(
+              (e) => e.code,
+              'code',
+              'cancelled',
+            ),
+          ),
+        );
+        final fresh = manager.storeFor('z');
+        addTearDown(() => manager.release(fresh));
+        expect(await fresh.list('/'), isEmpty);
+      });
+    }
+
+    test('未确认授权不会替换本机可用授权，首次整包导入保留账号与书库引用并阻止重放', () async {
+      const local = StorageAccount(
+        id: 'existing',
+        backend: StorageBackend.openlist,
+        driver: 'BaiduNetdisk',
+        name: '本机',
+        authorization: {
+          'refresh_token': 'working',
+          'auth_version': 'a',
+          'token_updated_at': 1,
+        },
+      );
+      final uncertain = local.copyWith(
+        authorization: {
+          'refresh_token': 'temporary',
+          'auth_version': 'b',
+          'auth_parents': ['a'],
+          'token_updated_at': 2,
+        },
+        authUnconfirmed: true,
+      );
+      final first = uncertain.copyWith(id: 'first', name: '首次');
+      appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+      final data = jsonEncode({
+        'settings': {
+          remoteStorageAccountsSetting: [uncertain.toJson(), first.toJson()],
+          remoteLibrariesSetting: [
+            {
+              'id': 'lib',
+              'accountId': 'first',
+              'name': '书库',
+              'directories': ['/'],
+            },
+          ],
+        },
+      });
+      expect(decodeSnapshotAuthorization(data, local), isNull);
+      await archive.writeAsString(data);
+      await importAppData(archive);
+      await appdata.loadDataForTesting(root.path);
+      final accounts = RemoteStorageAccounts.instance;
+      expect(accounts.account(local.id)?.authorization, local.authorization);
+      expect(accounts.account(first.id)?.authUnconfirmed, isTrue);
+      expect(accounts.libraries.single.accountId, first.id);
+      final store = accounts.storeFor(first.id);
+      addTearDown(() => accounts.release(store));
+      await expectLater(
+        store.list('/'),
+        throwsA(
+          isA<RemoteStorageException>().having(
+            (e) => e.code,
+            'code',
+            'auth_refresh_uncertain',
+          ),
+        ),
+      );
     });
 
     test(
@@ -465,6 +638,58 @@ void main() {
         App.dataPath = previousDataPath;
         App.cachePath = previousCachePath;
         if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+
+      test('从快照只读取匹配账号的授权，不恢复设置、历史或其他账号', () async {
+        const account = StorageAccount(
+          id: 'local',
+          name: '本机',
+          backend: StorageBackend.openlist,
+          driver: 'BaiduNetdisk',
+          authorization: {'refresh_token': 'prior'},
+        );
+        appdata.settings[remoteStorageAccountsSetting] = [account.toJson()];
+        appdata.settings['cacheSize'] = 42;
+        final next = account.copyWith(
+          name: '远端',
+          authorization: {
+            'refresh_token': 'updated',
+            'auth_version': 'next',
+            'token_updated_at': 10,
+          },
+        );
+        final archive = await _createArchive(
+          root,
+          textEntries: {
+            'appdata.json': jsonEncode({
+              'settings': {
+                'cacheSize': 300,
+                'dataVersion': 99,
+                remoteStorageAccountsSetting: [
+                  next.copyWith(id: 'other').toJson(),
+                  next.toJson(),
+                ],
+              },
+            }),
+            'history.db': 'invalid',
+          },
+        );
+        final value = await readSnapshotAuthorization(archive, account);
+        expect(value?.authorization, next.authorization);
+        expect(value?.name, account.name);
+        expect(appdata.settings['cacheSize'], 42);
+        expect(appdata.settings['dataVersion'], 0);
+        expect(
+          RemoteStorageAccounts.instance.accounts.single.authorization,
+          account.authorization,
+        );
+        expect(
+          await readSnapshotAuthorization(
+            archive,
+            account.copyWith(id: 'missing'),
+          ),
+          isNull,
+        );
       });
 
       test(

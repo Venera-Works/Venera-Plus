@@ -163,6 +163,11 @@ Map<String, dynamic> buildOpenListAuthorization({
       authorization,
       driver: driver,
     );
+    if (previous['RefreshToken'] != result['RefreshToken'] &&
+        previous['AccessToken'] == result['AccessToken']) {
+      result.remove('AccessToken');
+      result['access_token_expires_at'] = 0;
+    }
     if ([
       'AccessToken',
       'RefreshToken',

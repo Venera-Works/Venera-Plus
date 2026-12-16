@@ -96,6 +96,303 @@ void main() {
     if (await directory.exists()) await directory.delete(recursive: true);
   });
 
+  const baidu = StorageAccount(
+    id: 'baidu',
+    backend: StorageBackend.openlist,
+    driver: 'BaiduNetdisk',
+    name: 'Baidu',
+    authorization: {
+      'refresh_token': 'A',
+      'token_updated_at': 100,
+      'auth_version': 'parent',
+    },
+  );
+  final rotated = baidu.copyWith(
+    authorization: {
+      'refresh_token': 'B',
+      'token_updated_at': 10,
+      'auth_version': 'child',
+      'auth_parents': ['parent'],
+    },
+  );
+
+  Future<void> initializeAccounts(StorageAccount target) async {
+    rpc.protocol = true;
+    rpc.mounts[baidu.id] = baidu;
+    rpc.mounts[target.id] = target;
+    appdata.settings[remoteStorageAccountsSetting] = rpc.mounts.values
+        .map((item) => item.toJson())
+        .toList();
+    appdata.settings['syncRemoteLocation'] = {
+      'accountId': target.id,
+      'directory': '/sync/',
+    };
+    final manager = RemoteStorageAccounts.instance;
+    manager.configureOpenList(rpc, dataDir: directory.path);
+    await manager.ensureInitialized();
+  }
+
+  for (final paused in [false, true]) {
+    test('切换目标时发生授权轮换后失败，恢复原通道冲突保护，已暂停=$paused', () async {
+      await initializeAccounts(baidu);
+      appdata.settings['dataVersion'] = 10;
+      rpc.files.add('/sync/1-11-remote.venera');
+      final sync = DataSync();
+      appdata.implicitData['webdavSyncMode'] = 'realtime';
+      if (paused) {
+        appdata.implicitData['webdavAuthorizationPaused'] = true;
+        appdata.implicitData['webdavSyncPending'] = true;
+      }
+      DataSync.debugUploadOverride = () async {
+        rpc.mounts[baidu.id] = rotated;
+        rpc.revision = 2;
+        await RemoteStorageAccounts.instance.beforeExportSettings();
+        return const Res.error('draft failed');
+      };
+      final result = await sync.configure(
+        config: const [],
+        remoteLocation: const RemoteLocation(
+          accountId: 'baidu',
+          directory: '/draft/',
+        ),
+        excludedFields: '',
+        syncMode: DataSyncMode.scheduled,
+        minutes: 30,
+        initialUpload: true,
+      );
+      expect(result.error, isTrue);
+      DataSync.debugUploadOverride = null;
+      expect(appdata.settings['syncRemoteLocation']['directory'], '/sync/');
+      expect(sync.hasPendingChanges, isTrue);
+      if (!paused) {
+        expect(appdata.implicitData['webdavAuthorizationOnly'], isTrue);
+      }
+      await sync.debugWaitForUploadBeforeClose();
+      expect(appdata.implicitData['webdavAuthorizationPaused'], isTrue);
+      final listed = rpc.listed.length;
+      sync.onDataChanged();
+      sync.checkForAutomaticSync(startup: true);
+      await sync.debugWaitForUploadBeforeClose();
+      expect(rpc.listed, hasLength(listed));
+      expect(rpc.files, {'/sync/1-11-remote.venera'});
+      expect(rpc.uploaded, isEmpty);
+      expect(rpc.deleted, isEmpty);
+      expect(sync.hasPendingChanges, isTrue);
+    });
+  }
+
+  test('百度预检收到同刷新凭据未确认时不重试，旧 ready 不解除，当前兑换结清后恢复', () async {
+    await initializeAccounts(
+      _account.copyWith(authorization: {'refresh_token': 'sync'}),
+    );
+    DataSync();
+    appdata.implicitData['webdavSyncMode'] = 'scheduled';
+    rpc.files.add('/sync/1-10.venera');
+    DataSync.debugAuthorizationReader = (file, local) async =>
+        decodeSnapshotAuthorization(await file.readAsString(), local);
+    void snapshot(StorageAccount value) {
+      rpc.downloadContent = jsonEncode({
+        'settings': {
+          remoteStorageAccountsSetting: [value.toJson()],
+        },
+      });
+    }
+
+    snapshot(baidu.copyWith(authUnconfirmed: true, authExchangeId: 'x'));
+    rpc.baiduError = 'auth_refresh_required';
+    final manager = RemoteStorageAccounts.instance;
+    final store = manager.storeFor(baidu.id);
+    addTearDown(() => manager.release(store));
+    final blocked = throwsA(
+      isA<RemoteStorageException>().having(
+        (e) => e.code,
+        'code',
+        'auth_refresh_uncertain',
+      ),
+    );
+    await expectLater(store.list('/'), blocked);
+    expect(manager.account(baidu.id)?.authUnconfirmed, isTrue);
+    snapshot(baidu.copyWith(status: StorageAuthorizationStatus.valid));
+    await expectLater(store.list('/'), blocked);
+    expect(rpc.deferred, [true]);
+    expect(rpc.savedVersions, isEmpty);
+    snapshot(baidu.copyWith(authExchangeId: 'x', authExchangeSettled: true));
+    rpc.baiduError = null;
+    await store.list('/');
+    expect(manager.account(baidu.id)?.authUnconfirmed, isFalse);
+    expect(rpc.deferred, [true, false]);
+    expect(rpc.downloaded, hasLength(3));
+  });
+
+  for (final remoteVersion in [10, 11]) {
+    test('授权单独触发的补传遇到未合并版本 $remoteVersion 时保留本机和远端，重启不循环', () async {
+      await initializeAccounts(baidu);
+      appdata.settings['dataVersion'] = 9;
+      final sync = DataSync();
+      rpc.onSnapshotUpload = (_) {
+        rpc.mounts[baidu.id] = rotated;
+        rpc.revision = 2;
+      };
+      expect((await sync.uploadData()).success, isTrue);
+      expect(sync.hasPendingChanges, isTrue);
+      expect(appdata.settings['dataVersion'], 10);
+      rpc.files.add('/sync/1-$remoteVersion-other.venera');
+      rpc.onSnapshotUpload = null;
+      appdata.implicitData['webdavSyncMode'] = 'realtime';
+      await sync.debugWaitForUploadBeforeClose();
+      expect(sync.hasPendingChanges, isTrue);
+      expect(sync.lastError, isNotNull);
+      expect(rpc.uploaded, hasLength(1));
+      expect(rpc.deleted, isEmpty);
+      expect(rpc.downloaded, isEmpty);
+      expect(appdata.settings['dataVersion'], 10);
+      await appdata.writeImplicitData();
+      DataSync.resetForTesting();
+      DataSync.debugDisableWindowCloseHandler = true;
+      await appdata.loadDataForTesting(directory.path);
+      appdata.implicitData =
+          jsonDecode(
+                await File(
+                  '${directory.path}/implicitData.json',
+                ).readAsString(),
+              )
+              as Map<String, dynamic>;
+      final listed = rpc.listed.length;
+      final restarted = DataSync();
+      restarted.onDataChanged();
+      await restarted.waitForDownload();
+      await restarted.debugWaitForUploadBeforeClose();
+      expect(restarted.hasPendingChanges, isTrue);
+      expect(rpc.listed, hasLength(listed));
+      expect(rpc.uploaded, hasLength(1));
+      expect(rpc.deleted, isEmpty);
+    });
+  }
+
+  for (final pending in [true, false]) {
+    test('百度首次读前检查独立快照并只保存后继，待注册=$pending', () async {
+      final channel = _account.copyWith(
+        authorization: {'refresh_token': 'sync'},
+      );
+      rpc.protocol = true;
+      rpc.mounts[channel.id] = channel;
+      if (!pending) {
+        rpc.mounts[baidu.id] = baidu.copyWith(
+          status: StorageAuthorizationStatus.invalid,
+        );
+      }
+      appdata.settings[remoteStorageAccountsSetting] = [
+        baidu.toJson(),
+        channel.toJson(),
+      ];
+      final manager = RemoteStorageAccounts.instance;
+      manager.configureOpenList(rpc, dataDir: directory.path);
+      await manager.ensureInitialized();
+      final sync = DataSync();
+      appdata.implicitData['webdavSyncMode'] = 'scheduled';
+      rpc.files.add('/sync/1-12.venera');
+      rpc.downloadContent = jsonEncode({
+        'settings': {
+          remoteStorageAccountsSetting: [rotated.toJson()],
+          'cacheSize': 777,
+        },
+      });
+      DataSync.debugAuthorizationReader = (file, local) async =>
+          decodeSnapshotAuthorization(await file.readAsString(), local);
+      final store = manager.storeFor(baidu.id);
+      addTearDown(() => manager.release(store));
+      await store.list('/');
+      expect(rpc.downloaded, ['/sync/1-12.venera']);
+      expect(rpc.savedVersions, ['child']);
+      expect(rpc.deferred, [false]);
+      expect(manager.account(baidu.id)?.authorization['refresh_token'], 'B');
+      expect(sync.hasPendingChanges, isFalse);
+      expect(appdata.settings['dataVersion'], 0);
+    });
+  }
+
+  test('上传终态带回轮换时保留一次待同步，下一次相同版本不循环', () async {
+    await initializeAccounts(baidu);
+    final sync = DataSync();
+    rpc.onSnapshotUpload = (_) {
+      rpc.mounts[baidu.id] = rotated;
+      rpc.revision = 2;
+    };
+    expect((await sync.uploadData()).success, isTrue);
+    expect(sync.hasPendingChanges, isTrue);
+    expect(
+      RemoteStorageAccounts.instance.account(baidu.id)?.authorization,
+      rotated.authorization,
+    );
+    expect((await sync.uploadData()).success, isTrue);
+    expect(sync.hasPendingChanges, isFalse);
+    expect(rpc.uploaded, hasLength(2));
+    expect(rpc.downloaded, isEmpty);
+  });
+
+  for (final failure in ['auth_refresh_required', 'invalid_grant']) {
+    test('百度 $failure 仅从独立同步通道恢复最新快照，不整包导入或重复上传', () async {
+      await initializeAccounts(
+        _account.copyWith(authorization: {'refresh_token': 'sync'}),
+      );
+      final sync = DataSync();
+      appdata.implicitData['webdavSyncMode'] = 'scheduled';
+      appdata.settings['cacheSize'] = 77;
+      rpc.files.addAll(['/sync/2-9.venera', '/sync/1-10.venera']);
+      rpc.contents['/sync/1-10.venera'] = jsonEncode({
+        'settings': {
+          'cacheSize': 999,
+          'dataVersion': 88,
+          remoteStorageAccountsSetting: [rotated.toJson()],
+        },
+      });
+      DataSync.debugAuthorizationReader = (file, local) async =>
+          decodeSnapshotAuthorization(await file.readAsString(), local);
+      rpc.baiduError = failure;
+      final manager = RemoteStorageAccounts.instance;
+      final store = manager.storeFor(baidu.id);
+      addTearDown(() => manager.release(store));
+      await store.list('/');
+      expect(rpc.downloaded, ['/sync/1-10.venera']);
+      expect(rpc.deferred, [true, false]);
+      expect(manager.account(baidu.id)?.authorization['refresh_token'], 'B');
+      expect(
+        manager.account(_account.id)?.authorization['refresh_token'],
+        'sync',
+      );
+      expect(appdata.settings['cacheSize'], 77);
+      expect(appdata.settings['dataVersion'], 0);
+      expect(sync.hasPendingChanges, isFalse);
+      expect(rpc.uploaded, isEmpty);
+      expect(appdata.implicitData['webdavLastBackup'], isNull);
+    });
+  }
+
+  for (final excluded in [false, true]) {
+    test('同一失效账号或排除授权时不读取快照，排除=$excluded', () async {
+      await initializeAccounts(
+        excluded
+            ? _account.copyWith(authorization: {'refresh_token': 'sync'})
+            : baidu,
+      );
+      DataSync();
+      appdata.implicitData['webdavSyncMode'] = 'scheduled';
+      if (excluded) {
+        appdata.settings['disableSyncFields'] = remoteStorageAccountsSetting;
+      }
+      rpc.files.add('/sync/1-1.venera');
+      rpc.baiduError = 'invalid_grant';
+      final store = RemoteStorageAccounts.instance.storeFor(baidu.id);
+      addTearDown(() => RemoteStorageAccounts.instance.release(store));
+      await expectLater(
+        store.list('/'),
+        throwsA(isA<RemoteStorageException>()),
+      );
+      expect(rpc.deferred, [false]);
+      expect(rpc.downloaded, isEmpty);
+    });
+  }
+
   test(
     'cloud upload retains ten snapshots after adding a thirteenth',
     () async {
@@ -1395,6 +1692,26 @@ class _GatedProjectionFile extends Fake implements File {
 }
 
 class _SyncRpc implements OpenListRpcClient {
+  bool protocol = false;
+  int revision = 1;
+  final mounts = <String, StorageAccount>{};
+  final deferred = <bool>[];
+  final savedVersions = <String?>[];
+  String? baiduError;
+  Map<String, dynamic> row(StorageAccount item) => {
+    'id': item.id,
+    'driver': item.driver,
+    'addition': item.authorization,
+    'auth_revision': revision,
+    'persisted': true,
+    'auth_state': item.authorizationIsKnownInvalid ? 'invalid' : 'ready',
+    'refresh_error_code': item.authorizationIsKnownInvalid
+        ? 'invalid_grant'
+        : '',
+    'auth_unconfirmed': item.authUnconfirmed,
+    'status': 'work',
+    'disabled': false,
+  };
   final listed = <String>[];
   final requestedPaths = <String>[];
   final files = <String>{};
@@ -1404,7 +1721,7 @@ class _SyncRpc implements OpenListRpcClient {
   final downloaded = <String>[];
   final cancelled = <String>[];
   final transferStarted = Completer<void>();
-  final _transferGate = Completer<void>();
+  final _transferGates = <String, Completer<void>>{};
   var failUpload = false;
   var failDelete = false;
   var blockTransfer = false;
@@ -1424,6 +1741,50 @@ class _SyncRpc implements OpenListRpcClient {
     String method,
     Map<String, dynamic> request,
   ) async {
+    if (protocol) {
+      if (method == 'initialize') {
+        return {
+          'data': {'auth_protocol': 1},
+        };
+      }
+      if (method == 'accounts') {
+        return {
+          'data': {'accounts': mounts.values.map(row).toList()},
+        };
+      }
+      if (method == 'saveAccount') {
+        final id = request['id'] as String;
+        if (request['expected_auth_revision'] !=
+            (mounts.containsKey(id) ? revision : 0)) {
+          return {
+            'error': {'code': 'auth_conflict'},
+          };
+        }
+        final addition = Map<String, dynamic>.from(request['addition'] as Map);
+        savedVersions.add(addition['auth_version'] as String?);
+        mounts[id] = StorageAccount(
+          id: id,
+          name: request['name'] as String,
+          driver: request['driver'] as String,
+          backend: StorageBackend.openlist,
+          authorization: addition,
+        );
+        revision++;
+        return {'data': row(mounts[id]!)};
+      }
+      if (method == 'list' && request['accountId'] == 'baidu') {
+        deferred.add(request['defer_baidu_refresh'] == true);
+        if (baiduError != null && revision == 1) {
+          return {
+            'error': {
+              'code': baiduError,
+              'message': 'failed',
+              'auth_revision': revision,
+            },
+          };
+        }
+      }
+    }
     if (request['path'] case final String path) requestedPaths.add(path);
     switch (method) {
       case 'list':
@@ -1474,11 +1835,17 @@ class _SyncRpc implements OpenListRpcClient {
         ).writeAsString(contents[path] ?? downloadContent);
         return const {'data': {}};
       case 'taskStatus':
-        if (blockTransfer && !_transferGate.isCompleted) {
-          await _transferGate.future;
+        final taskId = request['taskId'] as String;
+        if (!protocol && blockTransfer) {
+          await _transferGates.putIfAbsent(taskId, Completer<void>.new).future;
         }
         return {
-          'data': {'done': cancelled.isEmpty},
+          'data': {
+            'done': true,
+            if (protocol) 'auth_revision': revision,
+            if (_transferGates[taskId]?.isCompleted == true)
+              'error': {'code': 'cancelled', 'message': 'Transfer cancelled'},
+          },
         };
       case 'delete':
         if (failDelete) {
@@ -1491,12 +1858,14 @@ class _SyncRpc implements OpenListRpcClient {
         files.remove(path);
         return const {'data': {}};
       case 'cancel':
-        cancelled.add(request['taskId'] as String);
-        if (!_transferGate.isCompleted) {
-          _transferGate.complete();
-        }
+        final taskId = request['taskId'] as String;
+        cancelled.add(taskId);
+        final gate = _transferGates.putIfAbsent(taskId, Completer<void>.new);
+        if (!gate.isCompleted) gate.complete();
         return const {'data': {}};
       case 'releaseTask':
+        _transferGates.remove(request['taskId']);
+        return const {'data': {}};
       case 'mkdir':
         return const {'data': {}};
       default:

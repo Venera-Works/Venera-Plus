@@ -46,19 +46,36 @@ Future<void> notifyAppDataSettingsChanged() async {
   }
 }
 
+bool get syncStorageAccountsEnabled =>
+    appdata.isSettingSyncAllowed(remoteStorageAccountsSetting) &&
+    isAppDataSyncDomainEnabled(appdata.implicitData, 'setting');
+
 Future<File> exportAppData([bool sync = true]) => _exportAppData(sync);
 
 Future<File> exportAppDataForInitialUpload() =>
     _exportAppData(true, useDraftExclusions: true);
 
+Future<File> exportSyncSnapshot({
+  required bool configuring,
+  required VoidCallback authorizationCaptured,
+}) => _exportAppData(
+  true,
+  useDraftExclusions: configuring,
+  authorizationCaptured: authorizationCaptured,
+);
+
 Future<File> _exportAppData(
   bool sync, {
   bool useDraftExclusions = false,
+  VoidCallback? authorizationCaptured,
 }) async {
   await HistoryManager().flushReadingProgress();
   await HistoryManager().waitForAsyncWrites();
-  // 导出前读取已就绪内核保存的网盘授权。内核准备期间使用本机设置中的授权。
-  await RemoteStorageAccounts.instance.beforeExportSettings();
+  final includeAccounts = !sync || syncStorageAccountsEnabled;
+  if (includeAccounts) {
+    await RemoteStorageAccounts.instance.beforeExportSettings();
+  }
+  authorizationCaptured?.call();
   final settingsEntry = useDraftExclusions
       ? appdata.exportDraftSyncData()
       : null;
@@ -80,7 +97,16 @@ Future<File> _exportAppData(
     var cookies = FilePath.join(dataPath, "cookie.db");
     zipFile.addFile("history.db", historyFile);
     zipFile.addFile("local_favorite.db", localFavoriteFile);
-    if (settingsEntry == null) {
+    if (!includeAccounts) {
+      final snapshot =
+          jsonDecode(settingsEntry ?? File(settingsPath).readAsStringSync())
+              as Map;
+      (snapshot['settings'] as Map).remove(remoteStorageAccountsSetting);
+      zipFile.addFileFromBytes(
+        'appdata.json',
+        utf8.encode(jsonEncode(snapshot)),
+      );
+    } else if (settingsEntry == null) {
       zipFile.addFile("appdata.json", settingsPath);
     } else {
       zipFile.addFileFromBytes("appdata.json", utf8.encode(settingsEntry));
@@ -96,6 +122,74 @@ Future<File> _exportAppData(
     zipFile.close();
   });
   return cacheFile;
+}
+
+/// 仅读取唯一匹配的授权。无须解包数据库、Cookie 或脚本，也不进入导入流程。
+Future<StorageAccount?> readSnapshotAuthorization(
+  File archive,
+  StorageAccount account,
+) async {
+  final path = archive.path;
+  return Isolate.run(() {
+    final zip = ZipFile.openRead(path);
+    try {
+      final entry = zip.getEntryByName('appdata.json');
+      if (entry.isDir || entry.size <= 0 || entry.size > 32 * 1024 * 1024) {
+        return null;
+      }
+      return decodeSnapshotAuthorization(utf8.decode(entry.read()), account);
+    } finally {
+      zip.close();
+    }
+  });
+}
+
+StorageAccount? decodeSnapshotAuthorization(
+  String source,
+  StorageAccount account,
+) {
+  final root = jsonDecode(source);
+  final settings = root is Map ? root['settings'] : null;
+  final rows = settings is Map ? settings[remoteStorageAccountsSetting] : null;
+  if (rows is! List) return null;
+  final matches = rows.whereType<Map>().where((row) => row['id'] == account.id);
+  if (matches.length != 1) return null;
+  final row = matches.single;
+  if (row['backend'] != account.backend.name ||
+      row['driver'] != account.driver ||
+      row['authorization'] is! Map) {
+    return null;
+  }
+  final incoming = StorageAccount.fromJson({
+    ...row,
+    'name': account.name,
+    'oauthCallbackUrl': account.oauthCallbackUrl,
+  });
+  if (incoming.authUnconfirmed) {
+    return mergeExchangeEvidence(account, incoming);
+  }
+  if (row['persisted'] == false ||
+      row['disabled'] == true ||
+      (!incoming.authExchangeSettled &&
+          ((row['auth_state'] != null && row['auth_state'] != 'ready') ||
+              openListRefreshErrorCode(row) != null)) ||
+      (row['status'] != null &&
+          row['status'] != 'valid' &&
+          row['status'] != 'unknown')) {
+    return null;
+  }
+  return account.copyWith(
+    authorization: Map<String, dynamic>.from(row['authorization'] as Map)
+      ..remove('auth_revision'),
+    status: StorageAuthorizationStatus.unknown,
+    authUnconfirmed: false,
+    authExchangeId: incoming.authExchangeId,
+    authExchangeSettled: incoming.authExchangeSettled,
+    statusMessage: row['statusMessage'] is String
+        ? row['statusMessage'] as String
+        : null,
+    clearStatusMessage: row['statusMessage'] is! String,
+  );
 }
 
 Future<void> importAppData(
@@ -118,6 +212,7 @@ Future<void> importAppData(
   var reloadComicSources = false;
   var success = false;
   Map<String, dynamic>? previousAppData;
+  List<StorageAccount>? previousAccounts;
   var rolledBack = false;
   if (cacheDir.existsSync()) {
     cacheDir.deleteSync(recursive: true);
@@ -164,7 +259,8 @@ Future<void> importAppData(
       }
     }
 
-    await RemoteStorageAccounts.instance.beforeExportSettings();
+    await RemoteStorageAccounts.instance.beforeExportSettings(forImport: true);
+    previousAccounts = RemoteStorageAccounts.instance.captureLocalAccounts();
     previousAppData =
         jsonDecode(jsonEncode(appdata.toJson())) as Map<String, dynamic>;
     final localSyncLocation = appdata.settings['syncRemoteLocation'];
@@ -327,10 +423,11 @@ Future<void> importAppData(
       } else {
         appdata.settings['syncRemoteLocation'] = localSyncLocation;
       }
-      if (importedAccounts != null &&
-          appdata.isSettingSyncAllowed(remoteStorageAccountsSetting)) {
+      if (importedAccounts != null && syncStorageAccountsEnabled) {
         await RemoteStorageAccounts.instance.mergeImportedSettings(
           importedAccounts,
+          librariesBeforeImport:
+              (previousAppData['settings'] as Map)[remoteLibrariesSetting],
         );
       }
     }
@@ -342,6 +439,11 @@ Future<void> importAppData(
       final settings = previousAppData['settings'];
       if (settings is Map) {
         appdata.settings.replaceAll(Map<String, dynamic>.from(settings));
+        if (previousAccounts != null) {
+          RemoteStorageAccounts.instance.restoreImportedBindings(
+            previousAccounts,
+          );
+        }
       }
       var appDataRestored = true;
       try {

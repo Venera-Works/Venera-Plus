@@ -14,6 +14,9 @@ class StorageAccount {
     this.oauthCallbackUrl = '',
     this.status = StorageAuthorizationStatus.unknown,
     this.statusMessage,
+    this.authUnconfirmed = false,
+    this.authExchangeId = '',
+    this.authExchangeSettled = false,
   });
 
   final String id;
@@ -24,6 +27,19 @@ class StorageAccount {
   final String oauthCallbackUrl;
   final StorageAuthorizationStatus status;
   final String? statusMessage;
+  // 仅描述当前授权，不能作为驱动参数传给 Core。
+  final bool authUnconfirmed;
+  final String authExchangeId;
+  final bool authExchangeSettled;
+
+  bool _sameAuthorization(Map<String, dynamic>? next) =>
+      next == null ||
+      identical(next, authorization) ||
+      (next['auth_version'] != null &&
+          next['auth_version'] == authorization['auth_version'] &&
+          (next['refresh_token'] ?? next['RefreshToken']) ==
+              (authorization['refresh_token'] ??
+                  authorization['RefreshToken']));
 
   bool get isConfigured => id.isNotEmpty && driver.isNotEmpty;
   bool get authorizationIsKnownInvalid =>
@@ -37,6 +53,9 @@ class StorageAccount {
     StorageAuthorizationStatus? status,
     String? statusMessage,
     bool clearStatusMessage = false,
+    bool? authUnconfirmed,
+    String? authExchangeId,
+    bool? authExchangeSettled,
   }) => StorageAccount(
     id: id ?? this.id,
     backend: backend,
@@ -45,6 +64,17 @@ class StorageAccount {
     authorization: authorization ?? this.authorization,
     oauthCallbackUrl: oauthCallbackUrl ?? this.oauthCallbackUrl,
     status: status ?? this.status,
+    authUnconfirmed:
+        authUnconfirmed ??
+        (this.authUnconfirmed && _sameAuthorization(authorization)),
+    authExchangeId:
+        authExchangeId ??
+        (_sameAuthorization(authorization) ? this.authExchangeId : ''),
+    authExchangeSettled:
+        authExchangeSettled ??
+        (authUnconfirmed != true &&
+            _sameAuthorization(authorization) &&
+            this.authExchangeSettled),
     statusMessage: clearStatusMessage
         ? null
         : statusMessage ?? this.statusMessage,
@@ -58,6 +88,11 @@ class StorageAccount {
     'authorization': authorization,
     if (oauthCallbackUrl.isNotEmpty) 'oauthCallbackUrl': oauthCallbackUrl,
     'status': status.name,
+    if (authUnconfirmed) 'auth_unconfirmed': true,
+    if (authExchangeId.isNotEmpty) ...{
+      'auth_exchange_id': authExchangeId,
+      'auth_exchange_settled': authExchangeSettled && !authUnconfirmed,
+    },
     if (statusMessage != null) 'statusMessage': statusMessage,
   };
 
@@ -70,6 +105,14 @@ class StorageAccount {
       StorageAuthorizationStatus.values,
       json['status'] as String?,
     );
+    final exchange = json['auth_exchange_id'] is String
+        ? (json['auth_exchange_id'] as String).trim()
+        : '';
+    final unconfirmed =
+        json['auth_unconfirmed'] == true ||
+        json['refresh_error_code'] == 'auth_refresh_uncertain' ||
+        json['persisted'] == false ||
+        json['auth_state'] == 'pending';
     return StorageAccount(
       id: json['id'] as String? ?? '',
       backend: backend ?? StorageBackend.openlist,
@@ -78,6 +121,12 @@ class StorageAccount {
       authorization: _jsonMap(json['authorization']),
       oauthCallbackUrl: json['oauthCallbackUrl'] as String? ?? '',
       status: status ?? StorageAuthorizationStatus.unknown,
+      authExchangeId: exchange,
+      authExchangeSettled:
+          exchange.isNotEmpty &&
+          json['auth_exchange_settled'] == true &&
+          !unconfirmed,
+      authUnconfirmed: unconfirmed,
       statusMessage: json['statusMessage'] as String?,
     );
   }

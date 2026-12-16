@@ -28,31 +28,40 @@ bool isOpenListEmptyTokenError(String driver, String? message) =>
 RemoteStorageException openListRpcError(
   Map<Object?, Object?> error, {
   String? driver,
+  bool structured = false,
 }) {
   final message = error['message'] as String? ?? 'OpenList operation failed';
   final code = error['code']?.toString();
-  if ((code == 'operation_failed' || code == null) &&
+  structured =
+      structured || code?.startsWith('auth_') == true || code == 'rate_limited';
+  if (!structured &&
+      (code == 'operation_failed' || code == null) &&
       driver != null &&
       isOpenListEmptyTokenError(driver, message)) {
     return RemoteStorageException(message, code: 'invalid_token');
   }
   if (driver == 'GoogleDrive') {
-    final oauthCode = code == 'operation_failed'
+    final oauthCode = !structured && code == 'operation_failed'
         ? message.split(': ').last
         : code;
     switch (oauthCode) {
       case 'invalid_client':
-        return const RemoteStorageException(
+        return RemoteStorageException(
           'Google rejected the OAuth client. Check the Client ID and Client Secret.',
           code: 'invalid_client',
+          structured: structured,
+          retryAfter: error['retryAfter']?.toString(),
         );
       case 'invalid_grant':
-        return const RemoteStorageException(
+        return RemoteStorageException(
           'Get a new Google Drive refresh token using the same Client ID.',
           code: 'invalid_grant',
+          structured: structured,
+          retryAfter: error['retryAfter']?.toString(),
         );
     }
-    if (code == 'operation_failed' &&
+    if (!structured &&
+        code == 'operation_failed' &&
         RegExp(
           r'\b(?:Get|Post) "https://(?:www\.googleapis\.com|oauth2\.googleapis\.com)/[^"]+": ',
         ).hasMatch(message)) {
@@ -63,27 +72,132 @@ RemoteStorageException openListRpcError(
     }
   }
   return RemoteStorageException(
-    message,
+    switch (code) {
+      'auth_conflict' => 'Storage account changed',
+      'auth_persist_failed' =>
+        'Could not persist storage authorization. Try again before syncing.',
+      'auth_refresh_uncertain' =>
+        'Storage authorization refresh could not be confirmed.',
+      'auth_service_error' =>
+        'The storage authorization service is unavailable.',
+      _ => message,
+    },
+    structured: structured,
     code: code,
     retryAfter: error['retryAfter']?.toString(),
   );
 }
 
+/// 按账号跟踪已提交到内核的操作。前台取消、释放页面均不代表内核已结束。
+class OpenListTasks {
+  final _pending = <String, Completer<void>>{};
+  final _cancelled = <String>{};
+  final _stops = <String, Future<void> Function()>{};
+  final _checks = <String, Future<void> Function()>{};
+  bool closed = false;
+
+  bool get needsConfirmation => _cancelled.isNotEmpty;
+  bool get busy => _pending.isNotEmpty;
+
+  void start(String id, Future<void> Function() stop) {
+    if (closed) {
+      throw const RemoteStorageException(
+        'Storage account changed',
+        code: 'cancelled',
+      );
+    }
+    _pending[id] = Completer<void>();
+    _stops[id] = stop;
+  }
+
+  // 已提交的任务属于原 RPC。实例切换只取消前台，保留原完成信号。
+  void cancelOutstanding() {
+    for (final stop in _stops.values.toList()) {
+      unawaited(stop().catchError((Object _) {}));
+    }
+  }
+
+  void defer(String id, Future<void> Function() check) {
+    if (!_pending.containsKey(id)) return;
+    _cancelled.add(id);
+    _checks[id] = check;
+  }
+
+  void resumeChecks() {
+    for (final id in _checks.keys.toList()) {
+      final check = _checks.remove(id)!;
+      unawaited(check().catchError((Object _) => defer(id, check)));
+    }
+  }
+
+  void cancel(String id) {
+    if (_pending.containsKey(id)) _cancelled.add(id);
+  }
+
+  void finish(String id) {
+    _cancelled.remove(id);
+    _checks.remove(id);
+    _stops.remove(id);
+    _pending.remove(id)?.complete();
+  }
+
+  Future<bool> drain(Duration limit) async {
+    resumeChecks();
+    try {
+      await Future.wait(
+        _pending.values.map((task) => task.future),
+      ).timeout(limit);
+      return !closed && !busy;
+    } on TimeoutException {
+      return false;
+    }
+  }
+
+  void close() {
+    closed = true;
+    for (final task in _pending.values) {
+      task.complete();
+    }
+    _pending.clear();
+    _checks.clear();
+    _stops.clear();
+  }
+}
+
 /// Native adapters provide this bridge. All messages deliberately use JSON-safe
 /// values so Android/iOS channels and desktop C ABI have the same contract.
 class OpenListFileStore implements RemoteFileStore {
-  OpenListFileStore(this.account, this._rpc, {this.waitForInitialization});
+  OpenListFileStore(
+    this.account,
+    this._rpc, {
+    this.waitForInitialization,
+    this.tasks,
+    this.prepareAccount,
+    this.checkBinding,
+    this.hasAuthProtocol,
+    this.onAuthResult,
+    this.canCheckBaidu,
+    this.checkBaidu,
+  });
+  final OpenListTasks? tasks;
+  final Future<bool> Function(bool readOnly)? prepareAccount;
+  final void Function()? checkBinding;
+  final bool Function()? hasAuthProtocol;
+  final Future<void> Function(int? revision, String? code)? onAuthResult;
+  final bool Function()? canCheckBaidu;
+  final Future<bool> Function()? checkBaidu;
   @override
   final StorageAccount account;
   final OpenListRpcClient _rpc;
   final Future<void> Function()? waitForInitialization;
   static const _readTimeout = Duration(seconds: 15);
-  var _nextTransfer = 0;
+  static var _nextTransfer = 0;
   final _activeTasks = <String>{};
   final _submittedTasks = <String>{};
   final _cancelledTasks = <String>{};
   final _nativeCancels = <String, Future<void>>{};
   final _initializationWaits = <String, Completer<void>>{};
+  final _transferCancels = <String, Completer<void>>{};
 
   @override
   Future<void> test() async => _operation('test', const {}, readOnly: true);
@@ -194,16 +308,56 @@ class OpenListFileStore implements RemoteFileStore {
     Map<String, dynamic> request, {
     bool readOnly = false,
   }) {
-    final taskId = _newTaskId();
+    var taskId = _newTaskId();
     _activeTasks.add(taskId);
     final operation = () async {
       try {
-        await _waitForInitialization(taskId);
+        final checked = await _waitForInitialization(
+          taskId,
+          readOnly: readOnly,
+        );
         _throwIfCancelled(taskId);
-        _submittedTasks.add(taskId);
-        final data = await _data(method, {...request, 'taskId': taskId});
-        _throwIfCancelled(taskId);
-        return data;
+        final check = !checked && readOnly && (canCheckBaidu?.call() ?? false);
+        Future<Map<String, dynamic>> submit(bool defer) async {
+          checkBinding?.call();
+          final submitted = taskId;
+          tasks?.start(submitted, () => _requestCancel(submitted));
+          _submittedTasks.add(taskId);
+          final data = await _data(method, {
+            ...request,
+            'taskId': taskId,
+            if (defer) 'defer_baidu_refresh': true,
+          });
+          _throwIfCancelled(taskId);
+          return data;
+        }
+
+        try {
+          return await submit(check);
+        } on RemoteStorageException catch (error) {
+          final required = error.code == 'auth_refresh_required';
+          if (!check || (!required && !error.isAuthorizationFailure)) rethrow;
+          _throwIfCancelled(taskId);
+          final bool changed;
+          try {
+            changed = await checkBaidu!();
+          } on RemoteStorageException catch (recoveryError) {
+            // 独立通道读取失败时，保留原请求已经明确的授权拒绝。
+            if (!required && recoveryError.code == 'auth_service_error') {
+              throw error;
+            }
+            rethrow;
+          }
+          _throwIfCancelled(taskId);
+          if (!required && !changed) rethrow;
+          // 释放首次请求再重试，取消、超时及释放均跟随当前任务。
+          final first = taskId;
+          taskId = _newTaskId();
+          _activeTasks.add(taskId);
+          await _finishTask(first);
+          _throwIfCancelled(taskId);
+          return await submit(false);
+        }
       } finally {
         await _finishTask(taskId);
       }
@@ -237,12 +391,97 @@ class OpenListFileStore implements RemoteFileStore {
       onProgress?.call(RemoteTransferProgress(taskId: taskId, completed: 0));
       await _waitForInitialization(taskId);
       _throwIfCancelled(taskId);
+      checkBinding?.call();
+      tasks?.start(taskId, () => _requestCancel(taskId));
       _submittedTasks.add(taskId);
-      await _data(method, {...request, 'taskId': taskId});
-      _throwIfCancelled(taskId);
-      while (true) {
+      final cancelled = Completer<void>();
+      _transferCancels[taskId] = cancelled;
+      final terminal = _pollTransfer(taskId, method, request, onProgress);
+      try {
+        await Future.any([terminal, cancelled.future]);
         _throwIfCancelled(taskId);
-        final status = await _data('taskStatus', {'taskId': taskId});
+      } finally {
+        _transferCancels.remove(taskId);
+        if (_cancelledTasks.contains(taskId) || _unresolved.contains(taskId)) {
+          tasks?.cancel(taskId);
+          _draining.add(taskId);
+          unawaited(_drainCancelled(taskId, terminal));
+        }
+      }
+    } finally {
+      if (!_draining.contains(taskId)) await _finishTask(taskId);
+    }
+  }
+
+  final _draining = <String>{};
+  final _unresolved = <String>{};
+
+  Future<void> _drainCancelled(String taskId, Future<void> terminal) async {
+    try {
+      // 终态可能在取消很久后到达。等待方自行限时，不截断这个完成信号。
+      await terminal;
+    } catch (_) {
+      // 提交或终态读取失败时，释放回执仍需证明任务已结束。
+    } finally {
+      try {
+        if (tasks?.closed != true) {
+          await onAuthResult?.call(null, 'cancelled');
+          if (_unresolved.remove(taskId)) {
+            // 后台预算用尽后仅在下次使用或排空时核对，不能提前释放。
+            tasks?.defer(taskId, () => _checkTerminal(taskId));
+          } else {
+            await _finishTask(taskId);
+          }
+        }
+      } catch (_) {
+        if (_submittedTasks.contains(taskId)) {
+          tasks?.defer(taskId, () => _checkTerminal(taskId));
+        }
+        Log.warning('OpenList', '任务尚未确认结束，保留账号保护');
+      } finally {
+        _draining.remove(taskId);
+      }
+    }
+  }
+
+  Future<void> _checkTerminal(String taskId) async {
+    final status = await _data('taskStatus', {'taskId': taskId});
+    if (status['done'] != true) {
+      tasks?.defer(taskId, () => _checkTerminal(taskId));
+      return;
+    }
+    await onAuthResult?.call(null, 'cancelled');
+    await _finishTask(taskId);
+  }
+
+  Future<void> _pollTransfer(
+    String taskId,
+    String method,
+    Map<String, dynamic> request,
+    void Function(RemoteTransferProgress)? onProgress,
+  ) async {
+    await _data(method, {...request, 'taskId': taskId});
+    var cancelledChecks = 0;
+    while (_submittedTasks.contains(taskId) && tasks?.closed != true) {
+      final Map<String, dynamic> status;
+      try {
+        status = await _data('taskStatus', {'taskId': taskId});
+      } catch (_) {
+        if (!_cancelledTasks.contains(taskId)) {
+          // 查询失败不能证明传输已经结束。保留任务，仅在后续核对时重查状态。
+          _unresolved.add(taskId);
+          rethrow;
+        }
+        if (++cancelledChecks >= 24) {
+          _unresolved.add(taskId);
+          return;
+        }
+        await Future<void>.delayed(const Duration(seconds: 5));
+        continue;
+      }
+      if (tasks?.closed == true) throw _cancelledError;
+      if (!_submittedTasks.contains(taskId)) return;
+      if (!_cancelledTasks.contains(taskId)) {
         onProgress?.call(
           RemoteTransferProgress(
             taskId: taskId,
@@ -251,27 +490,46 @@ class OpenListFileStore implements RemoteFileStore {
             message: status['message'] as String?,
           ),
         );
-        if (status['error'] is Map) throw _error(status['error']);
-        if (status['done'] == true) return;
+      }
+      if (status['error'] is Map && !_cancelledTasks.contains(taskId)) {
+        if (status['done'] != true) _unresolved.add(taskId);
+        throw _error(status['error']);
+      }
+      if (status['done'] == true) return;
+      if (_cancelledTasks.contains(taskId)) {
+        if (++cancelledChecks >= 24) {
+          _unresolved.add(taskId);
+          return;
+        }
+        await Future<void>.delayed(
+          Duration(milliseconds: (200 << cancelledChecks.clamp(0, 5))),
+        );
+      } else {
         await Future<void>.delayed(const Duration(milliseconds: 200));
       }
-    } finally {
-      await _finishTask(taskId);
     }
+    if (tasks?.closed == true) throw _cancelledError;
   }
 
   String _newTaskId() =>
       '${DateTime.now().microsecondsSinceEpoch}-${_nextTransfer++}';
 
-  Future<void> _waitForInitialization(String taskId) async {
+  Future<bool> _waitForInitialization(
+    String taskId, {
+    bool readOnly = false,
+  }) async {
     final initialize = waitForInitialization;
-    if (initialize == null) return;
+    final prepare = prepareAccount;
+    if (initialize == null && prepare == null) return false;
     _throwIfCancelled(taskId);
     // 取消当前操作时立即结束等待，共享初始化继续由内核完成。
     final cancelled = Completer<void>();
     _initializationWaits[taskId] = cancelled;
     try {
-      await Future.any([initialize(), cancelled.future]);
+      return await Future.any<bool>([
+        prepare?.call(readOnly) ?? initialize!().then((_) => false),
+        cancelled.future.then((_) => false),
+      ]);
     } finally {
       _initializationWaits.remove(taskId);
     }
@@ -279,25 +537,29 @@ class OpenListFileStore implements RemoteFileStore {
 
   Future<void> _requestCancel(String taskId) async {
     if (!_activeTasks.contains(taskId)) return;
-    _cancelledTasks.add(taskId);
+    if (!_cancelledTasks.add(taskId)) return;
+    tasks?.cancel(taskId);
+    final transfer = _transferCancels[taskId];
+    if (transfer != null) Timer.run(transfer.complete);
     _initializationWaits.remove(taskId)?.complete();
     if (!_submittedTasks.contains(taskId)) return;
     await _nativeCancels.putIfAbsent(taskId, () async {
-      final response = await _rpc.invoke('cancel', {
-        'accountId': account.id,
-        'taskId': taskId,
-      });
+      final response = await _rpc
+          .invoke('cancel', {'accountId': account.id, 'taskId': taskId})
+          .timeout(_readTimeout);
       final error = response['error'];
       if (error is Map) throw _error(error);
     });
   }
 
+  static const _cancelledError = RemoteStorageException(
+    'OpenList operation cancelled',
+    code: 'cancelled',
+  );
+
   void _throwIfCancelled(String taskId) {
-    if (_cancelledTasks.contains(taskId)) {
-      throw const RemoteStorageException(
-        'OpenList operation cancelled',
-        code: 'cancelled',
-      );
+    if (tasks?.closed == true || _cancelledTasks.contains(taskId)) {
+      throw _cancelledError;
     }
   }
 
@@ -309,10 +571,25 @@ class OpenListFileStore implements RemoteFileStore {
     await _nativeCancels
         .remove(taskId)
         ?.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-    await _rpc.invoke('releaseTask', {
-      'accountId': account.id,
-      'taskId': taskId,
-    });
+    if (tasks?.closed == true) return;
+    await _releaseTask(taskId);
+  }
+
+  Future<void> _releaseTask(String taskId) async {
+    try {
+      final released = await _rpc.invoke('releaseTask', {
+        'accountId': account.id,
+        'taskId': taskId,
+      });
+      if (released['error'] is Map) {
+        tasks?.defer(taskId, () => _releaseTask(taskId));
+        return;
+      }
+      tasks?.finish(taskId);
+    } catch (_) {
+      tasks?.defer(taskId, () => _releaseTask(taskId));
+      rethrow;
+    }
   }
 
   Future<Map<String, dynamic>> _data(
@@ -324,12 +601,27 @@ class OpenListFileStore implements RemoteFileStore {
       ...request,
     });
     final error = response['error'];
+    final data = _map(response['data']);
+    final failure = error ?? data['error'];
+    if (hasAuthProtocol?.call() == true) {
+      final revision =
+          data['auth_revision'] ??
+          (failure is Map ? failure['auth_revision'] : null);
+      await onAuthResult?.call(
+        revision is int ? revision : null,
+        failure is Map ? failure['code']?.toString() : null,
+      );
+    }
     if (error is Map) throw _error(error);
-    return _map(response['data']);
+    return data;
   }
 
   RemoteStorageException _error(Map<Object?, Object?> error) =>
-      openListRpcError(error, driver: account.driver);
+      openListRpcError(
+        error,
+        driver: account.driver,
+        structured: hasAuthProtocol?.call() == true,
+      );
   RemoteEntry _entry(Map<Object?, Object?> item) => RemoteEntry(
     name: item['name'] as String? ?? '',
     path: item['path'] as String? ?? '',

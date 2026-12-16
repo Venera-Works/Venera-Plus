@@ -90,36 +90,39 @@ class RemoteStorageException implements Exception {
     this.cause,
     this.retryAfter,
     this.retryAt,
+    this.structured = false,
   });
   final String message;
   final String? code;
   final Object? cause;
   final String? retryAfter;
   final DateTime? retryAt;
+  final bool structured;
   bool get isNotFound =>
       code == 'not_found' ||
       code == '404' ||
-      RegExp(
-        r'\b(?:object|file|path)\s+(?:not found|does not exist)\b|'
-        r'\b(?:HTTP(?:/\d+(?:\.\d+)?)?(?: status(?: code)?)?|status(?: code)?|code)"?[:=\s]+404\b',
-        caseSensitive: false,
-      ).hasMatch(message);
+      !structured &&
+          RegExp(
+            r'\b(?:object|file|path)\s+(?:not found|does not exist)\b|'
+            r'\b(?:HTTP(?:/\d+(?:\.\d+)?)?(?: status(?: code)?)?|status(?: code)?|code)"?[:=\s]+404\b',
+            caseSensitive: false,
+          ).hasMatch(message);
   bool get isRateLimited =>
       code == 'rate_limited' ||
       code == '429' ||
-      RegExp(
-        r'(?:HTTP|status(?: code)?|code)[:\s]+429\b|too many requests|rate.?limit|'
-        r'\berrno"?[:\s]+(?:31034|20012)\b|\bcode"?[:\s]+(?:5113|406)\b|'
-        r'throttl|quota.?exceeded|exceed.?max.?concurrency|'
-        r'请求(?:过于)?频繁|访问(?:过于)?频繁|操作(?:过于)?频繁|限流|频控',
-        caseSensitive: false,
-      ).hasMatch(message);
+      !structured &&
+          RegExp(
+            r'(?:HTTP|status(?: code)?|code)[:\s]+429\b|too many requests|rate.?limit|'
+            r'\berrno"?[:\s]+(?:31034|20012)\b|\bcode"?[:\s]+(?:5113|406)\b|'
+            r'throttl|quota.?exceeded|exceed.?max.?concurrency|'
+            r'请求(?:过于)?频繁|访问(?:过于)?频繁|操作(?:过于)?频繁|限流|频控',
+            caseSensitive: false,
+          ).hasMatch(message);
   bool get isAuthorizationFailure =>
-      code == 'unauthorized' ||
-      code == 'invalid_token' ||
+      (!structured &&
+          const {'unauthorized', 'invalid_token', '401'}.contains(code)) ||
       code == 'invalid_client' ||
-      code == 'invalid_grant' ||
-      code == '401';
+      code == 'invalid_grant';
   @override
   String toString() => message;
 }

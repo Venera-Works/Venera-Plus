@@ -916,6 +916,8 @@ class _CloudBackupRpc implements OpenListRpcClient {
   final downloaded = <String>[];
   final deleted = <String>[];
   final cancelled = <String>[];
+  final _transferGates = <String, Completer<void>>{};
+  final _uploadReleases = <String, Completer<void>>{};
   final uploadStarted = Completer<void>();
 
   @override
@@ -954,6 +956,10 @@ class _CloudBackupRpc implements OpenListRpcClient {
           },
         };
       case 'upload':
+        final taskId = request['taskId'] as String;
+        final released = _uploadReleases[taskId] = Completer<void>();
+        // 前台取消可先返回，等后台读回授权并释放任务后再结束本用例。
+        addTearDown(() => released.future.timeout(const Duration(seconds: 5)));
         final path = request['path'] as String;
         uploaded.add(path);
         if (!uploadStarted.isCompleted) uploadStarted.complete();
@@ -966,15 +972,25 @@ class _CloudBackupRpc implements OpenListRpcClient {
         deleted.add(request['path'] as String);
         return const {'data': {}};
       case 'taskStatus':
+        final taskId = request['taskId'] as String;
+        await _transferGates.putIfAbsent(taskId, Completer<void>.new).future;
         return const {
-          'data': {'done': false},
+          'data': {
+            'done': true,
+            'error': {'code': 'cancelled', 'message': 'Transfer cancelled'},
+          },
         };
       case 'cancel':
         final taskId = request['taskId'] as String;
         cancelled.add(taskId);
+        final gate = _transferGates.putIfAbsent(taskId, Completer<void>.new);
+        if (!gate.isCompleted) gate.complete();
+        return const {'data': {}};
+      case 'releaseTask':
+        _transferGates.remove(request['taskId']);
+        _uploadReleases.remove(request['taskId'])?.complete();
         return const {'data': {}};
       case 'mkdir':
-      case 'releaseTask':
         return const {'data': {}};
       default:
         return const {'data': {}};

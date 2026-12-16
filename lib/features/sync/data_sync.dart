@@ -68,6 +68,10 @@ class DataSync with ChangeNotifier {
   static const _cleanupSnapshotLimit = 20;
 
   DataSync._() {
+    RemoteStorageAccounts.instance
+      ..canCheckAuthorization = _canReadAuthorization
+      ..readLatestAuthorization = _readAuthorization
+      ..onAuthorizationChanged = _authorizationChanged;
     appdata.registerSyncDataRequestHandler(({domains}) => onDataChanged());
     LocalFavoritesManager().addListener(onDataChanged);
     ComicSourceManager().addListener(onDataChanged);
@@ -81,6 +85,146 @@ class DataSync with ChangeNotifier {
     }
   }
 
+  bool _canReadAuthorization(StorageAccount value) {
+    if (_disposed ||
+        _configuring ||
+        isSyncing ||
+        isAppDataImporting ||
+        !syncStorageAccountsEnabled ||
+        !isEnabled) {
+      return false;
+    }
+    final location = _remoteLocation;
+    if (location == null) return true;
+    final other = RemoteStorageAccounts.instance.account(location.accountId);
+    if (other == null ||
+        other.id == value.id ||
+        other.authorizationIsKnownInvalid ||
+        other.authUnconfirmed) {
+      return false;
+    }
+    if (other.driver == value.driver) {
+      final version = value.authorization['auth_version'];
+      final channelVersion = other.authorization['auth_version'];
+      final parents = value.authorization['auth_parents'];
+      final channelParents = other.authorization['auth_parents'];
+      if ((version != null &&
+              (version == channelVersion ||
+                  (channelParents is List &&
+                      channelParents.contains(version)))) ||
+          (channelVersion != null &&
+              parents is List &&
+              parents.contains(channelVersion))) {
+        return false;
+      }
+      final token =
+          other.authorization['refresh_token'] ??
+          other.authorization['RefreshToken'];
+      if (token == null ||
+          token ==
+              (value.authorization['refresh_token'] ??
+                  value.authorization['RefreshToken'])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<StorageAccount?> _readAuthorization(StorageAccount value) async {
+    if (!_canReadAuthorization(value)) return null;
+    final epoch = _taskEpoch;
+    final location = _remoteLocation;
+    final config = _validateConfig();
+    final directory = location?.directory ?? _remoteDirectory;
+    final store = location == null
+        ? _legacyStore(config!)
+        : RemoteStorageAccounts.instance.storeFor(
+            location.accountId,
+            optimizeWebDavTransfers: true,
+          );
+    final file = File(
+      FilePath.join(App.cachePath, 'auth-${const Uuid().v4()}.venera'),
+    );
+    bool current() =>
+        _isTaskCurrent(epoch) &&
+        _canReadAuthorization(value) &&
+        _remoteLocation?.accountId == location?.accountId &&
+        _remoteLocation?.directory == location?.directory;
+    try {
+      final files = await store.list(directory, refresh: true);
+      final latest = _latestSnapshot(files);
+      if (latest == null || !current()) return null;
+      final path = '${normalizeRemoteDirectory(directory)}${latest.name}';
+      if (latest.name.contains('/') || latest.name.contains(r'\')) return null;
+      await store
+          .download(path, file.path)
+          .timeout(
+            const Duration(seconds: 10),
+            onTimeout: () async {
+              await store.cancelAll();
+              throw const RemoteStorageException(
+                'Storage authorization refresh could not be confirmed.',
+                code: 'timeout',
+              );
+            },
+          );
+      if (!current()) return null;
+      final candidate =
+          await (debugAuthorizationReader ?? readSnapshotAuthorization)(
+            file,
+            value,
+          );
+      return current() ? candidate : null;
+    } on RemoteStorageException catch (error) {
+      if (error.isNotFound) return null;
+      // 同步通道拒绝访问不代表百度账号失效。
+      throw const RemoteStorageException(
+        'Storage authorization refresh could not be confirmed.',
+        code: 'auth_service_error',
+        structured: true,
+      );
+    } catch (_) {
+      // 不输出快照、路径中的身份信息或解析异常中的 JSON 原文。
+      throw const RemoteStorageException(
+        'Storage authorization refresh could not be confirmed.',
+        code: 'auth_service_error',
+      );
+    } finally {
+      if (store is WebDavFileStore) store.close();
+      RemoteStorageAccounts.instance.release(store);
+      await file.deleteIgnoreError();
+    }
+  }
+
+  int _authorizationGeneration = 0;
+  int _includedAuthorization = 0;
+  bool _authFollowUp = false;
+  static const _authorizationOnlyKey = 'webdavAuthorizationOnly';
+  static const _authorizationPausedKey = 'webdavAuthorizationPaused';
+  bool get _authorizationOnly =>
+      hasPendingChanges && appdata.implicitData[_authorizationOnlyKey] == true;
+  bool get _authorizationPaused =>
+      appdata.implicitData[_authorizationPausedKey] == true;
+
+  void _clearAuthorizationOnly() {
+    appdata.implicitData.remove(_authorizationOnlyKey);
+    appdata.implicitData.remove(_authorizationPausedKey);
+  }
+
+  void _authorizationChanged() {
+    if (_disposed) return;
+    if (_configuring && (!syncStorageAccountsEnabled || !hasConfiguration)) {
+      _authorizationGeneration++;
+      return;
+    }
+    if (!syncStorageAccountsEnabled || !hasConfiguration) return;
+    // 只有内核实质轮换进入这里。导入本身及纯状态更新不发通知。
+    if (!hasPendingChanges) appdata.implicitData[_authorizationOnlyKey] = true;
+    _authorizationGeneration++;
+    if (!isSyncing) _authFollowUp = false;
+    _markPending();
+  }
+
   void onDataChanged() {
     // Import notifications describe the downloaded snapshot, not local edits.
     if (_disposed ||
@@ -89,7 +233,17 @@ class DataSync with ChangeNotifier {
         !hasConfiguration) {
       return;
     }
+    if (_authorizationOnly) {
+      // 普通编辑会改变上传内容，但不会解决已检测到的远端冲突。
+      appdata.implicitData.remove(_authorizationOnlyKey);
+      unawaited(appdata.writeImplicitData());
+    }
     _changeGeneration++;
+    _authFollowUp = false;
+    _markPending();
+  }
+
+  void _markPending() {
     if (!hasPendingChanges) {
       appdata.implicitData['webdavSyncPending'] = true;
       appdata.writeImplicitData();
@@ -102,6 +256,7 @@ class DataSync with ChangeNotifier {
   void _scheduleRealtimeUpload() {
     if (_disposed ||
         _configuring ||
+        _authorizationPaused ||
         !isEnabled ||
         mode != DataSyncMode.realtime) {
       return;
@@ -115,7 +270,7 @@ class DataSync with ChangeNotifier {
     _realtimeTimer?.cancel();
     _realtimeTimer = Timer(delay.isNegative ? Duration.zero : delay, () {
       _realtimeTimer = null;
-      unawaited(uploadData());
+      unawaited(_uploadAutomatically());
     });
   }
 
@@ -194,6 +349,7 @@ class DataSync with ChangeNotifier {
   bool _canCheckForAutomaticSync(int epoch) =>
       _isTaskCurrent(epoch) &&
       !_configuring &&
+      !_authorizationPaused &&
       isEnabled &&
       _activeTask == null &&
       _pendingTask == null;
@@ -236,7 +392,7 @@ class DataSync with ChangeNotifier {
     }
     if (hasPendingChanges) {
       // Upload saves the local snapshot again before exporting it.
-      unawaited(uploadData());
+      unawaited(_uploadAutomatically());
     } else if (localSaveSucceeded) {
       unawaited(downloadData(force: false));
     } else if (mode == DataSyncMode.scheduled) {
@@ -287,6 +443,8 @@ class DataSync with ChangeNotifier {
       'webdavSyncIntervalMinutes',
       'webdavSyncLastAttempt',
       'webdavSyncPending',
+      _authorizationOnlyKey,
+      _authorizationPausedKey,
       'webdavLastBackup',
     ];
     final previous = {
@@ -295,6 +453,7 @@ class DataSync with ChangeNotifier {
           key: appdata.implicitData[key],
     };
     final previousGeneration = _changeGeneration;
+    final previousAuthorization = _authorizationGeneration;
     final previousDataWriteGeneration = appdata.dataWriteGeneration;
     VoidCallback? releasePreservedSettings;
     var implicitDraftQueued = false;
@@ -340,6 +499,7 @@ class DataSync with ChangeNotifier {
       appdata.implicitData['webdavSyncLastAttempt'] =
           _now.millisecondsSinceEpoch;
       if (config.isEmpty && remoteLocation == null) {
+        _clearAuthorizationOnly();
         appdata.implicitData['webdavSyncPending'] = false;
       }
       implicitDraftQueued = true;
@@ -372,8 +532,17 @@ class DataSync with ChangeNotifier {
               appdata.implicitData.remove(key);
             }
           }
-          final hasConcurrentChanges = _changeGeneration != previousGeneration;
+          final edited = _changeGeneration != previousGeneration;
+          final rotated =
+              _authorizationGeneration != previousAuthorization &&
+              syncStorageAccountsEnabled;
+          final hasConcurrentChanges = edited || rotated;
           if (hasConcurrentChanges && hasConfiguration) {
+            if (edited) {
+              appdata.implicitData.remove(_authorizationOnlyKey);
+            } else if (!hasPendingChanges) {
+              appdata.implicitData[_authorizationOnlyKey] = true;
+            }
             appdata.implicitData['webdavSyncPending'] = true;
           }
           // The final commit restores its projection if the primary was not
@@ -463,14 +632,17 @@ class DataSync with ChangeNotifier {
       if (isEnabled &&
           mode == DataSyncMode.realtime &&
           hasPendingChanges &&
+          !_authorizationPaused &&
           !_isDownloading) {
-        await uploadData();
+        await _uploadAutomatically();
       }
       await _waitForTask(_DataSyncTask.upload);
     } while (isEnabled &&
         mode == DataSyncMode.realtime &&
         hasPendingChanges &&
         !_isDownloading &&
+        !_authFollowUp &&
+        !_authorizationPaused &&
         _lastError == null);
   }
 
@@ -514,6 +686,10 @@ class DataSync with ChangeNotifier {
   static Future<File> Function()? debugSnapshotProducer;
 
   @visibleForTesting
+  static Future<StorageAccount?> Function(File, StorageAccount)?
+  debugAuthorizationReader;
+
+  @visibleForTesting
   static bool debugDisableWindowCloseHandler = false;
 
   @visibleForTesting
@@ -532,6 +708,7 @@ class DataSync with ChangeNotifier {
     debugDownloadOverride = null;
     debugClientFactory = null;
     debugSnapshotProducer = null;
+    debugAuthorizationReader = null;
     debugDisableWindowCloseHandler = false;
     debugNow = null;
   }
@@ -567,6 +744,10 @@ class DataSync with ChangeNotifier {
     _disposed = true;
     _scheduleTimer?.cancel();
     _cancelRealtimeUpload();
+    RemoteStorageAccounts.instance
+      ..canCheckAuthorization = null
+      ..readLatestAuthorization = null
+      ..onAuthorizationChanged = null;
     appdata.registerSyncDataRequestHandler(null);
     LocalFavoritesManager().removeListener(onDataChanged);
     ComicSourceManager().removeListener(onDataChanged);
@@ -603,19 +784,34 @@ class DataSync with ChangeNotifier {
     );
   }
 
-  Future<Res<bool>> uploadData() async {
+  Future<Res<bool>> uploadData() => _requestUpload(automatic: false);
+
+  Future<Res<bool>> _uploadAutomatically() => _requestUpload(automatic: true);
+
+  Future<Res<bool>> _requestUpload({required bool automatic}) async {
+    if (automatic && _authorizationPaused) return const Res(true);
+    final guard = automatic && _authorizationOnly;
+    Future<Res<bool>> run() => _transferSnapshot(
+      _DataSyncTask.upload,
+      guardAuthorization: guard || automatic && _authorizationOnly,
+    );
     _cancelRealtimeUpload();
     if (_activeTaskType == _DataSyncTask.download) {
       return const Res(true);
     }
     if (_activeTask != null) {
       if (_activeTaskType == _DataSyncTask.upload &&
-          _activeGeneration == _changeGeneration) {
+          _activeGeneration == _changeGeneration &&
+          _includedAuthorization == _authorizationGeneration) {
         return _activeTask!;
       }
-      return _schedulePendingTask(_DataSyncTask.upload, _uploadDataNow);
+      return _schedulePendingTask(
+        _DataSyncTask.upload,
+        run,
+        automatic: automatic,
+      );
     }
-    return _startTask(_DataSyncTask.upload, _uploadDataNow);
+    return _startTask(_DataSyncTask.upload, run);
   }
 
   /// Explicit downloads restore the latest remote snapshot, including an older
@@ -631,8 +827,9 @@ class DataSync with ChangeNotifier {
 
   Future<Res<bool>> _schedulePendingTask(
     _DataSyncTask task,
-    Future<Res<bool>> Function() run,
-  ) {
+    Future<Res<bool>> Function() run, {
+    bool automatic = false,
+  }) {
     if (_pendingTask != null) {
       return Future.value(const Res(true));
     }
@@ -643,7 +840,8 @@ class DataSync with ChangeNotifier {
       (_) {
         _pendingTask = null;
         _pendingTaskType = null;
-        if (epoch != _taskEpoch) {
+        if (epoch != _taskEpoch ||
+            automatic && (_authorizationPaused || !hasPendingChanges)) {
           return Future<Res<bool>>.value(const Res(true));
         }
         return _startTask(task, run);
@@ -651,7 +849,8 @@ class DataSync with ChangeNotifier {
       onError: (_) {
         _pendingTask = null;
         _pendingTaskType = null;
-        if (epoch != _taskEpoch) {
+        if (epoch != _taskEpoch ||
+            automatic && (_authorizationPaused || !hasPendingChanges)) {
           return Future<Res<bool>>.value(const Res(true));
         }
         return _startTask(task, run);
@@ -675,6 +874,13 @@ class DataSync with ChangeNotifier {
         } else if (_pendingTask == null &&
             hasPendingChanges &&
             _lastError == null) {
+          // 同步通道本身每次上传都轮换时最多补传一次，保留待同步状态供下次触发。
+          if (_includedAuthorization != _authorizationGeneration) {
+            if (_authFollowUp) return;
+            _authFollowUp = true;
+          } else {
+            _authFollowUp = false;
+          }
           _scheduleRealtimeUpload();
         }
       }
@@ -694,6 +900,7 @@ class DataSync with ChangeNotifier {
     _lastError = null;
     final generation = _changeGeneration;
     _activeGeneration = generation;
+    _includedAuthorization = _authorizationGeneration;
     final stopwatch = Stopwatch()..start();
     if (hasConfiguration && !_configuring) {
       appdata.implicitData['webdavSyncLastAttempt'] =
@@ -706,9 +913,19 @@ class DataSync with ChangeNotifier {
       if (result.error) {
         _lastError = result.errorMessage;
       } else if (hasConfiguration &&
+          task == _DataSyncTask.upload &&
           generation == _changeGeneration &&
+          _includedAuthorization != _authorizationGeneration) {
+        // 普通编辑已随本次快照上传，此后只剩上传中发生的授权轮换。
+        appdata.implicitData[_authorizationOnlyKey] = true;
+        appdata.implicitData['webdavSyncPending'] = true;
+      } else if (hasConfiguration &&
+          generation == _changeGeneration &&
+          _includedAuthorization == _authorizationGeneration &&
           (task == _DataSyncTask.upload || _downloadApplied)) {
+        _clearAuthorizationOnly();
         appdata.implicitData['webdavSyncPending'] = false;
+        _authFollowUp = false;
       }
       return result;
     } catch (e, s) {
@@ -739,12 +956,15 @@ class DataSync with ChangeNotifier {
 
   Future<File> _exportSnapshot() {
     return debugSnapshotProducer?.call() ??
-        (_configuring ? exportAppDataForInitialUpload() : exportAppData());
+        exportSyncSnapshot(
+          configuring: _configuring,
+          authorizationCaptured: () {
+            _includedAuthorization = _authorizationGeneration;
+          },
+        );
   }
 
   bool _isTaskCurrent(int epoch) => !_disposed && epoch == _taskEpoch;
-
-  Future<Res<bool>> _uploadDataNow() => _transferSnapshot(_DataSyncTask.upload);
 
   Future<Res<bool>> _downloadDataNow({required bool force}) =>
       _transferSnapshot(_DataSyncTask.download, force: force);
@@ -752,6 +972,7 @@ class DataSync with ChangeNotifier {
   Future<Res<bool>> _transferSnapshot(
     _DataSyncTask task, {
     bool force = true,
+    bool guardAuthorization = false,
   }) async {
     final debugTransfer = task == _DataSyncTask.upload
         ? debugUploadOverride
@@ -776,27 +997,19 @@ class DataSync with ChangeNotifier {
           return const Res.error('Invalid WebDAV configuration');
         }
         if (!config.isValid) return const Res(true);
-        store = WebDavFileStore(
-          StorageAccount(
-            id: 'legacy-sync',
-            backend: StorageBackend.webdav,
-            driver: 'webdav',
-            name: 'WebDAV',
-            authorization: {
-              'url': config.url,
-              'user': config.user,
-              'password': config.password,
-            },
-          ),
-          client: debugClientFactory?.call(config),
-          optimizeTransfers: true,
-        );
+        store = _legacyStore(config);
         directory = _remoteDirectory;
         target = _webDavTarget(config);
       }
       _activeStore = store;
       return task == _DataSyncTask.upload
-          ? await _uploadToStore(store, directory, target, epoch)
+          ? await _uploadToStore(
+              store,
+              directory,
+              target,
+              epoch,
+              guardAuthorization,
+            )
           : await _downloadFromStore(
               store,
               directory,
@@ -814,11 +1027,28 @@ class DataSync with ChangeNotifier {
     }
   }
 
+  WebDavFileStore _legacyStore(WebDavEndpoint config) => WebDavFileStore(
+    StorageAccount(
+      id: 'legacy-sync',
+      backend: StorageBackend.webdav,
+      driver: 'webdav',
+      name: 'WebDAV',
+      authorization: {
+        'url': config.url,
+        'user': config.user,
+        'password': config.password,
+      },
+    ),
+    client: debugClientFactory?.call(config),
+    optimizeTransfers: true,
+  );
+
   Future<Res<bool>> _uploadToStore(
     RemoteFileStore store,
     String directory,
     String target,
     int epoch,
+    bool guardAuthorization,
   ) async {
     File? data;
     final previousVersion = appdata.settings['dataVersion'] as int;
@@ -840,10 +1070,22 @@ class DataSync with ChangeNotifier {
           .where((file) => !file.isDirectory)
           .map((file) => file.name)
           .toList();
+      if (guardAuthorization &&
+          _hasUnmergedSnapshot(files, target, previousVersion)) {
+        // 授权变更不能替用户决定如何合并另一台设备的整包数据。
+        _cancelRealtimeUpload();
+        appdata.implicitData[_authorizationPausedKey] = true;
+        await appdata.writeImplicitData();
+        return Res.error(
+          'A newer or conflicting snapshot is available. Sync manually to resolve it.'
+              .tl,
+        );
+      }
       uploadingVersion = _nextSnapshotVersion(previousVersion, names);
       appdata.settings['dataVersion'] = uploadingVersion;
       await appdata.saveData(false);
       stopwatch.reset();
+      _includedAuthorization = _authorizationGeneration;
       data = await _exportSnapshot();
       final length = await data.length();
       Log.info(
@@ -854,6 +1096,9 @@ class DataSync with ChangeNotifier {
       final filename = _snapshotName(uploadingVersion);
       final path = '${normalizeRemoteDirectory(directory)}$filename';
       stopwatch.reset();
+      if (syncStorageAccountsEnabled) {
+        RemoteStorageAccounts.instance.checkAuthorizationForExport();
+      }
       await store.upload(data.path, path);
       uploaded = true;
       Log.info('Upload Data', '上传快照耗时 ${stopwatch.elapsedMilliseconds} ms');
@@ -872,6 +1117,33 @@ class DataSync with ChangeNotifier {
       }
       if (data != null) await data.deleteIgnoreError();
     }
+  }
+
+  bool _hasUnmergedSnapshot(
+    List<RemoteEntry> files,
+    String target,
+    int version,
+  ) {
+    final last = appdata.implicitData['webdavLastBackup'];
+    for (final file in files) {
+      if (file.isDirectory) continue;
+      final counter = _snapshotVersion(file.name)?.$2;
+      if (counter == null || counter < version) continue;
+      if (counter > version ||
+          last is! Map ||
+          last['target'] != target ||
+          last['name'] != file.name ||
+          last['identity'] !=
+              _snapshotIdentity(
+                file.name,
+                eTag: file.eTag,
+                modifiedAt: file.modifiedAt,
+                size: file.size,
+              )) {
+        return true;
+      }
+    }
+    return false;
   }
 
   Future<void> _cleanupSnapshots(
@@ -931,15 +1203,7 @@ class DataSync with ChangeNotifier {
     try {
       final files = await store.list(directory, refresh: true);
       if (!_isTaskCurrent(epoch)) return const Res(true);
-      final snapshots =
-          files
-              .where(
-                (item) =>
-                    !item.isDirectory && _snapshotVersion(item.name) != null,
-              )
-              .toList()
-            ..sort((a, b) => _compareSnapshotNames(b.name, a.name));
-      final file = snapshots.firstOrNull;
+      final file = _latestSnapshot(files);
       if (file == null) return const Res.error('No data file found');
       final identity = _snapshotIdentity(
         file.name,
@@ -977,6 +1241,18 @@ class DataSync with ChangeNotifier {
     } finally {
       if (localFile != null) await localFile.deleteIgnoreError();
     }
+  }
+
+  static RemoteEntry? _latestSnapshot(List<RemoteEntry> files) {
+    final snapshots =
+        files
+            .where(
+              (item) =>
+                  !item.isDirectory && _snapshotVersion(item.name) != null,
+            )
+            .toList()
+          ..sort((a, b) => _compareSnapshotNames(b.name, a.name));
+    return snapshots.firstOrNull;
   }
 
   static (int, int)? _snapshotVersion(String name) {

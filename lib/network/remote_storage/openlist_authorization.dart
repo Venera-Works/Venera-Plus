@@ -45,6 +45,12 @@ Map<String, dynamic> normalizeOpenListAuthorization(
     _move(value, 'client_id', 'ClientID');
     _move(value, 'client_secret', 'ClientSecret');
     value['driver_txt'] ??= '123cloud_oa';
+    if (!source.containsKey('use_online_api') &&
+        (value['ClientID'] ?? '') != '' &&
+        (value['ClientSecret'] ?? '') != '') {
+      // 早期 123 客户端凭据模式没有在线刷新开关。
+      value.remove('use_online_api');
+    }
     value['server_use'] ??= true;
     return value;
   }
@@ -54,6 +60,49 @@ Map<String, dynamic> normalizeOpenListAuthorization(
     return value;
   }
   return value;
+}
+
+/// 可同步的授权历史。设备本地的条件写序号不参与排序。
+typedef AuthorizationHistory = ({String version, List<String> parents});
+
+AuthorizationHistory? authorizationHistory(Map<String, dynamic> value) {
+  final version = value['auth_version'];
+  final parents = value['auth_parents'] ?? const [];
+  if (version is! String ||
+      version.trim().isEmpty ||
+      parents is! List ||
+      parents.length > 8 ||
+      parents.any(
+        (item) => item is! String || item.trim().isEmpty || item == version,
+      ) ||
+      parents.toSet().length != parents.length) {
+    return null;
+  }
+  return (version: version, parents: parents.cast<String>());
+}
+
+/// 返回 1 表示候选为后代，-1 为祖先，0 为同版、分叉或损坏，null 表示需要兼容旧时间。
+int? compareAuthorizationHistory(
+  Map<String, dynamic> current,
+  Map<String, dynamic> candidate,
+) {
+  final a = authorizationHistory(current);
+  final b = authorizationHistory(candidate);
+  bool malformed(Map<String, dynamic> raw) =>
+      raw.containsKey('auth_version') || raw.containsKey('auth_parents');
+  if ((a == null && malformed(current)) ||
+      (b == null && malformed(candidate))) {
+    return 0;
+  }
+  if (a == null || b == null) return null;
+  if (a.version == b.version) return 0;
+  final newer = b.parents.contains(a.version);
+  final older = a.parents.contains(b.version);
+  if (newer && older) return 0;
+  if (newer) return 1;
+  if (older) return -1;
+  if (a.parents.any(b.parents.contains)) return 0;
+  return null;
 }
 
 void _move(Map<String, dynamic> value, String source, String destination) {
