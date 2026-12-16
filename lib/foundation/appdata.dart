@@ -1025,7 +1025,6 @@ class Settings with ChangeNotifier {
     'moveFavoriteAfterRead': 'none', // none, end, start
     'proxy': 'system', // direct, system, proxy string
     'explore_pages': [],
-    'explorePageDisplayMode': 'tabs',
     'categories': [],
     'favorites': [],
     'searchSources': null,
@@ -1130,11 +1129,7 @@ class Settings with ChangeNotifier {
   };
 
   static dynamic _normalizeDisplayPreference(String key, dynamic value) =>
-      switch (key) {
-        'explorePageDisplayMode' => value == 'dropdown' ? 'dropdown' : 'tabs',
-        'showChapterDividers' => value is bool ? value : true,
-        _ => value,
-      };
+      key == 'showChapterDividers' && value is! bool ? true : value;
 
   static void validateValue(String key, Object? value) {
     if (!_defaults.containsKey(key)) {
@@ -1251,10 +1246,9 @@ class Settings with ChangeNotifier {
     if (_data.containsKey('initialPage')) {
       _data['initialPage'] = normalizeStartupPage(_data['initialPage']);
     }
-    for (final key in const ['explorePageDisplayMode', 'showChapterDividers']) {
-      if (_data.containsKey(key)) {
-        _data[key] = _normalizeDisplayPreference(key, _data[key]);
-      }
+    const key = 'showChapterDividers';
+    if (_data.containsKey(key)) {
+      _data[key] = _normalizeDisplayPreference(key, _data[key]);
     }
     notifyListeners();
   }

@@ -36,7 +36,7 @@ Open **Settings → Sync** and tap **Bangumi** under **Progress Tracking** to co
 
 Tap **Server list** on the Bangumi settings page to switch endpoints (opening the list measures anonymous public-API latency without sending your token to unselected servers):
 
-- **Built-in endpoints**: Defaults to official `bgm.tv`, with preset mirror `bgm.lat` (legacy `bangumi.lat` configs migrate automatically to `bgm.lat`, and removed `anibt.net` configs fall back to `bgm.tv`).
+- **Built-in endpoints**: The official `bgm.tv` server is the default. You can also choose `agm.lat` or `chii.sarl`. Older selections of `bangumi.lat` or its successor now use `agm.lat`, while `anibt.net` falls back to `bgm.tv`. A custom endpoint matching the saved API URL takes priority.
 - **Custom endpoints**: Add a custom API URL (`https://` optional) along with an optional display name, image proxy URL, and token-application URL. Deleting the currently active custom entry reverts to official `bgm.tv`.
 
 > [!IMPORTANT]

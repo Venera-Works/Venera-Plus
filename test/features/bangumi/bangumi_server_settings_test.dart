@@ -25,12 +25,8 @@ void main() {
         {'apiUrl': 'second.example.com'},
       ];
       final servers = bangumiServers;
-      final [official, bgmLat, firstCustom, secondCustom] = servers;
-      final initialApiUrls = [
-        official.apiUrl,
-        bgmLat.apiUrl,
-        firstCustom.apiUrl,
-      ];
+      final [official, agm, chii, firstCustom, secondCustom] = servers;
+      final initialApiUrls = [official.apiUrl, agm.apiUrl, chii.apiUrl];
       final pending = <String, Completer<BangumiProbeResult>>{};
       void expectListOrder() {
         final positions = [
@@ -50,6 +46,16 @@ void main() {
         },
       );
       expect(pending.keys, initialApiUrls);
+      expect(find.text('Testing…'), findsNWidgets(5));
+      expectListOrder();
+      pending[chii.apiUrl]!.complete(
+        const BangumiProbeResult(
+          BangumiProbeStatus.available,
+          elapsed: Duration(milliseconds: 98),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(pending.keys, [...initialApiUrls, firstCustom.apiUrl]);
       expect(find.text('Testing…'), findsNWidgets(4));
       expectListOrder();
       pending[firstCustom.apiUrl]!.complete(
@@ -59,14 +65,18 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(pending.keys, [...initialApiUrls, secondCustom.apiUrl]);
+      expect(pending.keys, [
+        ...initialApiUrls,
+        firstCustom.apiUrl,
+        secondCustom.apiUrl,
+      ]);
       expect(find.text('Available · 286 ms'), findsOneWidget);
       expect(find.text('Testing…'), findsNWidgets(3));
       expectListOrder();
       pending[official.apiUrl]!.complete(
         const BangumiProbeResult(BangumiProbeStatus.timeout),
       );
-      pending[bgmLat.apiUrl]!.complete(
+      pending[agm.apiUrl]!.complete(
         const BangumiProbeResult(BangumiProbeStatus.verificationRequired),
       );
       pending[secondCustom.apiUrl]!.complete(
@@ -78,7 +88,8 @@ void main() {
       await tester.pumpAndSettle();
       for (final (server, label) in [
         (official, 'Timed out'),
-        (bgmLat, 'Verification required'),
+        (agm, 'Verification required'),
+        (chii, 'Available · 98 ms'),
         (firstCustom, 'Available · 286 ms'),
         (secondCustom, 'Available · 150 ms'),
       ]) {
@@ -92,51 +103,53 @@ void main() {
     },
   );
 
-  testWidgets('choosing the bgm.lat preset switches its Token page as well', (
-    tester,
-  ) async {
-    Uri? launched;
-    await _openList(
-      tester,
-      launch: (uri) async {
-        launched = uri;
-        return true;
-      },
-    );
-    await tester.tap(_entry(bangumiPresetServers[1]));
-    await tester.pumpAndSettle();
-    expect(currentBangumiServer.apiUrl, 'https://api.bgm.lat');
-    await tester.tap(find.byKey(const Key('bangumi-apply-token')));
-    await tester.pumpAndSettle();
-    expect(launched.toString(), 'https://next.bgm.lat/demo/access-token');
-  });
+  for (final (index, host) in [(1, 'agm.lat'), (2, 'chii.sarl')]) {
+    testWidgets('选择 $host 时同步切换 API、图片与 Token 申请页', (tester) async {
+      Uri? launched;
+      await _openList(
+        tester,
+        launch: (uri) async {
+          launched = uri;
+          return true;
+        },
+      );
+      await tester.tap(_entry(bangumiPresetServers[index]));
+      await tester.pumpAndSettle();
+      expect(currentBangumiServer.apiUrl, 'https://api.$host');
+      expect(currentBangumiServer.imageUrl, 'https://lain.$host');
+      await tester.tap(find.byKey(const Key('bangumi-apply-token')));
+      await tester.pumpAndSettle();
+      expect(launched.toString(), 'https://next.$host/demo/access-token');
+    });
+  }
 
-  testWidgets('a saved bangumi.lat selection uses bgm.lat in settings', (
-    tester,
-  ) async {
-    appdata.settings['bangumiServer'] = 'https://api.bangumi.lat';
-    Uri? launched;
-    await _openList(
-      tester,
-      launch: (uri) async {
-        launched = uri;
-        return true;
-      },
-    );
-    expect(
-      find.descendant(
-        of: _entry(bangumiPresetServers[1]),
-        matching: find.byIcon(Icons.radio_button_checked),
-      ),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Close'));
-    await tester.pumpAndSettle();
-    expect(find.text('bgm.lat'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('bangumi-apply-token')));
-    await tester.pumpAndSettle();
-    expect(launched.toString(), 'https://next.bgm.lat/demo/access-token');
-  });
+  for (final selected in ['https://api.bangumi.lat', 'https://API.BGM.LAT/']) {
+    testWidgets('设置页将 $selected 解析到 agm.lat 并保留原配置', (tester) async {
+      appdata.settings['bangumiServer'] = selected;
+      Uri? launched;
+      await _openList(
+        tester,
+        launch: (uri) async {
+          launched = uri;
+          return true;
+        },
+      );
+      expect(
+        find.descendant(
+          of: _entry(bangumiPresetServers[1]),
+          matching: find.byIcon(Icons.radio_button_checked),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('agm.lat'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('bangumi-apply-token')));
+      await tester.pumpAndSettle();
+      expect(launched.toString(), 'https://next.agm.lat/demo/access-token');
+      expect(appdata.settings['bangumiServer'], selected);
+    });
+  }
 
   testWidgets('custom endpoints append, persist and use independent hosts', (
     tester,
@@ -158,7 +171,8 @@ void main() {
     );
     expect(bangumiServers.map((server) => server.name), [
       'bgm.tv',
-      'bgm.lat',
+      'agm.lat',
+      'chii.sarl',
       'Custom',
     ]);
     expect(currentBangumiServer, same(bangumiOfficialServer));
@@ -183,7 +197,7 @@ void main() {
       await _openList(tester);
       await _add(tester, name: 'First', api: 'first.example.com');
       await _add(tester, name: 'Second', api: 'second.example.com');
-      final first = bangumiServers[2];
+      final first = bangumiServers[bangumiPresetServers.length];
       await tester.ensureVisible(_entry(first));
       await tester.tap(_entry(first));
       await tester.pumpAndSettle();
@@ -206,12 +220,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(bangumiServers.map((server) => server.name), [
         'bgm.tv',
-        'bgm.lat',
+        'agm.lat',
+        'chii.sarl',
         'First',
         'Second',
       ]);
       expect(currentBangumiServer.apiUrl, 'https://renamed.example.com');
-      final renamed = bangumiServers[2];
+      final renamed = bangumiServers[bangumiPresetServers.length];
       final deleteMenu = find.descendant(
         of: _entry(renamed),
         matching: find.byType(PopupMenuButton<String>),
@@ -223,7 +238,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(currentBangumiServer, same(bangumiOfficialServer));
       expect(bangumiServers.last.name, 'Second');
-      expect(bangumiServers, hasLength(3));
+      expect(bangumiServers, hasLength(4));
     },
   );
 
@@ -240,10 +255,11 @@ void main() {
       await _add(tester, api: 'first.example.com');
       for (final duplicateApi in [
         'https://FIRST.example.com/',
-        'https://API.BGM.LAT/',
+        'https://API.AGM.LAT/',
+        'https://API.CHII.SARL/',
       ]) {
         await _add(tester, api: duplicateApi);
-        expect(bangumiServers, hasLength(3));
+        expect(bangumiServers, hasLength(4));
         expect(
           find.text('This API address is already in the list'),
           findsOneWidget,
@@ -260,7 +276,7 @@ void main() {
         findsOneWidget,
       );
       await _add(tester, api: 'second.example.com');
-      expect(bangumiServers, hasLength(3));
+      expect(bangumiServers, hasLength(4));
       expect(bangumiServers.last.apiUrl, 'https://first.example.com');
     },
   );
@@ -281,7 +297,7 @@ void main() {
       );
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
-      expect(tokens, hasLength(2));
+      expect(tokens, hasLength(3));
       expect(tokens.every((token) => token.isCancelled), isTrue);
       for (final result in pending) {
         result.complete(const BangumiProbeResult(BangumiProbeStatus.available));
@@ -290,10 +306,11 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.tap(find.byKey(const Key('bangumi-server-list')));
       await tester.pumpAndSettle();
-      expect(tokens, hasLength(4));
+      expect(tokens, hasLength(6));
+      expect(tokens.skip(3).every((token) => !token.isCancelled), isTrue);
       await tester.pumpWidget(const SizedBox());
       expect(tokens.every((token) => token.isCancelled), isTrue);
-      for (final result in pending.skip(2)) {
+      for (final result in pending.skip(3)) {
         result.complete(const BangumiProbeResult(BangumiProbeStatus.available));
       }
       await tester.pump();

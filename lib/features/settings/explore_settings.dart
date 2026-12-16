@@ -18,19 +18,6 @@ class ExploreSettings extends StatelessWidget {
       slivers: [
         SliverAppbar(title: Text('Explore'.tl)),
         SettingPartTitle(title: "Pages".tl, icon: Icons.view_carousel_outlined),
-        ListenableBuilder(
-          listenable: appdata.settings,
-          builder: (context, _) => SwitchListTile(
-            title: Text('Use a dropdown for explore pages'.tl),
-            value: appdata.settings['explorePageDisplayMode'] == 'dropdown',
-            onChanged: (enabled) {
-              appdata.settings['explorePageDisplayMode'] = enabled
-                  ? 'dropdown'
-                  : 'tabs';
-              appdata.saveData();
-            },
-          ),
-        ).toSliver(),
         PopupWindowSetting(
           title: "Explore Pages".tl,
           builder: setExplorePagesWidget,

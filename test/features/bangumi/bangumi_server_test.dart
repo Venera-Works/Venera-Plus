@@ -16,13 +16,15 @@ void main() {
   test('presets keep independent API, image and Token addresses', () {
     expect(bangumiPresetServers.map((server) => server.name), [
       'bgm.tv',
-      'bgm.lat',
+      'agm.lat',
+      'chii.sarl',
     ]);
     expect(bangumiPresetServers.first, same(bangumiOfficialServer));
-    final bgmLat = bangumiPresetServers[1];
-    expect(bgmLat.apiUrl, 'https://api.bgm.lat');
-    expect(bgmLat.imageUrl, 'https://lain.bgm.lat');
-    expect(bgmLat.tokenUrl, 'https://next.bgm.lat/demo/access-token');
+    for (final server in bangumiPresetServers) {
+      expect(server.apiUrl, 'https://api.${server.name}');
+      expect(server.imageUrl, 'https://lain.${server.name}');
+      expect(server.tokenUrl, 'https://next.${server.name}/demo/access-token');
+    }
   });
 
   test('custom addresses preserve proxy paths and default optional fields', () {
@@ -53,13 +55,16 @@ void main() {
       appdata.settings['bangumiCustomServers'] = [
         {'apiUrl': 'first.example.com', 'name': 'First'},
         {'apiUrl': 'https://API.BGM.TV/'},
+        {'apiUrl': 'https://API.AGM.LAT/'},
+        {'apiUrl': 'https://API.CHII.SARL/'},
         {'apiUrl': 'second.example.com', 'name': 'Second'},
         {'apiUrl': 'https://FIRST.example.com/'},
         {'apiUrl': 42},
       ];
       expect(bangumiServers.map((server) => server.name), [
         'bgm.tv',
-        'bgm.lat',
+        'agm.lat',
+        'chii.sarl',
         'First',
         'Second',
       ]);
@@ -70,32 +75,40 @@ void main() {
     },
   );
 
-  test('legacy bangumi.lat selections resolve without rewriting settings', () {
-    for (final selected in [
-      'https://api.bangumi.lat',
-      'https://API.BANGUMI.LAT/',
-    ]) {
+  for (final legacy in ['bangumi.lat', 'bgm.lat']) {
+    final api = 'https://api.$legacy';
+    test('旧镜像 $legacy 解析到 agm.lat 且不改写存储', () {
+      for (final selected in [
+        api,
+        '$api/',
+        api.toUpperCase(),
+        '${api.toUpperCase()}/',
+      ]) {
+        appdata.settings['bangumiServer'] = selected;
+        expect(currentBangumiServer, same(bangumiPresetServers[1]));
+        expect(currentBangumiServer.apiUrl, 'https://api.agm.lat');
+        expect(appdata.settings['bangumiServer'], selected);
+      }
+    });
+
+    test('自定义 $legacy 节点优先于旧镜像迁移', () {
+      final custom = {
+        'name': 'Custom Bangumi mirror',
+        'apiUrl': api,
+        'imageUrl': 'https://images.example.com',
+        'tokenUrl': 'https://accounts.example.com/token',
+      };
+      appdata.settings['bangumiCustomServers'] = [custom];
+      final selected = '${api.toUpperCase()}/';
       appdata.settings['bangumiServer'] = selected;
-      expect(currentBangumiServer, same(bangumiPresetServers[1]));
+      expect(currentBangumiServer.toJson(), custom);
       expect(appdata.settings['bangumiServer'], selected);
-    }
-  });
+    });
+  }
 
   test('a removed anibt.net selection falls back to the official server', () {
     appdata.settings['bangumiServer'] = 'https://bgmapi.anibt.net';
     expect(currentBangumiServer, same(bangumiOfficialServer));
-  });
-
-  test('a custom bangumi.lat server takes priority over migration', () {
-    const custom = {
-      'name': 'Custom Bangumi mirror',
-      'apiUrl': 'https://api.bangumi.lat',
-      'imageUrl': 'https://images.example.com',
-      'tokenUrl': 'https://accounts.example.com/token',
-    };
-    appdata.settings['bangumiCustomServers'] = [custom];
-    appdata.settings['bangumiServer'] = custom['apiUrl'];
-    expect(currentBangumiServer.toJson(), custom);
   });
 
   test(

@@ -317,9 +317,6 @@ class _ExplorePageState extends State<ExplorePage>
   double _contentHorizontalDragDistance = 0;
   NaviPaneState? naviPane;
 
-  bool get _usePageDropdown =>
-      appdata.settings['explorePageDisplayMode'] == 'dropdown';
-
   ComicSource? get currentSource {
     final key = currentSourceKey;
     if (key == null) return null;
@@ -961,26 +958,8 @@ class _ExplorePageState extends State<ExplorePage>
           ],
         );
 
-        final displayModeButton = currentSection == DiscoverySection.browse
-            ? IconButton(
-                tooltip: _usePageDropdown
-                    ? 'Use tabs for explore pages'.tl
-                    : 'Use a dropdown for explore pages'.tl,
-                icon: Icon(
-                  _usePageDropdown
-                      ? Icons.tab
-                      : Icons.arrow_drop_down_circle_outlined,
-                ),
-                onPressed: () {
-                  appdata.settings['explorePageDisplayMode'] = _usePageDropdown
-                      ? 'tabs'
-                      : 'dropdown';
-                  appdata.saveData();
-                },
-              )
-            : null;
         final padding = EdgeInsets.fromLTRB(12, context.padding.top + 4, 12, 4);
-        final minWingWidth = (displayModeButton == null ? 48.0 : 96.0) + 8.0;
+        const minWingWidth = 48.0 + 8.0;
         final maxSectionWidth =
             (constraints.maxWidth - padding.horizontal - minWingWidth * 2)
                 .clamp(0.0, double.infinity)
@@ -1013,7 +992,6 @@ class _ExplorePageState extends State<ExplorePage>
                         onPressed: () =>
                             _showRemoteLibrarySortDialog(context, remoteEngine),
                       ),
-                    ?displayModeButton,
                     manageMenu,
                   ]
                 : [
@@ -1038,10 +1016,7 @@ class _ExplorePageState extends State<ExplorePage>
                         padding: const EdgeInsets.only(left: 8),
                         child: Align(
                           alignment: Alignment.centerRight,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [?displayModeButton, manageMenu],
-                          ),
+                          child: manageMenu,
                         ),
                       ),
                     ),
@@ -1093,7 +1068,6 @@ class _ExplorePageState extends State<ExplorePage>
           key: ValueKey('browse_view_${item.sourceKey}'),
           source: itemSource,
           enabledExplorePages: _enabledExplorePages,
-          usePageDropdown: _usePageDropdown,
           sectionSwipeEnabled:
               _sourceHasBrowse(itemSource) && _sourceHasCategories(itemSource),
           onTabChanged: () {
@@ -1242,7 +1216,6 @@ class _SourceBrowseView extends StatefulWidget {
   const _SourceBrowseView({
     required this.source,
     required this.enabledExplorePages,
-    required this.usePageDropdown,
     required this.sectionSwipeEnabled,
     required this.onTabChanged,
     super.key,
@@ -1250,7 +1223,6 @@ class _SourceBrowseView extends StatefulWidget {
 
   final ComicSource source;
   final List<String> enabledExplorePages;
-  final bool usePageDropdown;
   final bool sectionSwipeEnabled;
   final VoidCallback onTabChanged;
 
@@ -1266,17 +1238,26 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
   Object? get key => 'browse:${widget.source.key}';
 
   TabController? _tabController;
-  // 标签栏写入 int，PageView 写入 double。两者都不能复用 main_explore
-  // 或上一次页面排序的索引，重建时由按标题选中的控制器决定当前页。
-  late PageStorageBucket _tabsBucket;
-  late PageStorageBucket _contentBucket;
   int _lastTabIndex = 0;
   List<ExplorePageData> _pages = const [];
 
   void _syncPagesAndController() {
-    final previousPages = _pages;
-    final previousIndex = _tabController?.index ?? 0;
-    final activeTitle = _activePage?.title ?? appdata.implicitData[_pageKey];
+    String? activeTitle;
+    if (_tabController != null &&
+        _tabController!.index >= 0 &&
+        _tabController!.index < _pages.length) {
+      activeTitle = _pages[_tabController!.index].title;
+    } else if (_pages.isNotEmpty) {
+      activeTitle = _pages.first.title;
+    }
+
+    if (activeTitle == null) {
+      final saved = appdata.implicitData['discovery_page_${widget.source.key}'];
+      if (saved is String) {
+        activeTitle = saved;
+      }
+    }
+
     _pages = ExplorePage.getEnabledExplorePagesForSource(
       source: widget.source,
       enabledExplorePages: widget.enabledExplorePages,
@@ -1287,36 +1268,37 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
       return;
     }
 
-    final matchingIndex = _pages.indexWhere(
-      (page) => page.title == activeTitle,
-    );
-    final initialIndex = matchingIndex == -1
-        ? previousIndex.clamp(0, _pages.length - 1)
-        : matchingIndex;
-    _rememberPage(initialIndex);
-    _lastTabIndex = initialIndex;
-    if (_pages.length == 1) {
-      _disposeTabController();
-    } else if (_tabController == null || !listEquals(previousPages, _pages)) {
-      _disposeTabController();
-      _tabsBucket = PageStorageBucket();
-      _contentBucket = PageStorageBucket();
-      _tabController = TabController(
-        length: _pages.length,
-        initialIndex: initialIndex,
-        vsync: this,
-      )..addListener(_onTabChanged);
+    int initialIndex = 0;
+    if (activeTitle != null) {
+      final idx = _pages.indexWhere((p) => p.title == activeTitle);
+      if (idx != -1) {
+        initialIndex = idx;
+      }
     }
-  }
 
-  String get _pageKey => 'discovery_page_${widget.source.key}';
+    final chosenTitle = _pages[initialIndex].title;
+    final storageKey = 'discovery_page_${widget.source.key}';
+    if (appdata.implicitData[storageKey] != chosenTitle) {
+      appdata.implicitData[storageKey] = chosenTitle;
+      appdata.writeImplicitData();
+    }
 
-  void _rememberPage(int index) {
-    final title = _pages[index].title;
-    final key = _pageKey;
-    if (appdata.implicitData[key] == title) return;
-    appdata.implicitData[key] = title;
-    appdata.writeImplicitData();
+    _lastTabIndex = initialIndex;
+    if (_pages.length > 1) {
+      if (_tabController == null || _tabController!.length != _pages.length) {
+        _disposeTabController();
+        _tabController = TabController(
+          length: _pages.length,
+          initialIndex: initialIndex,
+          vsync: this,
+        );
+        _tabController!.addListener(_onTabChanged);
+      } else if (_tabController!.index != initialIndex) {
+        _tabController!.index = initialIndex;
+      }
+    } else {
+      _disposeTabController();
+    }
   }
 
   void _onTabChanged() {
@@ -1325,10 +1307,13 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
     final index = controller.index;
     if (index != _lastTabIndex) {
       _lastTabIndex = index;
-      if (widget.usePageDropdown) setState(() {});
       widget.onTabChanged();
     }
-    if (!controller.indexIsChanging) _rememberPage(index);
+    if (!controller.indexIsChanging && index >= 0 && index < _pages.length) {
+      appdata.implicitData['discovery_page_${widget.source.key}'] =
+          _pages[index].title;
+      appdata.writeImplicitData();
+    }
   }
 
   void _disposeTabController() {
@@ -1368,13 +1353,11 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
   @override
   void didUpdateWidget(covariant _SourceBrowseView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.usePageDropdown && !widget.usePageDropdown) {
-      // 下拉模式可能已经换页，不能恢复上次隐藏标签栏时的索引。
-      _tabsBucket = PageStorageBucket();
-    }
     if (oldWidget.source != widget.source ||
         oldWidget.enabledExplorePages != widget.enabledExplorePages) {
-      _syncPagesAndController();
+      setState(() {
+        _syncPagesAndController();
+      });
     }
   }
 
@@ -1392,97 +1375,53 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
       return Center(child: Text("Empty Page".tl));
     }
 
-    final sourceKey = widget.source.key;
-    final controller = _tabController;
-    final addPages = controller == null
-        ? null
-        : TabActionButton(
-            icon: const Icon(Icons.add),
-            text: 'Add'.tl,
-            onPressed: () {
-              showPopUpWidget(App.rootContext, setExplorePagesWidget());
-            },
-          );
-    final pages = [
-      for (final page in _pages)
-        _SingleExplorePage(
-          sourceKey: sourceKey,
-          title: page.title,
-          key: PageStorageKey('$sourceKey:${page.title}'),
-        ),
-    ];
+    if (_pages.length == 1) {
+      return _SingleExplorePage(
+        sourceKey: widget.source.key,
+        title: _pages.first.title,
+        key: PageStorageKey('${widget.source.key}:${_pages.first.title}'),
+      );
+    }
+
     return Column(
       children: [
-        if (widget.usePageDropdown)
-          Material(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: DropdownButton<String>(
-                      value: _activePage!.title,
-                      isExpanded: true,
-                      underline: const SizedBox.shrink(),
-                      items: [
-                        for (final page in _pages)
-                          DropdownMenuItem(
-                            value: page.title,
-                            child: Text(
-                              page.title.ts(sourceKey),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                      ],
-                      onChanged: (title) {
-                        final index = _pages.indexWhere(
-                          (p) => p.title == title,
-                        );
-                        if (index >= 0) _tabController?.animateTo(index);
-                      },
-                    ),
+        Material(
+          child: AppTabBar(
+            key: ValueKey('${widget.source.key}_tabs_${_pages.length}'),
+            controller: _tabController,
+            tabs: _pages
+                .map(
+                  (p) => Tab(
+                    text: p.title.ts(widget.source.key),
+                    key: Key('${widget.source.key}:${p.title}'),
                   ),
-                  ?addPages,
-                ],
-              ),
-            ),
-          )
-        else if (controller != null)
-          Material(
-            child: PageStorage(
-              key: ObjectKey(controller),
-              bucket: _tabsBucket,
-              child: AppTabBar(
-                key: PageStorageKey('tabs:$sourceKey'),
-                controller: controller,
-                tabs: [
-                  for (final page in _pages)
-                    Tab(
-                      text: page.title.ts(sourceKey),
-                      key: Key('$sourceKey:${page.title}'),
-                    ),
-                ],
-                actionButton: addPages,
-              ),
+                )
+                .toList(),
+            actionButton: TabActionButton(
+              icon: const Icon(Icons.add),
+              text: "Add".tl,
+              onPressed: () {
+                showPopUpWidget(App.rootContext, setExplorePagesWidget());
+              },
             ),
           ),
+        ),
         Expanded(
-          child: controller == null
-              ? pages.single
-              : PageStorage(
-                  key: ObjectKey(controller),
-                  bucket: _contentBucket,
-                  child: TabBarView(
-                    key: PageStorageKey('pages:$sourceKey'),
-                    controller: controller,
-                    physics:
-                        widget.sectionSwipeEnabled || widget.usePageDropdown
-                        ? const NeverScrollableScrollPhysics()
-                        : null,
-                    children: pages,
+          child: TabBarView(
+            controller: _tabController,
+            physics: widget.sectionSwipeEnabled
+                ? const NeverScrollableScrollPhysics()
+                : null,
+            children: _pages
+                .map(
+                  (p) => _SingleExplorePage(
+                    sourceKey: widget.source.key,
+                    title: p.title,
+                    key: PageStorageKey('${widget.source.key}:${p.title}'),
                   ),
-                ),
+                )
+                .toList(),
+          ),
         ),
       ],
     );

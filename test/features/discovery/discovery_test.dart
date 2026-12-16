@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/navigation_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/discovery/discovery.dart';
@@ -11,7 +10,6 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/navigation_settings.dart';
 import 'package:venera_plus/foundation/res.dart';
-import 'package:venera_plus/features/settings/explore_settings.dart';
 
 import '../../widget_test_io.dart';
 
@@ -26,7 +24,6 @@ ComicSource _createTestSource({
   Future<void> Function()? onRefresh,
   Listenable? changeListenable,
   String? Function()? statusMessage,
-  bool showPageTitleInContent = false,
 }) {
   return ComicSource(
     name,
@@ -55,9 +52,7 @@ ComicSource _createTestSource({
             null,
             onRefresh: onRefresh,
             changeListenable: changeListenable,
-            statusMessage: showPageTitleInContent
-                ? () => 'Content for $title'
-                : statusMessage,
+            statusMessage: statusMessage,
           ),
         )
         .toList(),
@@ -91,293 +86,6 @@ ComicSource _createTestSource({
 }
 
 void main() {
-  group('探索页切换方式', () {
-    const sourceKey = 'discovery_display_mode';
-    const titles = ['Alpha', 'Beta', 'Gamma', 'Delta'];
-    const modeKey = 'explorePageDisplayMode';
-    const toggleLabel = 'Use a dropdown for explore pages';
-    final sourceManager = ComicSourceManager();
-    final dropdown = find.byType(DropdownButton<String>);
-    late Directory directory;
-
-    Future<void> openExplore(WidgetTester tester) async {
-      final oldSettings = Map<String, dynamic>.from(
-        appdata.toJson()['settings'],
-      );
-      final oldImplicit = appdata.implicitData;
-      String? oldDataPath;
-      try {
-        oldDataPath = App.dataPath;
-      } on Error {
-        // 本文件首次运行时尚未初始化数据目录。
-      }
-      directory = Directory.systemTemp.createTempSync('venera-explore-mode-');
-      App.dataPath = directory.path;
-      appdata.implicitData = {'discovery_source': sourceKey};
-      appdata.settings['language'] = 'en-US';
-      appdata.settings['categories'] = const <String>[];
-      appdata.settings['explore_pages'] = titles.take(3).toList();
-      appdata.settings.remove(modeKey);
-      sourceManager.add(
-        _createTestSource(
-          key: sourceKey,
-          name: 'Discovery display mode',
-          explorePageTitles: titles,
-          showPageTitleInContent: true,
-        ),
-      );
-      addTearDown(() async {
-        await tester.pumpWidget(const SizedBox.shrink());
-        await runWidgetIo(tester, () => appdata.writeImplicitData());
-        sourceManager.remove(sourceKey);
-        appdata.settings.replaceAll(oldSettings);
-        appdata.implicitData = oldImplicit;
-        App.dataPath = oldDataPath ?? Directory.systemTemp.path;
-        await directory.delete(recursive: true);
-      });
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: NaviPane(
-            paneItems: [
-              PaneItemEntry(
-                label: 'Explore',
-                icon: Icons.explore_outlined,
-                activeIcon: Icons.explore,
-              ),
-            ],
-            paneActions: const [],
-            pageBuilder: (_) =>
-                const ExplorePage(key: PageStorageKey('main_explore')),
-            observer: NaviObserver(),
-            navigatorKey: GlobalKey<NavigatorState>(),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-    }
-
-    void expectContent(String title) {
-      expect(find.text('Content for $title').hitTestable(), findsOneWidget);
-    }
-
-    testWidgets('标签和下拉切换保留选中页并与设置联动', (tester) async {
-      await openExplore(tester);
-      final toggle = find.byTooltip(toggleLabel);
-      expect(find.byType(AppTabBar), findsOneWidget);
-      expect(dropdown, findsNothing);
-      expectContent('Alpha');
-      await tester.tap(find.widgetWithText(Tab, 'Beta'));
-      await tester.pumpAndSettle();
-      expectContent('Beta');
-
-      await tester.runAsync(() => tester.tap(toggle));
-      await tester.pumpAndSettle();
-      expect(find.byType(AppTabBar), findsNothing);
-      expect(tester.widget<DropdownButton<String>>(dropdown).value, 'Beta');
-      expectContent('Beta');
-      expect(find.byTooltip('Manage'), findsOneWidget);
-      expect(find.byType(TabActionButton), findsOneWidget);
-      await tester.tap(dropdown);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Gamma').hitTestable().last);
-      await tester.pumpAndSettle();
-      expectContent('Gamma');
-      expect(appdata.implicitData['discovery_page_$sourceKey'], 'Gamma');
-
-      bool? saved;
-      await runWidgetIo(tester, () async {
-        saved = await appdata.waitForQueuedDataSaves();
-      });
-      expect(saved, isTrue);
-      expect(find.byTooltip('Use tabs for explore pages'), findsOneWidget);
-      appdata.settings[modeKey] = 'tabs';
-      await tester.pumpAndSettle();
-      expect(find.byType(AppTabBar), findsOneWidget);
-      expectContent('Gamma');
-      await runWidgetIo(
-        tester,
-        () => appdata.loadDataForTesting(directory.path),
-      );
-      await tester.pumpAndSettle();
-      expect(tester.widget<DropdownButton<String>>(dropdown).value, 'Gamma');
-      expectContent('Gamma');
-
-      final navigator = Navigator.of(tester.element(find.byType(ExplorePage)));
-      unawaited(
-        navigator.push<void>(
-          MaterialPageRoute(
-            builder: (_) => const Scaffold(body: ExploreSettings()),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      final option = find.widgetWithText(SwitchListTile, toggleLabel);
-      expect(tester.widget<SwitchListTile>(option).value, isTrue);
-      await tester.runAsync(() => tester.tap(option));
-      await tester.pumpAndSettle();
-      expect(tester.widget<SwitchListTile>(option).value, isFalse);
-      expect(appdata.settings[modeKey], 'tabs');
-      await runWidgetIo(tester, () async {
-        saved = await appdata.waitForQueuedDataSaves();
-      });
-      expect(saved, isTrue);
-      if (navigator.mounted) navigator.pop();
-      await tester.pumpAndSettle();
-      expect(find.byType(AppTabBar), findsOneWidget);
-      expectContent('Gamma');
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('正式入口的标签和内容缓存按源隔离，重排和往返切换以标题为准', (tester) async {
-      await openExplore(tester);
-      const otherKey = 'discovery_display_other';
-      const otherName = 'Other source';
-      void addOther() {
-        sourceManager.add(
-          _createTestSource(
-            key: otherKey,
-            name: otherName,
-            explorePageTitles: const ['First', 'Second'],
-            showPageTitleInContent: true,
-          ),
-        );
-      }
-
-      addTearDown(() => sourceManager.remove(otherKey));
-      Future<void> switchSource(String name) async {
-        await tester.tap(
-          find.byKey(const ValueKey('discovery_source_selector')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.widgetWithText(ListTile, name));
-        await tester.pumpAndSettle();
-      }
-
-      Future<void> setMode(String mode) async {
-        appdata.settings[modeKey] = mode;
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-      }
-
-      await tester.tap(find.widgetWithText(Tab, 'Beta'));
-      await tester.pumpAndSettle();
-      await setMode('dropdown');
-      await tester.tap(dropdown);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Gamma').hitTestable().last);
-      await tester.pumpAndSettle();
-      expectContent('Gamma');
-      await setMode('tabs');
-      expectContent('Gamma');
-
-      await tester.tap(find.widgetWithText(Tab, 'Alpha'));
-      await tester.pumpAndSettle();
-      await setMode('dropdown');
-      addOther();
-      appdata.settings['explore_pages'] = [
-        'First',
-        'Second',
-        'Gamma',
-        'Beta',
-        'Alpha',
-      ];
-      await tester.pumpAndSettle();
-      expectContent('Alpha');
-      await switchSource(otherName);
-      await tester.tap(dropdown);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Second').hitTestable().last);
-      await tester.pumpAndSettle();
-      await setMode('tabs');
-      expectContent('Second');
-      await switchSource('Discovery display mode');
-      expectContent('Alpha');
-      expect(
-        tester.widget<AppTabBar>(find.byType(AppTabBar)).controller!.index,
-        2,
-      );
-      await switchSource(otherName);
-      expectContent('Second');
-      await setMode('dropdown');
-      sourceManager.remove(otherKey);
-      await tester.pumpAndSettle();
-      expectContent('Alpha');
-      addOther();
-      await tester.pumpAndSettle();
-      await setMode('tabs');
-      await switchSource(otherName);
-      expectContent('Second');
-      await switchSource('Discovery display mode');
-      expectContent('Alpha');
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('外部增删和重排探索页时按标题保留或夹紧选中页', (tester) async {
-      await openExplore(tester);
-      await tester.tap(find.widgetWithText(Tab, 'Gamma'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 40));
-      // 在跨标签动画尚未结束时更改相同长度的列表。
-      appdata.settings['explore_pages'] = ['Gamma', 'Alpha', 'Beta'];
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<AppTabBar>(find.byType(AppTabBar)).controller!.index,
-        0,
-      );
-      expectContent('Gamma');
-
-      appdata.settings[modeKey] = 'dropdown';
-      appdata.settings['explore_pages'] = titles;
-      await tester.pumpAndSettle();
-      expect(tester.widget<DropdownButton<String>>(dropdown).value, 'Gamma');
-      expect(
-        tester
-            .widget<DropdownButton<String>>(dropdown)
-            .items!
-            .map((item) => item.value),
-        titles,
-      );
-      await tester.tap(dropdown);
-      await tester.pumpAndSettle();
-      appdata.settings['explore_pages'] = ['Alpha', 'Beta'];
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Delta').hitTestable().last);
-      await tester.pumpAndSettle();
-      expect(tester.widget<DropdownButton<String>>(dropdown).value, 'Beta');
-      expectContent('Beta');
-
-      appdata.settings['explore_pages'] = ['Alpha'];
-      await tester.pumpAndSettle();
-      expect(tester.widget<DropdownButton<String>>(dropdown).value, 'Alpha');
-      expect(find.byType(TabBarView), findsNothing);
-      expectContent('Alpha');
-
-      appdata.settings['explore_pages'] = <String>[];
-      await tester.pumpAndSettle();
-      expect(find.textContaining('All Pages Hidden'), findsOneWidget);
-      expect(dropdown, findsNothing);
-      appdata.settings['explore_pages'] = ['Delta'];
-      await tester.pumpAndSettle();
-      expect(tester.widget<DropdownButton<String>>(dropdown).value, 'Delta');
-      expectContent('Delta');
-      await tester.runAsync(
-        () => tester.tap(find.byTooltip('Use tabs for explore pages')),
-      );
-      await tester.pumpAndSettle();
-      expect(dropdown, findsNothing);
-      expectContent('Delta');
-      appdata.settings['explore_pages'] = titles;
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<AppTabBar>(find.byType(AppTabBar)).controller!.index,
-        3,
-      );
-      expectContent('Delta');
-      expect(tester.takeException(), isNull);
-    });
-  });
-
   testWidgets(
     'remote refresh keeps the list visible and applies changes before completion',
     (tester) async {

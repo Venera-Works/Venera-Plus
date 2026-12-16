@@ -13,15 +13,22 @@ const bangumiOfficialServer = BangumiServer(
 const bangumiPresetServers = [
   bangumiOfficialServer,
   BangumiServer(
-    name: 'bgm.lat',
-    apiUrl: 'https://api.bgm.lat',
-    imageUrl: 'https://lain.bgm.lat',
-    tokenUrl: 'https://next.bgm.lat/demo/access-token',
+    name: 'agm.lat',
+    apiUrl: 'https://api.agm.lat',
+    imageUrl: 'https://lain.agm.lat',
+    tokenUrl: 'https://next.agm.lat/demo/access-token',
+  ),
+  BangumiServer(
+    name: 'chii.sarl',
+    apiUrl: 'https://api.chii.sarl',
+    imageUrl: 'https://lain.chii.sarl',
+    tokenUrl: 'https://next.chii.sarl/demo/access-token',
   ),
 ];
 
 const _legacyBangumiServerApiMigrations = {
-  'https://api.bangumi.lat': 'https://api.bgm.lat',
+  'https://api.bangumi.lat': 'https://api.agm.lat',
+  'https://api.bgm.lat': 'https://api.agm.lat',
 };
 
 String? normalizeBangumiUrl(String input) {

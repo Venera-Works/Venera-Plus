@@ -25,7 +25,7 @@ void main() {
     }
   });
 
-  test('阅读和探索显示偏好兼容旧备份并清洗无效值', () async {
+  test('章节交界提示偏好兼容旧备份并清洗无效值', () async {
     final directory = Directory.systemTemp.createTempSync('venera-display-');
     final previousSettings = Map<String, dynamic>.from(
       appdata.toJson()['settings'],
@@ -43,44 +43,30 @@ void main() {
       await directory.delete(recursive: true);
     });
     const divider = 'showChapterDividers';
-    const displayMode = 'explorePageDisplayMode';
     final primary = File(p.join(directory.path, 'appdata.json'));
     await File(
       '${primary.path}.bak',
     ).writeAsString(jsonEncode({'settings': {}}));
     await appdata.loadDataForTesting(directory.path);
     expect(appdata.settings[divider], isTrue);
-    expect(appdata.settings[displayMode], 'tabs');
     expect(appdata.settings.containsKey(divider), isFalse);
-    expect(appdata.settings.containsKey(displayMode), isFalse);
 
-    for (final invalidMode in [null, false, 1, 'list']) {
-      await primary.writeAsString(
-        jsonEncode({
-          'settings': {
-            divider: 'false',
-            displayMode: invalidMode,
-            'cacheSize': 768,
-          },
-        }),
-      );
-      await appdata.loadDataForTesting(directory.path);
-      expect(appdata.settings[divider], isTrue);
-      expect(appdata.settings[displayMode], 'tabs');
-      expect(appdata.settings['cacheSize'], 768);
-    }
+    await primary.writeAsString(
+      jsonEncode({
+        'settings': {divider: 'false', 'cacheSize': 768},
+      }),
+    );
+    await appdata.loadDataForTesting(directory.path);
+    expect(appdata.settings[divider], isTrue);
+    expect(appdata.settings['cacheSize'], 768);
 
     appdata.applySyncSetting(divider, false);
-    appdata.applySyncSetting(displayMode, 'dropdown');
     await appdata.saveData(false);
     await appdata.loadDataForTesting(directory.path);
     expect(appdata.exportSyncSettings(), containsPair(divider, false));
-    expect(appdata.exportSyncSettings(), containsPair(displayMode, 'dropdown'));
 
     appdata.applySyncSetting(divider, 1);
-    appdata.applySyncSetting(displayMode, ['dropdown']);
     expect(appdata.settings[divider], isTrue);
-    expect(appdata.settings[displayMode], 'tabs');
   });
 
   test('章节提示沿用漫画和设备设置优先级', () {
