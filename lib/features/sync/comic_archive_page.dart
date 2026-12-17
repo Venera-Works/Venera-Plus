@@ -5,6 +5,7 @@ import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/features/sync/comic_backup.dart';
 import 'comic_archive_transfer_dialog.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/foundation/log.dart';
@@ -22,6 +23,26 @@ class ComicArchivePage extends StatefulWidget {
 class _ComicArchivePageState extends State<ComicArchivePage> {
   List<BackupFile> files = [];
   final selected = <BackupFile>{};
+  final _search = TextEditingController();
+  final _searchKey = GlobalKey();
+  final _scroll = ScrollController(keepScrollOffset: false);
+  String _query = '';
+
+  List<BackupFile> get _visibleFiles => _query.isEmpty
+      ? files
+      : files
+            .where((file) => file.name.toLowerCase().contains(_query))
+            .toList();
+
+  void _filter(String text) {
+    if (isWorking || isLoading) return;
+    setState(() {
+      _query = text.trim().toLowerCase();
+      selected.removeWhere((file) => !file.name.toLowerCase().contains(_query));
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
   bool isLoading = true;
   bool isWorking = false;
   String? error;
@@ -41,6 +62,8 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
 
   @override
   void dispose() {
+    _search.dispose();
+    _scroll.dispose();
     appdata.settings.removeListener(_onTargetChanged);
     ComicBackupManager.archiveTaskChanges.removeListener(_onTargetChanged);
     RemoteStorageAccounts.instance.openListBindingChanges.removeListener(
@@ -62,7 +85,11 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
     final target = ComicBackupManager.archiveListTarget;
     final id = ++_refreshId;
     setState(() {
-      if (_target != target) files = [];
+      if (_target != target) {
+        files = [];
+        _search.clear();
+        _query = '';
+      }
       _target = target;
       isLoading = true;
       error = null;
@@ -106,28 +133,81 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          if (error != null && files.isNotEmpty)
-            MaterialBanner(
-              content: Text(error!.tl),
-              actions: [
-                TextButton(
-                  onPressed: _refreshAction,
-                  child: Text('Refresh list'.tl),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+          final compact =
+              constraints.maxHeight < 320 * scale ||
+              scale > 1.4 ||
+              error != null;
+          final actions = [
+            if (selected.isNotEmpty) ...[
+              Text(
+                'Selected @count archives'.tlParams({'count': selected.length}),
+                textAlign: TextAlign.center,
+              ),
+              buildActions(),
+            ],
+          ];
+          final header = [
+            if (files.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: TextField(
+                  key: _searchKey,
+                  controller: _search,
+                  enabled: !isWorking && !isLoading,
+                  onChanged: _filter,
+                  onSubmitted: (_) => FocusScope.of(context).unfocus(),
+                  onTapOutside: (_) => FocusScope.of(context).unfocus(),
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    hintText: 'Search archive filenames'.tl,
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _search.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear'.tl,
+                            icon: const Icon(Icons.clear),
+                            onPressed: isWorking || isLoading
+                                ? null
+                                : () {
+                                    _search.clear();
+                                    _filter('');
+                                  },
+                          ),
+                  ),
                 ),
-              ],
-            ),
-          Expanded(child: buildBody()),
-          if (selected.isNotEmpty) buildActions(),
-        ],
+              ),
+            if (error != null && files.isNotEmpty)
+              MaterialBanner(
+                content: Text(error!.tl),
+                actions: [
+                  TextButton(
+                    onPressed: _refreshAction,
+                    child: Text('Refresh list'.tl),
+                  ),
+                ],
+              ),
+          ];
+          // 键盘或大字号压缩高度时，把搜索、操作和结果放进同一个可拖动的视口。
+          return Column(
+            children: [
+              if (!compact) ...header,
+              Expanded(
+                child: buildBody(compact ? [...header, ...actions] : const []),
+              ),
+              if (!compact) ...actions,
+            ],
+          );
+        },
       ),
     );
   }
 
   VoidCallback? get _refreshAction => isLoading || isWorking ? null : refresh;
 
-  Widget buildBody() {
+  Widget _emptyState() {
     if (isLoading) {
       return const ListLoadingIndicator().toCenter();
     }
@@ -144,29 +224,63 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
     if (files.isEmpty) {
       return Center(child: Text("No archive files".tl));
     }
-    return ListView.builder(
-      itemCount: files.length,
-      itemBuilder: (context, index) {
-        final file = files[index];
-        return CheckboxListTile(
-          value: selected.contains(file),
-          onChanged: isWorking || error != null
-              ? null
-              : (value) {
-                  setState(() {
-                    if (value == true) {
-                      selected.add(file);
-                    } else {
-                      selected.remove(file);
-                    }
-                  });
-                },
-          title: Text(file.name),
-          subtitle: Text(
-            '${bytesToReadableString(file.size)} · ${_formatTime(file.modified)}',
-          ),
-        );
-      },
+    return Center(child: Text('No matching archives'.tl));
+  }
+
+  Widget buildBody(List<Widget> header) {
+    final visible = _visibleFiles;
+    return Scrollbar(
+      controller: _scroll,
+      interactive: true,
+      thumbVisibility: true,
+      thickness: App.isDesktop ? 8 : 12,
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+        child: CustomScrollView(
+          controller: _scroll,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          slivers: [
+            if (header.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: header,
+                ),
+              ),
+            if (isLoading || visible.isEmpty)
+              SliverFillRemaining(hasScrollBody: false, child: _emptyState())
+            else
+              SliverPadding(
+                padding: const EdgeInsetsDirectional.only(end: 12),
+                sliver: SliverList.builder(
+                  itemCount: visible.length,
+                  itemBuilder: (context, index) {
+                    final file = visible[index];
+                    return CheckboxListTile(
+                      key: ObjectKey(file),
+                      value: selected.contains(file),
+                      onChanged: isWorking || error != null
+                          ? null
+                          : (value) {
+                              setState(() {
+                                if (value == true) {
+                                  selected.add(file);
+                                } else {
+                                  selected.remove(file);
+                                }
+                              });
+                            },
+                      title: Text(file.name),
+                      subtitle: Text(
+                        '${bytesToReadableString(file.size)} · ${_formatTime(file.modified)}',
+                      ),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -175,22 +289,21 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
       top: false,
       child: Padding(
         padding: const EdgeInsets.all(12),
-        child: Row(
+        child: OverflowBar(
+          alignment: MainAxisAlignment.center,
+          overflowAlignment: OverflowBarAlignment.center,
+          spacing: 12,
+          overflowSpacing: 8,
           children: [
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: isWorking ? null : restoreSelected,
-                icon: const Icon(Icons.download),
-                label: Text("Download and Import".tl),
-              ),
+            FilledButton.icon(
+              onPressed: isWorking ? null : restoreSelected,
+              icon: const Icon(Icons.download),
+              label: Text("Download and Import".tl),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: isWorking ? null : deleteSelected,
-                icon: const Icon(Icons.delete_outline),
-                label: Text("Delete".tl),
-              ),
+            OutlinedButton.icon(
+              onPressed: isWorking ? null : deleteSelected,
+              icon: const Icon(Icons.delete_outline),
+              label: Text("Delete".tl),
             ),
           ],
         ),
@@ -199,13 +312,14 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
   }
 
   Future<void> restoreSelected() async {
+    if (isWorking || isLoading || error != null) return;
     final target = _target;
     final refreshId = _refreshId;
     if (!_isCurrent(refreshId, target)) {
       _onTargetChanged();
       return;
     }
-    final targets = selected.toList();
+    final targets = _visibleFiles.where(selected.contains).toList();
     if (targets.isEmpty) return;
     setState(() => isWorking = true);
     final BackupResult result;
@@ -232,13 +346,14 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
   }
 
   Future<void> deleteSelected() async {
+    if (isWorking || isLoading || error != null) return;
     final target = _target;
     final refreshId = _refreshId;
     if (!_isCurrent(refreshId, target)) {
       _onTargetChanged();
       return;
     }
-    final targets = selected.toList();
+    final targets = _visibleFiles.where(selected.contains).toList();
     if (targets.isEmpty) return;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -263,7 +378,15 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
         ],
       ),
     );
-    if (confirmed != true || !mounted || !_isCurrent(refreshId, target)) return;
+    if (confirmed != true ||
+        !mounted ||
+        !_isCurrent(refreshId, target) ||
+        isWorking ||
+        isLoading ||
+        error != null ||
+        !selected.containsAll(targets)) {
+      return;
+    }
     setState(() => isWorking = true);
     var cancelled = false;
     var deleted = 0;

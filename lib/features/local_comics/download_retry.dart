@@ -94,6 +94,63 @@ class DownloadRetry {
 
 enum _Failure { connection, terminal, unknown }
 
+bool isDownloadCancellation(Object error) =>
+    error is DownloadCancelled ||
+    error is RhttpCancelException ||
+    error is DioException && error.type == DioExceptionType.cancel;
+
+/// 仅将稳定类别写入下载队列，不保存请求内容或异常文本。
+enum DownloadFailureReason {
+  network('Network error'),
+  missing('Image unavailable (404 or 410)'),
+  invalid('Unsupported image data'),
+  access('Sign in or check access permissions'),
+  certificate('Certificate validation failed'),
+  storage('Could not read or write local files'),
+  chapter('Could not load the chapter image list'),
+  image('Could not download this image'),
+  task('Download failed');
+
+  const DownloadFailureReason(this.label);
+  final String label;
+
+  static DownloadFailureReason classify(
+    Object error, {
+    required DownloadFailureReason fallback,
+    int depth = 0,
+  }) {
+    if (depth > 8) return fallback;
+    if (error is UnsupportedDownloadImage) return invalid;
+    if (error is FileSystemException) return storage;
+    if (error is TlsException || error is RhttpInvalidCertificateException) {
+      return certificate;
+    }
+    if (error is RhttpStatusCodeException) {
+      if (error.statusCode == 401 || error.statusCode == 403) return access;
+      if (error.statusCode == 404 || error.statusCode == 410) return missing;
+    }
+    if (error is DioException) {
+      if (error.type == DioExceptionType.badCertificate) return certificate;
+      final status = error.response?.statusCode;
+      if (status == 401 || status == 403) return access;
+      if (status == 404 || status == 410) return missing;
+      if (error.error case final Object cause) {
+        return classify(
+          cause,
+          fallback: _classify(error) == _Failure.connection
+              ? network
+              : fallback,
+          depth: depth + 1,
+        );
+      }
+    }
+    if (error is RhttpInterceptorException) {
+      return classify(error.error, fallback: fallback, depth: depth + 1);
+    }
+    return _classify(error) == _Failure.connection ? network : fallback;
+  }
+}
+
 /// Skipping never hides cancellation, authentication, TLS or local write errors.
 bool canSkipUnavailableDownloadImage(Object error, [int depth = 0]) {
   if (depth > 8) return false;

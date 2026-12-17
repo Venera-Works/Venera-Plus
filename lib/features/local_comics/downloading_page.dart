@@ -202,6 +202,94 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
     );
   }
 
+  void _showFailures() {
+    final current = task;
+    final images = current is ImagesDownloadTask ? current : null;
+    final groups = <String, Map<int?, String>>{};
+    if (images != null) {
+      for (final entry in images.failureDetails.entries) {
+        (groups[entry.key.$1] ??= {})[entry.key.$2] = entry.value;
+      }
+    }
+    final names = images?.comic?.chapters?.allChapters;
+    final rows = <DownloadFailureTarget>[];
+    for (final entry in groups.entries) {
+      rows.add((entry.key, null));
+      final pages = entry.value.keys.whereType<int>().toList()..sort();
+      rows.addAll(pages.map((page) => (entry.key, page)));
+    }
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        void retry({String? chapter, int? page}) {
+          if (ModalRoute.of(dialogContext)?.isCurrent != true) return;
+          Navigator.pop(dialogContext);
+          if (!mounted || !identical(current, task) || !current.isPaused) {
+            return;
+          }
+          if (images == null || groups.isEmpty) {
+            LocalManager().resumeTask(current);
+          } else {
+            images.retryFailures(chapter: chapter, page: page);
+          }
+        }
+
+        return AlertDialog(
+          title: Text('Download failures'.tl),
+          content: SizedBox(
+            width: 440,
+            child: rows.isEmpty
+                ? SingleChildScrollView(
+                    child: SelectableText(current.failureMessage),
+                  )
+                : ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: rows.length,
+                    itemBuilder: (_, index) {
+                      final (chapter, page) = rows[index];
+                      final reason = groups[chapter]![page];
+                      return ListTile(
+                        contentPadding: EdgeInsetsDirectional.only(
+                          start: page == null ? 0 : 12,
+                        ),
+                        title: page == null
+                            ? Text(
+                                names?[chapter] ??
+                                    (chapter.isEmpty ? current.title : chapter),
+                                style: ts.bold,
+                              )
+                            : Text('Page @a'.tlParams({'a': page + 1})),
+                        subtitle: reason == null ? null : Text(reason),
+                        trailing: IconButton(
+                          tooltip: page == null
+                              ? 'Retry chapter'.tl
+                              : 'Retry page'.tl,
+                          icon: Icon(
+                            page == null ? Icons.refresh : Icons.replay,
+                          ),
+                          onPressed: () => retry(chapter: chapter, page: page),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text('Close'.tl),
+            ),
+            FilledButton(
+              onPressed: () => retry(),
+              child: Text(
+                groups.isEmpty ? 'Retry'.tl : 'Retry all failed items'.tl,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final task = widget.task;
@@ -226,7 +314,7 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
               color: context.colorScheme.primaryContainer,
             ),
             clipBehavior: Clip.antiAlias,
-            child: widget.task.cover == null
+            child: widget.task.cover?.isNotEmpty != true
                 ? null
                 : Image(
                     image: CachedImageProvider(widget.task.cover!),
@@ -300,12 +388,12 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                       builder: (context) => AlertDialog(
                         title: Text(task.title),
                         content: SingleChildScrollView(
-                          child: SelectableText(task.message),
+                          child: SelectableText(task.displayMessage),
                         ),
                         actions: [
                           TextButton(
                             onPressed: () => Clipboard.setData(
-                              ClipboardData(text: task.message),
+                              ClipboardData(text: task.displayMessage),
                             ),
                             child: Text('Copy'.tl),
                           ),
@@ -317,7 +405,7 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                       ),
                     ),
                     child: Text(
-                      widget.task.message,
+                      widget.task.displayMessage,
                       style: ts.s12,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
@@ -345,6 +433,12 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                       ? null
                       : task.progress,
                 ),
+                if (task.isError || images?.canRetryFailures == true)
+                  TextButton.icon(
+                    icon: const Icon(Icons.error_outline),
+                    label: Text('Download failures'.tl),
+                    onPressed: _showFailures,
+                  ),
                 if (hasOwnAction)
                   TextButton.icon(
                     icon: Icon(task.isError ? Icons.refresh : Icons.play_arrow),

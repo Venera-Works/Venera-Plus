@@ -1900,7 +1900,10 @@ class LocalManager with ChangeNotifier {
     if (byUser && next != null) await saveCurrentDownloadingTasks();
   }
 
-  void downloadTaskFailed(DownloadTask task) {
+  void downloadTaskFailed(DownloadTask task) => downloadTaskStopped(task);
+
+  // 失败或分项重试结束后仍有待继续的工作，均保留原任务并交接活跃槽。
+  void downloadTaskStopped(DownloadTask task) {
     if (!downloadingTasks.any((entry) => identical(entry, task))) return;
     unawaited(
       saveCurrentDownloadingTasks().catchError((
@@ -1921,8 +1924,15 @@ class LocalManager with ChangeNotifier {
     }
   }
 
-  Future<void> retainIncompleteTask(DownloadTask task) async {
+  void publishIncompleteTask(DownloadTask task) {
     _writeComic(task.toLocalComic(), null, downloadOutput: task.path);
+  }
+
+  Future<void> retainIncompleteTask(
+    DownloadTask task, {
+    bool alreadyPublished = false,
+  }) async {
+    if (!alreadyPublished) publishIncompleteTask(task);
     _downloadTransition = task.pendingCleanup;
     _resumeNextDownloadTask();
     notifyListeners();

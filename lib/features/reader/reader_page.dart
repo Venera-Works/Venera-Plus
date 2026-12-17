@@ -250,6 +250,7 @@ class ReaderState extends State<Reader>
   bool get _showSystemStatusBar => readerSetting('showSystemStatusBar') == true;
 
   Future<void> applyReaderSystemUiMode({required bool toolbarOpen}) {
+    if (App.isDesktop && toolbarOpen) stopKeyboardPaging();
     _toolbarOpen = toolbarOpen;
     return _systemBars.update();
   }
@@ -544,9 +545,39 @@ class ReaderState extends State<Reader>
   bool get canAcceptReaderPageChanges => _readerContentReady;
 
   var focusNode = FocusNode();
+  final _scaffoldKey = GlobalKey<ReaderScaffoldState>();
+
+  void stopKeyboardPaging() {
+    if (imageViewController case final GalleryModeState gallery) {
+      gallery.stopKeyboardPaging();
+    }
+  }
+
+  void _onReaderFocusChanged() {
+    if (!focusNode.hasPrimaryFocus) stopKeyboardPaging();
+  }
+
+  bool get _isCurrentReaderRoute {
+    for (BuildContext? scope = context; scope != null;) {
+      final route = ModalRoute.of(scope);
+      if (route == null) break;
+      if (!route.isCurrent) return false;
+      scope = route.navigator?.context;
+    }
+    return true;
+  }
+
+  bool get canUseKeyboardPaging =>
+      mounted &&
+      _foreground &&
+      (!App.isDesktop || !_toolbarOpen) &&
+      focusNode.hasPrimaryFocus &&
+      !isLoading &&
+      _isCurrentReaderRoute;
 
   @override
   void initState() {
+    focusNode.addListener(_onReaderFocusChanged);
     mode = ReaderMode.fromKey(
       appdata.settings.getReaderSetting(cid, type.sourceKey, 'readerMode'),
     );
@@ -918,6 +949,8 @@ class ReaderState extends State<Reader>
 
   @override
   void dispose() {
+    stopKeyboardPaging();
+    focusNode.removeListener(_onReaderFocusChanged);
     resetPageAnimation();
     diagnostics.dispose();
     _catalogToken.cancel();
@@ -988,6 +1021,7 @@ class ReaderState extends State<Reader>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) stopKeyboardPaging();
     _systemBars.setForeground(_foreground);
     if (!_foreground) stopDiagnostics(ReaderDiagnosticStop.background);
     autoReadingController.pause(
@@ -1084,6 +1118,7 @@ class ReaderState extends State<Reader>
       onKeyEvent: onKeyEvent,
       child: Overlay.wrap(
         child: ReaderScaffold(
+          key: _scaffoldKey,
           child: ReaderGestureDetector(
             child: ReaderImages(
               key: Key(
@@ -1103,30 +1138,41 @@ class ReaderState extends State<Reader>
   }
 
   KeyEventResult onKeyEvent(FocusNode node, KeyEvent event) {
-    if (event.logicalKey == LogicalKeyboardKey.space) {
+    final menuKey = event.logicalKey == LogicalKeyboardKey.keyM;
+    if (menuKey || event.logicalKey == LogicalKeyboardKey.space) {
       final keyboard = HardwareKeyboard.instance;
+      final focusContext = FocusManager.instance.primaryFocus?.context;
+      if (menuKey &&
+          (focusContext?.widget is EditableText ||
+              focusContext?.findAncestorWidgetOfExactType<EditableText>() !=
+                  null)) {
+        return KeyEventResult.ignored;
+      }
       // 子控件拥有焦点时，空格仍交给文本输入和按钮的激活动作。
       if (!App.isDesktop ||
-          (event is! KeyDownEvent && event is! KeyRepeatEvent) ||
+          (event is! KeyDownEvent && (menuKey || event is! KeyRepeatEvent)) ||
           keyboard.isControlPressed ||
           keyboard.isAltPressed ||
           keyboard.isMetaPressed ||
-          !node.hasPrimaryFocus ||
+          (!node.hasPrimaryFocus &&
+              !(menuKey &&
+                  _scaffoldKey.currentState?.hasToolbarFocus == true)) ||
           !_foreground ||
           isLoading ||
           imageViewController == null ||
-          _toolbarOpen ||
+          (menuKey
+              ? keyboard.isShiftPressed || event.synthesized || isPageAnimating
+              : _toolbarOpen) ||
           isOnChapterCommentsPage) {
         return KeyEventResult.ignored;
       }
       // 菜单和弹窗可以由外层导航器打开，内层阅读路由仍可能是当前路由。
-      for (BuildContext? scope = context; scope != null;) {
-        final route = ModalRoute.of(scope);
-        if (route == null) break;
-        if (!route.isCurrent) return KeyEventResult.ignored;
-        scope = route.navigator?.context;
-      }
-      if (keyboard.isShiftPressed) {
+      if (!_isCurrentReaderRoute) return KeyEventResult.ignored;
+      if (menuKey) {
+        final scaffold = _scaffoldKey.currentState;
+        if (scaffold == null) return KeyEventResult.ignored;
+        scaffold.openOrClose();
+      } else if (keyboard.isShiftPressed) {
         toPrevPage();
       } else {
         toNextPage();

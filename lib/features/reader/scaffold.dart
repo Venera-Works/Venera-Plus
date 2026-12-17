@@ -69,6 +69,8 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   static const _chapterButtonSize = 56.0;
 
   bool get isOpen => _isOpen;
+  bool get hasToolbarFocus =>
+      _isOpen && (_topBarFocus.hasFocus || _bottomBarFocus.hasFocus);
 
   bool get isReversed =>
       context.reader.mode == ReaderMode.galleryRightToLeft ||
@@ -563,9 +565,86 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     }
   }
 
+  Future<void> _showShortcuts() async {
+    final reader = context.reader;
+    reader.stopKeyboardPaging();
+    final mode = reader.mode;
+    final forward = mode.isTopToBottom
+        ? '↓'
+        : isReversed
+        ? '←'
+        : '→';
+    final back = mode.isTopToBottom
+        ? '↑'
+        : isReversed
+        ? '→'
+        : '←';
+    final scroll = mode.isContinuous && !mode.isTopToBottom;
+    final shortcuts = <String, String>{
+      if (!reader.isOnChapterCommentsPage) ...{
+        'M': 'Toggle reading menu'.tl,
+        'Space'.tl: 'Next page'.tl,
+        'Shift + ${'Space'.tl}': 'Previous page'.tl,
+        forward: scroll ? 'Scroll forward'.tl : 'Next page'.tl,
+        back: scroll ? 'Scroll backward'.tl : 'Previous page'.tl,
+        if (mode.isTopToBottom && mode.isContinuous) ...{
+          'Page Down': 'Next page'.tl,
+          'Page Up': 'Previous page'.tl,
+        },
+      },
+      'F12': 'Toggle full screen'.tl,
+    };
+    final reason = Object();
+    reader.autoReading.pause(reason, true);
+    gestureDetectorState?.ignoreNextTap();
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: Text('Keyboard shortcuts'.tl),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Turn pages with the menu closed and the reader focused.'.tl,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              for (final entry in shortcuts.entries)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 16,
+                    children: [
+                      Text(entry.key, style: ts.bold),
+                      Text(entry.value),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => context.pop(), child: Text('Close'.tl)),
+          ],
+        ),
+      );
+    } finally {
+      if (reader.mounted) reader.autoReading.pause(reason, false);
+      if (mounted) gestureDetectorState?.clearIgnoreNextTap();
+    }
+  }
+
   Widget buildBottom() {
     final padding = MediaQuery.paddingOf(context);
     final buttons = [
+      if (App.isDesktop)
+        IconButton(
+          tooltip: 'Keyboard shortcuts'.tl,
+          icon: const Icon(Icons.keyboard_outlined),
+          onPressed: _showShortcuts,
+        ),
       if (App.isDesktop)
         Tooltip(
           message: "${"Full Screen".tl}(F12)",

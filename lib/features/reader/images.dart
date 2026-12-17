@@ -26,6 +26,7 @@ import 'package:venera_plus/features/reader/image_preloader.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/reader/waterfall_flow.dart';
+import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -767,6 +768,7 @@ class GalleryModeState extends State<_GalleryMode>
 
   @override
   void dispose() {
+    stopKeyboardPaging();
     if (reader.imageViewController == this) {
       reader.imageViewController = null;
     }
@@ -1802,6 +1804,13 @@ class GalleryModeState extends State<_GalleryMode>
   }
 
   Timer? keyRepeatTimer;
+  LogicalKeyboardKey? _pagingKey;
+
+  void stopKeyboardPaging() {
+    keyRepeatTimer?.cancel();
+    keyRepeatTimer = null;
+    _pagingKey = null;
+  }
 
   @override
   void handleKeyEvent(KeyEvent event) {
@@ -1825,25 +1834,30 @@ class GalleryModeState extends State<_GalleryMode>
         event.logicalKey == LogicalKeyboardKey.arrowRight) {
       forward = false;
     }
+    if (event is KeyUpEvent || !reader.canUseKeyboardPaging) {
+      stopKeyboardPaging();
+      return;
+    }
     if (event is KeyDownEvent) {
-      if (keyRepeatTimer != null) {
-        keyRepeatTimer!.cancel();
-        keyRepeatTimer = null;
-      }
+      stopKeyboardPaging();
+      if (forward != null) _pagingKey = event.logicalKey;
       if (forward == true) {
         reader.toNextPage(source: ReadingNavigationSource.userForward);
       } else if (forward == false) {
         reader.toPrevPage(source: ReadingNavigationSource.userBackward);
       }
     }
-    if (event is KeyRepeatEvent && keyRepeatTimer == null) {
+    if (event is KeyRepeatEvent &&
+        keyRepeatTimer == null &&
+        _pagingKey == event.logicalKey &&
+        forward != null) {
       keyRepeatTimer = Timer.periodic(
         reader.enablePageAnimation(reader.cid, reader.type)
             ? const Duration(milliseconds: 200)
             : const Duration(milliseconds: 50),
-        (timer) {
-          if (!mounted) {
-            timer.cancel();
+        (_) {
+          if (!mounted || !reader.canUseKeyboardPaging) {
+            stopKeyboardPaging();
             return;
           } else if (forward == true) {
             reader.toNextPage(source: ReadingNavigationSource.userForward);
@@ -1852,10 +1866,6 @@ class GalleryModeState extends State<_GalleryMode>
           }
         },
       );
-    }
-    if (event is KeyUpEvent && keyRepeatTimer != null) {
-      keyRepeatTimer!.cancel();
-      keyRepeatTimer = null;
     }
   }
 
@@ -3735,7 +3745,8 @@ class ContinuousModeState extends State<_ContinuousMode>
         }
       });
     }
-    if (event is KeyUpEvent) {
+    if (event is KeyUpEvent ||
+        (App.isDesktop && !reader.canUseKeyboardPaging)) {
       return;
     }
     if (reader.mode.isTopToBottom) {
