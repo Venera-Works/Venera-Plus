@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -347,6 +348,54 @@ void main() {
         },
         skip: Platform.isWindows ? false : 'Windows replacement lock semantics',
       );
+      test('原地重载保留生效脚本，拒绝身份替换及元数据不完整的副本', () async {
+        final original = await install('transaction_a');
+        final active = File(original.filePath);
+        final copy = File('${active.parent.path}/a.js');
+        final valid = script(original.key, version: '2.0.0');
+        await copy.writeAsString(valid);
+        await manager.reload();
+        final selected = manager.find(original.key)!;
+        expect(selected.version, '1.0.0');
+        expect(await copy.readAsString(), valid);
+        for (final field in ['name', 'version']) {
+          final broken = valid.replaceFirst(RegExp('$field = "[^"]+";'), '');
+          await copy.writeAsString(broken);
+          expect((await ComicSourceParser.probeKey(broken)).key, original.key);
+          await expectLater(
+            manager.reload(),
+            throwsA(isA<ComicSourceParseException>()),
+          );
+          expect(manager.find(original.key), same(selected));
+        }
+        final invalidMinimum = valid.replaceFirst(
+          'minAppVersion = "1.0.0"',
+          'minAppVersion = "bad"',
+        );
+        await copy.writeAsString(invalidMinimum);
+        expect(
+          (await ComicSourceParser.probeKey(invalidMinimum)).key,
+          original.key,
+        );
+        await expectLater(
+          manager.reload(),
+          throwsA(isA<ComicSourceParseException>()),
+        );
+        expect(manager.find(original.key), same(selected));
+        await copy.writeAsString(valid);
+        await active.writeAsString(script('transaction_b'));
+        await expectLater(
+          manager.reload(),
+          throwsA(isA<ComicSourceParseException>()),
+        );
+        expect(manager.find('transaction_b'), isNull);
+        expect(manager.find(original.key), same(selected));
+        expect(
+          JsEngine().runCode('ComicSource.sources.transaction_a.version'),
+          '1.0.0',
+        );
+      });
+
       test('duplicate import preserves the working source', () async {
         final original = await install('transaction_a');
         await expectLater(
@@ -1136,7 +1185,24 @@ class TestSource extends ComicSource {
             ),
           );
 
-          await manager.init();
+          // 事务恢复仍可读元数据，仅在恢复完成后模拟选择提示文件不可读。
+          final outside = Zone.current;
+          final marker = File(
+            '${sourceDir.path}/${SourcePublicationJournal.journalFileName}',
+          );
+          var denied = false;
+          await IOOverrides.runZoned(
+            manager.init,
+            createFile: (path) {
+              if (path.endsWith(SourceFileMetadata.sidecarFileName) &&
+                  !marker.existsSync()) {
+                denied = true;
+                throw FileSystemException('metadata unavailable', path);
+              }
+              return outside.run(() => File(path));
+            },
+          );
+          expect(denied, isTrue);
 
           expect(await target.readAsString(), original);
           expect(manager.find('transaction_a')?.version, '1.0.0');

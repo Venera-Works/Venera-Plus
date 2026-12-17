@@ -27,6 +27,16 @@ import 'source_repositories.dart';
 
 typedef RuntimeComicSourcesProvider = Iterable<ComicSource> Function();
 
+typedef ReloadImportedSources =
+    Future<void> Function(Future<void> Function() applySettings);
+
+typedef _ScriptCandidate = ({
+  File file,
+  String script,
+  String digest,
+  int priority,
+});
+
 RuntimeComicSourcesProvider? _runtimeComicSourcesProvider;
 
 void configureRuntimeComicSourcesProvider(
@@ -131,6 +141,76 @@ class ComicSourceManager with ChangeNotifier, Init {
     return find(key)?.favoriteData;
   }
 
+  static Future<List<File>> _scriptFiles(Directory directory) async {
+    final files = <File>[];
+    await for (final entity in directory.list(followLinks: false)) {
+      if (entity is File && entity.path.endsWith('.js')) {
+        files.add(entity);
+      }
+    }
+    files.sort((a, b) => a.name.compareTo(b.name));
+    return files;
+  }
+
+  static Future<Map<String, List<_ScriptCandidate>>> _probeScripts(
+    List<File> files,
+    Map<String, Map<String, Object?>> metadata, {
+    Map<String, String> previousKeys = const {},
+    bool importing = false,
+    bool startup = false,
+  }) async {
+    final candidates = <String, List<_ScriptCandidate>>{};
+    for (final file in files) {
+      try {
+        final expectedKey = previousKeys[p.canonicalize(file.path)];
+        final script = await file.readAsString();
+        final probe = await ComicSourceParser.probeScript(script, file.path);
+        final key = probe.key;
+        if (!probe.isSuccess || key == null) {
+          throw ComicSourceParseException(
+            '无法识别漫画源 ${file.name}：${probe.failure?.name}',
+          );
+        }
+        if (!importing && expectedKey != null && key != expectedKey) {
+          throw ComicSourceParseException(
+            '漫画源 ${file.name} 的 key 从 $expectedKey 变为 $key。',
+          );
+        }
+        final digest = SourceFileMetadata.digest(script);
+        final preferred = SourceFileMetadata.matchesSelection(
+          metadata[key],
+          file.name,
+          digest,
+        );
+        (candidates[key] ??= []).add((
+          file: file,
+          script: script,
+          digest: digest,
+          priority: expectedKey == key
+              ? 0
+              : preferred
+              ? 1
+              : 2,
+        ));
+      } catch (e, s) {
+        if (!startup) rethrow;
+        Log.error('ComicSource', e, s);
+      }
+    }
+    return candidates;
+  }
+
+  // 同优先级保留按文件名排序后的第一份，副本不进入正式运行时。
+  static _ScriptCandidate _selectScript(List<_ScriptCandidate> copies) =>
+      copies.reduce((a, b) => a.priority <= b.priority ? a : b);
+
+  static void _logDuplicate(File file, ComicSource active) {
+    Log.warning(
+      'ComicSource',
+      '跳过重复漫画源 ${active.key} 的 ${file.name}，使用 ${p.basename(active.filePath)}。',
+    );
+  }
+
   @override
   @protected
   Future<void> doInit() async {
@@ -150,18 +230,31 @@ class ComicSourceManager with ChangeNotifier, Init {
       await sourceDirectory.create();
     } else {
       await recoverInterruptedPublications(sourceDirectory);
-      await for (var entity in sourceDirectory.list(followLinks: false)) {
-        if (entity is File && entity.path.endsWith(".js")) {
-          try {
-            var source = await ComicSourceParser().parse(
-              await entity.readAsString(),
-              entity.absolute.path,
-            );
-            _sources.add(source);
-            loaded.add(source);
-          } catch (e, s) {
-            Log.error("ComicSource", "$e\n$s");
+      final files = await _scriptFiles(sourceDirectory);
+      var metadata = <String, Map<String, Object?>>{};
+      try {
+        metadata = await SourceFileMetadata.read(sourceDirectory);
+      } on FormatException catch (e, s) {
+        Log.error('ComicSource', e, s);
+      } on FileSystemException catch (e, s) {
+        Log.error('ComicSource', e, s);
+      }
+      final candidates = await _probeScripts(files, metadata, startup: true);
+      for (final entry in candidates.entries) {
+        final selected = _selectScript(entry.value);
+        try {
+          final source = await ComicSourceParser().parse(
+            selected.script,
+            selected.file.absolute.path,
+            expectedKey: entry.key,
+          );
+          _sources.add(source);
+          loaded.add(source);
+          for (final copy in entry.value) {
+            if (copy.file != selected.file) _logDuplicate(copy.file, source);
           }
+        } catch (e, s) {
+          Log.error('ComicSource', e, s);
         }
       }
     }
@@ -204,6 +297,33 @@ class ComicSourceManager with ChangeNotifier, Init {
 
   Future<void> reload() => _mutate(_reloadSources);
 
+  /// 从取快照到还原目录都在同一次排队操作内。传入的重载入口不能再次排队。
+  Future<void> withSourceImport(
+    Future<void> Function(ReloadImportedSources reload) transaction,
+  ) => _mutate(() async {
+    final original = all();
+    final held = <ComicSource>[];
+    try {
+      for (final source in original) {
+        if (source.filePath.isEmpty) continue;
+        await source.waitForDataWrites();
+        source.beginImport();
+        held.add(source);
+      }
+      await transaction(
+        (applySettings) =>
+            _reloadSources(original: original, applySettings: applySettings),
+      );
+    } finally {
+      for (final source in held) {
+        source.endImport();
+      }
+      for (final source in held) {
+        await source.waitForDataWrites();
+      }
+    }
+  });
+
   /// Refreshes built-in sources without re-evaluating website scripts.
   Future<void> refreshRuntimeSources() => _mutate(() async {
     final previous = {for (final source in _sources) source.key: source};
@@ -224,39 +344,56 @@ class ComicSourceManager with ChangeNotifier, Init {
     notifyListeners();
   });
 
-  Future<void> _reloadSources() async {
-    final previous = {for (final source in _sources) source.key: source};
+  Future<void> _reloadSources({
+    List<ComicSource>? original,
+    Future<void> Function()? applySettings,
+  }) async {
+    final previous = {
+      for (final source in original ?? _sources) source.key: source,
+    };
     final loaded = <ComicSource>[];
     final parsers = <ComicSourceParser>[];
     final directory = Directory('${App.dataPath}/comic_source');
     try {
       // Keep the old registry usable throughout asynchronous disk reads.
       // Its pending saves and complete session maps survive replacement.
-      for (final source in previous.values) {
-        await source.loadData();
+      if (original == null) {
+        for (final source in previous.values) {
+          await source.loadData();
+        }
+      } else {
+        for (final source in original) {
+          if (source.filePath.isNotEmpty) source.checkImportSession();
+        }
       }
       await directory.create(recursive: true);
       await recoverInterruptedPublications(directory);
-      final files = await directory
-          .list(followLinks: false)
-          .where((entity) => entity is File && entity.path.endsWith('.js'))
-          .toList();
+      final previousKeys = {
+        for (final source in previous.values)
+          if (source.filePath.isNotEmpty)
+            p.canonicalize(source.filePath): source.key,
+      };
+      final files = await _scriptFiles(directory);
       if (files.isNotEmpty) {
         configureComicSourceJsDataBridge();
         await JsEngine().ensureInit();
       }
-      for (final entity in files) {
-        final file = entity as File;
-        final script = await file.readAsString();
-        final probe = await ComicSourceParser.probeKey(script, file.path);
-        final key = probe.key;
-        if (!probe.isSuccess ||
-            key == null ||
-            loaded.any((source) => source.key == key)) {
-          throw ComicSourceParseException(
-            'Invalid or duplicate source identity: ${probe.failure?.name ?? "duplicate"}',
-          );
-        }
+      final snapshot = await SourceFileMetadata.readWithSnapshot(directory);
+      final metadata = snapshot.metadata;
+      final candidates = await _probeScripts(
+        files,
+        metadata,
+        previousKeys: previousKeys,
+        importing: original != null,
+      );
+      var selectionChanged = false;
+      for (final entry in candidates.entries) {
+        final key = entry.key;
+        final copies = entry.value;
+        final selected = _selectScript(copies);
+        final file = selected.file;
+        final script = selected.script;
+        final old = previous[key];
         final parser = ComicSourceParser();
         parsers.add(parser);
         final source = await parser.parse(
@@ -265,17 +402,37 @@ class ComicSourceManager with ChangeNotifier, Init {
           expectedKey: key,
           replacing: previous.containsKey(key),
           retainRollback: true,
+          currentData: original == null ? old?.data : null,
         );
-        final old = previous[key];
-        if (old != null) source.shareSessionWith(old);
+        if (original == null && old != null) source.shareSessionWith(old);
+        if (original != null) source.stageDataWrites();
         loaded.add(source);
+        if (copies.length > 1) {
+          for (final copy in copies) {
+            if (copy.file != file) _logDuplicate(copy.file, source);
+          }
+          if (!SourceFileMetadata.matchesSelection(
+                metadata[key],
+                file.name,
+                selected.digest,
+              ) ||
+              metadata[key]?['activeFile'] != file.name) {
+            SourceFileMetadata.selectScript(
+              metadata,
+              key,
+              file.name,
+              selected.digest,
+            );
+            selectionChanged = true;
+          }
+        }
       }
       final runtimeSources =
           _runtimeComicSourcesProvider?.call() ?? const <ComicSource>[];
       for (final source in runtimeSources) {
         if (loaded.any((item) => item.key == source.key)) continue;
         final old = previous[source.key];
-        if (old != null) source.shareSessionWith(old);
+        if (old != null && old.filePath.isEmpty) source.shareSessionWith(old);
         loaded.add(source);
       }
       _sources
@@ -286,7 +443,29 @@ class ComicSourceManager with ChangeNotifier, Init {
         (source) => source.filePath.isNotEmpty,
       )) {
         await _initializeSource(source);
+        if (original != null || source.hasStagedDataWrite) {
+          await source.commitDataWrites();
+        }
         await source.waitForDataWrites();
+      }
+      if (applySettings != null) await applySettings();
+      if (selectionChanged) {
+        await SourceFileMetadata.restoreSnapshot(
+          directory,
+          originalContent: jsonEncode(metadata),
+          expectedCurrentDigest: snapshot.content == null
+              ? null
+              : SourceFileMetadata.digest(snapshot.content!),
+        );
+      }
+      if (original != null) {
+        // 先验证全部旧引用，再同步切换整份会话，避免部分接管后才发现冲突。
+        for (final old in original) {
+          if (old.filePath.isNotEmpty) old.checkImportSession();
+        }
+        for (final source in loaded) {
+          if (source.filePath.isNotEmpty) source.checkImportSession();
+        }
       }
       for (final parser in parsers) {
         parser.commit();
@@ -297,6 +476,16 @@ class ComicSourceManager with ChangeNotifier, Init {
           JsEngine().runCode(
             'delete ComicSource.sources[${jsonEncode(source.key)}];',
           );
+        }
+      }
+      if (original != null) {
+        for (final source in loaded) {
+          final old = previous[source.key];
+          if (source.filePath.isNotEmpty &&
+              old != null &&
+              old.filePath.isNotEmpty) {
+            old.commitImportedSession(source);
+          }
         }
       }
       notifyListeners();
@@ -826,9 +1015,7 @@ class ComicSourceManager with ChangeNotifier, Init {
         expectedKey: source.key,
         replacing: true,
         retainRollback: true,
-      );
-      replacement.data = Map<String, dynamic>.from(
-        jsonDecode(jsonEncode(source.data)),
+        currentData: source.data,
       );
       replacement.stageDataWrites();
       _sources[index] = replacement;

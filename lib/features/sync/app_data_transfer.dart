@@ -86,7 +86,27 @@ Future<File> _exportAppData(
   if (await cacheFile.exists()) {
     await cacheFile.delete();
   }
-  await Isolate.run(() {
+  final scriptKeys = {
+    for (final source in ComicSourceManager().all())
+      if (source.filePath.isNotEmpty && source.scriptDigest != null)
+        File(source.filePath).name: (source.key, source.scriptDigest),
+  };
+  await Isolate.run(() async {
+    final sourceDir = Directory(FilePath.join(dataPath, 'comic_source'));
+    final files = sourceDir.listSync().whereType<File>().toList();
+    // 仅在备份副本中补齐生效脚本的文件名和内容摘要，不修改本机目录。
+    Map<String, Map<String, Object?>>? metadata;
+    if (scriptKeys.isNotEmpty) {
+      for (final file in files) {
+        if (!file.name.endsWith('.js')) continue;
+        final active = scriptKeys[file.name];
+        if (active == null) continue;
+        final digest = SourceFileMetadata.digest(await file.readAsString());
+        if (digest != active.$2) continue;
+        metadata ??= await SourceFileMetadata.read(sourceDir);
+        SourceFileMetadata.selectScript(metadata, active.$1, file.name, digest);
+      }
+    }
     var zipFile = ZipFile.open(cacheFilePath);
     var historyFile = FilePath.join(dataPath, "history.db");
     var localFavoriteFile = FilePath.join(dataPath, "local_favorite.db");
@@ -112,12 +132,17 @@ Future<File> _exportAppData(
       zipFile.addFileFromBytes("appdata.json", utf8.encode(settingsEntry));
     }
     zipFile.addFile("cookie.db", cookies);
-    for (var file in Directory(
-      FilePath.join(dataPath, "comic_source"),
-    ).listSync()) {
-      if (file is File) {
-        zipFile.addFile("comic_source/${file.name}", file.path);
+    for (final file in files) {
+      if (metadata != null && file.name == SourceFileMetadata.sidecarFileName) {
+        continue;
       }
+      zipFile.addFile("comic_source/${file.name}", file.path);
+    }
+    if (metadata != null) {
+      zipFile.addFileFromBytes(
+        'comic_source/${SourceFileMetadata.sidecarFileName}',
+        utf8.encode(jsonEncode(metadata)),
+      );
     }
     zipFile.close();
   });
@@ -199,21 +224,7 @@ Future<void> importAppData(
 }) async {
   var cacheDirPath = FilePath.join(App.cachePath, 'temp_data');
   var cacheDir = Directory(cacheDirPath);
-  var backupDir = Directory(
-    FilePath.join(
-      App.dataPath,
-      '.import_backup_${DateTime.now().microsecondsSinceEpoch}',
-    ),
-  );
-  var replacements = <_ImportReplacement>[];
-  var reloadHistory = false;
-  var reloadLocalFavorites = false;
-  var reloadCookies = false;
-  var reloadComicSources = false;
   var success = false;
-  Map<String, dynamic>? previousAppData;
-  List<StorageAccount>? previousAccounts;
-  var rolledBack = false;
   if (cacheDir.existsSync()) {
     cacheDir.deleteSync(recursive: true);
   }
@@ -228,6 +239,53 @@ Future<void> importAppData(
     } else {
       await Future.sync(() => archiveExtractor(file, cacheDir));
     }
+    final comicSourceDir = Directory(
+      FilePath.join(cacheDirPath, 'comic_source'),
+    );
+    Future<void> apply(ReloadImportedSources? reload) async {
+      success = await _applyExtractedData(
+        cacheDir,
+        comicSourceDir,
+        checkVersion,
+        allowSameOrOlderVersion,
+        reload,
+      );
+    }
+
+    if (comicSourceDir.existsSync()) {
+      await ComicSourceManager().withSourceImport(apply);
+    } else {
+      await apply(null);
+    }
+  } finally {
+    _appDataImportInProgress = false;
+    await cacheDir.deleteIgnoreError(recursive: true);
+  }
+  if (success) await notifyAppDataSettingsChanged();
+}
+
+Future<bool> _applyExtractedData(
+  Directory cacheDir,
+  Directory comicSourceDir,
+  bool checkVersion,
+  bool allowSameOrOlderVersion,
+  ReloadImportedSources? reloadSources,
+) async {
+  final backupDir = Directory(
+    FilePath.join(
+      App.dataPath,
+      '.import_backup_${DateTime.now().microsecondsSinceEpoch}',
+    ),
+  );
+  final replacements = <_ImportReplacement>[];
+  var reloadHistory = false;
+  var reloadLocalFavorites = false;
+  var reloadCookies = false;
+  var success = false;
+  Map<String, dynamic>? previousAppData;
+  List<StorageAccount>? previousAccounts;
+  var rolledBack = false;
+  try {
     var historyFile = cacheDir.joinFile("history.db");
     var localFavoriteFile = cacheDir.joinFile("local_favorite.db");
     var appdataFile = cacheDir.joinFile("appdata.json");
@@ -255,7 +313,7 @@ Future<void> importAppData(
             db.close();
           }
         }
-        return;
+        return false;
       }
     }
 
@@ -369,11 +427,9 @@ Future<void> importAppData(
         replacements: replacements,
       );
     }
-    var comicSourceDir = FilePath.join(cacheDirPath, "comic_source");
-    if (Directory(comicSourceDir).existsSync()) {
-      reloadComicSources = true;
+    if (reloadSources != null) {
       await _replaceDirectoryForImport(
-        source: Directory(comicSourceDir),
+        source: comicSourceDir,
         targetPath: FilePath.join(App.dataPath, "comic_source"),
         backupDir: backupDir,
         backupName: "comic_source",
@@ -402,12 +458,11 @@ Future<void> importAppData(
     if (reloadCookies) {
       _openCookieJarForImport();
     }
-    if (reloadComicSources) {
-      await ComicSourceManager().reload();
-    }
-
-    if (importedAppdata != null) {
-      final importedSettings = importedAppdata['settings'];
+    final previousSettings = previousAppData['settings'] as Map;
+    Future<void> applySettings() async {
+      final incoming = importedAppdata;
+      if (incoming == null) return;
+      final importedSettings = incoming['settings'];
       if (importedSettings is Map &&
           !importedSettings.containsKey('remoteLibraries') &&
           importedSettings['webdavComicLibrary'] is List) {
@@ -417,7 +472,7 @@ Future<void> importAppData(
       final importedAccounts = importedSettings is Map
           ? importedSettings.remove(remoteStorageAccountsSetting)
           : null;
-      await appdata.syncData(importedAppdata);
+      await appdata.syncData(incoming);
       if (localSyncLocation == null) {
         appdata.settings.remove('syncRemoteLocation');
       } else {
@@ -426,12 +481,18 @@ Future<void> importAppData(
       if (importedAccounts != null && syncStorageAccountsEnabled) {
         await RemoteStorageAccounts.instance.mergeImportedSettings(
           importedAccounts,
-          librariesBeforeImport:
-              (previousAppData['settings'] as Map)[remoteLibrariesSetting],
+          librariesBeforeImport: previousSettings[remoteLibrariesSetting],
         );
       }
     }
+
+    if (reloadSources != null) {
+      await reloadSources(applySettings);
+    } else {
+      await applySettings();
+    }
     success = true;
+    return true;
   } catch (error, stackTrace) {
     // Preflight did not change app data. A rollback save would rotate its backup.
     if (previousAppData == null) rethrow;
@@ -461,7 +522,6 @@ Future<void> importAppData(
         reloadHistory: reloadHistory,
         reloadLocalFavorites: reloadLocalFavorites,
         reloadCookies: reloadCookies,
-        reloadComicSources: reloadComicSources,
       );
       rolledBack = appDataRestored;
     } catch (rollbackError, rollbackStackTrace) {
@@ -473,14 +533,9 @@ Future<void> importAppData(
     }
     Error.throwWithStackTrace(error, stackTrace);
   } finally {
-    _appDataImportInProgress = false;
-    await cacheDir.deleteIgnoreError(recursive: true);
     if (success || rolledBack) {
       await backupDir.deleteIgnoreError(recursive: true);
     }
-  }
-  if (success) {
-    await notifyAppDataSettingsChanged();
   }
 }
 
@@ -629,7 +684,6 @@ Future<void> _rollbackImport({
   required bool reloadHistory,
   required bool reloadLocalFavorites,
   required bool reloadCookies,
-  required bool reloadComicSources,
 }) async {
   if (reloadHistory) {
     await _closeHistoryManagerForImport();
@@ -655,9 +709,6 @@ Future<void> _rollbackImport({
   }
   if (reloadCookies) {
     _openCookieJarForImport();
-  }
-  if (reloadComicSources) {
-    await ComicSourceManager().reload();
   }
 }
 

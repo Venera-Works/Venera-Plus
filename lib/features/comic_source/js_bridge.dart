@@ -30,18 +30,63 @@ void configureComicSourceJsDataBridge() {
   );
 }
 
+/// 仅在同步解析候选脚本期间替换当前 key 的桥接，异步等待前恢复正式桥接。
+T withParsingSession<T>(
+  String key,
+  Map<String, dynamic> data,
+  Map<String, Map<String, dynamic>> settings,
+  T Function() parse,
+) {
+  configureComicSourceJsEngineBridge(
+    loadData: (source, field) =>
+        source == key ? data[field] : _loadSourceData(source, field),
+    isLogged: (source) =>
+        source == key ? data['account'] != null : _isSourceLogged(source),
+    loadSetting: (source, field) {
+      if (source != key) return _loadSourceSetting(source, field);
+      return data['settings']?[field] ??
+          settings[field]?['default'] ??
+          (throw 'Setting not found: $field');
+    },
+    saveData: (source, field, value) {
+      if (source == key) {
+        data[field] = value;
+      } else {
+        _saveSourceData(source, field, value);
+      }
+    },
+    deleteData: (source, field) {
+      if (source == key) {
+        data.remove(field);
+      } else {
+        _deleteSourceData(source, field);
+      }
+    },
+  );
+  try {
+    return parse();
+  } finally {
+    configureComicSourceJsDataBridge();
+  }
+}
+
 Object? _loadSourceData(String key, String dataKey) {
   return ComicSource.find(key)?.data[dataKey];
 }
 
 void _saveSourceData(String key, String dataKey, Object? data) {
   final source = ComicSource.find(key)!;
-  source.data[dataKey] = data;
+  if (dataKey == 'account') {
+    source.setAccount(data);
+  } else {
+    source.data[dataKey] = data;
+  }
   source.saveData();
 }
 
 void _deleteSourceData(String key, String dataKey) {
   final source = ComicSource.find(key);
+  if (dataKey == 'account') source?.setAccount(null);
   source?.data.remove(dataKey);
   source?.saveData();
 }

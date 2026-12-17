@@ -52,7 +52,8 @@ class _CommentsPageState extends State<CommentsPage> {
   int _generation = 0;
   int _page = 1;
   int? maxPage;
-  var controller = TextEditingController();
+  final controller = TextEditingController();
+  int _draftRevision = 0;
   bool sending = false;
   Comment? _replyTarget;
   late final FocusNode _focusNode;
@@ -61,8 +62,22 @@ class _CommentsPageState extends State<CommentsPage> {
   void initState() {
     super.initState();
     _focusNode = FocusNode();
+    var lastText = controller.text;
+    controller.addListener(() {
+      if (controller.text == lastText) return;
+      lastText = controller.text;
+      _draftRevision++;
+    });
     appdata.settings.addListener(_onKeywordSettingsChanged);
     firstLoad();
+  }
+
+  @override
+  void didUpdateWidget(CommentsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.replyComment?.id != widget.replyComment?.id) {
+      _draftRevision++;
+    }
   }
 
   @override
@@ -260,9 +275,7 @@ class _CommentsPageState extends State<CommentsPage> {
                               widget.source.replyCommentFunc != null &&
                               _comments![index].id != null)
                           ? () {
-                              setState(() {
-                                _replyTarget = _comments![index];
-                              });
+                              _setReplyTarget(_comments![index]);
                               _focusNode.requestFocus();
                             }
                           : null,
@@ -276,6 +289,56 @@ class _CommentsPageState extends State<CommentsPage> {
         ],
       );
     }
+  }
+
+  void _setReplyTarget(Comment? target) {
+    if (_replyTarget?.id == target?.id) return;
+    setState(() {
+      _replyTarget = target;
+      _draftRevision++;
+    });
+  }
+
+  Future<void> _sendComment() async {
+    final text = controller.text;
+    if (sending || text.isEmpty) return;
+    final revision = _draftRevision;
+    final parent = widget.replyComment;
+    final reply = widget.source.replyCommentFunc;
+    setState(() => sending = true);
+    Res<bool> result;
+    try {
+      if (parent != null && reply != null) {
+        result = await reply(
+          widget.data.comicId,
+          widget.data.subId,
+          text,
+          parent.id!,
+          _replyTarget?.id,
+        );
+      } else {
+        result = await widget.source.sendCommentFunc!(
+          widget.data.comicId,
+          widget.data.subId,
+          text,
+          parent?.id,
+        );
+      }
+    } catch (error) {
+      result = Res.error(error.toString());
+    }
+    if (!mounted) return;
+    setState(() => sending = false);
+    if (result.error) {
+      context.showMessage(message: result.errorMessage ?? "Error".tl);
+      return;
+    }
+    // 即使改回原文或原回复目标，也属于发送后编辑过的新草稿。
+    if (revision == _draftRevision) {
+      controller.clear();
+      _replyTarget = null;
+    }
+    firstLoad();
   }
 
   Widget buildBottom(BuildContext context) {
@@ -325,11 +388,7 @@ class _CommentsPageState extends State<CommentsPage> {
                   InkWell(
                     key: const Key('reply-cancel-button'),
                     borderRadius: BorderRadius.circular(12),
-                    onTap: () {
-                      setState(() {
-                        _replyTarget = null;
-                      });
-                    },
+                    onTap: () => _setReplyTarget(null),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
@@ -380,48 +439,7 @@ class _CommentsPageState extends State<CommentsPage> {
                 else
                   IconButton(
                     tooltip: 'Submit'.tl,
-                    onPressed: () async {
-                      if (controller.text.isEmpty) {
-                        return;
-                      }
-                      setState(() {
-                        sending = true;
-                      });
-                      late Res<bool> b;
-                      if (isReplyPage &&
-                          widget.source.replyCommentFunc != null) {
-                        b = await widget.source.replyCommentFunc!(
-                          widget.data.comicId,
-                          widget.data.subId,
-                          controller.text,
-                          widget.replyComment!.id!,
-                          _replyTarget?.id,
-                        );
-                      } else {
-                        b = await widget.source.sendCommentFunc!(
-                          widget.data.comicId,
-                          widget.data.subId,
-                          controller.text,
-                          widget.replyComment?.id,
-                        );
-                      }
-                      if (!mounted) return;
-                      if (!b.error) {
-                        controller.text = "";
-                        setState(() {
-                          sending = false;
-                          _replyTarget = null;
-                        });
-                        firstLoad();
-                      } else {
-                        context.showMessage(
-                          message: b.errorMessage ?? "Error".tl,
-                        );
-                        setState(() {
-                          sending = false;
-                        });
-                      }
-                    },
+                    onPressed: _sendComment,
                     icon: Icon(
                       Icons.send,
                       color: Theme.of(context).colorScheme.secondary,

@@ -27,6 +27,9 @@ KeywordFilter _commentFilter() => KeywordFilter.fromSettings({
 }, comments: true);
 
 mixin _ChapterCommentsPagination<T extends StatefulWidget> on State<T> {
+  final textController = TextEditingController();
+  int _draftRevision = 0;
+  bool sending = false;
   bool _loading = true;
   String? _firstPageError;
   String? _nextPageError;
@@ -43,6 +46,12 @@ mixin _ChapterCommentsPagination<T extends StatefulWidget> on State<T> {
   @override
   void initState() {
     super.initState();
+    var lastText = textController.text;
+    textController.addListener(() {
+      if (textController.text == lastText) return;
+      lastText = textController.text;
+      _draftRevision++;
+    });
     appdata.settings.addListener(_onKeywordSettingsChanged);
     unawaited(_loadPage(1));
   }
@@ -50,6 +59,7 @@ mixin _ChapterCommentsPagination<T extends StatefulWidget> on State<T> {
   @override
   void dispose() {
     appdata.settings.removeListener(_onKeywordSettingsChanged);
+    textController.dispose();
     super.dispose();
   }
 
@@ -62,6 +72,38 @@ mixin _ChapterCommentsPagination<T extends StatefulWidget> on State<T> {
     _comments = _allComments
         .where((comment) => !filter.blocksComment(comment.content))
         .toList();
+  }
+
+  Future<void> _sendComment(
+    SendChapterCommentFunc send,
+    String comicId,
+    String epId,
+    String? replyTo, {
+    VoidCallback? onSendingChanged,
+  }) async {
+    final text = textController.text;
+    if (sending || text.isEmpty) return;
+    final revision = _draftRevision;
+    setState(() => sending = true);
+    onSendingChanged?.call();
+    Res<bool> result;
+    try {
+      result = await send(comicId, epId, text, replyTo);
+    } catch (error) {
+      result = Res.error(error.toString());
+    } finally {
+      if (mounted) {
+        setState(() => sending = false);
+        onSendingChanged?.call();
+      }
+    }
+    if (!mounted) return;
+    if (result.error) {
+      context.showMessage(message: result.errorMessage ?? 'Error'.tl);
+      return;
+    }
+    if (revision == _draftRevision) textController.clear();
+    _reloadComments();
   }
 
   void _reloadComments() {
@@ -194,13 +236,12 @@ class ChapterCommentsPage extends StatefulWidget {
 
 class _ChapterCommentsPageState extends State<ChapterCommentsPage>
     with _ChapterCommentsPagination<ChapterCommentsPage> {
-  var controller = TextEditingController();
-  bool sending = false;
-
   @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
+  void didUpdateWidget(ChapterCommentsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.replyComment?.id != widget.replyComment?.id) {
+      _draftRevision++;
+    }
   }
 
   @override
@@ -330,7 +371,7 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage>
           children: [
             Expanded(
               child: TextField(
-                controller: controller,
+                controller: textController,
                 decoration: InputDecoration(
                   border: InputBorder.none,
                   isCollapsed: true,
@@ -352,31 +393,12 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage>
             else
               IconButton(
                 tooltip: 'Submit'.tl,
-                onPressed: () async {
-                  if (controller.text.isEmpty) {
-                    return;
-                  }
-                  setState(() {
-                    sending = true;
-                  });
-                  var b = await widget.source.sendChapterCommentFunc!(
-                    widget.comicId,
-                    widget.epId,
-                    controller.text,
-                    widget.replyComment?.id,
-                  );
-                  if (!mounted) return;
-                  if (!b.error) {
-                    controller.clear();
-                    sending = false;
-                    _reloadComments();
-                  } else {
-                    context.showMessage(message: b.errorMessage ?? "Error");
-                    setState(() {
-                      sending = false;
-                    });
-                  }
-                },
+                onPressed: () => _sendComment(
+                  widget.source.sendChapterCommentFunc!,
+                  widget.comicId,
+                  widget.epId,
+                  widget.replyComment?.id,
+                ),
                 icon: Icon(
                   Icons.send,
                   color: Theme.of(context).colorScheme.secondary,
@@ -718,8 +740,6 @@ class EmbeddedChapterCommentsPage extends StatefulWidget {
 class _EmbeddedChapterCommentsPageState
     extends State<EmbeddedChapterCommentsPage>
     with _ChapterCommentsPagination<EmbeddedChapterCommentsPage> {
-  var textController = TextEditingController();
-  bool sending = false;
   final _scrollController = ScrollController();
   final _inputFocusNode = FocusNode();
   late final _inputPauseReason = ('chapter_comment_input', _inputFocusNode);
@@ -756,7 +776,6 @@ class _EmbeddedChapterCommentsPageState
         }
       });
     }
-    textController.dispose();
     super.dispose();
   }
 
@@ -867,32 +886,6 @@ class _EmbeddedChapterCommentsPageState
     );
   }
 
-  Future<void> _sendComment() async {
-    if (sending || textController.text.isEmpty) return;
-    setState(() => sending = true);
-    _updateAutoReadingPause();
-    try {
-      final result = await widget.source.sendChapterCommentFunc!(
-        widget.comicId,
-        widget.epId,
-        textController.text,
-        null,
-      );
-      if (!mounted) return;
-      if (result.error) {
-        context.showMessage(message: result.errorMessage ?? 'Error'.tl);
-        return;
-      }
-      textController.clear();
-      _reloadComments();
-    } finally {
-      if (mounted) {
-        setState(() => sending = false);
-        _updateAutoReadingPause();
-      }
-    }
-  }
-
   Widget _buildBottom() {
     if (widget.source.sendChapterCommentFunc == null) {
       return const SizedBox(height: 0);
@@ -938,7 +931,13 @@ class _EmbeddedChapterCommentsPageState
             else
               IconButton(
                 tooltip: 'Submit'.tl,
-                onPressed: _sendComment,
+                onPressed: () => _sendComment(
+                  widget.source.sendChapterCommentFunc!,
+                  widget.comicId,
+                  widget.epId,
+                  null,
+                  onSendingChanged: _updateAutoReadingPause,
+                ),
                 icon: Icon(
                   Icons.send,
                   color: Theme.of(context).colorScheme.secondary,

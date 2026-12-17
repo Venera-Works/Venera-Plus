@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/comic_details/comments_page.dart';
@@ -129,6 +131,109 @@ void main() {
       expect(loads, 1);
     },
   );
+
+  testWidgets('详情评论发送后只清空从未编辑的正文，移动光标不算编辑', (tester) async {
+    final sends = <Completer<Res<bool>>>[];
+    final source = _buildTestSource(
+      commentsLoader: (_, _, _, _) async => const Res(<Comment>[], subData: 1),
+      sendCommentFunc: (_, _, text, _) {
+        expect(text, 'first');
+        final send = Completer<Res<bool>>();
+        sends.add(send);
+        return send.future;
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CommentsPage(data: _buildTestComic(), source: source),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final input = find.byType(TextField);
+    final controller = tester.widget<TextField>(input).controller!;
+    for (final edit in ['next', 'undo', 'cursor', 'error']) {
+      await tester.enterText(input, 'first');
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pump();
+      if (edit == 'next' || edit == 'undo') {
+        await tester.enterText(input, 'next');
+      }
+      if (edit == 'undo') {
+        await tester.enterText(input, 'first');
+      }
+      if (edit == 'cursor') {
+        controller.selection = const TextSelection.collapsed(offset: 1);
+      }
+      sends.last.complete(
+        edit == 'error' ? const Res.error('failed') : const Res(true),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        controller.text,
+        edit == 'next'
+            ? 'next'
+            : edit == 'cursor'
+            ? ''
+            : 'first',
+      );
+    }
+  });
+
+  testWidgets('回复发送中切换目标、切回原目标或取消回复都保留草稿', (tester) async {
+    Comment comment(String id) =>
+        Comment.fromJson({'id': id, 'userName': id, 'content': id});
+    final responses = <Completer<Res<bool>>>[];
+    final targets = <String?>[];
+    final source = _buildTestSource(
+      commentsLoader: (_, _, _, _) async =>
+          Res([comment('alice'), comment('bob')], subData: 1),
+      replyCommentFunc: (_, _, text, parent, target) {
+        expect(parent, 'root');
+        expect(text, 'reply');
+        targets.add(target);
+        final result = Completer<Res<bool>>();
+        responses.add(result);
+        return result.future;
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CommentsPage(
+          data: _buildTestComic(),
+          source: source,
+          replyComment: comment('root'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final replies = find.byIcon(Icons.reply);
+    final input = find.byType(TextField);
+    await tester.tap(replies.first);
+    await tester.pump();
+    await tester.enterText(input, 'reply');
+    for (final action in ['switch', 'undo', 'cancel']) {
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pump();
+      if (action == 'cancel') {
+        await tester.tap(find.byKey(const Key('reply-cancel-button')));
+      } else {
+        if (action == 'undo') {
+          await tester.tap(replies.first);
+          await tester.pump();
+        }
+        await tester.tap(replies.last);
+      }
+      await tester.pump();
+      responses.last.complete(const Res(true));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(input).controller!.text, 'reply');
+      expect(
+        find.textContaining('@bob'),
+        action == 'cancel' ? findsNothing : findsWidgets,
+      );
+    }
+    expect(targets, ['alice', 'bob', 'bob']);
+  });
 
   group('CommentsPage Nested Reply & replyCommentFunc Tests', () {
     testWidgets(

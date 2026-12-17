@@ -140,7 +140,18 @@ class ComicSourceParser {
   static Future<ComicSourceKeyProbeResult> probeKey(
     String js, [
     String? filePath,
-  ]) async {
+  ]) => _probe(js, filePath, validateMetadata: false);
+
+  static Future<ComicSourceKeyProbeResult> probeScript(
+    String js,
+    String filePath,
+  ) => _probe(js, filePath, validateMetadata: true);
+
+  static Future<ComicSourceKeyProbeResult> _probe(
+    String js,
+    String? filePath, {
+    required bool validateMetadata,
+  }) async {
     final trimmed = js.replaceFirst('\uFEFF', '').trim();
     if (trimmed.isEmpty) {
       return const ComicSourceKeyProbeResult.failure(
@@ -197,12 +208,23 @@ class ComicSourceParser {
       );
 
       candidatePhaseStarted = true;
-      final dynamic key = runtime.evaluate('''(() => {
+      final dynamic result = runtime.evaluate('''(() => {
         ${js.replaceFirst('\uFEFF', '').replaceAll('\r\n', '\n')}
         const instance = new $className();
+        if ($validateMetadata) {
+          for (const field of ['name', 'version']) {
+            const value = instance[field];
+            if (typeof value !== 'string' || !value.trim()) {
+              throw new TypeError(field + ' is required');
+            }
+          }
+          return [instance.key, instance.minAppVersion];
+        }
         return instance.key;
       })()''', name: filePath ?? '<metadata>');
       try {
+        final dynamic key = validateMetadata ? result[0] : result;
+        if (validateMetadata) _checkMinimumVersion(result[1]);
         if (key is String && SourceFileMetadata.isValidKey(key)) {
           return ComicSourceKeyProbeResult.success(key);
         }
@@ -211,7 +233,7 @@ class ComicSourceParser {
           reason: 'Key is invalid or not a stable identifier',
         );
       } finally {
-        JSRef.freeRecursive(key);
+        JSRef.freeRecursive(result);
       }
     } catch (e) {
       if (!candidatePhaseStarted) {
@@ -428,14 +450,34 @@ class ComicSourceParser {
     String? expectedKey,
     bool replacing = false,
     bool retainRollback = false,
+    Map<String, dynamic>? currentData,
   }) async {
     try {
-      final source = await _parse(
+      final settings = <String, Map<String, dynamic>>{};
+      if (expectedKey != null) SourceFileMetadata.validateKey(expectedKey);
+      final data = expectedKey == null
+          ? null
+          : currentData == null
+          ? await ComicSource.readData(expectedKey)
+          : Map<String, dynamic>.from(jsonDecode(jsonEncode(currentData)));
+      final initialSnapshot = jsonEncode(data);
+      ComicSource parseScript() => _parse(
         js,
         filePath,
         expectedKey: expectedKey,
         replacing: replacing,
+        settings: settings,
+        initialData: data,
       );
+      final source = expectedKey == null || data == null
+          ? parseScript()
+          : withParsingSession(expectedKey, data, settings, parseScript);
+      if (data == null) {
+        await source.loadData();
+      } else if (jsonEncode(data) != initialSnapshot) {
+        if (retainRollback) source.stageDataWrites();
+        await source.saveData();
+      }
       if (!retainRollback) commit();
       return source;
     } catch (_) {
@@ -446,14 +488,28 @@ class ComicSourceParser {
     }
   }
 
-  Future<ComicSource> _parse(
+  static void _checkMinimumVersion(String? minAppVersion) {
+    if (minAppVersion != null &&
+        compareSemVer(minAppVersion, App.version.split('-').first)) {
+      throw ComicSourceParseException(
+        "minAppVersion @version is required".tlParams({
+          "version": minAppVersion,
+        }),
+      );
+    }
+  }
+
+  ComicSource _parse(
     String js,
     String filePath, {
     String? expectedKey,
     bool replacing = false,
-  }) async {
+    required Map<String, Map<String, dynamic>> settings,
+    required Map<String, dynamic>? initialData,
+  }) {
     configureComicTypeSourceKeyResolver();
-    configureComicSourceJsDataBridge();
+    if (initialData == null) configureComicSourceJsDataBridge();
+    final digest = SourceFileMetadata.digest(js);
     js = js.replaceAll("\r\n", "\n");
     final className = sourceClassName(js);
     JsEngine().runCode("""(() => { $js
@@ -476,15 +532,7 @@ class ComicSourceParser {
         'The downloaded script does not match this source.'.tl,
       );
     }
-    if (minAppVersion != null) {
-      if (compareSemVer(minAppVersion, App.version.split('-').first)) {
-        throw ComicSourceParseException(
-          "minAppVersion @version is required".tlParams({
-            "version": minAppVersion,
-          }),
-        );
-      }
-    }
+    _checkMinimumVersion(minAppVersion);
     for (var source in ComicSource.all()) {
       if (source.key == key && !(replacing && expectedKey == key)) {
         throw SourceAlreadyInstalledException(key);
@@ -506,7 +554,8 @@ class ComicSourceParser {
       ComicSource.sources[key] = this['temp'];
     })()''');
 
-    var source = ComicSource(
+    settings.addAll(_parseSettings());
+    return ComicSource(
       _name!,
       key,
       _loadAccountConfig(),
@@ -515,7 +564,7 @@ class ComicSourceParser {
       _loadFavoriteData(),
       _loadExploreData(),
       _loadSearchData(),
-      _parseSettings(),
+      settings,
       _parseLoadComicFunc(),
       _parseThumbnailLoader(),
       _parseLoadComicPagesFunc(),
@@ -542,11 +591,9 @@ class ComicSourceParser {
       _parseArchiveDownloader(),
       updateReadProgressFunc: _parseUpdateReadProgressFunc(),
       replyCommentFunc: _parseReplyCommentFunc(),
+      scriptDigest: digest,
+      initialData: initialData,
     );
-
-    await source.loadData();
-
-    return source;
   }
 
   void _checkKeyValidation() {
@@ -592,7 +639,7 @@ class ComicSourceParser {
           ${jsonEncode(pwd)})
         """);
           var source = ComicSource.find(_key!)!;
-          source.data["account"] = <String>[account, pwd];
+          source.setAccount(<String>[account, pwd]);
           source.saveData();
           return const Res(true);
         } catch (e, s) {

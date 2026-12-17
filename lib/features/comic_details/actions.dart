@@ -525,6 +525,33 @@ abstract mixin class ComicPageActions {
   /// whether the comic is favorite on the server
   bool isFavorite = false;
 
+  NetworkFavoriteState? _networkFavorites;
+
+  void invalidateStaleFavorites() {
+    final state = _networkFavorites;
+    if (state == null || state.isCurrent) return;
+    _networkFavorites = null;
+    isFavorite = false;
+    update();
+  }
+
+  NetworkFavoriteState get networkFavorites {
+    final state = _networkFavorites;
+    if (state != null &&
+        state.cid == comic.id &&
+        state.type == comic.comicType &&
+        state.isCurrent) {
+      return state;
+    }
+    if (state != null) isFavorite = false;
+    return _networkFavorites = NetworkFavoriteState(
+      comic.id,
+      comic.comicType,
+      isFavorite,
+      comicSource,
+    );
+  }
+
   FavoriteItem _toFavoriteItem() {
     return FavoriteItem(
       id: comic.id,
@@ -545,6 +572,7 @@ abstract mixin class ComicPageActions {
 
   void openFavPanel() {
     final pageContext = context;
+    final state = networkFavorites;
     final updateSnapshot = _favoriteUpdateSnapshot();
     showSideBar(
       App.rootContext,
@@ -553,9 +581,13 @@ abstract mixin class ComicPageActions {
         type: comic.comicType,
         allowNetwork: localComic == null,
         isFavorite: isFavorite,
+        networkState: state,
         onFavorite: (local, network) {
           if (!pageContext.mounted) return;
           if (network != null) {
+            if (!state.isCurrent || !identical(networkFavorites, state)) {
+              return;
+            }
             isFavorite = network;
             if (network && updateSnapshot != null) {
               final manager = LocalFavoritesManager();

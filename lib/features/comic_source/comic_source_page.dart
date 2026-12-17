@@ -732,8 +732,6 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
 
     if (settingsMap == null) {
       return;
-    } else if (source.data['settings'] == null) {
-      source.data['settings'] = {};
     }
     // A cast map may throw while reading a value, even before checking its type.
     for (final key in settingsMap.keys) {
@@ -747,7 +745,7 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
         if (type == "select") {
           final options = value['options'] as List;
           final defaultValue = value['default'];
-          final savedValue = source.data['settings'][key] ?? defaultValue;
+          final savedValue = source.data['settings']?[key] ?? defaultValue;
           var index = options.indexWhere(
             (option) => option['value'] == savedValue,
           );
@@ -771,27 +769,27 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
               selectedIndex: index,
               values: labels,
               onTap: (i) {
-                source.data['settings'][key] = options[i]['value'];
+                (source.data['settings'] ??= {})[key] = options[i]['value'];
                 source.saveData();
                 setState(() {});
               },
             ),
           );
         } else if (type == "switch") {
-          var current = source.data['settings'][key] ?? value['default'];
+          var current = source.data['settings']?[key] ?? value['default'];
           yield ListTile(
             title: Text((value['title'] as String).ts(source.key)),
             trailing: Switch(
               value: current,
               onChanged: (v) {
-                source.data['settings'][key] = v;
+                (source.data['settings'] ??= {})[key] = v;
                 source.saveData();
                 setState(() {});
               },
             ),
           );
         } else if (type == "input") {
-          var current = source.data['settings'][key] ?? value['default'] ?? '';
+          var current = source.data['settings']?[key] ?? value['default'] ?? '';
           yield ListTile(
             title: Text((value['title'] as String).ts(source.key)),
             subtitle: Text(
@@ -810,7 +808,7 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
                       ? null
                       : RegExp(value['validator']),
                   onConfirm: (input) {
-                    source.data['settings'][key] = input;
+                    (source.data['settings'] ??= {})[key] = input;
                     source.saveData();
                     setState(() {});
                     return null;
@@ -914,7 +912,7 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
             ? null
             : () {
                 if (_reLoginInProgress.contains(source.key)) return;
-                source.data["account"] = null;
+                source.setAccount(null);
                 source.account?.logout();
                 source.saveData();
                 ComicSourceManager().notifyStateChange();
@@ -1102,7 +1100,7 @@ class _LoginPageState extends State<_LoginPage> {
           .toList();
       widget.config.validateCookies!(cookies).then((value) {
         if (value) {
-          widget.source.data['account'] = 'ok';
+          widget.source.setAccount('ok');
           widget.source.saveData();
           context.pop();
         } else {
@@ -1158,7 +1156,7 @@ class _LoginPageState extends State<_LoginPage> {
       ),
     );
     if (success) {
-      widget.source.data['account'] = 'ok';
+      widget.source.setAccount('ok');
       widget.source.saveData();
       context.pop();
     }
@@ -1180,7 +1178,7 @@ class _LoginPageState extends State<_LoginPage> {
     void onClose() {
       if (!success || !mounted || _webviewLoginHandled) return;
       _webviewLoginHandled = true;
-      widget.source.data['account'] = 'ok';
+      widget.source.setAccount('ok');
       widget.source.saveData();
       if (ModalRoute.isCurrentOf(context) == true) context.pop();
     }

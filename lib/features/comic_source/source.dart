@@ -54,6 +54,8 @@ class _SourceSession {
   String persistedSnapshot = '{}';
   Future<void>? activeSave;
   String? pendingSnapshot;
+  Completer<void>? importBarrier;
+  Object loginToken = Object();
 }
 
 class ComicSource {
@@ -113,6 +115,7 @@ class ComicSource {
 
   set data(Map<String, dynamic> value) {
     _session.data = value;
+    _session.loginToken = Object();
     _session.revision++;
   }
 
@@ -121,9 +124,50 @@ class ComicSource {
     _session = previous._session;
   }
 
+  Object get loginToken => _session.loginToken;
+
+  void setAccount(Object? account) {
+    data['account'] = account;
+    _session.loginToken = Object();
+  }
+
+  /// 目录切换时旧引用发起的保存必须等到原目录恢复后再落盘。
+  void beginImport() {
+    _session.importBarrier = Completer<void>();
+  }
+
+  void checkImportSession() {
+    final persisted = _session.persistedSnapshot;
+    final settings = data['settings'];
+    // 旧设置页曾在只读展开时插入空映射，只有其余字段完全一致才可忽略。
+    final unchanged =
+        jsonEncode(data) == persisted ||
+        (settings is Map &&
+            settings.isEmpty &&
+            jsonEncode(Map.of(data)..remove('settings')) == persisted);
+    if (_session.activeSave != null || !unchanged) {
+      throw StateError('漫画源 $key 有尚未保存的修改，无法覆盖会话。');
+    }
+  }
+
+  void endImport() {
+    _session.importBarrier?.complete();
+    _session.importBarrier = null;
+  }
+
+  /// 保留旧对象共享的写队列，整体接管已经初始化并落盘的候选数据。
+  void commitImportedSession(ComicSource candidate) {
+    _session.data = candidate.data;
+    _session.persistedSnapshot = candidate._session.persistedSnapshot;
+    _session.revision++;
+    _session.loginToken = Object();
+    candidate.shareSessionWith(this);
+  }
+
   bool get isLogged => data["account"] != null;
 
   final String filePath;
+  final String? scriptDigest;
 
   final String url;
 
@@ -168,12 +212,7 @@ class ComicSource {
 
   final ReplyCommentFunc? replyCommentFunc;
 
-  Future<void> loadData() async {
-    final session = _session;
-    final revision = session.revision;
-    final original = jsonEncode(session.data);
-    await waitForDataWrites();
-    final dirty = jsonEncode(session.data) != session.persistedSnapshot;
+  static Future<Map<String, dynamic>> readData(String key) async {
     final file = File("${App.dataPath}/comic_source/$key.data");
     final loaded = await file.exists()
         ? jsonDecode(await file.readAsString())
@@ -181,13 +220,23 @@ class ComicSource {
     if (loaded is! Map) {
       throw FormatException('Source session "$key" must be a JSON object');
     }
+    return Map<String, dynamic>.from(loaded);
+  }
+
+  Future<void> loadData() async {
+    final session = _session;
+    final revision = session.revision;
+    final original = jsonEncode(session.data);
+    await waitForDataWrites();
+    final dirty = jsonEncode(session.data) != session.persistedSnapshot;
+    final loaded = await readData(key);
     // Comparing the whole map also protects nested changes made without a
     // save request yet. Never stitch an old account into a different session.
     if (identical(session, _session) &&
         session.revision == revision &&
         jsonEncode(session.data) == original &&
         !dirty) {
-      session.data = Map<String, dynamic>.from(loaded);
+      session.data = loaded;
       session.persistedSnapshot = jsonEncode(session.data);
       session.revision++;
     }
@@ -247,6 +296,8 @@ class ComicSource {
 
   Future<void> _drainDataWrites(_SourceSession session) async {
     try {
+      final barrier = session.importBarrier;
+      if (barrier != null) await barrier.future;
       while (session.pendingSnapshot != null) {
         final snapshot = session.pendingSnapshot!;
         session.pendingSnapshot = null;
@@ -335,6 +386,8 @@ class ComicSource {
     this.enableTagsTranslate,
     this.starRatingFunc,
     this.archiveDownloader, {
+    this.scriptDigest,
+    Map<String, dynamic>? initialData,
     this.updateReadProgressFunc,
     this.replyCommentFunc,
   }) : loadComicPages = loadComicPages == null
@@ -347,7 +400,12 @@ class ComicSource {
                  );
                }
                return result;
-             });
+             }) {
+    if (initialData != null) {
+      _session.data = initialData;
+      _session.persistedSnapshot = jsonEncode(initialData);
+    }
+  }
 }
 
 class AccountConfig {

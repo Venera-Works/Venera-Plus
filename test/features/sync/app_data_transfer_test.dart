@@ -9,18 +9,23 @@ import 'package:dio/io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
+import 'package:venera_plus/features/comic_source/comic_source.dart'
+    show ComicSourceManager, ComicSourceParseException, SourceFileMetadata;
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/js_engine.dart';
 import 'package:venera_plus/foundation/keyword_rule.dart';
 import 'package:venera_plus/foundation/search_history.dart';
 import 'package:venera_plus/network/cookie_jar.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 import 'package:webdav_client/webdav_client.dart' as dav;
 import 'package:zip_flutter/zip_flutter.dart';
+
+import '../comic_source/source_lifecycle_test.dart' show script;
 
 const bool _ciRequireNativeZip = bool.fromEnvironment(
   'CI_REQUIRE_NATIVE_ZIP',
@@ -638,6 +643,281 @@ void main() {
         App.dataPath = previousDataPath;
         App.cachePath = previousCachePath;
         if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+
+      Future<bool> prepareSourceRuntime() async {
+        try {
+          if (Platform.isWindows) {
+            final build = Directory(
+              'build/windows/x64/runner/Release',
+            ).absolute.path;
+            if (File('$build/flutter_windows.dll').existsSync()) {
+              DynamicLibrary.open('$build/flutter_windows.dll');
+              DynamicLibrary.open('$build/flutter_qjs_plugin.dll');
+            }
+          }
+          DynamicLibrary.open(
+            Platform.isWindows
+                ? 'flutter_qjs_plugin.dll'
+                : Platform.isLinux
+                ? 'libflutter_qjs_plugin.so'
+                : 'flutter_qjs.framework/flutter_qjs',
+          );
+        } catch (error) {
+          if (const bool.fromEnvironment('CI_REQUIRE_QUICKJS')) rethrow;
+          markTestSkipped('QuickJS unavailable: $error');
+          return false;
+        }
+        final previousVersion = App.version;
+        addTearDown(() => App.version = previousVersion);
+        App.version = '9.0.0';
+        await appdata.init();
+        appdata.settings['comicSourceOriginsMigrated'] = true;
+        JsEngine.cacheJsInit(await File('assets/init.js').readAsBytes());
+        await JsEngine().init();
+        final manager = ComicSourceManager();
+        const key = 'transaction_a';
+        const other = 'transaction_b';
+        addTearDown(() async {
+          manager.remove(key);
+          manager.remove(other);
+          await JsEngine().dispose();
+        });
+        return true;
+      }
+
+      test('更新尚在初始化时导入排队，双方失败后下一次变更只看到原脚本', () async {
+        if (!await prepareSourceRuntime()) return;
+        const key = 'transaction_a';
+        final manager = ComicSourceManager();
+        final dir = Directory(p.join(App.dataPath, 'comic_source'));
+        final target = File(p.join(dir.path, 'z.js'));
+        await target.writeAsString(script(key));
+        await File(
+          p.join(dir.path, '$key.data'),
+        ).writeAsString('{"token":"before"}');
+        await manager.reload();
+        final original = manager.find(key)!;
+        final engine = JsEngine();
+        final started =
+            engine.runCode(
+                  'new Promise(resolve => { globalThis.started = resolve; })',
+                )
+                as Future;
+        final update = expectLater(
+          manager.replaceScript(
+            original,
+            script(
+              key,
+              version: '2.0.0',
+              init: '''
+            return new Promise((resolve, reject) => {
+              globalThis.failUpdate = () => reject(new Error("update rejected"));
+              globalThis.started(true);
+            });
+          ''',
+            ),
+            validate: () {},
+          ),
+          throwsA(anything),
+        );
+        await started.timeout(const Duration(seconds: 5));
+        expect(manager.find(key)!.version, '2.0.0');
+        final extracted = Completer<void>();
+        configureAppDataArchiveExtractorForTesting((_, destination) {
+          final incoming = Directory(p.join(destination.path, 'comic_source'))
+            ..createSync();
+          File(
+            p.join(incoming.path, 'm.js'),
+          ).writeAsStringSync(script(key, version: '3.0.0'));
+          File(
+            p.join(destination.path, 'appdata.json'),
+          ).writeAsStringSync('{"settings":{},"overflowSearchHistory":[1]}');
+          extracted.complete();
+        });
+        addTearDown(() => configureAppDataArchiveExtractorForTesting(null));
+        final imported = expectLater(
+          importAppData(File(p.join(root.path, 'pending.venera'))),
+          throwsA(isA<TypeError>()),
+        );
+        await extracted.future;
+        await Future<void>.delayed(Duration.zero);
+        final next = manager.withSourceImport((_) async {
+          expect(manager.find(key), same(original));
+          expect(original.data['token'], 'before');
+          expect(await target.readAsString(), script(key));
+          expect(await File(p.join(dir.path, 'm.js')).exists(), isFalse);
+          expect(
+            engine.runCode('ComicSource.sources.transaction_a.version'),
+            '1.0.0',
+          );
+        });
+        engine.runCode('globalThis.failUpdate()');
+        await Future.wait([update, imported, next]);
+        expect(manager.find(key), same(original));
+      });
+
+      test('真实备份保留源选择，设置失败撤回脚本和会话，同名路径可由新源复用', () async {
+        if (!await prepareSourceRuntime()) return;
+        const key = 'transaction_a';
+        const other = 'transaction_b';
+        final manager = ComicSourceManager();
+        final dir = Directory(p.join(App.dataPath, 'comic_source'));
+        File sourceFile(String name) => File(p.join(dir.path, name));
+        final active = script(key);
+        final spare = script(key, version: '2.0.0').replaceFirst(
+          'name = "Test Source";',
+          'name = "Test Source"; constructor() { super(); globalThis.spareConstructed = true; }',
+        );
+        await sourceFile('z.js').writeAsString(active);
+        await sourceFile('a.js').writeAsString(script(other));
+        await sourceFile('$key.data').writeAsString('{"token":"original"}');
+        await manager.reload();
+        await sourceFile('a.js').writeAsString(spare);
+        await appdata.saveData(false);
+        final archive = await exportAppData(false);
+        final exported = await _extractArchive(archive, root);
+        final hints = await SourceFileMetadata.read(
+          Directory(p.join(exported.path, 'comic_source')),
+        );
+        expect(hints.containsKey(other), isFalse);
+        expect(hints[key]?['activeFile'], 'z.js');
+        // 备份端没有现成的元数据。清空注册表后模拟首次导入的设备。
+        expect(
+          await sourceFile(SourceFileMetadata.sidecarFileName).exists(),
+          isFalse,
+        );
+        manager.remove(key);
+        manager.remove(other);
+        await JsEngine.reset();
+        await importAppData(archive);
+        final original = manager.find(key)!;
+        expect(p.basename(original.filePath), 'z.js');
+        final selection = await sourceFile(
+          SourceFileMetadata.sidecarFileName,
+        ).readAsString();
+        JsEngine().runCode('ComicSource.sources.transaction_a.marker = 42');
+        for (final failure in ['metadata', 'settings', 'reused-name']) {
+          final broken = failure == 'metadata';
+          final incoming = await _createArchive(
+            root,
+            textEntries: {
+              'comic_source/m.js': script(key, version: '3.0.0'),
+              'comic_source/$key.data': '{"token":"incoming"}',
+              if (failure == 'reused-name') 'comic_source/z.js': script(other),
+              if (broken)
+                'comic_source/n.js': spare.replaceFirst(
+                  'name = "Test Source";',
+                  '',
+                ),
+              if (!broken)
+                'appdata.json': '{"settings":{},"overflowSearchHistory":[1]}',
+            },
+          );
+          await expectLater(
+            importAppData(incoming),
+            throwsA(
+              broken ? isA<ComicSourceParseException>() : isA<TypeError>(),
+            ),
+          );
+          expect(manager.find(key), same(original));
+          expect(manager.find(other), isNull);
+          expect(
+            JsEngine().runCode('typeof ComicSource.sources.transaction_b'),
+            'undefined',
+          );
+          expect(original.data['token'], 'original');
+          expect(
+            jsonDecode(await sourceFile('$key.data').readAsString())['token'],
+            'original',
+          );
+          expect(
+            JsEngine().runCode('ComicSource.sources.transaction_a.marker'),
+            42,
+          );
+          expect(await sourceFile('a.js').readAsString(), spare);
+          expect(await sourceFile('z.js').readAsString(), active);
+          expect(await sourceFile('m.js').exists(), isFalse);
+          expect(
+            await sourceFile(SourceFileMetadata.sidecarFileName).readAsString(),
+            selection,
+          );
+        }
+        // 即便备份中遗留了错误 key 的同名同摘要证据，也不能让副本抢占正式注册。
+        await sourceFile(SourceFileMetadata.sidecarFileName).writeAsString(
+          jsonEncode({
+            other: {
+              'filename': 'a.js',
+              'revisions': {},
+              'files': {'a.js': SourceFileMetadata.digest(spare)},
+              'activeFile': 'a.js',
+            },
+            ...jsonDecode(selection) as Map,
+          }),
+        );
+        manager.remove(key);
+        await JsEngine.reset();
+        await manager.init();
+        final restarted = manager.find(key)!;
+        expect(p.basename(restarted.filePath), 'z.js');
+        expect(restarted.data['token'], 'original');
+        expect(
+          JsEngine().runCode('typeof globalThis.spareConstructed'),
+          'undefined',
+        );
+        final dynamicScript =
+            script(
+              key,
+              version: '4.0.0',
+              init: '''
+          this.saveData("initialized", this.loadSetting("folders"));
+        ''',
+            ).replaceFirst('comic = {', '''
+          settings = { folders: {type: "switch", default: false} };
+          get favorites() {
+            return { multiFolder: this.isLogged && this.loadSetting("folders") };
+          }
+          comic = {''');
+        final renamed = await _createArchive(
+          root,
+          textEntries: {
+            'comic_source/y.js': dynamicScript,
+            'comic_source/z.js': script(other),
+            'comic_source/$key.data':
+                '{"token":"renamed","account":"ok","settings":{"folders":true}}',
+            'comic_source/$other.data': '{"token":"other"}',
+          },
+        );
+        restarted.data['settings'] = {'folders': false};
+        await expectLater(
+          importAppData(renamed, checkVersion: true),
+          throwsStateError,
+        );
+        expect(manager.find(key), same(restarted));
+        expect(restarted.data['settings'], {'folders': false});
+        expect(await sourceFile('z.js').readAsString(), active);
+        restarted.data['settings'] = <String, dynamic>{};
+        await importAppData(renamed, checkVersion: true);
+        expect(p.basename(manager.find(key)!.filePath), 'y.js');
+        expect(manager.find(key)!.data, same(restarted.data));
+        expect(restarted.data['token'], 'renamed');
+        expect(manager.find(key)!.favoriteData!.multiFolder, isTrue);
+        expect(restarted.data['initialized'], isTrue);
+        expect(
+          JsEngine().runCode(
+            'ComicSource.sources.transaction_a.loadSetting("folders")',
+          ),
+          isTrue,
+        );
+        expect(
+          jsonDecode(await sourceFile('$key.data').readAsString()),
+          restarted.data,
+        );
+        expect(manager.find(other)!.data['token'], 'other');
+        expect(
+          JsEngine().runCode('ComicSource.sources.transaction_a.version'),
+          '4.0.0',
+        );
       });
 
       test('从快照只读取匹配账号的授权，不恢复设置、历史或其他账号', () async {

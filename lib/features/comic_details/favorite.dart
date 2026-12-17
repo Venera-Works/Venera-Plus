@@ -10,9 +10,52 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
+import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/network/cache.dart';
+
+/// 由当前详情页持有。面板重开后，前一个面板的请求仍更新同一份收藏状态。
+class NetworkFavoriteState extends ChangeNotifier {
+  NetworkFavoriteState(this.cid, this.type, this.isFavorite, this.source)
+    : _loginToken = source?.loginToken;
+
+  final String cid;
+  final ComicType type;
+  final ComicSource? source;
+  final Object? _loginToken;
+  bool get isCurrent =>
+      identical(source, type.comicSource) &&
+      identical(_loginToken, source?.loginToken);
+  bool? isFavorite;
+  final _pending = <String?>{};
+  final _selected = <String>{};
+  int revision = 0;
+
+  bool _begin(String? folder) {
+    if (!_pending.add(folder)) return false;
+    notifyListeners();
+    return true;
+  }
+
+  void _finish(String? folder, bool adding, bool success) {
+    _pending.remove(folder);
+    if (success) {
+      revision++;
+      if (folder == null) {
+        isFavorite = adding;
+      } else {
+        if (adding) {
+          _selected.add(folder);
+        } else {
+          _selected.remove(folder);
+        }
+        isFavorite = _selected.isNotEmpty;
+      }
+    }
+    notifyListeners();
+  }
+}
 
 class ComicFavoritePanel extends StatefulWidget {
   const ComicFavoritePanel({
@@ -20,6 +63,7 @@ class ComicFavoritePanel extends StatefulWidget {
     required this.cid,
     required this.type,
     required this.isFavorite,
+    this.networkState,
     required this.onFavorite,
     required this.favoriteItem,
     this.updateSnapshot,
@@ -34,6 +78,7 @@ class ComicFavoritePanel extends StatefulWidget {
   ///
   /// if null, the comic source does not support favorite or support multiple favorite lists
   final bool? isFavorite;
+  final NetworkFavoriteState? networkState;
 
   final void Function(bool?, bool?) onFavorite;
 
@@ -49,6 +94,14 @@ class ComicFavoritePanel extends StatefulWidget {
 class _FavoritePanelState extends State<ComicFavoritePanel>
     with SingleTickerProviderStateMixin {
   ComicSource? networkSource;
+  late final networkState =
+      widget.networkState ??
+      NetworkFavoriteState(
+        widget.cid,
+        widget.type,
+        widget.isFavorite,
+        networkSource,
+      );
 
   late List<FavoriteFolder> localFolders;
 
@@ -72,7 +125,7 @@ class _FavoritePanelState extends State<ComicFavoritePanel>
       body: _FavoriteList(
         cid: widget.cid,
         type: widget.type,
-        isFavorite: widget.isFavorite,
+        networkState: networkState,
         onFavorite: widget.onFavorite,
         favoriteItem: widget.favoriteItem,
         updateSnapshot: widget.updateSnapshot,
@@ -88,7 +141,7 @@ class _FavoriteList extends StatefulWidget {
   const _FavoriteList({
     required this.cid,
     required this.type,
-    required this.isFavorite,
+    required this.networkState,
     required this.onFavorite,
     required this.favoriteItem,
     this.updateSnapshot,
@@ -99,7 +152,7 @@ class _FavoriteList extends StatefulWidget {
 
   final String cid;
   final ComicType type;
-  final bool? isFavorite;
+  final NetworkFavoriteState networkState;
   final void Function(bool?, bool?) onFavorite;
   final FavoriteItem favoriteItem;
   final ComicUpdateSnapshot? updateSnapshot;
@@ -129,14 +182,13 @@ class _FavoriteListState extends State<_FavoriteList> {
     );
 
     final source = widget.networkSource;
+    final onFavorite = widget.onFavorite;
     final networkSection = source != null
         ? _NetworkSection(
             cid: widget.cid,
             comicSource: source,
-            isFavorite: widget.isFavorite,
-            onFavorite: (network) {
-              widget.onFavorite(null, network);
-            },
+            networkState: widget.networkState,
+            onFavorite: (network) => onFavorite(null, network),
           )
         : null;
 
@@ -164,13 +216,13 @@ class _NetworkSection extends StatefulWidget {
   const _NetworkSection({
     required this.cid,
     required this.comicSource,
-    required this.isFavorite,
+    required this.networkState,
     required this.onFavorite,
   });
 
   final String cid;
   final ComicSource comicSource;
-  final bool? isFavorite;
+  final NetworkFavoriteState networkState;
   final void Function(bool) onFavorite;
 
   @override
@@ -178,19 +230,17 @@ class _NetworkSection extends StatefulWidget {
 }
 
 class _NetworkSectionState extends State<_NetworkSection> {
-  bool isLoading = false;
   Map<String, String>? folders;
-  var addedFolders = <String>{};
+  Set<String> get addedFolders => widget.networkState._selected;
   var isLoadingFolders = false;
   String? folderLoadError;
-  bool? localIsFavorite;
-  final Map<String, bool> _itemLoading = {};
+  ModalRoute<dynamic>? _route;
   late List<double> _skeletonWidths;
 
   @override
   void initState() {
     super.initState();
-    localIsFavorite = widget.isFavorite;
+    widget.networkState.addListener(_onChanged);
     _skeletonWidths = List.generate(
       3,
       (_) => 0.3 + math.Random().nextDouble() * 0.5,
@@ -200,14 +250,32 @@ class _NetworkSectionState extends State<_NetworkSection> {
     }
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+  }
+
+  void _onChanged() {
+    if (mounted && _route?.isActive == true) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.networkState.removeListener(_onChanged);
+    super.dispose();
+  }
+
   void loadFolders() async {
     if (!mounted || isLoadingFolders) return;
     setState(() {
       isLoadingFolders = true;
       folderLoadError = null;
     });
+    final state = widget.networkState;
+    final revision = state.revision;
     final res = await widget.comicSource.favoriteData!.loadFolders!(widget.cid);
-    if (!mounted) return;
+    if (!mounted || !state.isCurrent || _route?.isActive != true) return;
     setState(() {
       isLoadingFolders = false;
       if (res.error) {
@@ -215,9 +283,11 @@ class _NetworkSectionState extends State<_NetworkSection> {
         return;
       }
       folders = res.data;
+      if (revision != state.revision || state._pending.isNotEmpty) return;
       final added = res.subData;
-      addedFolders = added is List ? Set<String>.from(added) : <String>{};
-      localIsFavorite = addedFolders.isNotEmpty;
+      addedFolders.clear();
+      if (added is List) addedFolders.addAll(added.cast<String>());
+      state.isFavorite = addedFolders.isNotEmpty;
     });
   }
 
@@ -285,8 +355,51 @@ class _NetworkSectionState extends State<_NetworkSection> {
     }
   }
 
+  Future<void> _toggleFavorite(bool isAdded, {String? folderId}) async {
+    final state = widget.networkState;
+    final route = _route;
+    if (route == null ||
+        !route.isCurrent ||
+        !state.isCurrent ||
+        !state._begin(folderId)) {
+      return;
+    }
+    final onFavorite = widget.onFavorite;
+    Res<bool> res;
+    try {
+      res = await widget.comicSource.favoriteData!.addOrDelFavorite!(
+        widget.cid,
+        folderId ?? '',
+        !isAdded,
+        null,
+      );
+    } catch (error) {
+      res = Res.error(error.toString());
+    }
+
+    if (!state.isCurrent) return;
+    state._finish(folderId, !isAdded, res.success);
+    if (res.success) {
+      NetworkCacheManager().clear();
+      onFavorite(state.isFavorite!);
+    }
+    if (!mounted || !route.isCurrent) return;
+    if (res.error) {
+      context.showMessage(message: res.errorMessage ?? 'Error'.tl);
+      return;
+    }
+    if (folderId == null) {
+      App.rootContext.showMessage(message: isAdded ? "Removed".tl : "Added".tl);
+    } else {
+      context.showMessage(message: "Success".tl);
+    }
+    if (appdata.settings['autoCloseFavoritePanel'] ?? false) {
+      context.pop();
+    }
+  }
+
   Widget _buildSingleFolder() {
-    var isFavorite = localIsFavorite ?? false;
+    var isFavorite = widget.networkState.isFavorite ?? false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -303,9 +416,15 @@ class _NetworkSectionState extends State<_NetworkSection> {
         ListTile(
           title: Row(
             children: [
-              Text("Network Favorites".tl),
-              const SizedBox(width: 8),
-              if (isFavorite)
+              Flexible(
+                child: Text(
+                  "Network Favorites".tl,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (isFavorite) ...[
+                const SizedBox(width: 8),
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
@@ -317,9 +436,10 @@ class _NetworkSectionState extends State<_NetworkSection> {
                   ),
                   child: Text("Added".tl, style: ts.s12),
                 ),
+              ],
             ],
           ),
-          trailing: isLoading
+          trailing: widget.networkState._pending.contains(null)
               ? const SizedBox(
                   width: 20,
                   height: 20,
@@ -327,35 +447,7 @@ class _NetworkSectionState extends State<_NetworkSection> {
                 )
               : _HoverButton(
                   isFavorite: isFavorite,
-                  onTap: () async {
-                    setState(() {
-                      isLoading = true;
-                    });
-
-                    var res = await widget
-                        .comicSource
-                        .favoriteData!
-                        .addOrDelFavorite!(widget.cid, '', !isFavorite, null);
-                    if (res.success) {
-                      setState(() {
-                        localIsFavorite = !isFavorite;
-                      });
-                      widget.onFavorite(!isFavorite);
-                      App.rootContext.showMessage(
-                        message: isFavorite ? "Removed".tl : "Added".tl,
-                      );
-                      if (appdata.settings['autoCloseFavoritePanel'] ?? false) {
-                        context.pop();
-                      }
-                    } else {
-                      context.showMessage(
-                        message: res.errorMessage ?? 'Error'.tl,
-                      );
-                    }
-                    setState(() {
-                      isLoading = false;
-                    });
-                  },
+                  onTap: () => _toggleFavorite(isFavorite),
                 ),
         ),
       ],
@@ -426,7 +518,7 @@ class _NetworkSectionState extends State<_NetworkSection> {
                   ],
                 ],
               ),
-              trailing: (_itemLoading[id] ?? false)
+              trailing: widget.networkState._pending.contains(id)
                   ? const SizedBox(
                       width: 20,
                       height: 20,
@@ -435,42 +527,7 @@ class _NetworkSectionState extends State<_NetworkSection> {
                   : _HoverButton(
                       isFavorite: isAdded,
                       enabled: enabled,
-                      onTap: () async {
-                        setState(() {
-                          _itemLoading[id] = true;
-                        });
-                        var res = await widget
-                            .comicSource
-                            .favoriteData!
-                            .addOrDelFavorite!(widget.cid, id, !isAdded, null);
-                        if (res.success) {
-                          // Invalidate network cache so folders/pages reload with fresh data
-                          NetworkCacheManager().clear();
-                          setState(() {
-                            if (isAdded) {
-                              addedFolders.remove(id);
-                            } else {
-                              addedFolders.add(id);
-                            }
-                            // sync local flag for single-folder-per-comic logic and parent
-                            localIsFavorite = addedFolders.isNotEmpty;
-                          });
-                          // notify parent so page state updates when closing and reopening panel
-                          widget.onFavorite(addedFolders.isNotEmpty);
-                          context.showMessage(message: "Success".tl);
-                          if (appdata.settings['autoCloseFavoritePanel'] ??
-                              false) {
-                            context.pop();
-                          }
-                        } else {
-                          context.showMessage(
-                            message: res.errorMessage ?? 'Error'.tl,
-                          );
-                        }
-                        setState(() {
-                          _itemLoading[id] = false;
-                        });
-                      },
+                      onTap: () => _toggleFavorite(isAdded, folderId: id),
                     ),
             );
           }),

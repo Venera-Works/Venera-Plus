@@ -22,6 +22,7 @@ import 'package:venera_plus/components/window_frame.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_details/chapters.dart';
 import 'package:venera_plus/features/comic_details/cover_viewer.dart';
+import 'package:venera_plus/features/comic_details/favorite.dart';
 import 'package:venera_plus/features/comic_details/thumbnails.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
@@ -701,6 +702,217 @@ void main() {
     },
     skip: !isSqliteAvailable(),
   );
+
+  for (final multi in [false, true]) {
+    testWidgets('同源切换登录会话后不复用旧收藏和在途请求 (multi=$multi)', (tester) async {
+      final old = Completer<Res<bool>>();
+      final current = Completer<Res<bool>>();
+      final calls = <bool>[];
+      final data = FavoriteData(
+        key: 'test-favorites',
+        title: 'Favorites',
+        multiFolder: multi,
+        loadComic: null,
+        loadNext: null,
+        loadFolders: multi
+            ? ([id]) async => const Res({'x': 'Folder X'}, subData: <String>[])
+            : null,
+        addOrDelFavorite: (_, _, adding, _) {
+          calls.add(adding);
+          if (calls.length == 1) return Future.value(const Res(true));
+          return calls.length == 2 ? old.future : current.future;
+        },
+      );
+      final fixture = await _createFixture(
+        tester,
+        grouped: false,
+        chapterless: true,
+        favoriteData: data,
+      );
+      final manager = ComicSourceManager();
+      final source = manager.find(fixture.sourceKey)!;
+      source.setAccount('ok');
+      appdata.settings['autoCloseFavoritePanel'] = false;
+      final notices = captureNotices();
+      final favorite = find.byKey(const Key('comic-detail-favorite'));
+      final panel = find.byType(ComicFavoritePanel);
+      Finder button(String text) =>
+          find.descendant(of: panel, matching: find.text(text.tl));
+      Future<void> open() async {
+        await tester.tap(favorite);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpWidget(fixture.page);
+      await _waitForText(tester, 'Read');
+      await tester.pumpAndSettle();
+      await open();
+      await tester.tap(button('Add'));
+      await tester.pumpAndSettle();
+      await tester.tap(button('Remove'));
+      await tester.pump();
+      App.rootNavigatorKey.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(calls, [true, false]);
+      expect(
+        find.descendant(of: favorite, matching: find.byIcon(Icons.bookmark)),
+        findsOneWidget,
+      );
+      if (multi) {
+        manager.remove(fixture.sourceKey);
+        manager.add(
+          _comicSource(
+            sourceKey: fixture.sourceKey,
+            details: fixture.details,
+            imageUrls: fixture.imageUrls,
+            requestedChapterIds: fixture.requestedChapterIds,
+            favoriteData: data,
+          )..setAccount('ok'),
+        );
+      } else {
+        source.setAccount(null);
+        source.setAccount('ok');
+        manager.notifyStateChange();
+      }
+      await tester.pump();
+      expect(
+        find.descendant(of: favorite, matching: find.byIcon(Icons.bookmark)),
+        findsNothing,
+      );
+      notices.clear();
+      await open();
+      expect(button('Add'), findsOneWidget);
+      await tester.tap(button('Add'));
+      await tester.pump();
+      expect(calls, [true, false, true]);
+      appdata.settings['autoCloseFavoritePanel'] = true;
+      old.complete(const Res(true));
+      await tester.pump();
+      await tester.pump();
+      expect(panel, findsOneWidget);
+      expect(
+        find.descendant(
+          of: panel,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      expect(notices, isEmpty);
+      current.complete(const Res(true));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      expect(
+        find.descendant(of: favorite, matching: find.byIcon(Icons.bookmark)),
+        findsOneWidget,
+      );
+      expect(notices, hasLength(1));
+      expect(tester.takeException(), isNull);
+    }, skip: !isSqliteAvailable());
+
+    testWidgets('网络收藏重开共享在途状态，旧面板迟到响应不覆盖新结果 (multi=$multi)', (tester) async {
+      final requests = <(String, bool, Completer<Res<bool>>)>[];
+      final fixture = await _createFixture(
+        tester,
+        grouped: false,
+        chapterless: true,
+        favoriteData: FavoriteData(
+          key: 'test-favorites',
+          title: 'Favorites',
+          multiFolder: multi,
+          loadComic: null,
+          loadNext: null,
+          loadFolders: multi
+              ? ([id]) async => const Res(
+                  {'x': 'Folder X', 'y': 'Folder Y'},
+                  subData: ['x'],
+                )
+              : null,
+          addOrDelFavorite: (cid, folder, adding, _) {
+            final result = Completer<Res<bool>>();
+            requests.add((folder, adding, result));
+            return result.future;
+          },
+        ),
+      );
+      ComicSource.find(fixture.sourceKey)!.data['account'] = ['test'];
+      appdata.settings['autoCloseFavoritePanel'] = false;
+      final notices = captureNotices();
+      final favorite = find.byKey(const Key('comic-detail-favorite'));
+      final panel = find.byType(ComicFavoritePanel);
+      Finder button(String text, [String? name]) => find.descendant(
+        of: name == null ? panel : find.widgetWithText(ListTile, name),
+        matching: find.text(text.tl),
+      );
+      Future<void> open() async {
+        await tester.tap(favorite);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
+        expect(panel, findsOneWidget);
+      }
+
+      Future<void> close() async {
+        App.rootNavigatorKey.currentState!.pop();
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpWidget(fixture.page);
+      await _waitForText(tester, 'Read');
+      await tester.pumpAndSettle();
+      await open();
+      await tester.tap(multi ? button('Remove', 'Folder X') : button('Add'));
+      await tester.pump();
+      expect(requests.single.$1, multi ? 'x' : '');
+      expect(requests.single.$2, !multi);
+      await close();
+      await open();
+      expect(
+        find.descendant(
+          of: panel,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      if (multi) {
+        await tester.tap(button('Add', 'Folder Y'));
+        await tester.pump();
+        expect(requests.last.$1, 'y');
+        expect(requests.last.$2, isTrue);
+        requests.last.$3.complete(const Res(true));
+        await tester.pump();
+        await tester.pump();
+        expect(button('Remove', 'Folder Y'), findsOneWidget);
+      }
+      notices.clear();
+      appdata.settings['autoCloseFavoritePanel'] = true;
+      requests.first.$3.complete(const Res(true));
+      await tester.pumpAndSettle();
+      expect(panel, findsOneWidget);
+      expect(notices, isEmpty);
+      if (multi) {
+        expect(button('Add', 'Folder X'), findsOneWidget);
+      }
+      final remove = button('Remove', multi ? 'Folder Y' : null);
+      expect(remove, findsOneWidget);
+      await tester.tap(remove);
+      await tester.pump();
+      final pending = requests.last.$3;
+      expect(requests.length, multi ? 3 : 2);
+      expect(requests.last.$2, isFalse);
+      await close();
+      expect(
+        find.descendant(of: favorite, matching: find.byIcon(Icons.bookmark)),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      pending.complete(
+        multi ? const Res(true) : const Res.error('late failure'),
+      );
+      await tester.pump();
+      expect(notices, isEmpty);
+      expect(tester.takeException(), isNull);
+    }, skip: !isSqliteAvailable());
+  }
 
   for (final disposed in [false, true]) {
     testWidgets(
@@ -4441,6 +4653,21 @@ Future<void> _popReader(
 }
 
 class _TestFavorites extends ChangeNotifier implements LocalFavoritesManager {
+  @override
+  List<FavoriteFolder> get folders => [];
+
+  @override
+  List<String> find(String id, ComicType type) => [];
+
+  @override
+  void saveUpdateState(
+    String id,
+    ComicType type,
+    ComicUpdateState state, {
+    int? checkedAt,
+    bool notify = true,
+  }) {}
+
   @override
   List<String> get folderNames => [];
 

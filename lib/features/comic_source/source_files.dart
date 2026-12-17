@@ -199,7 +199,10 @@ class SourceFileMetadata {
   /// Throws [FormatException] on corrupt or zero-byte metadata without valid backup.
   static Future<Map<String, Map<String, Object?>>> read(
     Directory directory,
-  ) async {
+  ) async => (await readWithSnapshot(directory)).metadata;
+
+  static Future<({String? content, Map<String, Map<String, Object?>> metadata})>
+  readWithSnapshot(Directory directory) async {
     final sidecarFile = File(p.join(directory.path, sidecarFileName));
     final bakFile = File(p.join(directory.path, '$sidecarFileName.bak'));
 
@@ -210,12 +213,13 @@ class SourceFileMetadata {
           'Source metadata primary is missing while a backup exists',
         );
       }
-      return {};
+      return (content: null, metadata: <String, Map<String, Object?>>{});
     }
     if (await sidecarFile.length() == 0) {
       throw const FormatException('Empty source metadata primary');
     }
-    final decoded = jsonDecode(await sidecarFile.readAsString());
+    final content = await sidecarFile.readAsString();
+    final decoded = jsonDecode(content);
     if (decoded is! Map) {
       throw const FormatException('Source filename metadata must be an object');
     }
@@ -293,19 +297,54 @@ class SourceFileMetadata {
         'filename': value['filename'],
         'revisions': revisions,
         if (files.isNotEmpty) 'files': files,
+        if (files.containsKey(value['activeFile']))
+          'activeFile': value['activeFile'],
         if (aliases.isNotEmpty) 'aliases': aliases,
         if (publicationId != null) 'publicationId': publicationId,
       };
     }
-    return result;
+    return (content: content, metadata: result);
+  }
+
+  /// 旧记录只有逻辑文件名或唯一的物理文件。任何提示都必须匹配实际内容。
+  static bool matchesSelection(
+    Map<String, Object?>? entry,
+    String name,
+    String digest,
+  ) {
+    if (entry == null) return false;
+    final files = entry['files'] as Map?;
+    final active = entry['activeFile'];
+    if (active != null) return active == name && files?[name] == digest;
+    if (files != null && files.containsKey(name)) {
+      return files[name] == digest &&
+          (files.length == 1 || entry['filename'] == name);
+    }
+    return entry['filename'] == name &&
+        (entry['revisions'] as Map)[digest] == name;
+  }
+
+  /// 只扩展已有目录元数据，保留历史修订、别名和发布事务凭据。
+  static void selectScript(
+    Map<String, Map<String, Object?>> metadata,
+    String key,
+    String name,
+    String digest,
+  ) {
+    validateKey(key);
+    validateFileName(name);
+    final entry = metadata.putIfAbsent(
+      key,
+      () => {'filename': name, 'revisions': <String, String>{}},
+    );
+    final files = entry.putIfAbsent('files', () => <String, String>{}) as Map;
+    files[name] = digest;
+    entry['activeFile'] = name;
   }
 
   /// Returns the exact validated primary sidecar bytes, or null if no primary exists.
   static Future<String?> readValidatedSnapshot(Directory directory) async {
-    await read(directory);
-    final sidecarFile = File(p.join(directory.path, sidecarFileName));
-    if (!await sidecarFile.exists()) return null;
-    return sidecarFile.readAsString();
+    return (await readWithSnapshot(directory)).content;
   }
 
   /// Restores a previously validated metadata snapshot only while the current
@@ -477,6 +516,7 @@ class SourceFileMetadata {
       'filename': logicalFilename,
       'revisions': revisions,
       'files': files,
+      'activeFile': filename,
       'aliases': aliases,
       if (resolvedPublicationId != null) 'publicationId': resolvedPublicationId,
     };

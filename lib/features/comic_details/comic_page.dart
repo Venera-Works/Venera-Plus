@@ -265,13 +265,21 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     // 刷新封面时跳过收藏元数据刷新与阅读进度校正。
     final source = comicSource;
     if (coverOnly && source == null) return;
+    final favorites = networkFavorites;
+    final favoriteRevision = favorites.revision;
     final res = coverOnly
         ? await source!.loadComicInfoForReading(comic.id, refresh: true)
         : await loadData();
     if (!mounted) return;
     if (res.success) {
       data = res.data;
-      if (!coverOnly) await onDataLoaded();
+      if (!coverOnly) {
+        await onDataLoaded(
+          refreshFavorite:
+              identical(favorites, networkFavorites) &&
+              favoriteRevision == favorites.revision,
+        );
+      }
       if (mounted) {
         setState(() {
           if (coverOnly) _coverRevision++;
@@ -355,6 +363,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     );
   }
 
+  Object? _detailsLoginToken;
+
   @override
   Future<Res<ComicDetails>> loadData() async {
     _rememberHistory(_historyManager.find(widget.id, _historyType));
@@ -362,6 +372,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       return _loadLocalDetails();
     }
     final comicSource = ComicSource.find(widget.sourceKey);
+    final loginToken = comicSource?.loginToken;
     if (comicSource?.loadComicInfo == null) {
       return _loadLocalDetails(sourceError: 'Comic source not found');
     }
@@ -403,6 +414,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       }
     }
     _rememberHistory(_historyManager.find(widget.id, _historyType));
+    _detailsLoginToken = loginToken;
     return result;
   }
 
@@ -435,6 +447,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   void _onComicSourcesChanged() {
+    invalidateStaleFavorites();
     final engine = widget.selectSource
         ? null
         : RemoteLibraryEngines.forSearch(widget.sourceKey);
@@ -494,7 +507,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   @override
-  Future<void> onDataLoaded() async {
+  Future<void> onDataLoaded({bool refreshFavorite = true}) async {
     if (widget.selectSource) return;
     refreshCachedRemoteDetails();
     final local = localComic;
@@ -516,18 +529,28 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       _watchingLocalDetails = false;
     }
     isLiked = comic.isLiked ?? false;
-    isFavorite = comic.isFavorite ?? false;
+    final favorites = networkFavorites;
+    final revision = favorites.revision;
+    if (refreshFavorite &&
+        identical(_detailsLoginToken, comicSource?.loginToken)) {
+      isFavorite = comic.isFavorite ?? false;
+      favorites.isFavorite = isFavorite;
+    }
     // For sources with multi-folder favorites, prefer querying folders to get accurate favorite status
     // Some sources may not set isFavorite reliably when multi-folder is enabled
     final source = comicSource;
     final loadFolders = source?.favoriteData?.loadFolders;
-    if (loadFolders != null && source!.isLogged) {
+    if (refreshFavorite && loadFolders != null && source!.isLogged) {
       final generation = loadGeneration;
       try {
         final res = await loadFolders(comic.id);
         if (!mounted || generation != loadGeneration) return;
-        if (!res.error && res.subData is List) {
+        if (identical(favorites, networkFavorites) &&
+            revision == favorites.revision &&
+            !res.error &&
+            res.subData is List) {
           isFavorite = List<String>.from(res.subData).isNotEmpty;
+          favorites.isFavorite = isFavorite;
         }
       } catch (error, stack) {
         if (!mounted || generation != loadGeneration) return;
