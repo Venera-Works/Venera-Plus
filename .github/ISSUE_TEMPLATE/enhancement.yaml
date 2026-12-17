@@ -1,46 +1,48 @@
-name: Feature Request
-description: Suggest improvements to the APP
+name: 功能建议 / Feature Request
+description: 提出新功能、现有功能改进或使用体验优化建议
 title: "[Enhancement]: "
 labels: ["enhancement🚀"]
 body:
   - type: markdown
     attributes:
       value: |
-        Welcome to make a feature request, please fill in the following information after completing the title.
-        
-        欢迎提出功能建议，请填写完整标题后填写以下信息。
-        
-        **Please do not report any issues related to config files.**
+        欢迎提出功能建议，帮助 Venera-Plus 提供更好的阅读体验。
 
-        **请不要报告与配置文件相关的任何问题。**
+        **第三方漫画源及其配置文件相关的功能需求，请向对应的漫画源维护者提出。**
 
-        This project is a comic reader that allows users write their own config files. And there is no built-in comic source.
-
-        本项目是一个漫画阅读器，允许用户编写自己的配置文件，并且没有内置漫画源。
   - type: textarea
     id: what-happened
     attributes:
-      label: Description
-      description: Describe your suggestion.
+      label: 功能描述
+      description: 请详细描述您希望新增或改进的功能。
     validations:
       required: true
+
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 使用场景
+      description: 该功能能够解决什么问题，或改善哪些使用体验？
+
   - type: dropdown
     id: platform
     attributes:
-      label: Operating System
-      description: If the feature is for a particular platform, please select here
+      label: 适用平台
+      description: 请选择该功能适用的平台。
       multiple: true
       options:
+        - 全平台
         - Android
         - iOS
         - Windows
         - macOS
-        - linux
-        - other
+        - Linux
+        - 其他
     validations:
       required: false
+
   - type: textarea
     id: screenshotOrVideo
     attributes:
-      label: picture
-      description: If you need to use a picture, please upload it here.
+      label: 参考资料或截图
+      description: 可以提供其他应用的实现方式、设计示意图或相关链接。
