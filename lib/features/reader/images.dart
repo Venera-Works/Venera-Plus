@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -51,6 +52,86 @@ class ReaderImagesState extends State<ReaderImages> {
   bool _jumpedToLastPageOnLoad = false;
 
   late ReaderState reader;
+  CancelToken? _epubToken;
+  RemoteEpubChapter? _indexing;
+  CancelToken? _advanceToken;
+  RemoteEpubChapter? _failedIndex;
+  Object? _indexError;
+
+  RemoteReadPriority _indexPriority(RemoteEpubChapter images) {
+    if (reader.waitingForIndex) return RemoteReadPriority.foreground;
+    final current = reader.sourceImagePageForCurrentReaderPage();
+    final preload = reader.readerSetting('preloadImageCount') as int;
+    return !images.complete && images.length < current + preload
+        ? RemoteReadPriority.preload
+        : RemoteReadPriority.background;
+  }
+
+  void _requestIndex() {
+    final images = reader.images;
+    if (images is! RemoteEpubChapter) {
+      reader.continueLocalEpubCatalog();
+      return;
+    }
+    if (reader.isLoading || _failedIndex == images) return;
+    if (images.indexed && !reader.epubCatalogPending) return;
+    images.promote(_indexPriority(images));
+    if (_indexing == images) return;
+    _advanceToken?.cancel();
+    _indexing = images;
+    final token = _advanceToken = CancelToken();
+    unawaited(_extendIndex(images, token));
+  }
+
+  Future<void> _extendIndex(RemoteEpubChapter images, CancelToken token) async {
+    bool active() =>
+        mounted &&
+        !reader.isLoading &&
+        reader.images == images &&
+        _indexing == images &&
+        !token.isCancelled;
+    try {
+      while (active() && !images.indexed) {
+        final priority = _indexPriority(images);
+        final length = images.length;
+        final wasComplete = images.complete;
+        await images.advance(priority, token);
+        if (!active()) return;
+        if (images.chapterTitles case final titles?) {
+          reader.applyEpubChapters(titles, images.indexed);
+        }
+        if (images.length != length || images.complete != wasComplete) {
+          setState(() {});
+          context.readerScaffold.updatePage();
+          // 等分页控件接收新的范围后再执行之前的翻页或跳页。
+          await SchedulerBinding.instance.endOfFrame;
+          if (!active()) return;
+          reader.resumeIndexedNavigation();
+          if (!wasComplete && images.complete) {
+            reader.updateHistory();
+            reader.notifyChapterCompletedIfNeeded();
+          }
+        }
+      }
+      if (active() && reader.epubCatalogPending && images.indexed) {
+        await SchedulerBinding.instance.endOfFrame;
+        if (!active()) return;
+        if (images.chapterTitles case final titles?) {
+          reader.applyEpubChapters(titles, true);
+        }
+      }
+    } catch (e) {
+      if (active() && (!images.complete || reader.epubCatalogPending)) {
+        reader.autoReading.stop();
+        setState(() {
+          _failedIndex = images;
+          _indexError = e;
+        });
+      }
+    } finally {
+      if (_advanceToken == token) _indexing = null;
+    }
+  }
 
   void retryImage(int chapter, int sourcePage) {
     if (inProgress) return;
@@ -68,6 +149,7 @@ class ReaderImagesState extends State<ReaderImages> {
   @override
   void initState() {
     reader = context.reader;
+    reader.onIndexDemand = _requestIndex;
     reader.onReaderContentLoading();
     reader.isLoading = true;
     super.initState();
@@ -75,6 +157,9 @@ class ReaderImagesState extends State<ReaderImages> {
 
   @override
   void dispose() {
+    _epubToken?.cancel();
+    _advanceToken?.cancel();
+    if (reader.onIndexDemand == _requestIndex) reader.onIndexDemand = null;
     super.dispose();
     ImageDownloader.cancelAllLoadingImages();
   }
@@ -98,21 +183,45 @@ class ReaderImagesState extends State<ReaderImages> {
     if (inProgress) return;
     inProgress = true;
     error = null;
+    _epubToken?.cancel();
+    _advanceToken?.cancel();
+    _indexing = null;
+    _failedIndex = null;
+    _indexError = null;
+    final token = _epubToken = CancelToken();
     var fellBackOnline = false;
+    var onlineEpub = false;
     try {
       final images = await loadReaderChapterImages(
         comicId: reader.cid,
         type: reader.type,
         chapter: reader.chapter,
-        chapters: reader.widget.chapters,
+        chapters: reader.currentChapters,
         forceRefresh: _forceRefresh,
+        epubToken: token,
+        onOnlineEpub: () => onlineEpub = true,
+        incompleteEpubCatalog: reader.epubCatalogPending,
+        requestedEpubId: reader.requestedEpubId,
+        onLocalEpub: reader.rememberLocalEpub,
+        onEpubChapters: (titles, complete) {
+          if (mounted && !token.isCancelled) {
+            reader.applyEpubChapters(titles, complete);
+          }
+        },
+        target: reader.initialGallerySpreadSourcePage,
+        toEnd: reader.jumpToLastPageOnLoad,
         onOnlineFallback: () {
           fellBackOnline = true;
           reader.onLocalChapterRecoveredOnline();
         },
       );
       if (!mounted) return;
+      reader.requestedEpubId = null;
       reader.images = images;
+      if (onlineEpub && !reader.hasMoreImages && reader.page > reader.maxPage) {
+        reader.pageValue = images.length;
+        reader.initImagesPerPage(images.length);
+      }
       _forceRefresh = false;
       var spreadSourcePage = reader.usesGallerySpread
           ? reader.initialGallerySpreadSourcePage
@@ -142,19 +251,24 @@ class ReaderImagesState extends State<ReaderImages> {
                 showSingleImageOnFirstPage: reader.showSingleImageOnFirstPage(),
               );
           final savedSourcePage = savedPosition?.page ?? previousPage;
+          // isDownloaded 会在长度不同时写回目录，不能传入临时入口或章节前缀。
           final isLocalOrDownloaded =
               !fellBackOnline &&
+              !onlineEpub &&
               (reader.type == ComicType.local ||
+                  reader.epubCatalogPending ||
                   LocalManager().isDownloaded(
                     reader.cid,
                     reader.type,
                     reader.chapter,
-                    reader.widget.chapters,
+                    reader.currentChapters,
                   ));
           final isLegacyRemoteLibrary =
               reader.type == ComicType.fromKey(RemoteLibrarySource.sourceKey);
 
-          if ((isLocalOrDownloaded || isLegacyRemoteLibrary) && isSameChapter) {
+          if (!onlineEpub &&
+              (isLocalOrDownloaded || isLegacyRemoteLibrary) &&
+              isSameChapter) {
             try {
               await LocalManager().migrateLegacyPageOrder(history, images);
               if (!mounted) return;
@@ -194,6 +308,14 @@ class ReaderImagesState extends State<ReaderImages> {
           if (!mounted) return;
           reader.onReaderContentReady();
           reader.updateHistory();
+          if (onlineEpub && reader.waitingForIndex) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && reader.images == images) {
+                reader.resumeIndexedNavigation();
+                if (reader.waitingForIndex) _requestIndex();
+              }
+            });
+          }
         });
       });
     } catch (e) {
@@ -236,48 +358,89 @@ class ReaderImagesState extends State<ReaderImages> {
           ),
         ),
       );
-    } else {
-      if (reader.mode.isGallery) {
-        var showComments =
-            appdata.settings.getReaderSetting(
-              reader.cid,
-              reader.type.sourceKey,
-              'showChapterComments',
-            ) ==
-            true;
-        var showCommentsAtEnd =
-            appdata.settings.getReaderSetting(
-              reader.cid,
-              reader.type.sourceKey,
-              'showChapterCommentsAtEnd',
-            ) ==
-            true;
-        var splitDualPage =
-            appdata.settings.getReaderSetting(
-              reader.cid,
-              reader.type.sourceKey,
-              'splitDualPage',
-            ) ==
-            true;
-        var splitDualPageInvert =
-            appdata.settings.getReaderSetting(
-              reader.cid,
-              reader.type.sourceKey,
-              'splitDualPageInvert',
-            ) ==
-            true;
-        return _GalleryMode(
-          key: Key(
-            '${reader.mode.key}_${reader.imagesPerPage}_${reader.showSingleImageOnFirstPage()}_${showComments}_${showCommentsAtEnd}_${splitDualPage}_${splitDualPageInvert}_${reader.chapter}',
+    }
+    final content = _buildImages();
+    // 后台索引失败不移除已显示的正文、缩放控制器或瀑布流锚点。
+    if (!reader.mode.isWaterfall && reader.images is! RemoteEpubChapter) {
+      return content;
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        content,
+        if (_indexError != null && _failedIndex == reader.images)
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: SafeArea(
+              child: Tooltip(
+                message: _indexError.toString(),
+                child: FilledButton.tonalIcon(
+                  icon: const Icon(Icons.refresh),
+                  label: Text('Tap to retry'.tl),
+                  onPressed: () {
+                    final stale = _failedIndex?.stale == true;
+                    setState(() {
+                      _indexError = null;
+                      _failedIndex = null;
+                    });
+                    if (stale) {
+                      retryImage(
+                        reader.chapter,
+                        reader.sourceImagePageForCurrentReaderPage(),
+                      );
+                    } else {
+                      _requestIndex();
+                    }
+                  },
+                ),
+              ),
+            ),
           ),
-        );
-      } else {
-        return _ContinuousMode(
-          key: Key(reader.mode.key),
-          crossChapter: reader.mode.isWaterfall,
-          preserveInitialPage: !_jumpedToLastPageOnLoad,
-        );
-      }
+      ],
+    );
+  }
+
+  Widget _buildImages() {
+    if (reader.mode.isGallery) {
+      var showComments =
+          appdata.settings.getReaderSetting(
+            reader.cid,
+            reader.type.sourceKey,
+            'showChapterComments',
+          ) ==
+          true;
+      var showCommentsAtEnd =
+          appdata.settings.getReaderSetting(
+            reader.cid,
+            reader.type.sourceKey,
+            'showChapterCommentsAtEnd',
+          ) ==
+          true;
+      var splitDualPage =
+          appdata.settings.getReaderSetting(
+            reader.cid,
+            reader.type.sourceKey,
+            'splitDualPage',
+          ) ==
+          true;
+      var splitDualPageInvert =
+          appdata.settings.getReaderSetting(
+            reader.cid,
+            reader.type.sourceKey,
+            'splitDualPageInvert',
+          ) ==
+          true;
+      return _GalleryMode(
+        key: Key(
+          '${reader.mode.key}_${reader.imagesPerPage}_${reader.showSingleImageOnFirstPage()}_${showComments}_${showCommentsAtEnd}_${splitDualPage}_${splitDualPageInvert}_${reader.chapter}',
+        ),
+      );
+    } else {
+      return _ContinuousMode(
+        key: Key(reader.mode.key),
+        crossChapter: reader.mode.isWaterfall,
+        preserveInitialPage: !_jumpedToLastPageOnLoad,
+      );
     }
   }
 }
@@ -474,11 +637,12 @@ class GalleryModeState extends State<_GalleryMode>
       true;
 
   bool get showChapterCommentsAtEnd {
+    if (reader.hasMoreImages) return false;
     if (reader.mode != ReaderMode.galleryLeftToRight &&
         reader.mode != ReaderMode.galleryRightToLeft) {
       return false;
     }
-    if (reader.widget.chapters == null) return false;
+    if (reader.currentChapters == null) return false;
     var source = ComicSource.find(reader.type.sourceKey);
     if (source?.chapterCommentsLoader == null) return false;
     return appdata.settings.getReaderSetting(
@@ -616,6 +780,12 @@ class GalleryModeState extends State<_GalleryMode>
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(covariant GalleryMode oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_pagePlan != null) _pagePlan!.sourcePageCount = reader.images!.length;
+  }
+
   void _restoreCachedSpreadSizes() {
     final chapter = reader.chapter;
     final target = _spreadTarget(context, MediaQuery.sizeOf(context));
@@ -720,7 +890,7 @@ class GalleryModeState extends State<_GalleryMode>
       reader.resetPageAnimation();
       _currentControllerIndex = reader.page;
       _lastVisibleStableIdentity = _visibleStableIdentityForIndex(reader.page);
-      if (reader.pendingNavigationPage != null) {
+      if (!reader.waitingForIndex && reader.pendingNavigationPage != null) {
         reader.setPendingNavigationPage(reader.page);
       }
       if (controller.hasClients && controller.page?.round() != reader.page) {
@@ -958,8 +1128,10 @@ class GalleryModeState extends State<_GalleryMode>
       final startPage = _currentControllerIndex;
       _promoteVisiblePage(startPage);
       _preloader.update([
-        ..._cachePage(startPage + 1),
-        ..._cachePage(startPage - 1),
+        if (preCacheCount > 0 || reader.images is! RemoteEpubChapter) ...[
+          ..._cachePage(startPage + 1),
+          ..._cachePage(startPage - 1),
+        ],
         for (var offset = 2; offset <= preCacheCount; offset++)
           ..._cachePage(startPage + offset),
       ]);
@@ -997,7 +1169,7 @@ class GalleryModeState extends State<_GalleryMode>
 
   Widget _buildChapterCommentsPage() {
     var source = ComicSource.find(reader.type.sourceKey);
-    var chapters = reader.widget.chapters;
+    var chapters = reader.currentChapters;
     if (source == null || chapters == null) return const SizedBox();
     var chapterIndex = reader.chapter - 1;
     return EmbeddedChapterCommentsPage(
@@ -1106,6 +1278,7 @@ class GalleryModeState extends State<_GalleryMode>
                           reader.readerSetting('showImagePixelDimensions') ==
                           true,
                       image: provider,
+                      onLoadSettled: _onPageSettled(sourceIndex + 1),
                       zoomController: photoViewController,
                       onRetry: () => context
                           .findAncestorStateOfType<ReaderImagesState>()!
@@ -1207,7 +1380,14 @@ class GalleryModeState extends State<_GalleryMode>
               }
             } else if (i == totalVisualPages + 1) {
               _lastVisibleStableIdentity = null;
-              if (reader.isLastChapterOfGroup ||
+              if (reader.hasMoreImages) {
+                controller.jumpToPage(totalVisualPages);
+                reader.toPage(reader.maxPage + 1, source: navigationSource);
+              } else if (reader.epubCatalogPending &&
+                  reader.chapter >= reader.maxChapter) {
+                controller.jumpToPage(totalVisualPages);
+                reader.toNextChapter(source: navigationSource);
+              } else if (reader.isLastChapterOfGroup ||
                   !reader.toNextChapter(source: navigationSource)) {
                 reader.cancelPendingNavigation();
                 controller.jumpToPage(totalVisualPages);
@@ -1292,6 +1472,7 @@ class GalleryModeState extends State<_GalleryMode>
               context,
               entries[0].sourcePage,
             ),
+            onLoadSettled: _onPageSettled(entries[0].sourcePage),
             onRetry: () => context
                 .findAncestorStateOfType<ReaderImagesState>()!
                 .retryImage(reader.chapter, entries[0].sourcePage),
@@ -1315,6 +1496,7 @@ class GalleryModeState extends State<_GalleryMode>
               context,
               entries[1].sourcePage,
             ),
+            onLoadSettled: _onPageSettled(entries[1].sourcePage),
             onRetry: () => context
                 .findAncestorStateOfType<ReaderImagesState>()!
                 .retryImage(reader.chapter, entries[1].sourcePage),
@@ -1339,6 +1521,7 @@ class GalleryModeState extends State<_GalleryMode>
             showDimensions:
                 reader.readerSetting('showImagePixelDimensions') == true,
             image: imageProvider,
+            onLoadSettled: _onPageSettled(entry.sourcePage),
             zoomController: zoomController,
             width: double.infinity,
             height: double.infinity,
@@ -1358,6 +1541,19 @@ class GalleryModeState extends State<_GalleryMode>
         : Row(children: imageWidgets);
   }
 
+  // 先让目标图完成加载（含缓存命中或失败），再启动描述文档预读。
+  VoidCallback? _onPageSettled(int sourcePage) {
+    final images = reader.images;
+    if (images is! RemoteEpubChapter || images.indexed) return null;
+    return () {
+      if (mounted &&
+          reader.images == images &&
+          reader.sourceImagePageForCurrentReaderPage() == sourcePage) {
+        reader.onIndexDemand?.call();
+      }
+    };
+  }
+
   Widget _buildSpreadImages(
     List<({String imageKey, int sourcePage})> entries,
     PhotoViewController zoomController,
@@ -1367,6 +1563,7 @@ class GalleryModeState extends State<_GalleryMode>
       showDimensions: reader.readerSetting('showImagePixelDimensions') == true,
       zoomController: zoomController,
       image: _galleryImageProvider(sourcePage, context),
+      onLoadSettled: _onPageSettled(sourcePage),
       onRetry: () => context
           .findAncestorStateOfType<ReaderImagesState>()!
           .retryImage(reader.chapter, sourcePage),
@@ -1959,6 +2156,34 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   int get _flowItemCount => _flowImageCount + 2;
 
+  bool get _hasPendingTail {
+    if (!crossChapter) return reader.hasMoreImages;
+    final last = _waterfallFlow.lastChapter;
+    final tail = last == null ? null : _segmentOfChapter(last)?.images;
+    return tail is RemoteEpubChapter && !tail.complete;
+  }
+
+  @override
+  void didUpdateWidget(covariant ContinuousMode oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!crossChapter ||
+        reader.images is! RemoteEpubChapter ||
+        _waterfallFlow.lastChapter != reader.chapter) {
+      return;
+    }
+    final segment = _segmentOfChapter(reader.chapter)!;
+    // 首章从正文入口变为正式目录项后，保留同一个列表和滚动位置。
+    if (segment.eid != reader.eid && identical(segment.images, reader.images)) {
+      _waterfallFlow.replaceLast(
+        WaterfallChapterSegment(
+          chapter: segment.chapter,
+          eid: reader.eid,
+          images: segment.images,
+        ),
+      );
+    }
+  }
+
   void _initSegments() {
     if (!crossChapter || !_waterfallFlow.isEmpty || reader.images == null) {
       return;
@@ -1990,12 +2215,29 @@ class ContinuousModeState extends State<_ContinuousMode>
     return _waterfallFlow.imageRefAt(index);
   }
 
-  Future<List<String>> _loadChapterImages(int chapter) {
+  var _epubToken = CancelToken();
+
+  Future<List<String>> _loadChapterImages(
+    int chapter, {
+    bool toEnd = false,
+    bool refresh = false,
+  }) {
+    final generation = _waterfallRequestGeneration;
     return loadReaderChapterImages(
+      epubToken: _epubToken,
+      forceRefresh: refresh,
+      incompleteEpubCatalog: reader.epubCatalogPending,
+      onLocalEpub: reader.rememberLocalEpub,
+      onEpubChapters: (titles, complete) {
+        if (_isCurrentWaterfallRequest(generation)) {
+          reader.applyEpubChapters(titles, complete);
+        }
+      },
+      toEnd: toEnd,
       comicId: reader.cid,
       type: reader.type,
       chapter: chapter,
-      chapters: reader.widget.chapters,
+      chapters: reader.currentChapters,
       onOnlineFallback: reader.onLocalChapterRecoveredOnline,
     );
   }
@@ -2006,6 +2248,8 @@ class ContinuousModeState extends State<_ContinuousMode>
       reader.imageViewController == this;
 
   int _invalidateWaterfallRequests() {
+    _epubToken.cancel();
+    _epubToken = CancelToken();
     _viewportTurnTarget = null;
     _waterfallRequestGeneration++;
     final idle = _waterfallScrollIdle;
@@ -2062,6 +2306,69 @@ class ContinuousModeState extends State<_ContinuousMode>
     return false;
   }
 
+  // 末卷首图可能只占很少空间，顶部锚点仍属于上一卷。
+  // 复用向后加载的互斥和取消逻辑；每次布局只请求一个新的可滚动区间。
+  Future<void> _extendVisibleTail() async {
+    final chapter = _waterfallFlow.lastChapter;
+    if (chapter == null ||
+        chapter == reader.chapter ||
+        _isLoadingNextSegment ||
+        _nextSegmentError != null ||
+        _isNavigatingWaterfallLocation) {
+      return;
+    }
+    final segment = _segmentOfChapter(chapter)!;
+    final tail = segment.images;
+    if (tail is! RemoteEpubChapter || tail.complete) return;
+    final end = _flowImageCount;
+    final last = itemPositionsListener.itemPositions.value
+        .where(
+          (p) =>
+              p.index == end && p.itemLeadingEdge < 1 && p.itemTrailingEdge > 0,
+        )
+        .firstOrNull;
+    if (last == null) return;
+    final generation = _waterfallRequestGeneration;
+    final token = _epubToken;
+    final count = tail.length;
+    _isLoadingNextSegment = true;
+    try {
+      if (tail.stale) {
+        final replacement = await _loadChapterImages(chapter, refresh: true);
+        if (!_isCurrentWaterfallRequest(generation) ||
+            reader.chapter == chapter) {
+          return;
+        }
+        _waterfallFlow.replaceLast(
+          WaterfallChapterSegment(
+            chapter: chapter,
+            eid: segment.eid,
+            images: replacement,
+          ),
+        );
+      } else {
+        do {
+          await tail.advance(RemoteReadPriority.preload, token);
+          if (!_isCurrentWaterfallRequest(generation)) return;
+          if (tail.chapterTitles case final titles?) {
+            reader.applyEpubChapters(titles, tail.indexed);
+          }
+        } while (reader.chapter != chapter &&
+            tail.length == count &&
+            !tail.complete);
+      }
+    } catch (error) {
+      if (_isCurrentWaterfallRequest(generation) && reader.chapter != chapter) {
+        _nextSegmentError = error.toString();
+      }
+    } finally {
+      if (_isCurrentWaterfallRequest(generation)) {
+        setState(() => _isLoadingNextSegment = false);
+        if (reader.chapter == chapter) reader.onIndexDemand?.call();
+      }
+    }
+  }
+
   Future<void> _ensureWaterfallImagesAfter(int current) async {
     if (!crossChapter ||
         _isNavigatingWaterfallLocation ||
@@ -2070,6 +2377,15 @@ class ContinuousModeState extends State<_ContinuousMode>
       return;
     }
     _initSegments();
+    if (_hasPendingTail) {
+      await _extendVisibleTail();
+      return;
+    }
+    if (reader.epubCatalogPending &&
+        _waterfallFlow.lastChapter == reader.maxChapter) {
+      reader.continueLocalEpubCatalog();
+      return;
+    }
     var threshold = math.max(preCacheCount, 1);
     if (!_waterfallFlow.shouldLoadAfter(
       current: current,
@@ -2084,14 +2400,16 @@ class ContinuousModeState extends State<_ContinuousMode>
     setState(() => _isLoadingNextSegment = true);
     var loaded = false;
     try {
-      var images = await _loadChapterImages(nextChapter);
+      var images = await RemoteReadContext(
+        priority: RemoteReadPriority.preload,
+      ).run(() => _loadChapterImages(nextChapter));
       if (!_isCurrentWaterfallRequest(generation)) return;
       setState(() {
         _waterfallFlow.addAfter(
           WaterfallChapterSegment(
             chapter: nextChapter,
             eid:
-                reader.widget.chapters?.ids.elementAtOrNull(nextChapter - 1) ??
+                reader.currentChapters?.ids.elementAtOrNull(nextChapter - 1) ??
                 '0',
             images: images,
           ),
@@ -2138,7 +2456,9 @@ class ContinuousModeState extends State<_ContinuousMode>
       _prevSegmentError = null;
     });
     try {
-      var images = await _loadChapterImages(prevChapter);
+      var images = await RemoteReadContext(
+        priority: RemoteReadPriority.preload,
+      ).run(() => _loadChapterImages(prevChapter, toEnd: true));
       if (!await _waitForWaterfallScrollIdle(generation) ||
           !_isCurrentWaterfallRequest(generation)) {
         return;
@@ -2162,7 +2482,7 @@ class ContinuousModeState extends State<_ContinuousMode>
           WaterfallChapterSegment(
             chapter: prevChapter,
             eid:
-                reader.widget.chapters?.ids.elementAtOrNull(prevChapter - 1) ??
+                reader.currentChapters?.ids.elementAtOrNull(prevChapter - 1) ??
                 '0',
             images: images,
           ),
@@ -2202,9 +2522,16 @@ class ContinuousModeState extends State<_ContinuousMode>
     var segment = _segmentOfChapter(imageRef.chapter);
     var chapterChanged = reader.chapter != imageRef.chapter;
     if (segment != null && chapterChanged) {
+      if (imageRef.chapter == _waterfallFlow.lastChapter &&
+          segment.images is RemoteEpubChapter) {
+        _nextSegmentError = null;
+      }
       reader.flushRemoteProgress();
       reader.chapter = imageRef.chapter;
       reader.images = segment.images;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) reader.onIndexDemand?.call();
+      });
     }
     if (chapterChanged || reader.page != imageRef.page || navigationCompleted) {
       reader.setPage(
@@ -2224,10 +2551,19 @@ class ContinuousModeState extends State<_ContinuousMode>
   Future<bool> _loadWaterfallNavigationChapter(
     int chapter,
     int generation,
+    bool toEnd,
   ) async {
-    if (_segmentOfChapter(chapter) != null) return true;
     try {
-      var images = await _loadChapterImages(chapter);
+      final existing = _segmentOfChapter(chapter)?.images;
+      if (existing != null) {
+        if (toEnd && existing is RemoteEpubChapter) {
+          while (!existing.complete && _isCurrentWaterfallRequest(generation)) {
+            await existing.advance(RemoteReadPriority.foreground, _epubToken);
+          }
+        }
+        return true;
+      }
+      var images = await _loadChapterImages(chapter, toEnd: toEnd);
       if (!_isCurrentWaterfallRequest(generation)) return false;
       if (images.isEmpty) return false;
       setState(() {
@@ -2235,7 +2571,7 @@ class ContinuousModeState extends State<_ContinuousMode>
           WaterfallChapterSegment(
             chapter: chapter,
             eid:
-                reader.widget.chapters?.ids.elementAtOrNull(chapter - 1) ?? '0',
+                reader.currentChapters?.ids.elementAtOrNull(chapter - 1) ?? '0',
             images: images,
           ),
         );
@@ -2262,7 +2598,11 @@ class ContinuousModeState extends State<_ContinuousMode>
       reader.onReaderContentLoading(keepImageViewController: true);
     }
     try {
-      if (!await _loadWaterfallNavigationChapter(chapter, generation) ||
+      if (!await _loadWaterfallNavigationChapter(
+            chapter,
+            generation,
+            toLastPage,
+          ) ||
           !_isCurrentWaterfallRequest(generation)) {
         if (_isCurrentWaterfallRequest(generation)) {
           _isNavigatingWaterfallLocation = false;
@@ -2299,6 +2639,7 @@ class ContinuousModeState extends State<_ContinuousMode>
       itemScrollController.jumpTo(index: index);
       _futurePosition = null;
       cacheImages(index);
+      reader.onIndexDemand?.call();
       SchedulerBinding.instance.addPostFrameCallback((_) {
         if (!_isCurrentWaterfallRequest(generation)) return;
         final positions = itemPositionsListener.itemPositions.value;
@@ -2463,6 +2804,14 @@ class ContinuousModeState extends State<_ContinuousMode>
   }
 
   bool get _isAtScrollEnd {
+    if (_hasPendingTail ||
+        (crossChapter &&
+            !_isUserScrolling &&
+            _waterfallFlow.lastChapter != reader.chapter &&
+            _segmentOfChapter(_waterfallFlow.lastChapter ?? 0)?.images
+                is RemoteEpubChapter)) {
+      return false;
+    }
     final controller = _scrollController;
     if (controller == null || !controller.hasClients) {
       return false;
@@ -2551,8 +2900,10 @@ class ContinuousModeState extends State<_ContinuousMode>
       }
     }
     _preloader.update([
-      ..._cachePage(current + 1),
-      ..._cachePage(current - 1),
+      if (preCacheCount > 0 || reader.images is! RemoteEpubChapter) ...[
+        ..._cachePage(current + 1),
+        ..._cachePage(current - 1),
+      ],
       for (var offset = 2; offset <= preCacheCount; offset++)
         ..._cachePage(current + offset),
     ]);
@@ -2621,6 +2972,7 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   Widget _buildFlowEnd(BuildContext context) {
     if (!crossChapter) return const SizedBox();
+    if (_hasPendingTail && _nextSegmentError == null) return const SizedBox();
     if (_isLoadingNextSegment) {
       return _buildFlowLoading('Loading next chapter'.tl);
     }
@@ -2654,7 +3006,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   }
 
   String _chapterTitle(int chapter) {
-    return reader.widget.chapters?.titles.elementAtOrNull(chapter - 1) ??
+    return reader.currentChapters?.titles.elementAtOrNull(chapter - 1) ??
         '${'Chapter'.tl} $chapter';
   }
 
@@ -2742,6 +3094,13 @@ class ContinuousModeState extends State<_ContinuousMode>
       if (!mounted) return;
       final current = _waterfallIndexOfChapterPage(reader.chapter, reader.page);
       if (current != null) cacheImages(current);
+      if (crossChapter && _hasPendingTail) {
+        unawaited(_extendVisibleTail());
+      } else if (crossChapter &&
+          current != null &&
+          reader.widget.chapters?.isPending == true) {
+        unawaited(_ensureWaterfallImagesAfter(current));
+      }
     });
     final scrollAxis = reader.mode.isTopToBottom
         ? Axis.vertical
@@ -2849,7 +3208,23 @@ class ContinuousModeState extends State<_ContinuousMode>
           splitWideImageInvert: _splitWideImagesInvert,
           onInit: (state) => imageStates.add(state),
           onDispose: (state) => imageStates.remove(state),
-          onLoadSettled: _reserveResumeSpace ? _onResumeImageSettled : null,
+          onLoadSettled: () {
+            if (_reserveResumeSpace) _onResumeImageSettled();
+            if (mounted &&
+                crossChapter &&
+                imageRef.chapter != reader.chapter &&
+                _hasPendingTail) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) unawaited(_extendVisibleTail());
+              });
+            }
+            if (mounted &&
+                reader.chapter == imageRef.chapter &&
+                reader.page == imageRef.page &&
+                reader.images is RemoteEpubChapter) {
+              reader.onIndexDemand?.call();
+            }
+          },
         );
 
         return ColoredBox(
@@ -2911,7 +3286,7 @@ class ContinuousModeState extends State<_ContinuousMode>
               toLastPage: true,
               source: ReadingNavigationSource.userBackward,
             );
-          } else if (jumpToNextChapter) {
+          } else if (jumpToNextChapter && !reader.hasMoreImages) {
             context.readerScaffold.setFloatingButton(0);
             reader.toNextChapter(source: ReadingNavigationSource.userForward);
           }
@@ -2997,6 +3372,7 @@ class ContinuousModeState extends State<_ContinuousMode>
             }
           } else if (scrollController.position.pixels >=
                   _contentMaxScrollExtent(scrollController.position) &&
+              !reader.hasMoreImages &&
               !reader.isLastChapterOfGroup &&
               !crossChapter) {
             if (!prepareToNextChapter) {
@@ -3179,6 +3555,12 @@ class ContinuousModeState extends State<_ContinuousMode>
           return true;
         }
       }
+      if (forward && reader.hasMoreImages) {
+        return reader.toPage(
+          reader.maxPage + 1,
+          source: ReadingNavigationSource.userForward,
+        );
+      }
       if (crossChapter) {
         if (forward) {
           _ensureWaterfallImagesAfter(_flowImageCount);
@@ -3295,6 +3677,10 @@ class ContinuousModeState extends State<_ContinuousMode>
           direction * panAlongAxis;
       available = math.min(available, math.max(0.0, remaining / scale));
       if (remaining <= 0.5) {
+        if (reader.hasMoreImages || (acrossChapters && _hasPendingTail)) {
+          if (acrossChapters && crossChapter) unawaited(_extendVisibleTail());
+          return AutoReadingStep.waiting;
+        }
         if (crossChapter &&
             acrossChapters &&
             _waterfallFlow.lastChapter != null &&

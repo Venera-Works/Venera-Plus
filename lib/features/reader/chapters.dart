@@ -32,7 +32,7 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
   bool _openingDownload = false;
   int _activeTab = 0;
 
-  ComicChapters? get chapters => widget.reader.widget.chapters;
+  ComicChapters? get chapters => widget.reader.currentChapters;
 
   @override
   void initState() {
@@ -54,12 +54,14 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
     _readBookmarks();
     ImageFavoriteManager().addListener(_onBookmarksChanged);
     LocalManager().addListener(_onLocalChanged);
+    widget.reader.chapterChanges.addListener(_onLocalChanged);
   }
 
   @override
   void dispose() {
     ImageFavoriteManager().removeListener(_onBookmarksChanged);
     LocalManager().removeListener(_onLocalChanged);
+    widget.reader.chapterChanges.removeListener(_onLocalChanged);
     _tabs.dispose();
     for (final controller in _scrollControllers.values) {
       controller.dispose();

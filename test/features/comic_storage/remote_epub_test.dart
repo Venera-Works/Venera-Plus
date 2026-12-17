@@ -7,6 +7,59 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 
 void main() {
+  test('交错 EPUB 只追加已确认的正文，空页、多图和重复引用与全量页序一致', () async {
+    final book = _book(
+      manifest: [
+        for (final id in ['blank', 'first', 'gap', 'pair'])
+          '<item id="$id" href="$id.xhtml" media-type="application/xhtml+xml"/>',
+      ].join(),
+      spine: [
+        for (final id in ['blank', 'first', 'gap', 'pair', 'first'])
+          '<itemref idref="$id"/>',
+      ].join(),
+      resources: {
+        'OPS/blank.xhtml': _html(''),
+        'OPS/1.jpg': [1],
+        'OPS/first.xhtml': _html('<img src="3.jpg"/>'),
+        'OPS/3.jpg': [3],
+        'OPS/gap.xhtml': _html('<div/>'),
+        'OPS/2.jpg': [2],
+        'OPS/pair.xhtml': _html(
+          '<img src="2.jpg"/><img src="1.jpg"/><img src="2.jpg"/>',
+        ),
+        'OPS/end.jpg': [4],
+      },
+    );
+    final zip = await book.index();
+    final cursor = await RemoteEpubIndex.open(zip: zip, read: book.readControl);
+    await cursor.readFirst();
+    expect(cursor.pages, ['OPS/3.jpg']);
+    expect(cursor.complete, isFalse);
+    expect(book.controlNames(zip), isNot(contains('OPS/gap.xhtml')));
+    expect(book.controlNames(zip), isNot(contains('OPS/pair.xhtml')));
+    expect(cursor.finish, throwsStateError);
+
+    await cursor.advance();
+    expect(cursor.pages, ['OPS/3.jpg']);
+    expect(book.controlNames(zip), contains('OPS/gap.xhtml'));
+    expect(book.controlNames(zip), isNot(contains('OPS/pair.xhtml')));
+    await cursor.advance();
+    expect(cursor.pages, ['OPS/3.jpg', 'OPS/2.jpg', 'OPS/1.jpg', 'OPS/2.jpg']);
+    expect(cursor.complete, isFalse);
+    await cursor.advance();
+    expect(cursor.complete, isTrue);
+    final incremental = cursor.finish();
+    expect(incremental.pages, [
+      'OPS/3.jpg',
+      'OPS/2.jpg',
+      'OPS/1.jpg',
+      'OPS/2.jpg',
+      'OPS/3.jpg',
+    ]);
+    final full = await RemoteEpubIndex.read(zip: zip, read: book.readControl);
+    expect(incremental.pages, full.pages);
+  });
+
   test(
     'batches adjacent spine documents without reading images or changing page order',
     () async {

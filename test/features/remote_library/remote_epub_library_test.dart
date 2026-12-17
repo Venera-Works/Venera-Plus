@@ -11,6 +11,8 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/remote_library/remote_archive_comic.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
+import 'package:venera_plus/features/remote_library/remote_library_repository.dart'
+    show RemoteLibraryRepository;
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
@@ -44,6 +46,7 @@ void main() {
   final clients = <Dio>[];
   Completer<void>? responseGate;
   Completer<void>? responseStarted;
+  Future<void> Function(_ByteRange range)? beforeRangeResponse;
 
   RemoteLibraryEngine createEngine() => RemoteLibraryEngine(
     library: const RemoteLibrary(
@@ -107,6 +110,7 @@ void main() {
     nonRangeRequests = 0;
     responseGate = null;
     responseStarted = null;
+    beforeRangeResponse = null;
     epub = _createEpub(revision);
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
@@ -130,6 +134,7 @@ void main() {
       responseStarted?.complete();
       responseStarted = null;
       await gate?.future;
+      await beforeRangeResponse?.call((offset: start, length: end - start + 1));
       request.response.statusCode = 206;
       request.response.headers.set(
         'content-range',
@@ -193,6 +198,142 @@ void main() {
     clients.clear();
     await server.close(force: true);
     directory.deleteSync(recursive: true);
+  });
+
+  test('后续描述 Range 挂起时可读取首图，只有完整索引能跨重开复用', () async {
+    epub = _createEpub(revision, interleaved: true);
+    const timeout = Duration(seconds: 5);
+    final blocked = Completer<void>();
+    final release = Completer<void>();
+    final later = epub.laterDocument!;
+    final first = epub.imagePayloads[_spineImages.first]!;
+    final token = CancelToken();
+    final config = RemoteLibraryConfig.forRemoteLibrary(
+      engine.library,
+      store,
+      root: engine.library.directories.first,
+    );
+    Future<Map<String, dynamic>> diskSnapshot() async {
+      final cached = await RemoteLibraryRepository.instance.find(
+        config.cacheKey,
+        _bookId,
+      );
+      expect(cached?.isReady, isTrue);
+      return cached!.snapshot!;
+    }
+
+    beforeRangeResponse = (range) async {
+      if (!_overlaps(range, later)) return;
+      if (!blocked.isCompleted) blocked.complete();
+      await release.future;
+    };
+
+    Future<void>? advancing;
+    try {
+      final sync = await engine.synchronize().timeout(timeout);
+      expect(sync.success, isTrue, reason: sync.errorMessage);
+      await engine.waitForBackgroundTasks().timeout(timeout);
+      final info = await source.loadComicInfo!(_bookId).timeout(timeout);
+      expect(info.success, isTrue, reason: info.errorMessage);
+      expect(info.data.maxPage, isNull);
+      expect(info.data.chapterPageCounts, isEmpty);
+      final chapter = info.data.chapters!.ids.first;
+      final pages = (await engine
+          .openReaderEpub(
+            _bookId,
+            chapter,
+            target: 1,
+            toEnd: false,
+            cancelToken: token,
+          )
+          .timeout(timeout))!;
+      expect(pages, hasLength(1));
+      expect(
+        RemoteArchiveComic.parseImageKey(pages.single)!.entry,
+        _spineImages.first,
+      );
+      expect(blocked.isCompleted, isFalse);
+      expectNoImagePayloadRead();
+
+      // 真实请求必须命中拦截区间，不能从 ZIP 尾部或前一批描述中读到第二页。
+      advancing = pages.advance(RemoteReadPriority.preload, token);
+      final hitGate = await Future.any<bool>([
+        blocked.future.then((_) => true),
+        advancing.then((_) => false),
+      ]).timeout(timeout);
+      expect(hitGate, isTrue, reason: '第二页没有等待描述 Range');
+      expect(ranges.where((range) => _overlaps(range, later)), hasLength(1));
+      expect(ranges.any((range) => _overlaps(range, first)), isFalse);
+      final bytes = await ImageDownloader.loadComicImageBytes(
+        pages.single,
+        source.key,
+        _bookId,
+        chapter,
+      ).timeout(timeout);
+      expect(bytes, epub.imageBytes[_spineImages.first]);
+      expect(ranges.any((range) => _overlaps(range, first)), isTrue);
+      expect(release.isCompleted, isFalse);
+      expect(pages, hasLength(1));
+      expect(pages.complete, isFalse);
+      expect(pages.indexed, isFalse);
+      expect(engine.cachedComicDetails(_bookId), isNull);
+      final partial = await diskSnapshot();
+      expect(partial['chaptersInspected'], isFalse);
+      final partialArchive = RemoteArchiveComic.fromJson(
+        partial['archive'] as Map<String, dynamic>,
+      );
+      expect(partialArchive.isInspected, isFalse);
+      expect(partialArchive.epubPages, isNull);
+      expect(partialArchive.chapterImages, isEmpty);
+
+      release.complete();
+      await advancing.timeout(timeout);
+      expect(
+        pages.map((key) => RemoteArchiveComic.parseImageKey(key)!.entry),
+        _spineImages.take(2),
+      );
+      expect(pages.indexed, isFalse);
+      await pages
+          .advance(RemoteReadPriority.background, token)
+          .timeout(timeout);
+      expect(pages.complete, isTrue);
+      expect(pages.indexed, isTrue);
+      expect(pages, hasLength(2));
+      final complete = await diskSnapshot();
+      expect(complete['chaptersInspected'], isTrue);
+      final archive = RemoteArchiveComic.fromJson(
+        complete['archive'] as Map<String, dynamic>,
+      );
+      expect(archive.isInspected, isTrue);
+      expect(archive.epubPages, _spineImages);
+      expect(archive.chapterPageCounts.values, [2, 1]);
+      expectNoFullDownload();
+
+      final requests = ranges.length;
+      final stats = store.statPaths.length;
+      final lists = store.listPaths.length;
+      await engine.cancel();
+      await RemoteLibrarySource.resetCacheForTesting();
+      engine = createEngine();
+      source = engine.create();
+      final reopened = await source.loadComicInfo!(_bookId).timeout(timeout);
+      expect(reopened.success, isTrue, reason: reopened.errorMessage);
+      expect(reopened.data.maxPage, 3);
+      final keys = await chapterPages(reopened.data).timeout(timeout);
+      expect(
+        keys.map((key) => RemoteArchiveComic.parseImageKey(key)!.entry),
+        _spineImages,
+      );
+      expect(keys.take(2), pages);
+      expect(ranges, hasLength(requests));
+      expect(store.statPaths, hasLength(stats));
+      expect(store.listPaths, hasLength(lists));
+    } finally {
+      if (!release.isCompleted) release.complete();
+      beforeRangeResponse = null;
+      token.cancel();
+      await advancing?.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    }
   });
 
   test(
@@ -504,13 +645,23 @@ bool _overlaps(_ByteRange left, _ByteRange right) =>
     right.offset < left.offset + left.length;
 
 class _EpubPackage {
-  const _EpubPackage(this.bytes, this.imageBytes, this.imagePayloads);
+  const _EpubPackage(
+    this.bytes,
+    this.imageBytes,
+    this.imagePayloads,
+    this.laterDocument,
+  );
+  final _ByteRange? laterDocument;
   final Uint8List bytes;
   final Map<String, List<int>> imageBytes;
   final Map<String, _ByteRange> imagePayloads;
 }
 
-_EpubPackage _createEpub(int revision, {bool textOnly = false}) {
+_EpubPackage _createEpub(
+  int revision, {
+  bool textOnly = false,
+  bool interleaved = false,
+}) {
   final book = archive.Archive();
   void add(String name, List<int> bytes) =>
       book.addFile(archive.ArchiveFile.noCompress(name, bytes.length, bytes));
@@ -554,7 +705,14 @@ _EpubPackage _createEpub(int revision, {bool textOnly = false}) {
     '''<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Jacket</title></head>
 <body><img src="../Images/jacket.jpg" alt="Jacket"/></body></html>''',
   );
-  for (final number in [1, 2, 3]) {
+  final imageBytes = <String, List<int>>{
+    _coverEntry: [9, revision],
+    'OPS/Images/1.jpg': [1, revision],
+    'OPS/Images/2.jpg': [2, revision],
+    'OPS/Images/3.jpg': [3, revision],
+    'OPS/Images/unreferenced.jpg': [99, revision],
+  };
+  for (final number in interleaved ? [3, 1, 2] : [1, 2, 3]) {
     final body = textOnly
         ? '<p>This narrative is not an image comic.</p>'
         : number == 1
@@ -564,18 +722,18 @@ _EpubPackage _createEpub(int revision, {bool textOnly = false}) {
       'OPS/Text/$number.xhtml',
       '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Page $number</title></head><body>$body</body></html>',
     );
+    if (interleaved && number == 3) {
+      // 首图的对齐读取范围两侧均留出空间，后续描述另起一段。
+      add('before-first.padding', List.filled(512 * 1024, 40));
+      add(_spineImages.first, imageBytes[_spineImages.first]!);
+      add('after-first.padding', List.filled(512 * 1024, 41));
+    }
   }
   // The image area is isolated from both control-document blocks and the EOCD
   // tail. A detail scan cannot accidentally pass by reading a small whole ZIP.
   add('before-images.padding', List.filled(2 * 1024 * 1024, 42));
-  final imageBytes = <String, List<int>>{
-    _coverEntry: [9, revision],
-    'OPS/Images/1.jpg': [1, revision],
-    'OPS/Images/2.jpg': [2, revision],
-    'OPS/Images/3.jpg': [3, revision],
-    'OPS/Images/unreferenced.jpg': [99, revision],
-  };
   for (final image in imageBytes.entries) {
+    if (interleaved && image.key == _spineImages.first) continue;
     add(image.key, image.value);
   }
   add('after-images.padding', List.filled(2 * 1024 * 1024, 43));
@@ -583,6 +741,7 @@ _EpubPackage _createEpub(int revision, {bool textOnly = false}) {
   // Read the fixture's stored local headers independently of RemoteZipIndex.
   final data = ByteData.sublistView(bytes);
   final payloads = <String, _ByteRange>{};
+  _ByteRange? laterDocument;
   var offset = 0;
   while (offset + 30 <= bytes.length &&
       data.getUint32(offset, Endian.little) == 0x04034b50) {
@@ -593,12 +752,15 @@ _EpubPackage _createEpub(int revision, {bool textOnly = false}) {
       bytes.sublist(offset + 30, offset + 30 + nameLength),
     );
     final start = offset + 30 + nameLength + extraLength;
+    if (name == 'OPS/Text/1.xhtml') {
+      laterDocument = (offset: offset, length: start + length - offset);
+    }
     if (imageBytes.containsKey(name)) {
       payloads[name] = (offset: start, length: length);
     }
     offset = start + length;
   }
-  return _EpubPackage(bytes, imageBytes, payloads);
+  return _EpubPackage(bytes, imageBytes, payloads, laterDocument);
 }
 
 class _EpubStore implements RemoteFileStore {

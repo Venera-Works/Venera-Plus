@@ -117,12 +117,7 @@ Future<ComicRefreshResult> _refreshComic(
     tags: tags,
   );
   final updateTime = info.findUpdateTime();
-  final snapshot = ComicUpdateSnapshot.fromChapters(
-    info.chapters?.toJson(),
-    updateTime: updateTime,
-    maxPage: info.maxPage,
-    chapterPageCounts: info.chapterPageCounts,
-  );
+  final snapshot = ComicUpdateSnapshot.fromDetails(info);
   if (!manager.isCurrentGeneration(generation)) {
     return ComicRefreshResult(
       ComicUpdateCheckStatus.unknown,
@@ -138,17 +133,16 @@ Future<ComicRefreshResult> _refreshComic(
       .toList();
 
   final currentState = manager.getUpdateState(id, type);
-  final observation = currentState.observe(snapshot);
-  final status = observation.status;
-  final nowMs = DateTime.now().millisecondsSinceEpoch;
-
-  manager.saveUpdateState(
-    id,
-    type,
-    observation.state,
-    checkedAt: nowMs,
-    notify: false,
-  );
+  final observation = snapshot == null ? null : currentState.observe(snapshot);
+  if (observation != null) {
+    manager.saveUpdateState(
+      id,
+      type,
+      observation.state,
+      checkedAt: DateTime.now().millisecondsSinceEpoch,
+      notify: false,
+    );
+  }
 
   var metadataChanged = false;
   for (final folder in memberships) {
@@ -166,17 +160,17 @@ Future<ComicRefreshResult> _refreshComic(
       manager.updateInfo(folder, item, false);
     }
     manager.notifyChanges();
-  } else if (observation.state != currentState) {
+  } else if (observation != null && observation.state != currentState) {
     manager.notifyChanges();
   }
 
   return ComicRefreshResult(
-    status,
+    observation?.status ?? ComicUpdateCheckStatus.unknown,
     null,
     item: item,
     updateTime: updateTime,
     details: info,
-    newChapterCount: observation.newChapterCount,
+    newChapterCount: observation?.newChapterCount ?? 0,
   );
 }
 

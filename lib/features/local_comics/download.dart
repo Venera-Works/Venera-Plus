@@ -387,6 +387,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
       _cancellation ?? _resumeFuture ?? Future.value();
 
   Future<void>? _cancellation;
+  CancelToken? _epubCatalogToken;
   bool _cancelled = false;
   bool _awaitingMissingPages = false;
   bool _repairExisting = false;
@@ -507,6 +508,7 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     _currentSpeed = 0;
     _retry?.cancel();
     _generation++;
+    _epubCatalogToken?.cancel();
     _chapterListWait?.complete();
     _chapterListWait = null;
     for (var entry in tasks.entries) {
@@ -1090,6 +1092,25 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
     }
 
     if (!_isCurrentRun(generation)) return;
+    // 批量下载和补页可能没有经过选章弹窗，必须用最终目录创建本地章节。
+    if (comicFileExtension(comicId) == 'epub' && comic!.maxPage == null) {
+      final engine = RemoteLibraryEngines.forSearch(source.key);
+      if (engine != null) {
+        final token = _epubCatalogToken = CancelToken();
+        final resolved = await _runDownloadStepWithRetry(
+          () => engine.completeEpubDetails(comicId, cancelToken: token),
+        );
+        if (!_isCurrentRun(generation) || token.isCancelled) return;
+        if (resolved.error) {
+          _setError('Error: ${resolved.errorMessage}');
+          return;
+        }
+        comic = resolved.data;
+        if (_requestedChapters?.contains(epubStartId) == true) {
+          _requestedChapters = null;
+        }
+      }
+    }
     final local =
         _repairExisting ||
             comic!.chapters != null ||

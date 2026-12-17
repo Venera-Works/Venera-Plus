@@ -54,6 +54,8 @@ class History implements Comic {
 
   @override
   int? maxPage;
+  // 渐进索引期间明确清空旧章总页数，避免合并历史时将临时末页标记为读完。
+  bool pageCountPending = false;
   int? maxChapter;
   String? chapterTitle;
   String? groupTitle;
@@ -94,6 +96,7 @@ class History implements Comic {
       id = other.id,
       readEpisode = Set<String>.of(other.readEpisode),
       maxPage = other.maxPage,
+      pageCountPending = other.pageCountPending,
       maxChapter = other.maxChapter,
       chapterTitle = other.chapterTitle,
       groupTitle = other.groupTitle,
@@ -511,7 +514,7 @@ class HistoryManager with ChangeNotifier {
           ep,
           page,
           visitedChapters.join(','),
-          item.maxPage ?? existing?.maxPage,
+          item.pageCountPending ? null : item.maxPage ?? existing?.maxPage,
           group,
           _maxInt(item.readDurationMs, existing?.readDurationMs ?? 0),
           jsonEncode(progress.toJson()),
@@ -737,7 +740,12 @@ class HistoryManager with ChangeNotifier {
       target.readDurationMs,
       other.readDurationMs,
     );
-    target.maxPage ??= other.maxPage;
+    if (other.pageCountPending && other.time.isAfter(target.time)) {
+      target.pageCountPending = true;
+      target.maxPage = null;
+    } else if (!target.pageCountPending) {
+      target.maxPage ??= other.maxPage;
+    }
     if (other.time.isAfter(target.time)) target.time = other.time;
     target.readEpisode.addAll(other.readEpisode);
     final resume = target.readingProgress!.resumePosition;
@@ -1546,7 +1554,9 @@ class HistoryManager with ChangeNotifier {
       final existing = persisted[key];
       persisted[key] = (
         page: live.page,
-        maxPage: live.maxPage ?? existing?.maxPage,
+        maxPage: live.pageCountPending
+            ? null
+            : live.maxPage ?? existing?.maxPage,
       );
     }
     return persisted;

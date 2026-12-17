@@ -797,6 +797,10 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     final currentHistory = history!;
     final page = currentHistory.page <= 0 ? 1 : currentHistory.page;
     final chapters = comic.chapters;
+    if (chapters?.isPending == true) {
+      final title = currentHistory.chapterTitle ?? 'E${currentHistory.ep}';
+      return "${'Last Reading'.tl}: $title - P$page";
+    }
     if (chapters == null || chapters.length == 0) {
       return "${"Last Reading".tl}: P$page";
     }

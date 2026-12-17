@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
@@ -35,6 +36,11 @@ Future<void> downloadComicChapters(
     return;
   }
   final chapters = comic.chapters;
+  final engine = RemoteLibraryEngines.forSearch(source.key);
+  final pendingEpub =
+      engine != null &&
+      comicFileExtension(comic.id) == 'epub' &&
+      comic.maxPage == null;
   // Download tasks address chapters by ID. Keep the first group and title
   // for each ID so a repeated entry never appears as a second choice.
   final chapterIds = <String>{};
@@ -94,6 +100,18 @@ Future<void> downloadComicChapters(
       context,
       _SelectDownloadChapter(
         chapters: options,
+        loadEpubChapters: pendingEpub
+            ? (token) async {
+                comic = await engine.completeEpubDetails(
+                  comic.id,
+                  cancelToken: token,
+                );
+                return [
+                  for (final entry in comic.chapters!.allChapters.entries)
+                    (id: entry.key, title: entry.value, group: null),
+                ];
+              }
+            : null,
         isCloud: isCloud,
         isSingleArchive: isSingleArchive,
         singleVolume: singleVolume,
@@ -164,6 +182,7 @@ class DownloadAsImagesTile extends StatelessWidget {
 class _SelectDownloadChapter extends StatefulWidget {
   const _SelectDownloadChapter({
     required this.chapters,
+    required this.loadEpubChapters,
     required this.isCloud,
     required this.isSingleArchive,
     required this.singleVolume,
@@ -173,6 +192,7 @@ class _SelectDownloadChapter extends StatefulWidget {
   });
 
   final List<_ChapterOption>? chapters;
+  final Future<List<_ChapterOption>> Function(CancelToken)? loadEpubChapters;
   final bool isCloud;
   final bool isSingleArchive;
   final _SingleVolume? singleVolume;
@@ -190,8 +210,12 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
   final _scrollController = ScrollController();
   final _viewportKey = GlobalKey();
   late final Ticker _autoScrollTicker;
-  late final _downloadable = {
-    for (final chapter in widget.chapters ?? const <_ChapterOption>[])
+  List<_ChapterOption>? _epubChapters;
+  List<_ChapterOption>? get _options => _epubChapters ?? widget.chapters;
+  CancelToken? _catalogToken;
+  Set<String>? _available;
+  Set<String> get _downloadable => _available ??= {
+    for (final chapter in _options ?? const <_ChapterOption>[])
       if (!_isDownloaded(chapter.id)) chapter.id,
   };
   bool _asImages = false;
@@ -225,8 +249,9 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
   RenderBox? get _viewport =>
       _viewportKey.currentContext?.findRenderObject() as RenderBox?;
 
-  bool _isDownloaded(String id) =>
-      widget.singleVolume?.downloaded ?? widget.downloaded.contains(id);
+  bool _isDownloaded(String id) => _epubChapters != null
+      ? widget.downloaded.contains(id)
+      : widget.singleVolume?.downloaded ?? widget.downloaded.contains(id);
 
   int? _chapterAt(Offset position, {bool clampToViewport = false}) {
     final viewport = _viewport;
@@ -252,7 +277,7 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
   void _startDrag(LongPressStartDetails details) {
     final index = _chapterAt(details.globalPosition);
     if (index == null) return;
-    final id = widget.chapters![index].id;
+    final id = _options![index].id;
     if (!_selectableIds.contains(id)) return;
     _dragSelecting = !_selected.contains(id);
     _moveDrag(details.globalPosition);
@@ -276,7 +301,7 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
     if (select == null || index == null || index == _dragIndex) return;
     final previous = _dragIndex ?? index;
     _dragIndex = index;
-    final chapters = widget.chapters!;
+    final chapters = _options!;
     final selectable = _selectableIds;
     var changed = false;
     final end = math.max(previous, index);
@@ -336,6 +361,7 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
 
   @override
   void dispose() {
+    _catalogToken?.cancel();
     _stopDrag();
     _autoScrollTicker.dispose();
     _scrollController.dispose();
@@ -351,8 +377,25 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
     );
   }
 
-  void _changeFormat(bool asImages) {
+  void _changeFormat(bool asImages) async {
     _stopDrag();
+    if (_catalogToken != null) return;
+    final load = widget.loadEpubChapters;
+    if (asImages && load != null && _epubChapters == null) {
+      final token = CancelToken();
+      setState(() => _catalogToken = token);
+      try {
+        final options = await load(token);
+        if (!mounted) return;
+        _epubChapters = options;
+        _available = null;
+      } catch (error) {
+        if (mounted) context.showMessage(message: error.toString());
+        return;
+      } finally {
+        if (mounted) setState(() => _catalogToken = null);
+      }
+    }
     setState(() {
       _asImages = asImages;
       _selected.retainAll(_selectableIds);
@@ -371,10 +414,12 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
 
   @override
   Widget build(BuildContext context) {
-    final chapters = _wholeFile ? null : widget.chapters;
+    final chapters = _wholeFile ? null : _options;
     final selectable = _selectableIds;
     final selected = _selected.intersection(selectable);
-    final volume = widget.singleVolume;
+    final volume = _asImages && _epubChapters != null
+        ? null
+        : widget.singleVolume;
     final rowCount = chapters?.length ?? (volume == null ? 0 : 1);
     return Scaffold(
       appBar: Appbar(
@@ -384,6 +429,7 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (_catalogToken != null) const LinearProgressIndicator(),
           if (chapters != null)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -507,9 +553,10 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
                 Expanded(
                   child: FilledButton(
                     onPressed:
-                        (chapters == null
-                            ? volume?.downloaded == true
-                            : selected.isEmpty)
+                        _catalogToken != null ||
+                            (chapters == null
+                                ? volume?.downloaded == true
+                                : selected.isEmpty)
                         ? null
                         : () => _submit(
                             chapters == null ? null : selected.toList(),

@@ -90,12 +90,7 @@ class _ReaderWithLoadingState
           history: history ?? History.fromModel(model: comic, ep: 0, page: 0),
           author: comic.findAuthor() ?? '',
           tags: comic.plainTags,
-          updateSnapshot: ComicUpdateSnapshot.fromChapters(
-            comic.chapters?.toJson(),
-            updateTime: comic.findUpdateTime(),
-            maxPage: comic.maxPage,
-            chapterPageCounts: comic.chapterPageCounts,
-          ),
+          updateSnapshot: ComicUpdateSnapshot.fromDetails(comic),
         ),
       );
     }

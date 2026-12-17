@@ -540,12 +540,7 @@ abstract mixin class ComicPageActions {
     if (localComic case final local? when local.comicType != ComicType.local) {
       return null;
     }
-    return ComicUpdateSnapshot.fromChapters(
-      comic.chapters?.toJson(),
-      updateTime: comic.findUpdateTime(),
-      maxPage: comic.maxPage,
-      chapterPageCounts: comic.chapterPageCounts,
-    );
+    return ComicUpdateSnapshot.fromDetails(comic);
   }
 
   void openFavPanel() {
@@ -678,12 +673,7 @@ abstract mixin class ComicPageActions {
         HistoryManager().find(comic.id, comic.comicType) ??
         History.fromModel(model: comic, ep: 0, page: 0);
     final hasExplicitTarget = ep != null || page != null || group != null;
-    final updateSnapshot = ComicUpdateSnapshot.fromChapters(
-      comic.chapters?.toJson(),
-      updateTime: comic.findUpdateTime(),
-      maxPage: comic.maxPage,
-      chapterPageCounts: comic.chapterPageCounts,
-    );
+    final updateSnapshot = ComicUpdateSnapshot.fromDetails(comic);
     final pageContext = context;
     App.rootContext
         .to<ComicDetails>(

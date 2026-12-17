@@ -3,6 +3,8 @@ import 'system_bars.dart';
 import 'diagnostics_dialog.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
 import 'dart:async';
+import 'package:dio/dio.dart' show CancelToken;
+import 'package:venera_plus/network/remote_storage/remote_read_scheduler.dart';
 import 'package:uuid/uuid.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/loading.dart';
@@ -28,6 +30,13 @@ import 'package:venera_plus/features/reader/gesture.dart';
 import 'package:venera_plus/features/reader/images.dart';
 import 'package:venera_plus/features/reader/reading_session.dart';
 import 'package:venera_plus/features/reader/remote_progress.dart';
+import 'package:venera_plus/features/remote_library/remote_library.dart'
+    show
+        RemoteEpubChapter,
+        RemoteEpubReading,
+        RemoteLibraryEngines,
+        epubStartId,
+        rootChapterId;
 import 'package:venera_plus/features/reader/scaffold.dart';
 import 'package:venera_plus/features/reader/volume.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -115,6 +124,9 @@ class Reader extends StatefulWidget {
 }
 
 ReadingCatalog? readingCatalogFromComicChapters(ComicChapters? chapters) {
+  if (chapters?.isPending == true) {
+    return null;
+  }
   final entries = _buildReadingChapters(chapters);
   return entries == null ? null : ReadingCatalog(entries);
 }
@@ -275,12 +287,17 @@ class ReaderState extends State<Reader>
     return _shouldShowChapterCommentsAtEnd && pageValue > maxPage;
   }
 
+  @override
+  bool get hasMoreImages =>
+      images is RemoteEpubChapter && !(images as RemoteEpubChapter).complete;
+
   bool get _shouldShowChapterCommentsAtEnd {
+    if (hasMoreImages) return false;
     if (mode != ReaderMode.galleryLeftToRight &&
         mode != ReaderMode.galleryRightToLeft) {
       return false;
     }
-    if (widget.chapters == null) return false;
+    if (currentChapters == null) return false;
     var source = ComicSource.find(type.sourceKey);
     if (source?.chapterCommentsLoader == null) return false;
     return appdata.settings.getReaderSetting(
@@ -305,10 +322,18 @@ class ReaderState extends State<Reader>
 
   String get sourceKey => widget.sourceKey ?? type.sourceKey;
 
-  String get eid => readingChapter?.id ?? '0';
-  ReadingChapter? get readingChapter =>
-      _readingChapters.elementAtOrNull(chapter - 1);
-  String? get chapterTitle => _chapterTitles.elementAtOrNull(chapter - 1);
+  String get eid =>
+      readingChapter?.id ?? (epubCatalogPending ? epubStartId : '0');
+  ReadingChapter? get readingChapter {
+    final entry = _readingChapters.elementAtOrNull(chapter - 1);
+    if (entry != null || !epubCatalogPending) return entry;
+    final local = _localEpubChapters[chapter];
+    return local == null ? null : ReadingChapter(id: local.id, ep: chapter);
+  }
+
+  String? get chapterTitle =>
+      _localEpubChapters[chapter]?.title ??
+      _chapterTitles.elementAtOrNull(chapter - 1);
 
   @override
   List<String>? images;
@@ -327,9 +352,167 @@ class ReaderState extends State<Reader>
 
   History? history;
   bool localPageOrderChecked = false;
-  late final List<ReadingChapter> _readingChapters;
-  late final List<String> _chapterTitles;
-  late final ReadingCatalog? _readingCatalog;
+  late ComicChapters? currentChapters;
+  final chapterChanges = ValueNotifier<int>(0);
+  late List<ReadingChapter> _readingChapters;
+  late List<String> _chapterTitles;
+  late ReadingCatalog? _readingCatalog;
+
+  bool get _pendingEpub => currentChapters?.isPending == true;
+  bool get resolvingEpubIdentity =>
+      epubCatalogPending && readingChapter == null;
+  String? requestedEpubId;
+  bool epubCatalogPending = false;
+  final _localEpubChapters = <int, ({String id, String title})>{};
+  final _catalogToken = CancelToken();
+  Future<void>? _backgroundCatalog;
+  bool _seekingNextChapter = false;
+
+  void rememberLocalEpub(int number, String id, String title) {
+    if (epubCatalogPending && number > _readingChapters.length) {
+      _localEpubChapters[number] = (id: id, title: title);
+    }
+  }
+
+  void applyEpubChapters(Map<String, String> titles, bool complete) {
+    if (!mounted ||
+        _catalogToken.isCancelled ||
+        titles.containsKey(epubStartId)) {
+      return;
+    }
+    final old = currentChapters?.allChapters;
+    final wasAtUnconfirmedEnd = epubCatalogPending && chapter >= maxChapter;
+    if (complete &&
+        epubCatalogPending &&
+        titles.length < chapter &&
+        !isLoading) {
+      // 文件更新后本地章可能已不存在，不能把当前图片归到另一章。
+      return;
+    }
+    if (!complete &&
+        (!epubCatalogPending ||
+            (!_pendingEpub && (old?.length ?? 0) >= titles.length))) {
+      return;
+    }
+    if (!epubCatalogPending &&
+        old != null &&
+        old.length == titles.length &&
+        titles.entries.every((entry) => old[entry.key] == entry.value)) {
+      return;
+    }
+    epubCatalogPending = !complete;
+    currentChapters = ComicChapters(titles);
+    _readingChapters = _buildReadingChapters(currentChapters)!;
+    _chapterTitles = titles.values.toList(growable: false);
+    _localEpubChapters.removeWhere(
+      (number, _) => complete || number <= titles.length,
+    );
+    _readingCatalog = complete ? ReadingCatalog(_readingChapters) : null;
+    _updateSnapshot = complete
+        ? ComicUpdateSnapshot.fromChapters(titles)
+        : null;
+    chapterChanges.value++;
+    if (!isLoading) {
+      update();
+      if (_readerContentReady &&
+          (complete || (wasAtUnconfirmedEnd && chapter < maxChapter))) {
+        final visible = images;
+        final selected = chapter;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted ||
+              isLoading ||
+              selected != chapter ||
+              !identical(images, visible)) {
+            return;
+          }
+          updateHistory();
+          notifyChapterCompletedIfNeeded();
+        });
+      }
+    }
+  }
+
+  Future<bool> resolveEpubChapter(int number) async {
+    if (!epubCatalogPending ||
+        number <= _readingChapters.length ||
+        _localEpubChapters.containsKey(number)) {
+      return true;
+    }
+    final engine = RemoteLibraryEngines.forSearch(sourceKey);
+    if (engine == null) return false;
+    try {
+      await engine.resolveEpubCatalog(
+        cid,
+        cancelToken: _catalogToken,
+        through: number,
+        onChapters: applyEpubChapters,
+      );
+    } catch (error) {
+      if (mounted && !_catalogToken.isCancelled) {
+        showToast(context: context, message: error.toString());
+      }
+      return false;
+    }
+    return mounted &&
+        !_catalogToken.isCancelled &&
+        number <= _readingChapters.length;
+  }
+
+  // 切换到本地章节后，目录由阅读器持有，生命周期不依赖当前图片列表。
+  void continueLocalEpubCatalog() {
+    if (!epubCatalogPending ||
+        _backgroundCatalog != null ||
+        images is RemoteEpubChapter ||
+        _catalogToken.isCancelled) {
+      return;
+    }
+    final engine = RemoteLibraryEngines.forSearch(sourceKey);
+    if (engine == null) return;
+    _backgroundCatalog =
+        RemoteReadContext(priority: RemoteReadPriority.background)
+            .run(
+              () => engine.resolveEpubCatalog(
+                cid,
+                cancelToken: _catalogToken,
+                onChapters: applyEpubChapters,
+              ),
+            )
+            .catchError((Object error, StackTrace stack) {
+              if (!_catalogToken.isCancelled) {
+                Log.warning('EPUB', error.toString());
+              }
+            })
+            .whenComplete(() => _backgroundCatalog = null);
+  }
+
+  @override
+  bool toNextChapter({
+    ReadingNavigationSource source = ReadingNavigationSource.userForward,
+  }) {
+    if (!epubCatalogPending || chapter < maxChapter) {
+      return super.toNextChapter(source: source);
+    }
+    if (isLoading || _seekingNextChapter) return true;
+    final from = chapter;
+    final current = images;
+    final origin = page;
+    _seekingNextChapter = true;
+    unawaited(
+      resolveEpubChapter(from + 1).then((found) {
+        _seekingNextChapter = false;
+        if (found &&
+            mounted &&
+            !isLoading &&
+            chapter == from &&
+            page == origin &&
+            identical(images, current)) {
+          toChapter(from + 1, source: source);
+        }
+      }),
+    );
+    return true;
+  }
+
   late String? sessionRoundId;
   late final String _initialNavigationCommandId;
   bool _initialNavigationSubmitted = false;
@@ -337,7 +520,7 @@ class ReaderState extends State<Reader>
   bool _readingProgressResolutionComplete = true;
   String? _readingProgressResolutionError;
   bool _showProgressConflict = false;
-  late final ComicUpdateSnapshot? _updateSnapshot;
+  late ComicUpdateSnapshot? _updateSnapshot;
   bool _reportedMissingLocalFiles = false;
 
   void onLocalChapterRecoveredOnline() {
@@ -438,14 +621,17 @@ class ReaderState extends State<Reader>
       },
     )..addListener(update);
     history = widget.history;
-    _readingCatalog = readingCatalogFromComicChapters(widget.chapters);
+    currentChapters = widget.chapters;
+    epubCatalogPending = _pendingEpub;
+    _readingCatalog = readingCatalogFromComicChapters(currentChapters);
     _readingChapters = _readingCatalog?.chapters ?? const [];
     _chapterTitles =
-        widget.chapters?.titles.toList(growable: false) ?? const [];
+        currentChapters?.titles.toList(growable: false) ?? const [];
     sessionRoundId = widget.history.activeRereadId;
-    _updateSnapshot =
-        widget.updateSnapshot ??
-        ComicUpdateSnapshot.fromChapters(widget.chapters?.toJson());
+    _updateSnapshot = epubCatalogPending
+        ? null
+        : widget.updateSnapshot ??
+              ComicUpdateSnapshot.fromChapters(currentChapters?.toJson());
     _initialNavigationCommandId = const Uuid().v4();
     _applyInitialHistoryPosition(widget.history);
     _initialObservedProgress = _captureReadingProgressSnapshot();
@@ -518,8 +704,19 @@ class ReaderState extends State<Reader>
         widget.initialChapter != null ||
         widget.initialPage != null ||
         widget.initialChapterGroup != null;
+    final resumeId = resumePosition?.chapterId;
+    if (!hasExplicitTarget &&
+        _pendingEpub &&
+        resumeId != null &&
+        (resumeId == rootChapterId || resumeId.startsWith('__epub_range_'))) {
+      requestedEpubId = resumeId;
+    }
     final resolvedResumeIndex = resumePosition == null
         ? null
+        : _pendingEpub &&
+              resumeId != null &&
+              resumeId.startsWith('__epub_range_')
+        ? int.tryParse(resumeId.substring('__epub_range_'.length))
         : _readingCatalog?.indexOf(resumePosition);
     final resolvedResumeChapter = resolvedResumeIndex == null
         ? null
@@ -532,14 +729,15 @@ class ReaderState extends State<Reader>
                 resumePosition,
                 time: savedHistory.time.millisecondsSinceEpoch,
               ));
+    final catalog = _readingCatalog;
     final unmappableProgress =
-        _readingCatalog != null &&
+        catalog != null &&
         progress != null &&
-        progress.normalizeForCatalog(_readingCatalog) == null;
+        progress.normalizeForCatalog(catalog) == null;
     final unresolvedResume =
         !hasExplicitTarget &&
         resumePosition != null &&
-        widget.chapters != null &&
+        currentChapters != null &&
         resolvedResumeChapter == null;
     final unmappableChapterlessProgress =
         !hasExplicitTarget &&
@@ -547,7 +745,7 @@ class ReaderState extends State<Reader>
         progress != null &&
         (progress.hasOrderConflict ||
             (resumePosition != null &&
-                (resumePosition.ep != 1 ||
+                (resumePosition.ep != 1 && !_pendingEpub ||
                     resumePosition.group != null ||
                     resumePosition.groupId != null)));
     _showProgressConflict =
@@ -566,9 +764,9 @@ class ReaderState extends State<Reader>
       chapter = 1;
     }
     final initialGroup = widget.initialChapterGroup;
-    if (initialGroup != null && widget.chapters?.isGrouped == true) {
+    if (initialGroup != null && currentChapters?.isGrouped == true) {
       for (int i = 0; i < (initialGroup - 1); i++) {
-        chapter += widget.chapters!.getGroupByIndex(i).length;
+        chapter += currentChapters!.getGroupByIndex(i).length;
       }
     }
     pageValue = normalizeReaderInitialPage(
@@ -651,7 +849,11 @@ class ReaderState extends State<Reader>
     if (isLoading || bookmark.id != cid || bookmark.sourceKey != sourceKey) {
       return false;
     }
-    final ids = widget.chapters?.ids.toList();
+    if (epubCatalogPending &&
+        (bookmark.eid == epubStartId || bookmark.eid == '0')) {
+      return false;
+    }
+    final ids = currentChapters?.ids.toList();
     var index = ids?.indexOf(bookmark.eid) ?? -1;
     if (ids != null &&
         bookmark.ep > 0 &&
@@ -659,13 +861,26 @@ class ReaderState extends State<Reader>
         ids[bookmark.ep - 1] == bookmark.eid) {
       index = bookmark.ep - 1;
     }
+    // EPUB 书签记录的是正文范围编号，可先交给本地命中或在线索引确认。
+    if (epubCatalogPending && index < 0) {
+      final match = RegExp(r'^__epub_range_(\d+)$').firstMatch(bookmark.eid);
+      index = bookmark.eid == rootChapterId
+          ? 0
+          : match == null
+          ? -1
+          : int.tryParse(match.group(1)!) ?? -1;
+    }
     if (ids != null && index < 0 && bookmark.eid.isNotEmpty) return false;
     final targetChapter = ids == null
         ? 1
         : index >= 0
         ? index + 1
         : bookmark.ep;
-    if (targetChapter < 1 || targetChapter > maxChapter) return false;
+    if (targetChapter < 1 ||
+        (!epubCatalogPending && targetChapter > maxChapter)) {
+      return false;
+    }
+    requestedEpubId = epubCatalogPending ? bookmark.eid : null;
     onReaderContentLoading();
     chapter = targetChapter;
     pageValue = normalizeReaderInitialPage(bookmark.page);
@@ -705,6 +920,8 @@ class ReaderState extends State<Reader>
   void dispose() {
     resetPageAnimation();
     diagnostics.dispose();
+    _catalogToken.cancel();
+    chapterChanges.dispose();
     WidgetsBinding.instance.removeObserver(this);
     if (isFullscreen) {
       fullscreen();
@@ -747,6 +964,7 @@ class ReaderState extends State<Reader>
     if (!mounted) return;
     isLoading = false;
     _readerContentReady = images?.isNotEmpty ?? false;
+    if (_readerContentReady) continueLocalEpubCatalog();
     if (_readerContentReady &&
         !_initialNavigationSubmitted &&
         widget.initialPage != null &&
@@ -841,7 +1059,7 @@ class ReaderState extends State<Reader>
                       : _readingChapters[index];
                   final title = chapterEntry == null
                       ? widget.name
-                      : widget.chapters?.allChapters[chapterEntry.id] ??
+                      : currentChapters?.allChapters[chapterEntry.id] ??
                             chapterEntry.id;
                   return ListTile(
                     title: Text(
@@ -923,7 +1141,11 @@ class ReaderState extends State<Reader>
   }
 
   @override
-  int get maxChapter => widget.chapters == null ? 1 : _readingChapters.length;
+  int get maxChapter => epubCatalogPending && chapter > _readingChapters.length
+      ? chapter
+      : currentChapters == null
+      ? 1
+      : _readingChapters.length;
 
   bool get isSplitDualPageEnabled =>
       mode.isGallery &&
@@ -942,6 +1164,11 @@ class ReaderState extends State<Reader>
     String? commandId,
     bool recordProgress = true,
   }) {
+    if (hasMoreImages &&
+        source != ReadingNavigationSource.passive &&
+        source != ReadingNavigationSource.layout) {
+      onIndexDemand?.call();
+    }
     updateHistory(
       source: source,
       commandId: commandId,
@@ -958,7 +1185,11 @@ class ReaderState extends State<Reader>
   }
 
   Future<void> _notifyChapterCompletedIfNeeded() async {
-    if (!mounted) return;
+    if (!mounted ||
+        hasMoreImages ||
+        (epubCatalogPending && chapter >= maxChapter)) {
+      return;
+    }
     final lifecycleState = WidgetsBinding.instance.lifecycleState;
     if (!canCompleteReaderChapter(
       isContentReady: _readerContentReady,
@@ -975,7 +1206,7 @@ class ReaderState extends State<Reader>
     )) {
       return;
     }
-    final chapters = widget.chapters;
+    final chapters = currentChapters;
     final String chapterKey;
     final String? completedChapterTitle;
     final String? groupId;
@@ -1036,6 +1267,7 @@ class ReaderState extends State<Reader>
     bool recordProgress = true,
   }) {
     if (!recordProgress ||
+        waitingForIndex ||
         !_readerContentReady ||
         isLoading ||
         images == null ||
@@ -1081,12 +1313,13 @@ class ReaderState extends State<Reader>
         _retainObservedProgressCommandIds.contains(submittedCommandId);
 
     final sourcePage =
-        usesGallerySpread &&
+        !hasMoreImages &&
+            usesGallerySpread &&
             page >= maxPage &&
             imageViewController?.isCurrentSourceSizeResolved() == true
         ? images!.length
         : sourceImagePageForCurrentReaderPage();
-    final chapterEntry = _readingChapters.elementAtOrNull(chapter - 1);
+    final chapterEntry = readingChapter;
     final localEpisode = chapterEntry?.ep ?? chapter;
     final position = ReadingPosition(
       ep: localEpisode,
@@ -1097,11 +1330,14 @@ class ReaderState extends State<Reader>
     );
 
     item.page = sourcePage;
-    item.maxPage = images!.length;
+    item.pageCountPending =
+        hasMoreImages || (epubCatalogPending && chapter >= maxChapter);
+    item.maxPage = item.pageCountPending ? null : images!.length;
     item.ep = localEpisode;
-    final chapterList = widget.chapters;
+    // 目录未确定时保留原图位置和已确认的章节身份，不用前缀长度当总章数。
+    final chapterList = epubCatalogPending ? null : currentChapters;
     final groupIndex = chapterEntry?.group;
-    item.chapterTitle = _chapterTitles.elementAtOrNull(chapter - 1);
+    item.chapterTitle = chapterEntry == null ? null : chapterTitle;
     item.groupTitle = groupIndex == null
         ? null
         : chapterList?.groups.elementAtOrNull(groupIndex - 1);
@@ -1198,11 +1434,11 @@ class ReaderState extends State<Reader>
 
   @override
   bool isFirstChapterOfGroupFor(int chapter) {
-    if (widget.chapters?.isGrouped ?? false) {
+    if (currentChapters?.isGrouped ?? false) {
       int c = chapter - 1;
       int g = 1;
-      while (c > 0 && g <= widget.chapters!.groupCount) {
-        c -= widget.chapters!.getGroupByIndex(g - 1).length;
+      while (c > 0 && g <= currentChapters!.groupCount) {
+        c -= currentChapters!.getGroupByIndex(g - 1).length;
         g++;
       }
       return c == 0;
@@ -1212,16 +1448,16 @@ class ReaderState extends State<Reader>
 
   @override
   bool isLastChapterOfGroupFor(int chapter) {
-    if (widget.chapters?.isGrouped ?? false) {
+    if (currentChapters?.isGrouped ?? false) {
       int c = chapter;
       int g = 1;
-      while (c > 0 && g <= widget.chapters!.groupCount) {
-        c -= widget.chapters!.getGroupByIndex(g - 1).length;
+      while (c > 0 && g <= currentChapters!.groupCount) {
+        c -= currentChapters!.getGroupByIndex(g - 1).length;
         g++;
       }
       return c == 0;
     }
-    return chapter == maxChapter;
+    return !epubCatalogPending && chapter == maxChapter;
   }
 
   @override
@@ -1282,7 +1518,11 @@ mixin ReaderImagePerPageHandler on ReaderLocation {
       _spreadPlan = null;
     }
     final plan = _spreadPlan;
-    if (plan != null && plan.singleCover == singleCover) return plan;
+    if (plan != null &&
+        plan.singleCover == singleCover &&
+        plan.imageCount == (currentImages?.length ?? 0)) {
+      return plan;
+    }
     return _spreadPlan = GallerySpreadPlan(
       imageCount: currentImages?.length ?? 0,
       singleCover: singleCover,
@@ -1587,6 +1827,36 @@ abstract mixin class ReaderLocation {
 
   int get maxChapter;
 
+  bool get hasMoreImages => false;
+  VoidCallback? onIndexDemand;
+  String? _deferredNavigation;
+  bool _deferredAnimated = true;
+  bool get waitingForIndex =>
+      _deferredNavigation != null &&
+      _deferredNavigation == pendingNavigationCommandId;
+
+  void resumeIndexedNavigation() {
+    if (!waitingForIndex || isLoading) return;
+    final target = pendingNavigationPage;
+    if (hasMoreImages && (target == null || target > maxPage)) return;
+    final source = pendingNavigationSource!;
+    final command = _deferredNavigation;
+    _deferredNavigation = null;
+    if (target == null) {
+      setPendingNavigationPage(maxPage);
+      imageViewController?.toVisualEnd();
+    } else if (target > maxPage && page == maxPage) {
+      cancelPendingNavigation();
+    } else {
+      toPage(
+        target.clamp(1, maxPage),
+        source: source,
+        commandId: command,
+        animated: _deferredAnimated,
+      );
+    }
+  }
+
   bool isFirstChapterOfGroupFor(int chapter) => chapter == 1;
 
   bool isLastChapterOfGroupFor(int chapter) => chapter == maxChapter;
@@ -1771,10 +2041,11 @@ abstract mixin class ReaderLocation {
     var recordProgress = true;
     final pending = _pendingNavigation;
     if (pending != null) {
-      if (pending.matches(chapter, page) ||
-          (navigationCompleted &&
-              _validatePage(page) &&
-              (pending.chapter == null || pending.chapter == chapter))) {
+      if (!waitingForIndex &&
+          (pending.matches(chapter, page) ||
+              (navigationCompleted &&
+                  _validatePage(page) &&
+                  (pending.chapter == null || pending.chapter == chapter)))) {
         resolvedSource = pending.source;
         resolvedCommandId = pending.commandId;
         _pendingNavigation = null;
@@ -1871,6 +2142,15 @@ abstract mixin class ReaderLocation {
     if (controller == null || isLoading) {
       return false;
     }
+    if (hasMoreImages && page > maxPage) {
+      _deferredNavigation =
+          commandId ??
+          beginNavigationCommand(source, chapter: chapter, page: page);
+      setPendingNavigationPage(page);
+      _deferredAnimated = animated;
+      onIndexDemand?.call();
+      return true;
+    }
     if (_validatePage(page)) {
       if (page == this.page && !isPageAnimating) {
         if (source == ReadingNavigationSource.userSeek) {
@@ -1928,7 +2208,12 @@ abstract mixin class ReaderLocation {
     ReadingNavigationSource source = ReadingNavigationSource.userSeek,
   }) {
     if (imageViewController != null) {
-      beginNavigationCommand(source, chapter: chapter);
+      final command = beginNavigationCommand(source, chapter: chapter);
+      if (hasMoreImages) {
+        _deferredNavigation = command;
+        onIndexDemand?.call();
+        return;
+      }
       imageViewController!.toVisualEnd();
       return;
     } else if (isLoading) {

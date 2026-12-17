@@ -49,12 +49,7 @@ Future<ComicDetails?> switchComicSource(
             for (final tag in entry.value) '${entry.key}:$tag',
         ],
       ),
-      updateSnapshot: ComicUpdateSnapshot.fromChapters(
-        selected.chapters?.toJson(),
-        updateTime: selected.findUpdateTime(),
-        maxPage: selected.maxPage,
-        chapterPageCounts: selected.chapterPageCounts,
-      ),
+      updateSnapshot: ComicUpdateSnapshot.fromDetails(selected),
     );
     DataSync().onDataChanged();
     return selected;

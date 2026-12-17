@@ -628,6 +628,11 @@ class _RemoteLibraryMetadataPipeline {
                   ? _RemoteComicSnapshot.fromJson(cached!.snapshot!).archive
                   : null))
         : null;
+    final pendingEpub =
+        comicFileExtension(pending.comicId) == 'epub' &&
+        archive?.isInspected != true;
+    final embedded = archive?.embeddedMetadata?.toJson() ?? <String, dynamic>{};
+    if (pendingEpub) embedded.remove('chapters');
     await _runMetadataWrite(config, pending.comicId, () async {
       for (var attempt = 0; attempt < _maxMetadataMergeAttempts; attempt++) {
         await _ensureMetadataWriteCurrent(config, pending);
@@ -651,8 +656,9 @@ class _RemoteLibraryMetadataPipeline {
         try {
           if (metadataEntry == null) {
             final document = _mergeMetadataDocument(
-              archive?.embeddedMetadata?.toJson() ?? const {},
+              embedded,
               pending.metadata,
+              pendingEpub: pendingEpub,
               fallbackTitle: target.title,
               pageCount: pageCount,
             );
@@ -666,11 +672,9 @@ class _RemoteLibraryMetadataPipeline {
           } else {
             final current = await _engine._readText(config, metadataPath);
             final document = _mergeMetadataDocument(
-              {
-                ...?archive?.embeddedMetadata?.toJson(),
-                ..._decodeMetadataDocument(current.content),
-              },
+              {...embedded, ..._decodeMetadataDocument(current.content)},
               pending.metadata,
+              pendingEpub: pendingEpub,
               fallbackTitle: target.title,
               pageCount: pageCount,
             );
@@ -747,6 +751,7 @@ class _RemoteLibraryMetadataPipeline {
     ComicMetaData metadata, {
     required String fallbackTitle,
     required int? pageCount,
+    required bool pendingEpub,
   }) {
     List<ComicChapter>? chapters = metadata.chapters;
     final currentChapters = current['chapters'];
@@ -792,6 +797,9 @@ class _RemoteLibraryMetadataPipeline {
     );
     merged.validateChapterRanges(pageCount: pageCount);
     final result = <String, dynamic>{...current, ...merged.toJson()};
+    if (pendingEpub && !current.containsKey('chapters')) {
+      result.remove('chapters');
+    }
     if (merged.bangumiSubjectId == null) {
       result.remove('bangumiSubjectId');
     }
@@ -1043,6 +1051,7 @@ class _RemoteLibraryMetadataPipeline {
     List<RemoteLibraryEntry> entries, {
     int? pageCount,
     String fileName = _metadataFileName,
+    bool pendingEpub = false,
     ComicMetaData? fallback,
   }) async {
     final metadataEntry = entries.firstWhereOrNull(
@@ -1055,9 +1064,15 @@ class _RemoteLibraryMetadataPipeline {
     final metadataPath = config.childFilePath(comicPath, metadataEntry.name);
     try {
       final file = await _engine._readText(config, metadataPath);
+      final fields = _decodeMetadataDocument(file.content);
       final metadata = ComicMetaData.fromJson({
         ...?fallback?.toJson(),
-        ..._decodeMetadataDocument(file.content),
+        ...fields,
+        // 区分缺省（索引完成后继承导航章节）和旁车显式清空章节。
+        if (pendingEpub &&
+            fields.containsKey('chapters') &&
+            fields['chapters'] == null)
+          'chapters': const [],
       });
       metadata.validateChapterRanges(pageCount: pageCount);
       return metadata;

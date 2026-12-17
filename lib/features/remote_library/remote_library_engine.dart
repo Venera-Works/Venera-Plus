@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io'
     show
@@ -33,13 +34,14 @@ import 'remote_archive_comic.dart';
 import 'remote_comic_work.dart';
 import 'package:webdav_client/webdav_client.dart' hide File;
 
-export 'remote_archive_comic.dart' show RemoteArchiveComic;
+export 'remote_archive_comic.dart' show RemoteArchiveComic, epubStartId;
 
 part 'remote_library_models.dart';
 part 'remote_library_scanner.dart';
 part 'remote_library_metadata.dart';
 part 'remote_library_source.dart';
 part 'remote_original_download.dart';
+part 'remote_epub_session.dart';
 
 const _metadataFileName = 'metadata.json';
 const _metadataChapterPrefix = '__cbz_range_';
@@ -59,11 +61,14 @@ class _RemoteLibraryEngineState {
   final snapshotContexts = <String, RemoteReadContext>{};
   final archiveReaders = <String, RemoteRangeReader>{};
   final archiveTokens = <CancelToken>{};
+  final epubSessions = Expando<_EpubSession>();
+  final epubReaders = Expando<RemoteRangeReader>();
+  final changedEpubs = <String>{};
   final originalReaders = Expando<RemoteRangeReader>();
   final missingCovers = <String, DateTime>{};
   final workVolumeLoads =
       <
-        String,
+        (String, RemoteComicWork, String, String),
         ({RemoteReadContext context, Future<RemoteArchiveComic> future})
       >{};
   final contentVersion = ValueNotifier<int>(0);
@@ -663,6 +668,7 @@ class RemoteLibraryEngine {
     }
     _state.archiveTokens.clear();
     _state.archiveReaders.clear();
+    _state.changedEpubs.clear();
     _state.missingCovers.clear();
     _snapshotCache.clear();
     _snapshotInFlight.clear();
@@ -1556,11 +1562,17 @@ class RemoteLibraryEngine {
       return const Res.error('Invalid remote comic library configuration');
     }
     try {
-      final snapshot = await _loadSnapshot(
+      var snapshot = await _loadSnapshot(
         config,
         id,
         forceRefresh: forceRefresh,
       );
+      snapshot = await _validateEpubRanges(config, id, snapshot, CancelToken());
+      final archive = snapshot.archive;
+      if (archive?.epubCursor?.hasSmallBufferedTail == true) {
+        await _completeEpub(config, id, archive!, null);
+        snapshot = _snapshotCache[jsonEncode([config.cacheKey, id])]!;
+      }
       _notifyMetadataSubject(config, id, snapshot.bangumiSubjectId);
       return Res(_comicDetailsFromSnapshot(id, snapshot));
     } catch (e) {
@@ -1588,9 +1600,14 @@ class RemoteLibraryEngine {
     String id,
     _RemoteComicSnapshot snapshot,
   ) {
-    final archiveDisplay = snapshot.archive == null
+    final archive = snapshot.archive;
+    final archiveDisplay = archive == null
         ? null
-        : _archiveChapterDisplay(snapshot.archive!);
+        : _archiveChapterDisplay(archive);
+    // 详情会参与历史目录重映射，未完成的导航前缀不能当作全书目录。
+    final pendingNav =
+        archive?.epubCursor?.mayHaveChapters == true &&
+        archive?.metadata?.chapters == null;
     return ComicDetails.fromJson({
       'title': snapshot.title,
       'subtitle': null,
@@ -1599,6 +1616,8 @@ class RemoteLibraryEngine {
       'tags': snapshot.detailTags,
       'chapters': snapshot.archive?.requiresFullDownload == true
           ? null
+          : pendingNav
+          ? ComicChapters.pending({epubStartId: archive!.title})
           : snapshot.work?.chapters ??
                 archiveDisplay?.titles ??
                 (snapshot.chapters.length == 1 &&
@@ -1675,7 +1694,12 @@ class RemoteLibraryEngine {
         if (volume == null) {
           return const Res.error('Comic volume is unavailable');
         }
-        final archive = await _loadWorkVolume(config, snapshot, volume.id);
+        final archive = await _completeEpub(
+          config,
+          id,
+          await _loadWorkVolume(config, snapshot, volume.id),
+          volume,
+        );
         final pages = archive.isPdf
             ? [
                 for (var page = 1; page <= archive.pdfPageCount!; page++)
@@ -1692,15 +1716,21 @@ class RemoteLibraryEngine {
       }
       if (_isArchiveId(id)) {
         final snapshot = await _loadSnapshot(config, id);
-        final archive = snapshot.archive!;
+        final archive = await _completeEpub(
+          config,
+          id,
+          snapshot.archive!,
+          null,
+        );
         if (archive.requiresFullDownload) {
           throw const RemotePdfFullDownloadRequired();
         }
-        final chapter =
-            ep ??
-            (archive.chapters.length == 1
-                ? archive.chapters.keys.single
-                : rootChapterId);
+        final chapter = ep == epubStartId && archive.epubPages != null
+            ? archive.chapters.keys.first
+            : ep ??
+                  (archive.chapters.length == 1
+                      ? archive.chapters.keys.single
+                      : rootChapterId);
         final images = archive.chapterImages[chapter];
         if (images == null || images.isEmpty) {
           return const Res.error('No images found in the archive chapter');
@@ -1835,17 +1865,22 @@ class RemoteLibraryEngine {
     }
 
     final memoryKey = jsonEncode([config.cacheKey, id]);
-    if (!forceRefresh) {
+    final changed = _state.changedEpubs.contains(memoryKey);
+    if (!forceRefresh && !changed) {
       final memoryCached = _snapshotCache[memoryKey];
       if (memoryCached != null &&
-          (summaryOnly || memoryCached.chaptersInspected)) {
+          (summaryOnly ||
+              memoryCached.chaptersInspected ||
+              memoryCached.archive?.epubCursor != null)) {
         return enqueueScrapeAndReturn(memoryCached);
       }
       final diskCached = await _cache.find(config.cacheKey, id);
       _ensureActive();
       final completedDuringRead = _snapshotCache[memoryKey];
       if (completedDuringRead != null &&
-          (summaryOnly || completedDuringRead.chaptersInspected)) {
+          (summaryOnly ||
+              completedDuringRead.chaptersInspected ||
+              completedDuringRead.archive?.epubCursor != null)) {
         return enqueueScrapeAndReturn(completedDuringRead);
       }
       if (diskCached?.isReady == true) {
@@ -1878,7 +1913,9 @@ class RemoteLibraryEngine {
       }
       if (!forceRefresh &&
           snapshot != null &&
-          (summaryOnly || snapshot.chaptersInspected)) {
+          (summaryOnly ||
+              snapshot.chaptersInspected ||
+              snapshot.archive?.epubCursor != null)) {
         return enqueueScrapeAndReturn(snapshot);
       }
       if (identical(_snapshotInFlight[memoryKey], inFlight)) {
@@ -1912,9 +1949,20 @@ class RemoteLibraryEngine {
           ? null
           : _RemoteComicSnapshot.fromJson(existing!.snapshot!);
       var aggregate = work ?? previousSnapshot?.work;
+      if (work == null &&
+          forceRefresh &&
+          aggregate != null &&
+          aggregate.volumes.any(
+            (v) =>
+                v.archive.readable &&
+                v.archive.eTag?.isNotEmpty != true &&
+                v.archive.modifiedAt == null,
+          )) {
+        aggregate = null;
+      }
       var workEntries = rootEntries;
       if (aggregate == null && id.startsWith(remoteComicWorkPrefix)) {
-        final restored = await _restoreWork(config, id);
+        final restored = await _restoreWork(config, id, refresh: forceRefresh);
         aggregate = restored.work;
         workEntries = restored.entries;
       }
@@ -1937,15 +1985,16 @@ class RemoteLibraryEngine {
               previousSnapshot: previousSnapshot,
               file: archiveFile,
               listVersionChanged:
+                  changed ||
                   summaryOnly &&
-                  existing != null &&
-                  remoteDirectory != null &&
-                  (existing.remoteETag?.isNotEmpty == true ||
-                      existing.remoteModifiedAt != null) &&
-                  !existing.hasSameRemoteVersion(
-                    eTag: remoteDirectory.eTag,
-                    modifiedAt: remoteDirectory.modifiedAt,
-                  ),
+                      existing != null &&
+                      remoteDirectory != null &&
+                      (existing.remoteETag?.isNotEmpty == true ||
+                          existing.remoteModifiedAt != null) &&
+                      !existing.hasSameRemoteVersion(
+                        eTag: remoteDirectory.eTag,
+                        modifiedAt: remoteDirectory.modifiedAt,
+                      ),
               rootEntries: rootEntries,
               preferredCover: preferredCover,
               cancelToken: cancelToken,
@@ -1976,34 +2025,32 @@ class RemoteLibraryEngine {
         final currentWork = current?.work;
         if (snapshot.work != null && currentWork != null) {
           snapshot.work!.retainIndexes(currentWork);
-          final sameVolumes = listEquals(
-            snapshot.work!.volumes
-                .map(
-                  (volume) => (
-                    volume.id,
-                    volume.archive.size,
-                    volume.archive.eTag,
-                    volume.archive.modifiedAt,
-                  ),
-                )
-                .toList(),
-            currentWork.volumes
-                .map(
-                  (volume) => (
-                    volume.id,
-                    volume.archive.size,
-                    volume.archive.eTag,
-                    volume.archive.modifiedAt,
-                  ),
-                )
-                .toList(),
-          );
+          // retainIndexes 仅复用版本已确认的卷，不能用两个缺失的校验值证明相同。
+          final volumes = snapshot.work!.volumes;
+          final sameVolumes =
+              volumes.length == currentWork.volumes.length &&
+              volumes.indexed.every((pair) {
+                final old = currentWork.volumes[pair.$1];
+                final next = pair.$2;
+                return old.id == next.id &&
+                    old.archive.matches(
+                      size: next.archive.size,
+                      eTag: next.archive.eTag,
+                      modifiedAt: next.archive.modifiedAt,
+                    );
+              });
           if (sameVolumes) {
             published = _RemoteComicSnapshot.fromJson(
               snapshot.toJson(),
               retainedWork: currentWork,
             );
           }
+        }
+        if (changed && !summaryOnly) _state.changedEpubs.remove(memoryKey);
+        if (published.archive?.epubCursor != null &&
+            previousSnapshot?.archive?.isInspected != true) {
+          _snapshotCache[memoryKey] = published;
+          return published;
         }
         final cachedComic = RemoteLibraryCachedComic(
           id: id,
@@ -2052,6 +2099,18 @@ class RemoteLibraryEngine {
   ) {
     final key = jsonEncode([config.cacheKey, archive.path, archive.version]);
     final account = _archiveAccount(config);
+    if (comicFileExtension(archive.path) == 'epub') {
+      // EPUB 的目录、描述和图片共用同一版本的读取器及响应校验值。
+      // 重新探测时隔离旧请求，即使文件同名、等长、没有校验值。
+      return _state.epubReaders[archive.epubCursor ??
+          archive] ??= _fileRangeReader(
+        config,
+        archive.path,
+        size: archive.size,
+        cache: account.cache,
+        cacheKey: '$key:${_nextEpubReader++}',
+      );
+    }
     return _state.archiveReaders.putIfAbsent(
       key,
       () => _fileRangeReader(
@@ -2063,6 +2122,8 @@ class RemoteLibraryEngine {
       ),
     );
   }
+
+  static int _nextEpubReader = 0;
 
   RemoteRangeReader _fileRangeReader(
     RemoteLibraryConfig config,
@@ -2318,6 +2379,7 @@ class RemoteLibraryEngine {
     _RemoteComicSnapshot snapshot,
     String volumeId, {
     CancelToken? cancelToken,
+    bool forceRefresh = false,
   }) async {
     if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
     final work = snapshot.work!;
@@ -2325,9 +2387,9 @@ class RemoteLibraryEngine {
     if (volume == null) {
       throw const FormatException('Comic volume is unavailable');
     }
-    if (volume.archive.isInspected) return volume.archive;
+    if (volume.archive.readable && !forceRefresh) return volume.archive;
     final state = _state;
-    final key = jsonEncode([config.cacheKey, work.id, volumeId]);
+    final key = (config.cacheKey, work, volumeId, volume.archive.version);
     final pending = state.workVolumeLoads[key];
     if (pending != null) {
       pending.context.promote(RemoteReadContext.current.priority);
@@ -2354,10 +2416,12 @@ class RemoteLibraryEngine {
           snapshot,
           volumeId,
           cancelToken: cancelToken,
+          forceRefresh: forceRefresh,
         );
       }
     }
     final context = RemoteReadContext.current;
+    final original = volume.archive;
     final future = context.run(() async {
       final member = await _buildArchiveSnapshot(
         config,
@@ -2365,6 +2429,7 @@ class RemoteLibraryEngine {
         summaryOnly: false,
         scrapeMetadata: false,
         previousArchive: volume.archive,
+        listVersionChanged: forceRefresh && volume.archive.epubCursor != null,
         cancelToken: cancelToken,
       );
       _ensureActive();
@@ -2375,12 +2440,16 @@ class RemoteLibraryEngine {
         final cached = (await _cache.find(config.cacheKey, work.id))!;
         _ensureActive();
         final current = _snapshotCache[memoryKey];
-        if (!identical(current?.work, work)) {
+        if (!identical(current?.work, work) ||
+            !identical(volume.archive, original)) {
           throw const FormatException(
             'Comic volumes changed. Reopen the comic',
           );
         }
         volume.archive = member.archive!;
+        if (volume.archive.epubCursor != null && !original.isInspected) {
+          return volume.archive;
+        }
         await _cache.upsertSnapshot(
           config.cacheKey,
           RemoteLibraryCachedComic(
@@ -2515,10 +2584,23 @@ class RemoteLibraryEngine {
         if (token.isCancelled) throw token.cancelError!;
         if (state.disposed) throw StateError('Remote Library is closed');
         final reader = _archiveReader(config, archive);
-        archive = await archive.inspect(
-          (offset, length) => reader.read(offset, length, cancelToken: token),
-          cancelToken: token,
-        );
+        if (comicFileExtension(path) == 'epub') {
+          // 沿用正在等待的封面/详情任务的上下文，以便前台提升优先级。
+          // 后续推进使用各自的取消信号，不绑定首次加载者的生命周期。
+          archive = await archive.openEpub(
+            (offset, length) => reader.read(
+              offset,
+              length,
+              cancelToken: RemoteReadContext.current.cancelToken ?? token,
+            ),
+          );
+          state.epubReaders[archive.epubCursor ?? archive] = reader;
+        } else {
+          archive = await archive.inspect(
+            (offset, length) => reader.read(offset, length, cancelToken: token),
+            cancelToken: token,
+          );
+        }
         if (token.isCancelled) throw token.cancelError!;
       } on RemotePdfFullDownloadRequired {
         archive = RemoteArchiveComic(
@@ -2551,11 +2633,18 @@ class RemoteLibraryEngine {
       siblings,
       fileName: target.fileName,
       pageCount: archive.pageCount,
+      pendingEpub: archive.epubCursor != null,
       fallback:
           archive.embeddedMetadata ??
           ComicMetaData(title: target.title, author: '', tags: const []),
     );
-    if (sidecar != null) archive = archive.withMetadata(sidecar);
+    if (sidecar != null) {
+      final reader = _state.epubReaders[archive.epubCursor ?? archive];
+      archive = archive.withMetadata(sidecar);
+      if (reader != null) {
+        _state.epubReaders[archive.epubCursor ?? archive] = reader;
+      }
+    }
     var metadataPresent = sidecarPresent || archive.embeddedMetadata != null;
     var status = metadataPresent
         ? 'notNeeded'
@@ -2660,6 +2749,8 @@ class RemoteLibraryEngine {
   ) async {
     final config = _config;
     late final RemoteArchiveComic archive;
+    late final String comicId;
+    RemoteComicVolume? volume;
     late final ({String path, String version, String? entry}) key;
     if (imageKey.startsWith(remoteComicWorkImagePrefix)) {
       final workKey = RemoteComicWork.parseImageKey(imageKey);
@@ -2668,6 +2759,8 @@ class RemoteLibraryEngine {
         workKey.work,
         cancelToken: token,
       );
+      comicId = workKey.work;
+      volume = snapshot.work!.volume(workKey.volume);
       archive = await _loadWorkVolume(
         config,
         snapshot,
@@ -2686,6 +2779,7 @@ class RemoteLibraryEngine {
           : path.startsWith(anchor)
           ? path.substring(anchor.length)
           : path;
+      comicId = id;
       final snapshot = await _loadSnapshot(config, id, cancelToken: token);
       final indexed = snapshot.archive;
       if (indexed == null) {
@@ -2697,7 +2791,7 @@ class RemoteLibraryEngine {
     if (archive.requiresFullDownload) {
       throw const RemotePdfFullDownloadRequired();
     }
-    if (!archive.isInspected ||
+    if (!archive.readable ||
         (key.entry != null && key.version != archive.version)) {
       throw const FormatException(
         'Remote archive changed. Refresh the comic library',
@@ -2737,6 +2831,12 @@ class RemoteLibraryEngine {
         entry,
         (offset, length) => reader.read(offset, length, cancelToken: token),
       );
+    } on RemoteStorageException catch (error) {
+      if (error.code == 'remote_file_changed' &&
+          comicFileExtension(archive.path) == 'epub') {
+        await _invalidateEpub(config, comicId, archive, volume);
+      }
+      rethrow;
     } finally {
       state.archiveTokens.remove(token);
     }

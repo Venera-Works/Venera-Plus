@@ -478,14 +478,23 @@ class ComicChapters {
 
   final Map<String, Map<String, String>>? _groupedChapters;
 
+  /// 临时阅读入口不代表已确认的章节目录，不可用于历史重映射或追更。
+  final bool isPending;
+
+  const ComicChapters.pending(Map<String, String> this._chapters)
+    : isPending = true,
+      _groupedChapters = null;
+
   /// Create a ComicChapters object with a flat map
   const ComicChapters(Map<String, String> this._chapters)
-    : _groupedChapters = null;
+    : isPending = false,
+      _groupedChapters = null;
 
   /// Create a ComicChapters object with a grouped map
   const ComicChapters.grouped(
     Map<String, Map<String, String>> this._groupedChapters,
-  ) : _chapters = null;
+  ) : isPending = false,
+      _chapters = null;
 
   factory ComicChapters.fromJson(dynamic json) {
     if (json is! Map) throw ArgumentError("Invalid json type");
@@ -511,8 +520,8 @@ class ComicChapters {
     }
   }
 
-  static fromJsonOrNull(dynamic json) {
-    if (json == null) return null;
+  static ComicChapters? fromJsonOrNull(dynamic json) {
+    if (json == null || json is ComicChapters) return json as ComicChapters?;
     return ComicChapters.fromJson(json);
   }
 

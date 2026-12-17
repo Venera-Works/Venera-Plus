@@ -87,7 +87,7 @@ class RemoteComicWork {
   };
 
   String imageKey(RemoteComicVolume volume, [String? entry]) =>
-      '$remoteComicWorkImagePrefix${base64Url.encode(utf8.encode(jsonEncode([id, volume.id, volume.archive.isInspected ? volume.archive.imageKey(entry) : null])))}';
+      '$remoteComicWorkImagePrefix${base64Url.encode(utf8.encode(jsonEncode([id, volume.id, volume.archive.readable ? volume.archive.imageKey(entry) : null])))}';
 
   static ({String work, String volume, String? image}) parseImageKey(
     String key,

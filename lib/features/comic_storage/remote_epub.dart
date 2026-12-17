@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -29,6 +30,22 @@ class RemoteEpubIndex {
       : _rasterMediaExtensions[_mediaTypes[name]] ?? '';
 
   static Future<RemoteEpubIndex> read({
+    required RemoteZipIndex zip,
+    required ZipRangeRead read,
+    String fallbackTitle = 'EPUB',
+  }) async {
+    final cursor = await open(
+      zip: zip,
+      read: read,
+      fallbackTitle: fallbackTitle,
+    );
+    while (!cursor.complete) {
+      await cursor.advance();
+    }
+    return cursor.finish();
+  }
+
+  static Future<RemoteEpubCursor> open({
     required RemoteZipIndex zip,
     required ZipRangeRead read,
     String fallbackTitle = 'EPUB',
@@ -104,7 +121,7 @@ class RemoteEpubIndex {
       }
       spineItems.add(item);
     }
-    await reader.prefetchDocuments(
+    reader.planDocuments(
       spineItems
           .where(
             (item) =>
@@ -113,54 +130,6 @@ class RemoteEpubIndex {
           )
           .map((item) => item.name),
     );
-    final sections = <_Section>[];
-    for (final item in spineItems) {
-      final images = (await _itemPages(
-        reader,
-        item,
-        mediaTypes,
-      )).where((image) => image != cover).toList();
-      if (images.isNotEmpty) {
-        final label = labels[item.name];
-        sections.add(
-          _Section(
-            images,
-            label != null && !_isPageMarker(label) && !_isGeneratorCredit(label)
-                ? label
-                : null,
-          ),
-        );
-      }
-    }
-    final pages = sections.expand((section) => section.pages).toList();
-    if (pages.isEmpty) {
-      throw const FormatException('EPUB contains no supported image pages');
-    }
-    final chapters = <ComicChapter>[];
-    if (sections.where((section) => section.label != null).length >= 2) {
-      var nextPage = 1;
-      var start = 1;
-      String? chapterTitle;
-      for (final section in sections) {
-        if (section.label != null || chapterTitle == null) {
-          if (chapterTitle != null) {
-            chapters.add(
-              ComicChapter(
-                title: chapterTitle,
-                start: start,
-                end: nextPage - 1,
-              ),
-            );
-          }
-          chapterTitle = section.label ?? title;
-          start = nextPage;
-        }
-        nextPage += section.pages.length;
-      }
-      chapters.add(
-        ComicChapter(title: chapterTitle!, start: start, end: pages.length),
-      );
-    }
     final result = ComicMetaData(
       title: title,
       author: metadata == null ? '' : _texts(metadata, 'creator').join(', '),
@@ -170,19 +139,141 @@ class RemoteEpubIndex {
       description: metadata == null
           ? ''
           : _firstText(metadata, 'description') ?? '',
+    );
+    return RemoteEpubCursor._(
+      reader,
+      spineItems,
+      mediaTypes,
+      cover,
+      result,
+      opfTitle?.isNotEmpty == true,
+      {
+        for (final entry in labels.entries)
+          if (!_isPageMarker(entry.value) && !_isGeneratorCredit(entry.value))
+            entry.key: entry.value,
+      },
+    );
+  }
+}
+
+/// 每次只推进一个线性条目。完整校验该文档后才追加页面，失败时可重试原位置。
+class RemoteEpubCursor {
+  RemoteEpubCursor._(
+    this._reader,
+    this._items,
+    this._mediaTypes,
+    this.cover,
+    this.metadata,
+    this._hasTitle,
+    this._labels,
+  );
+
+  final _EpubReader _reader;
+  final List<_ManifestItem> _items;
+  final Map<String, String> _mediaTypes;
+  final String? cover;
+  final ComicMetaData metadata;
+  final bool _hasTitle;
+  final Map<String, String> _labels;
+  final _pages = <String>[];
+  final _starts = <({int offset, String title})>[];
+  var _position = 0;
+  var _labelCount = 0;
+
+  late final List<String> pages = UnmodifiableListView(_pages);
+  bool get complete => _position == _items.length;
+
+  // 至少两个有效标签才能形成章节。此前只允许进入正文起点。
+  late final bool mayHaveChapters =
+      _items.where((item) => _labels.containsKey(item.name)).take(2).length ==
+      2;
+
+  List<String> get navigationTitles =>
+      _labelCount < 2 ? const [] : [for (final start in _starts) start.title];
+
+  int get confirmedChapterCount => _labelCount < 2 ? 0 : _starts.length;
+
+  /// 首个标签前的引言是否独立成章，要等第二个有效标签确认。
+  ({int start, int? end})? chapter(int index) {
+    if (_labelCount < 2) {
+      if (index != 0) return null;
+      return (start: 0, end: null);
+    }
+    final start = _starts.elementAtOrNull(index);
+    if (start == null) return null;
+    return (
+      start: start.offset,
+      end: _starts.elementAtOrNull(index + 1)?.offset,
+    );
+  }
+
+  int get confirmedLength =>
+      !complete && _labelCount == 1 && _starts.length == 2
+      ? _starts.last.offset
+      : _pages.length;
+
+  Future<void> advance() async {
+    if (complete) return;
+    final item = _items[_position];
+    final images = (await _itemPages(
+      _reader,
+      item,
+      _mediaTypes,
+    )).where((image) => image != cover).toList();
+    if (images.isNotEmpty) {
+      final label = _labels[item.name];
+      if (label != null) _labelCount++;
+      if (label != null || _pages.isEmpty) {
+        _starts.add((offset: _pages.length, title: label ?? metadata.title));
+      }
+      _pages.addAll(images);
+    }
+    _position++;
+  }
+
+  Future<void> readFirst() async {
+    while (!complete && _pages.isEmpty) {
+      await advance();
+    }
+  }
+
+  /// 仅供详情页解析同一批已到达的小型目录，封面和首读不等此操作。
+  bool get hasSmallBufferedTail =>
+      _items.length - _position <= 8 &&
+      _items.skip(_position).every((item) => _reader.inMemory(item.name));
+
+  RemoteEpubIndex finish() {
+    if (!complete) throw StateError('EPUB index is incomplete');
+    if (_pages.isEmpty) {
+      throw const FormatException('EPUB contains no supported image pages');
+    }
+    final chapters = [
+      if (_labelCount >= 2)
+        for (var i = 0; i < _starts.length; i++)
+          ComicChapter(
+            title: _starts[i].title,
+            start: _starts[i].offset + 1,
+            end: _starts.elementAtOrNull(i + 1)?.offset ?? _pages.length,
+          ),
+    ];
+    final result = ComicMetaData(
+      title: metadata.title,
+      author: metadata.author,
+      tags: metadata.tags,
+      description: metadata.description,
       chapters: chapters.isEmpty ? null : chapters,
     );
-    result.validateChapterRanges(pageCount: pages.length);
+    result.validateChapterRanges(pageCount: _pages.length);
     return RemoteEpubIndex._(
       result,
-      pages,
-      cover ?? pages.first,
-      opfTitle?.isNotEmpty == true ||
+      _pages,
+      cover ?? _pages.first,
+      _hasTitle ||
           result.author.isNotEmpty ||
           result.tags.isNotEmpty ||
           result.description.isNotEmpty ||
           chapters.isNotEmpty,
-      mediaTypes,
+      _mediaTypes,
     );
   }
 }
@@ -232,7 +323,12 @@ class _EpubReader {
     return file;
   }
 
-  Future<void> prefetchDocuments(Iterable<String> names) async {
+  final _batches = <String, List<RemoteZipEntry>>{};
+  bool inMemory(String name) =>
+      _documents.containsKey(name) || _prefetched.containsKey(name);
+
+  // 先检查整个目录的资源预算，只在请求对应文档时读取所在的连续区间。
+  void planDocuments(Iterable<String> names) {
     final pending = names
         .where((name) => !_documents.containsKey(name))
         .toSet();
@@ -243,8 +339,7 @@ class _EpubReader {
     final ordered = zip.entries.toList()
       ..sort((a, b) => a.localHeaderOffset.compareTo(b.localHeaderOffset));
     const maxRangeBytes = 2 * 1024 * 1024;
-    const maxPrefetchBytes = 16 * 1024 * 1024;
-    var prefetchedBytes = 0;
+    var remaining = 16 * 1024 * 1024;
     for (var i = 0; i < ordered.length - 1; i++) {
       final first = ordered[i];
       if (!pending.contains(first.name)) continue;
@@ -255,30 +350,38 @@ class _EpubReader {
               maxRangeBytes) {
         end++;
       }
-      // The next local header bounds the batch without including its payload.
       final length = ordered[end].localHeaderOffset - first.localHeaderOffset;
       if (length <= 0 || length > maxRangeBytes) continue;
-      if (length > maxPrefetchBytes - prefetchedBytes) break;
-      final bytes = await read(first.localHeaderOffset, length);
-      if (bytes.length != length) {
-        throw const FormatException('Truncated EPUB control range response');
-      }
-      prefetchedBytes += length;
+      if (length > remaining) break;
+      remaining -= length;
+      final batch = ordered.sublist(i, end + 1);
       for (var j = i; j < end; j++) {
-        final offset = ordered[j].localHeaderOffset;
-        _prefetched[ordered[j].name] = (
-          offset: offset,
-          // Exact entry buffers keep ZIP decode isolates from copying a batch.
-          bytes: Uint8List.fromList(
-            Uint8List.sublistView(
-              bytes,
-              offset - first.localHeaderOffset,
-              ordered[j + 1].localHeaderOffset - first.localHeaderOffset,
-            ),
-          ),
-        );
+        _batches[ordered[j].name] = batch;
       }
       i = end - 1;
+    }
+  }
+
+  Future<void> _readBatch(List<RemoteZipEntry> batch) async {
+    final first = batch.first.localHeaderOffset;
+    final length = batch.last.localHeaderOffset - first;
+    final bytes = await read(first, length);
+    if (bytes.length != length) {
+      throw const FormatException('Truncated EPUB control range response');
+    }
+    for (var j = 0; j < batch.length - 1; j++) {
+      final offset = batch[j].localHeaderOffset;
+      _prefetched[batch[j].name] = (
+        offset: offset,
+        bytes: Uint8List.fromList(
+          Uint8List.sublistView(
+            bytes,
+            offset - first,
+            batch[j + 1].localHeaderOffset - first,
+          ),
+        ),
+      );
+      _batches.remove(batch[j].name);
     }
   }
 
@@ -286,6 +389,8 @@ class _EpubReader {
     final cached = _documents[name];
     if (cached != null) return cached;
     final file = _reserveDocument(name);
+    final batch = _batches[name];
+    if (batch != null) await _readBatch(batch);
     final prefetched = _prefetched.remove(name);
     final bytes = await zip.readEntry(
       file,
@@ -355,12 +460,6 @@ class _ManifestItem {
   final String name;
   final String mediaType;
   final Set<String> properties;
-}
-
-class _Section {
-  const _Section(this.pages, this.label);
-  final List<String> pages;
-  final String? label;
 }
 
 final _pageMarkerPattern = RegExp(

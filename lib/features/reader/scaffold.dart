@@ -23,6 +23,8 @@ import 'package:venera_plus/features/reader/gesture.dart';
 import 'package:venera_plus/features/reader/images.dart';
 import 'package:venera_plus/features/reader/orientation.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
+import 'package:venera_plus/features/remote_library/remote_library.dart'
+    show epubStartId;
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -56,6 +58,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   final _pageChanges = ValueNotifier(0);
 
   final _imageFavorites = <(String, int, int), ImageFavorite>{};
+  final _pendingFavorites = <(List<String>, int, int), Object>{};
 
   final EInkRefreshController _eInkRefreshController = EInkRefreshController();
 
@@ -110,6 +113,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         }
       });
     }
+    _pendingFavorites.clear();
     ImageFavoriteManager().removeListener(_reloadImageFavorites);
     _pageChanges.dispose();
     _eInkRefreshController.dispose();
@@ -394,13 +398,18 @@ class ReaderScaffoldState extends State<ReaderScaffold>
 
   bool isLiked([ReaderImageReference? image]) {
     final reader = context.reader;
-    return canUncollectImageFavorite(
-      _imageFavorites[(
-        image?.eid ?? reader.eid,
-        image?.chapter ?? reader.chapter,
-        image?.page ?? reader.sourceImagePageForCurrentReaderPage(),
-      )],
-    );
+    final chapter = image?.chapter ?? reader.chapter;
+    final page = image?.page ?? reader.sourceImagePageForCurrentReaderPage();
+    final images = reader.images;
+    if (images != null &&
+        _pendingFavorites.containsKey((images, chapter, page))) {
+      return true;
+    }
+    final id =
+        reader.widget.chapters?.isPending == true && image?.eid == epubStartId
+        ? reader.eid
+        : image?.eid ?? reader.eid;
+    return canUncollectImageFavorite(_imageFavorites[(id, chapter, page)]);
   }
 
   void _reloadImageFavorites() {
@@ -432,13 +441,51 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     if (images == null ||
         images.isEmpty ||
         page == null ||
-        selection.eid != reader.eid ||
         chapter != reader.chapter) {
+      return null;
+    }
+    if (reader.widget.chapters?.isPending == true) {
+      if (selection.cid != reader.cid ||
+          reader.isLoading ||
+          images.elementAtOrNull(page - 1) != selection.imageKey) {
+        return null;
+      }
+      final key = (images, chapter, page);
+      if (_pendingFavorites.remove(key) != null) {
+        update();
+        return false;
+      }
+      if (reader.resolvingEpubIdentity) {
+        final operation = Object();
+        _pendingFavorites[key] = operation;
+        update();
+        return reader.resolveEpubChapter(chapter).then<bool?>((resolved) {
+          if (!mounted || _pendingFavorites[key] != operation) return null;
+          _pendingFavorites.remove(key);
+          update();
+          if (!resolved ||
+              !reader.mounted ||
+              !identical(reader, context.reader) ||
+              reader.isLoading ||
+              reader.chapter != chapter ||
+              !identical(reader.images, images) ||
+              reader.resolvingEpubIdentity ||
+              images.elementAtOrNull(page - 1) != selection.imageKey) {
+            return null;
+          }
+          return toggleImageFavorite(selection);
+        });
+      }
+    }
+    final eid = reader.eid;
+    if (selection.eid != eid &&
+        !(reader.widget.chapters?.isPending == true &&
+            selection.eid == epubStartId)) {
       return null;
     }
     final sourceKey = reader.sourceKey;
     final chapterTitle = reader.chapterTitle ?? 'Full comic'.tl;
-    final coordinates = (selection.eid, chapter, page);
+    final coordinates = (eid, chapter, page);
     bool save(String imageKey, String? firstImageKey) {
       final manager = ImageFavoriteManager();
       final comic =
@@ -460,7 +507,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         page,
         imageKey,
         false,
-        selection.eid,
+        eid,
         reader.cid,
         chapter,
         sourceKey,
@@ -730,8 +777,9 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     if (epName.length > 8) {
       epName = "${epName.substring(0, 8)}...";
     }
-    var pageText = "${context.reader.page}/${context.reader.maxPage}";
-    var text = context.reader.widget.chapters != null
+    final total = context.reader.hasMoreImages ? '…' : context.reader.maxPage;
+    var pageText = "${context.reader.page}/$total";
+    var text = context.reader.currentChapters != null
         ? "$epName : $pageText"
         : pageText;
 
@@ -984,7 +1032,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
 
   bool shouldShowChapterComments() {
     // Check if chapters exist
-    if (context.reader.widget.chapters == null) return false;
+    if (context.reader.currentChapters == null) return false;
 
     // Check if setting is enabled
     var showChapterComments = appdata.settings.getReaderSetting(
@@ -1005,7 +1053,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     var source = ComicSource.find(context.reader.type.sourceKey);
     if (source == null) return;
 
-    var chapters = context.reader.widget.chapters;
+    var chapters = context.reader.currentChapters;
     if (chapters == null) return;
 
     var chapterIndex = context.reader.chapter - 1;
@@ -1025,7 +1073,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   Widget buildEpChangeButton() {
-    if (context.reader.widget.chapters == null) return const SizedBox.shrink();
+    if (context.reader.currentChapters == null) return const SizedBox.shrink();
 
     final colors = context.colorScheme;
     final borderRadius = BorderRadius.circular(16);

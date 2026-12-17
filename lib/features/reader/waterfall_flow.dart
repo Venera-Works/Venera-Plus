@@ -126,6 +126,11 @@ class WaterfallChapterFlow {
     return segment.images.length;
   }
 
+  void replaceLast(WaterfallChapterSegment segment) {
+    assert(segment.chapter == lastChapter);
+    _segments.last = segment;
+  }
+
   void reset(WaterfallChapterSegment segment) {
     _segments
       ..clear()

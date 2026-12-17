@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:venera_plus/features/comic_source/comic_source.dart'
+    show ComicDetails;
+
 enum ComicUpdateCheckStatus { updated, unchanged, baseline, unknown }
 
 String _encodeUnique(String chapterId) => jsonEncode(['u', chapterId]);
@@ -59,6 +62,16 @@ class ComicUpdateSnapshot {
     required this.occurrences,
     required this.hasReliableChapters,
   });
+  static ComicUpdateSnapshot? fromDetails(ComicDetails details) {
+    if (details.chapters?.isPending == true) return null;
+    return ComicUpdateSnapshot.fromChapters(
+      details.chapters?.toJson(),
+      updateTime: details.findUpdateTime(),
+      maxPage: details.maxPage,
+      chapterPageCounts: details.chapterPageCounts,
+    );
+  }
+
   factory ComicUpdateSnapshot.fromChapters(
     Map<String, dynamic>? chapters, {
     String? updateTime,
