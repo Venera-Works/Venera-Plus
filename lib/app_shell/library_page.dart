@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/appbar.dart';
@@ -238,27 +239,138 @@ class LibraryPageState extends State<LibraryPage>
       body: Builder(
         builder: (context) {
           final nestedController = PrimaryScrollController.of(context);
-          return TabBarView(
+          final behavior = ScrollConfiguration.of(context);
+          final tabs = TabBarView(
             controller: _tabController,
             children: [
               for (final section in _sections)
-                PrimaryScrollController.none(
-                  child: KeepAliveView(
-                    key: ValueKey('library_section_${section.name}'),
-                    isActive: widget.isActive && _currentSection == section,
-                    isVisible: widget.isActive,
-                    child: NestedScrollScope(
-                      controller: nestedController,
+                ScrollConfiguration(
+                  behavior: behavior,
+                  child: PrimaryScrollController.none(
+                    child: KeepAliveView(
+                      key: ValueKey('library_section_${section.name}'),
                       isActive: widget.isActive && _currentSection == section,
-                      child: _buildSectionWidget(section),
+                      isVisible: widget.isActive,
+                      child: NestedScrollScope(
+                        controller: nestedController,
+                        isActive: widget.isActive && _currentSection == section,
+                        child: _buildSectionWidget(section),
+                      ),
                     ),
                   ),
                 ),
             ],
+          );
+          final direction = Directionality.of(context);
+          return RawGestureDetector(
+            gestures: {
+              if (widget.isActive && ModalRoute.isCurrentOf(context) != false)
+                _LibrarySwipeRecognizer:
+                    GestureRecognizerFactoryWithHandlers<
+                      _LibrarySwipeRecognizer
+                    >(
+                      () => _LibrarySwipeRecognizer(_tabController),
+                      (recognizer) => recognizer.direction = direction,
+                    ),
+            },
+            // 仅移除分页器的触屏拖动，分栏内的列表仍使用原有滚动配置。
+            child: ScrollConfiguration(
+              behavior: behavior.copyWith(
+                dragDevices: {...behavior.dragDevices}
+                  ..remove(PointerDeviceKind.touch),
+              ),
+              child: tabs,
+            ),
           );
         },
       ),
     );
     return MouseDragScrollRegion(child: libraryView);
   }
+}
+
+class _LibrarySwipeRecognizer extends PrimaryPointerGestureRecognizer {
+  _LibrarySwipeRecognizer(this.controller)
+    : super(
+        supportedDevices: const {PointerDeviceKind.touch},
+        preAcceptSlopTolerance: null,
+        postAcceptSlopTolerance: null,
+      ) {
+    controller.addListener(_onTabChanged);
+  }
+
+  final TabController controller;
+  late TextDirection direction;
+  int? _startIndex;
+  bool _horizontal = false;
+
+  bool get _settled => !controller.indexIsChanging && controller.offset == 0;
+
+  void _onTabChanged() {
+    final index = _startIndex;
+    if (index != null &&
+        (controller.indexIsChanging || controller.index != index)) {
+      _cancel();
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.removeListener(_onTabChanged);
+    super.dispose();
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    if (event.pointer != primaryPointer || !_settled) {
+      _cancel();
+      return;
+    }
+    _startIndex = controller.index;
+    _horizontal = false;
+  }
+
+  void _cancel() {
+    // 即使已经赢得竞争，第二根手指也要使本次滑动失效。
+    _startIndex = null;
+    resolve(GestureDisposition.rejected);
+  }
+
+  @override
+  void handlePrimaryPointer(PointerEvent event) {
+    final index = _startIndex;
+    if (index == null) return;
+    if (event is PointerCancelEvent || !_settled || controller.index != index) {
+      _cancel();
+      return;
+    }
+
+    final delta = event.position - initialPosition!.global;
+    if (event is PointerMoveEvent && !_horizontal) {
+      if (delta.distance < 24) return;
+      if (delta.dx.abs() < 2 * delta.dy.abs()) {
+        _cancel();
+        return;
+      }
+      _horizontal = true;
+      resolve(GestureDisposition.accepted);
+    } else if (event is PointerUpEvent && _horizontal && delta.dx.abs() >= 60) {
+      final forward = (delta.dx < 0) == (direction == TextDirection.ltr);
+      final target = index + (forward ? 1 : -1);
+      if (target >= 0 && target < controller.length) {
+        _startIndex = null;
+        controller.animateTo(target);
+      }
+    }
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _cancel();
+    super.didStopTrackingLastPointer(pointer);
+  }
+
+  @override
+  String get debugDescription => 'library swipe';
 }
