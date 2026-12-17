@@ -8,6 +8,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/appdata_sync_policy.dart';
 import 'package:venera_plus/foundation/sync_records.dart' show syncValuesEqual;
+import 'package:venera_plus/foundation/translations.dart';
 
 import 'models.dart';
 import 'openlist_authorization.dart';
@@ -689,7 +690,12 @@ class RemoteStorageAccounts with ChangeNotifier {
         try {
           if (initializationError != null) throw initializationError;
           if (_pendingNativeAccounts.containsKey(account.id)) {
-            await _registerPendingNativeAccount(rpc, account.id);
+            // 改名只保存本机资料。首次测试或读取先从独立同步通道核对授权。
+            if (changed ||
+                previous == null ||
+                !_isVersionAlignment(_pendingData[account.id])) {
+              await _registerPendingNativeAccount(rpc, account.id);
+            }
           } else if (!versioned) {
             await _saveNativeAccount(rpc, account);
           }
@@ -1015,12 +1021,14 @@ class RemoteStorageAccounts with ChangeNotifier {
     final binding = openListBinding(id);
     final revision = _revisions[id] ?? 0;
     final session = _session;
+    final prior = _pendingData[id];
     final candidate = await readLatestAuthorization?.call(local);
     final latest = account(id);
     if (session != _session ||
         latest?.authUnconfirmed != local.authUnconfirmed ||
         latest?.authExchangeId != local.authExchangeId ||
         latest?.authExchangeSettled != local.authExchangeSettled ||
+        !syncValuesEqual(prior, _pendingData[id]) ||
         !_canCheckBaidu(id) ||
         openListBinding(id) != binding ||
         !syncValuesEqual(account(id)?.authorization, local.authorization) ||
@@ -1055,16 +1063,21 @@ class RemoteStorageAccounts with ChangeNotifier {
     final next = candidate.authorization;
     final before = _grant(local.driver, current);
     final after = _grant(local.driver, next);
+    final successor = compareAuthorizationHistory(current, next) == 1;
     if (before == null ||
         after == null ||
         before == after ||
         before.client != after.client ||
         _tokenUpdatedAt(next) == 0 ||
-        (compareAuthorizationHistory(current, next) != 1 &&
+        (!successor &&
             (_tokenUpdatedAt(next) <= _tokenUpdatedAt(current) ||
                 (current.containsKey('auth_version') &&
                     next.containsKey('auth_version'))))) {
       return false;
+    }
+    if (_isVersionAlignment(prior) && !successor) {
+      // 更晚的旧快照不能证明旧令牌是否仍可兑换，也不能取代已有版本。
+      throw _conflict;
     }
     // 快照只能提供凭据，不能改变本机目录、刷新地址、回调和客户端配置。
     final auth = Map<String, dynamic>.of(current)
@@ -1104,7 +1117,11 @@ class RemoteStorageAccounts with ChangeNotifier {
       _ambiguous.remove(id);
       appdata.settings[appdataPendingOpenListAccountsKey] = {
         ..._pendingData,
-        id: {'aliases': aliases.toList(), 'expected': revision},
+        id: {
+          if (_isVersionAlignment(prior)) ..._alignmentIntent(local, prior),
+          'aliases': aliases.toList(),
+          'expected': revision,
+        },
       };
       await appdata.saveData(false);
       return true;
@@ -1270,19 +1287,31 @@ class RemoteStorageAccounts with ChangeNotifier {
     )) {
       throw _uncertain;
     }
-    if (_protocol &&
-        accounts.any(
-          (value) =>
-              (!_openListReady && _isTokenAccount(value)) ||
-              _pendingNativeWrites.containsKey(value.id) ||
-              _recoveries.containsKey(value.id) ||
-              _unpersisted.contains(value.id) ||
-              _ambiguous.contains(value.id) ||
-              (_requested[value.id] ?? 0) > (_revisions[value.id] ?? 0) ||
-              (_pendingData[value.id] is Map &&
-                  _pendingData[value.id]['manual'] == true),
-        )) {
-      throw openListRpcError({'code': 'auth_persist_failed'}, structured: true);
+    if (!_protocol) return;
+    for (final value in accounts) {
+      final id = value.id;
+      final pending = _pendingData[id];
+      final unsaved =
+          (!_openListReady && _isTokenAccount(value)) ||
+          _pendingNativeWrites.containsKey(id) ||
+          _recoveries.containsKey(id) ||
+          _unpersisted.contains(id) ||
+          (_requested[id] ?? 0) > (_revisions[id] ?? 0) ||
+          (pending is Map && pending['manual'] == true);
+      if (!unsaved && !_ambiguous.contains(id)) continue;
+      // 只展示已知驱动，账号名称、ID 和内核返回的原文可能含有私人信息。
+      final provider = openListSupportedDrivers.contains(value.driver)
+          ? value.driver.tl
+          : 'OpenList';
+      throw RemoteStorageException(
+        unsaved
+            ? 'Could not save @provider authorization. Try syncing again later.'
+                  .tlParams({'provider': provider})
+            : '@provider authorization versions conflict. Check the account before syncing.'
+                  .tlParams({'provider': provider}),
+        code: unsaved ? 'auth_persist_failed' : 'auth_conflict',
+        structured: true,
+      );
     }
   }
 
@@ -1316,7 +1345,8 @@ class RemoteStorageAccounts with ChangeNotifier {
         if (driver != null &&
             drivers.containsKey(id) &&
             driver != drivers[id]) {
-          if (pending.values.any((ids) => ids.contains(id))) {
+          if (_isVersionAlignment(_pendingData[id]) ||
+              pending.values.any((ids) => ids.contains(id))) {
             throw _conflict;
           }
           continue;
@@ -1355,6 +1385,7 @@ class RemoteStorageAccounts with ChangeNotifier {
       return;
     }
     final pending = _pendingNativeAccounts;
+    final alignments = <String, Map>{};
     var rotated = false;
     final updated = accounts.map((item) {
       final source = sources[item.id];
@@ -1376,7 +1407,28 @@ class RemoteStorageAccounts with ChangeNotifier {
       final addition = mount?.addition;
       if (_protocol && _isTokenAccount(item)) {
         final id = item.id;
+        final attempt = _pendingData[id];
+        final aligning = _isVersionAlignment(attempt);
+        if (aligning && !item.authUnconfirmed) {
+          // 别名可能是本机唯一实际挂载。即使目标 ID 尚不存在，也需在导出前核对。
+          for (final alias in pending[id] ?? const <String>{}) {
+            final other = additions[alias];
+            if (other == null) continue;
+            if (!_matchesAlignmentSource(item, other, attempt)) {
+              if (!other.persisted) _unpersisted.add(id);
+              _ambiguous.add(id);
+              return item;
+            }
+          }
+        }
         if (mount == null) {
+          if (aligning && !item.authUnconfirmed) {
+            if (attempt['allowCreate'] == true && !_revisions.containsKey(id)) {
+              _ambiguous.remove(id);
+            } else {
+              _ambiguous.add(id);
+            }
+          }
           if (!item.authUnconfirmed &&
               !_revisions.containsKey(id) &&
               !exportOnly) {
@@ -1392,9 +1444,34 @@ class RemoteStorageAccounts with ChangeNotifier {
         }
         _observations[id] = sequence;
         final wasPending = pending.containsKey(id);
-        final attempt = _pendingData[id];
         final manual = attempt is Map && attempt['manual'] == true;
         final expected = attempt is Map ? attempt['expected'] : null;
+        final legacySource = !mount.addition.containsKey('auth_version');
+        final matchesSource =
+            (aligning || !wasPending && legacySource) &&
+            _matchesAlignmentSource(item, mount, attempt);
+        if (aligning &&
+            mount.persisted &&
+            !item.authUnconfirmed &&
+            !matchesSource) {
+          _ambiguous.add(id);
+          return item;
+        }
+        // 导出只登记本机意图。重复观察和重启必须重新核对挂载，不能将该意图
+        // 当成手动换绑许可，也不把补齐历史视为一次令牌轮换。
+        if (legacySource &&
+            matchesSource &&
+            !binding.retry &&
+            !_recoveries.containsKey(id)) {
+          _revisions[id] = mount.revision;
+          _ambiguous.remove(id);
+          if (!wasPending) {
+            _trackPersistence(id, mount);
+            pending[id] = {};
+            alignments[id] = _alignmentIntent(item);
+          }
+          return item;
+        }
         if (wasPending &&
             manual &&
             mount.revision == expected &&
@@ -1435,12 +1512,13 @@ class RemoteStorageAccounts with ChangeNotifier {
             mount.addition,
             item.authorization,
           );
-          if (!wasPending &&
+          if ((!wasPending || aligning && matchesSource) &&
               !mount.unconfirmed &&
               !item.authUnconfirmed &&
               history == 1) {
-            pending[id] = {};
-          } else if (!wasPending) {
+            pending.putIfAbsent(id, () => {});
+            _ambiguous.remove(id);
+          } else if (!wasPending || aligning) {
             _ambiguous.add(id);
           }
           _revisions[id] = mount.revision;
@@ -1456,6 +1534,12 @@ class RemoteStorageAccounts with ChangeNotifier {
           _clearLocalObservation(id);
         }
         final persistedNow = _trackPersistence(id, mount);
+        if (aligning &&
+            mount.persisted &&
+            pending[id]!.isNotEmpty &&
+            !_matchesGrant(item, result.authorization)) {
+          alignments[id] = _alignmentIntent(item, attempt);
+        }
         if (!mount.persisted && !mount.unconfirmed) {
           final recovery = _committedBase(result, mount);
           if (recovery != null) {
@@ -1463,8 +1547,15 @@ class RemoteStorageAccounts with ChangeNotifier {
             _recordRecovery(id, recovery, pending[id]!);
           }
         }
+        // _fromMount 也会原样返回尚未结清的本机记录，旧 ready 不能证明补版完成。
+        final aligned =
+            aligning &&
+            matchesSource &&
+            !legacySource &&
+            !result.authUnconfirmed;
         if (wasPending &&
-            (manual ||
+            (aligned ||
+                manual ||
                 attempt is Map &&
                     (attempt['successor'] != null ||
                         attempt['uncertain'] == true)) &&
@@ -1475,11 +1566,11 @@ class RemoteStorageAccounts with ChangeNotifier {
             mount.error == null &&
             pending[id]!.isEmpty) {
           pending.remove(id);
-          rotated = true;
+          if (!aligning) rotated = true;
         }
         if (mount.persisted &&
             !mount.unconfirmed &&
-            (persistedNow ||
+            ((persistedNow && !aligning) ||
                 (result.authExchangeSettled &&
                     (!item.authExchangeSettled ||
                         item.authExchangeId != result.authExchangeId)) ||
@@ -1566,7 +1657,7 @@ class RemoteStorageAccounts with ChangeNotifier {
     appdata.settings[remoteStorageAccountsSetting] = updated
         .map((item) => item.toJson())
         .toList();
-    _writePendingNativeAccounts(pending);
+    _writePendingNativeAccounts(pending, migrated: alignments);
     await appdata.saveData(false);
     if (rotated) _notifyRotation();
     if (exportOnly) return;
@@ -1705,6 +1796,18 @@ class RemoteStorageAccounts with ChangeNotifier {
       ..remove('auth_exchange_settled')
       ..remove('committed_auth_revision')
       ..remove('committed_auth_version');
+    if (_protocol &&
+        value.driver == 'BaiduNetdisk' &&
+        _isVersionAlignment(_pendingData[id])) {
+      // Core 只为缺失字段回填别名。把已校验的值写到规范字段，保留其他驱动配置。
+      final grant = _grant(value.driver, raw);
+      if (grant == null) throw _conflict;
+      addition
+        ..remove('RefreshToken')
+        ..remove('access_token')
+        ..['refresh_token'] = grant.refresh;
+      if (grant.access.isNotEmpty) addition['AccessToken'] = grant.access;
+    }
     if (mounted &&
         value.driver == '123 Open' &&
         (raw['RefreshToken'] ?? raw['refresh_token'] ?? '') != '' &&
@@ -1908,6 +2011,7 @@ class RemoteStorageAccounts with ChangeNotifier {
     final manual = prior is Map && prior['manual'] == true;
     var base = prior is Map ? prior['expected'] : null;
     final current = mounts[id];
+    final aligning = _isVersionAlignment(prior);
     final revision = current?.revision ?? 0;
     if (revision < (_revisions[id] ?? 0) || revision < (_requested[id] ?? 0)) {
       throw _conflict;
@@ -1939,6 +2043,15 @@ class RemoteStorageAccounts with ChangeNotifier {
       if (!mount.persisted) {
         _unpersisted.add(id);
         throw mount.failure;
+      }
+      if (aligning) {
+        if (!_matchesAlignmentSource(value, mount, prior)) {
+          if (mount.unconfirmed) throw _uncertain;
+          if (mount.invalid) throw mount.failure;
+          throw _conflict;
+        }
+        // 旧挂载只能证明原凭据，不参与覆盖预检时已取得的后继。
+        if (!mount.addition.containsKey('auth_version')) continue;
       }
       final order = compareAuthorizationHistory(
         target.authorization,
@@ -2016,6 +2129,13 @@ class RemoteStorageAccounts with ChangeNotifier {
       }
       throw current.failure;
     }
+    // 只有导入时尚未知晓挂载的目标才允许新建。已确认同版但挂载中断时，
+    // 下方按当前序号重新挂载，不复用补版前的零序号。
+    if (aligning &&
+        current == null &&
+        (prior['allowCreate'] != true || _revisions.containsKey(id))) {
+      throw _conflict;
+    }
     if (base is int && base != revision && !confirmed) throw _conflict;
     if (repairing && !confirmed && !matchesCommit) throw _conflict;
     if (target.authUnconfirmed) throw _uncertain;
@@ -2031,13 +2151,22 @@ class RemoteStorageAccounts with ChangeNotifier {
     }
     // 旧别名上的刷新也必须先落到本机，不能在重启后再次消耗旧令牌。
     if (!syncValuesEqual(target.authorization, value.authorization)) {
+      if (aligning) {
+        appdata.settings[appdataPendingOpenListAccountsKey] = {
+          ..._pendingData,
+          id: _alignmentIntent(value, prior),
+        };
+      }
       _replaceAccount(target);
       await appdata.saveData(false);
-      _notifyRotation();
+      if (!aligning || !_matchesGrant(value, target.authorization)) {
+        _notifyRotation();
+      }
       return null;
     }
     final attempt = {
       if (repairing) ...prior,
+      if (aligning) ..._alignmentIntent(value, prior),
       'aliases': aliases.toList(),
       'expected': revision,
       if (manual) 'manual': true,
@@ -2080,22 +2209,50 @@ class RemoteStorageAccounts with ChangeNotifier {
         };
         await appdata.saveData(false);
       }
-      if (_needsAuthCheck(error.code) && error.code != 'auth_conflict') {
+      if ((_needsAuthCheck(error.code) && error.code != 'auth_conflict') ||
+          (aligning && error.code == 'operation_failed')) {
         final latest = (await _readNativeMounts())?[id];
         if (openListBinding(id) == failureBinding &&
+            (!aligning ||
+                error.code == 'auth_refresh_uncertain' ||
+                !superseded()) &&
             latest != null &&
             latest.revision >= revision &&
             syncValuesEqual(account(id)?.authorization, target.authorization) &&
             setEquals(_pendingNativeAccounts[id], aliases)) {
           final recovered = _fromMount(target, latest);
-          if (recovered != null) {
+          if (recovered != null &&
+              (!aligning ||
+                  !latest.persisted ||
+                  latest.unconfirmed ||
+                  latest.invalid ||
+                  _matchesAlignmentSource(target, latest, prior))) {
             final recovery = _committedBase(recovered, latest);
             if (recovery != null) _recordRecovery(id, recovery, aliases);
+            final committed = aligning && latest.hasCommittedAuthorization;
+            if (committed &&
+                latest.usable &&
+                latest.state == 'ready' &&
+                latest.error == null &&
+                aliases.isEmpty) {
+              _writePendingNativeAccounts(_pendingNativeAccounts..remove(id));
+            }
             _revisions[id] = latest.revision;
             _trackPersistence(id, latest);
             if (recovered.authUnconfirmed) _saveLocalObservation(recovered);
             _replaceAccount(recovered);
             await appdata.saveData(false);
+            // 保存报错后 accounts 可能刚好提交了真实轮换。此时已替换本机凭据，
+            // 下一轮读回将只看到同版，必须在这里通知一次。
+            if (committed &&
+                compareAuthorizationHistory(
+                      target.authorization,
+                      latest.addition,
+                    ) ==
+                    1 &&
+                !_matchesGrant(target, recovered.authorization)) {
+              _notifyRotation();
+            }
           }
         }
       }
@@ -2103,7 +2260,8 @@ class RemoteStorageAccounts with ChangeNotifier {
     }
     if (superseded()) return null;
     if (receipt == null) throw _unconfirmed;
-    final saved = _fromMount(target, receipt, receipt: true);
+    // 补版本的同版回执不能用挂载时间改写原授权时间；真实后继仍按版本链采纳。
+    final saved = _fromMount(target, receipt, receipt: !aligning);
     if (saved == null ||
         receipt.revision < (_revisions[id] ?? 0) ||
         receipt.revision < (_requested[id] ?? 0)) {
@@ -2125,6 +2283,9 @@ class RemoteStorageAccounts with ChangeNotifier {
       if (!manual &&
           !receipt.unconfirmed &&
           receipt.persisted &&
+          (!aligning ||
+              receipt.hasCommittedAuthorization &&
+                  _matchesAlignmentSource(target, receipt, prior)) &&
           !_matchesGrant(value, saved.authorization)) {
         _notifyRotation();
       }
@@ -2551,7 +2712,7 @@ class RemoteStorageAccounts with ChangeNotifier {
       if (_isTokenAccount(value) &&
           ((_protocol && manual) ||
               (prior is Map && prior['successor'] != null) ||
-              retryPersistence ||
+              (retryPersistence && !_isVersionAlignment(prior)) ||
               !_matchesGrant(value, updated.authorization))) {
         _notifyRotation();
       }
@@ -2738,6 +2899,57 @@ class RemoteStorageAccounts with ChangeNotifier {
         final target = _accountById(merged, id)!;
         final existing = _accountById(local, id);
         if (target.authUnconfirmed) _clearLocalObservation(id);
+        // 导入可能早于首次 accounts 返回，或把原本机 ID 合并成别名。
+        // 先保留复核意图，是否需要新建挂载只能由后续内核查询确定。
+        if (target.driver == 'BaiduNetdisk' && !target.authUnconfirmed) {
+          final source =
+              existing ??
+              local.where((old) => aliases[old.id] == id).firstOrNull;
+          if (source != null && source.driver == target.driver) {
+            final prior = _pendingData[source.id];
+            final aligning = _isVersionAlignment(prior);
+            final before = _grant(source.driver, source.authorization);
+            final after = _grant(target.driver, target.authorization);
+            final sameTokens =
+                before != null &&
+                after != null &&
+                before.refresh == after.refresh &&
+                before.access == after.access;
+            // 初始化完成前也要把可信后继与原挂载摘要一起落盘。
+            if (aligning &&
+                (before == null ||
+                    after == null ||
+                    before.client != after.client ||
+                    (source.authorization['auth_version'] !=
+                                target.authorization['auth_version'] ||
+                            !sameTokens) &&
+                        compareAuthorizationHistory(
+                              source.authorization,
+                              target.authorization,
+                            ) !=
+                            1)) {
+              throw _conflict;
+            }
+            if (aligning ||
+                (sameTokens &&
+                    authorizationHistory(target.authorization) != null &&
+                    (prior == null || prior is List) &&
+                    (replacedIds.contains(id) ||
+                        (_revisions[id] ?? 0) == 0 ||
+                        !source.authorization.containsKey('auth_version')))) {
+              pending.putIfAbsent(id, () => {});
+              final changingId = source.id != id;
+              migrated[id] = {
+                ..._alignmentIntent(source, prior is Map ? prior : null),
+                if (changingId || !aligning) ...{
+                  'allowCreate': !_revisions.containsKey(id),
+                  'expected': _revisions[id] ?? 0,
+                },
+              };
+              continue;
+            }
+          }
+        }
         if (existing != null &&
             !replacedIds.contains(id) &&
             _matchesGrant(existing, target.authorization) &&
@@ -3027,8 +3239,10 @@ String _exchangeId(Map row) => row['auth_exchange_id'] is String
 
 class _NativeMount {
   _NativeMount(Map row, {required bool protocol})
-    : addition = Map<String, dynamic>.from(row['addition'] as Map)
+    : driver = row['driver'] is String ? row['driver'] as String : null,
+      addition = Map<String, dynamic>.from(row['addition'] as Map)
         ..remove('auth_revision'),
+      disabled = row['disabled'] == true,
       usable =
           row['disabled'] != true &&
           (!row.containsKey('status') || row['status'] == 'work'),
@@ -3063,7 +3277,9 @@ class _NativeMount {
       throw _unconfirmed;
     }
   }
+  final String? driver;
   final Map<String, dynamic> addition;
+  final bool disabled;
   final bool usable;
   final int revision;
   final bool persisted;
@@ -3079,6 +3295,20 @@ class _NativeMount {
       (state == 'invalid' && error == null) ||
       error == 'invalid_grant' ||
       error == 'invalid_client';
+
+  // 挂载探测超时或被限流时，授权本身仍可能已经提交。
+  bool get hasCommittedAuthorization =>
+      persisted &&
+      !disabled &&
+      !unconfirmed &&
+      !invalid &&
+      revision > 0 &&
+      authorizationHistory(addition) != null &&
+      (state == 'ready' || state == 'unknown') &&
+      (error == null ||
+          error == 'rate_limited' ||
+          error == 'auth_service_error' ||
+          error == 'operation_failed');
 
   RemoteStorageException get failure => openListRpcError({
     'code': !persisted
@@ -3136,6 +3366,99 @@ bool _matchesGrant(StorageAccount value, Map<String, dynamic> raw) {
   }
   final expected = _grant(value.driver, value.authorization);
   return expected != null && expected == _grant(value.driver, raw);
+}
+
+// 在第一次登记时固定旧挂载的凭据摘要。后继替换本机授权时沿用同一来源，
+// 兼容早期只有 alignVersion 的本机记录，且不复制令牌到待注册设置。
+Map _alignmentIntent(StorageAccount source, [Map? prior]) {
+  final original = _grant(source.driver, source.authorization);
+  if (original == null) throw _conflict;
+  return {
+    'expected': 0,
+    ...?prior,
+    'alignVersion': true,
+    'legacyGrant':
+        prior?['legacyGrant'] ?? _grantFingerprint(source.driver, original),
+  };
+}
+
+bool _isVersionAlignment(Object? attempt) =>
+    attempt is Map &&
+    attempt['alignVersion'] == true &&
+    attempt['aliases'] is List &&
+    attempt['manual'] != true &&
+    attempt['uncertain'] != true &&
+    attempt['successor'] == null;
+
+// 有历史的挂载按客户端与版本链核对。只有完全没有历史的旧百度挂载
+// 才要求明确的在线接口、两枚非空令牌和零序号。
+bool _matchesAlignmentSource(
+  StorageAccount local,
+  _NativeMount mount,
+  Object? attempt,
+) {
+  final auth = local.authorization;
+  final raw = mount.addition;
+  final endpoint = auth['api_url_address'];
+  if (local.driver != 'BaiduNetdisk' ||
+      mount.driver != local.driver ||
+      _invalidGrant(local) ||
+      local.authUnconfirmed ||
+      authorizationHistory(auth) == null ||
+      _tokenUpdatedAt(auth) == 0 ||
+      mount.disabled ||
+      mount.invalid ||
+      mount.unconfirmed ||
+      !mount.persisted ||
+      (endpoint ?? '') != (raw['api_url_address'] ?? '')) {
+    return false;
+  }
+  // _grant 对在线刷新会忽略自建密钥，补写版本时仍要求两侧客户端字段相符。
+  for (final key in const [
+    'client_id',
+    'ClientID',
+    'client_uid',
+    'client_secret',
+    'ClientSecret',
+    'client_key',
+  ]) {
+    if ((auth[key] ?? '') != (raw[key] ?? '')) return false;
+  }
+  final actual = _grant(local.driver, raw);
+  if (actual == null ||
+      (raw.containsKey('refresh_token') &&
+          raw['refresh_token'] != actual.refresh) ||
+      (raw.containsKey('AccessToken') && raw['AccessToken'] != actual.access)) {
+    return false;
+  }
+  // 同版或可信后继已经落盘，挂载有可能尚未完成。仍须按实际序号恢复，
+  // 不能将带有历史的记录当成旧版，也不允许分叉覆盖。
+  if (raw.containsKey('auth_version')) {
+    return mount.hasCommittedAuthorization &&
+        actual.client == _grant(local.driver, auth)?.client &&
+        (_fromMount(local, mount) != null ||
+            compareAuthorizationHistory(auth, raw) == -1);
+  }
+  final previous = attempt is Map ? attempt['legacyGrant'] : null;
+  return mount.revision == 0 &&
+      auth['use_online_api'] == true &&
+      raw['use_online_api'] == true &&
+      endpoint is String &&
+      endpoint.trim().isNotEmpty &&
+      mount.usable &&
+      mount.state == 'ready' &&
+      mount.error == null &&
+      mount.exchangeId.isEmpty &&
+      (mount.committedRevision ?? 0) == 0 &&
+      (mount.committedVersion ?? '').isEmpty &&
+      !raw.containsKey('auth_parents') &&
+      !raw.containsKey('token_updated_at') &&
+      actual.access.trim().isNotEmpty &&
+      (local.authExchangeId.isEmpty ||
+          local.authExchangeSettled && _isVersionAlignment(attempt)) &&
+      (previous == null
+          ? actual == _grant(local.driver, auth)
+          : previous == _grantFingerprint(local.driver, actual));
 }
 
 // 新协议只接受内核报告的实际时间。缓存中的旧挂载、分叉和换绑不能被当作刷新。

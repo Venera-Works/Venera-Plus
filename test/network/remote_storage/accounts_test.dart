@@ -178,6 +178,893 @@ void main() {
     expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
   });
 
+  const legacyGrant = {
+    'refresh_token': 'private-refresh',
+    'AccessToken': 'private-access',
+    'use_online_api': true,
+    'api_url_address': 'https://example.invalid/renew',
+  };
+  const baidu = StorageAccount(
+    id: 'private-id',
+    backend: StorageBackend.openlist,
+    driver: 'BaiduNetdisk',
+    name: 'private-name',
+    authorization: {
+      ...legacyGrant,
+      'auth_version': 'private-version',
+      'auth_parents': <String>[],
+      'token_updated_at': 12345,
+    },
+  );
+  _MergeRpc legacyBaiduRpc() => _MergeRpc()
+    ..protocol = true
+    ..driver = baidu.driver
+    ..values[baidu.id] = {...legacyGrant};
+
+  for (final imported in [false, true]) {
+    test('百度同凭据旧挂载只在首次使用补齐原版本，导入=$imported', () async {
+      final target = imported
+          ? baidu.copyWith(
+              authorization: {
+                ...baidu.authorization,
+                'auth_parents': ['parent', 'root'],
+              },
+            )
+          : baidu;
+      final local = imported
+          ? baidu.copyWith(authorization: {...legacyGrant})
+          : baidu;
+      appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+      final rpc = legacyBaiduRpc();
+      var changes = 0;
+      Future<void> start() async {
+        storage.configureOpenList(rpc, dataDir: dataDir.path);
+        storage.onAuthorizationChanged = () => changes++;
+        await storage.ensureInitialized();
+      }
+
+      Future<void> restart() async {
+        storage.dispose();
+        await appdata.loadDataForTesting(dataDir.path);
+        storage = RemoteStorageAccounts();
+        await start();
+      }
+
+      Future<void> exportTwice() async {
+        for (var i = 0; i < 2; i++) {
+          final snapshot = (await storage.beforeExportSettings()).single;
+          expect(snapshot['authorization'], target.authorization);
+          expect(snapshot.containsKey('auth_unconfirmed'), isFalse);
+          expect(changes, 0);
+        }
+      }
+
+      Future<void> useAccount() async {
+        final store = storage.storeFor(baidu.id);
+        try {
+          await store.list('/');
+        } finally {
+          storage.release(store);
+        }
+      }
+
+      await start();
+      if (imported) {
+        final before = storage.captureLocalAccounts();
+        await storage.mergeImportedSettings([
+          target.toJson(),
+        ], localBeforeImport: before);
+      }
+      expect(
+        appdata.settings[appdataPendingOpenListAccountsKey],
+        contains(baidu.id),
+      );
+      await exportTwice();
+      await restart();
+      await exportTwice();
+      expect(
+        rpc.calls.map((call) => call.$1),
+        everyElement(isIn(['initialize', 'accounts'])),
+      );
+      await useAccount();
+      expect(rpc.values[baidu.id], target.authorization);
+      expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+      await exportTwice();
+      await restart();
+      await useAccount();
+      await exportTwice();
+      final write = rpc.calls
+          .singleWhere((call) => call.$1 == 'saveAccount')
+          .$2;
+      expect(write['expected_auth_revision'], 0);
+      expect(write['addition'], target.authorization);
+    });
+  }
+
+  for (final scenario in ['访问令牌', '刷新令牌', '空访问令牌', '接口', '客户端', '分叉', '未保存']) {
+    test('百度旧挂载$scenario异常时拦截导出，错误只标明网盘类型', () async {
+      final local = baidu.copyWith(
+        authorization: {
+          ...baidu.authorization,
+          'auth_parents': ['root'],
+        },
+      );
+      appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+      final rpc = legacyBaiduRpc()..persisted = scenario != '未保存';
+      rpc.values[baidu.id] = {
+        ...legacyGrant,
+        if (scenario == '访问令牌') 'AccessToken': 'other',
+        if (scenario == '刷新令牌') 'refresh_token': 'other',
+        if (scenario == '空访问令牌') 'AccessToken': '',
+        if (scenario == '接口') 'api_url_address': 'https://other.invalid/renew',
+        if (scenario == '客户端') 'client_id': 'different-client',
+        if (scenario == '分叉') ...{
+          'auth_version': 'fork',
+          'auth_parents': ['root'],
+          'token_updated_at': 54321,
+        },
+      };
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      await storage.ensureInitialized();
+      await expectLater(
+        storage.beforeExportSettings(),
+        throwsA(
+          isA<RemoteStorageException>()
+              .having((e) => e.structured, 'structured', true)
+              .having(
+                (e) => e.code,
+                'code',
+                rpc.persisted ? 'auth_conflict' : 'auth_persist_failed',
+              )
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(
+                  contains(baidu.driver),
+                  contains(
+                    rpc.persisted ? 'versions conflict' : 'Could not save',
+                  ),
+                  isNot(contains('private-')),
+                ),
+              ),
+        ),
+      );
+      expect(storage.accounts.single.authorization, local.authorization);
+      expect(rpc.calls.where((call) => call.$1 == 'saveAccount'), isEmpty);
+    });
+  }
+
+  test('百度待补版本时凭据变化，即使序号仍为零也不能覆盖', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+    final rpc = legacyBaiduRpc();
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    await storage.beforeExportSettings();
+    rpc.values[baidu.id]!['AccessToken'] = 'other';
+    final store = storage.storeFor(baidu.id);
+    addTearDown(() => storage.release(store));
+    final conflict = throwsA(
+      isA<RemoteStorageException>().having(
+        (e) => e.code,
+        'code',
+        'auth_conflict',
+      ),
+    );
+    await expectLater(store.list('/'), conflict);
+    await expectLater(storage.beforeExportSettings(), conflict);
+    expect(rpc.calls.where((call) => call.$1 == 'saveAccount'), isEmpty);
+  });
+
+  test('百度补版本写入失败仍阻止导出，重试成功不报告轮换', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+    final rpc = legacyBaiduRpc()..saveError = {'code': 'auth_persist_failed'};
+    var changes = 0;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    storage.onAuthorizationChanged = () => changes++;
+    final store = storage.storeFor(baidu.id);
+    addTearDown(() => storage.release(store));
+    final failed = throwsA(
+      isA<RemoteStorageException>().having(
+        (e) => e.code,
+        'code',
+        'auth_persist_failed',
+      ),
+    );
+    await expectLater(store.list('/'), failed);
+    await expectLater(storage.beforeExportSettings(), failed);
+    expect(rpc.calls.where((call) => call.$1 == 'saveAccount'), hasLength(1));
+    rpc.saveError = null;
+    // 内核为同版回执附带的写入时间不能替换原授权时间。
+    rpc.onSave = (_, auth) => {...auth, 'token_updated_at': 99999};
+    await store.list('/');
+    expect(
+      (await storage.beforeExportSettings()).single['authorization'],
+      baidu.authorization,
+    );
+    expect(rpc.calls.where((call) => call.$1 == 'saveAccount'), hasLength(2));
+    expect(changes, 0);
+  });
+
+  test('百度待补版本时发现内核可信后继，采用后继且不反写', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+    final rpc = legacyBaiduRpc();
+    var changes = 0;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    storage.onAuthorizationChanged = () => changes++;
+    await storage.ensureInitialized();
+    rpc.revision = 1;
+    rpc.values[baidu.id] = {
+      ...legacyGrant,
+      'refresh_token': 'new-refresh',
+      'AccessToken': 'new-access',
+      'auth_version': 'successor',
+      'auth_parents': [baidu.authorization['auth_version']],
+      'token_updated_at': 12,
+    };
+    for (var i = 0; i < 2; i++) {
+      expect(
+        (await storage.beforeExportSettings()).single['authorization'],
+        rpc.values[baidu.id],
+      );
+    }
+    expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+    expect(rpc.calls.where((call) => call.$1 == 'saveAccount'), isEmpty);
+    expect(changes, 1);
+  });
+
+  final baiduSuccessor = baidu.copyWith(
+    authorization: {
+      ...legacyGrant,
+      'refresh_token': 'next-refresh',
+      'AccessToken': 'next-access',
+      'auth_version': 'next-version',
+      'auth_parents': [baidu.authorization['auth_version']],
+      'token_updated_at': 10,
+    },
+  );
+  for (final uncertain in [true, false]) {
+    test('百度补版本前先读独立同步目标，未确认=$uncertain', () async {
+      appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+      final rpc = legacyBaiduRpc();
+      var checks = 0;
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      storage.canCheckAuthorization = (_) => true;
+      storage.readLatestAuthorization = (account) async {
+        checks++;
+        expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
+        return uncertain
+            ? account.copyWith(
+                authUnconfirmed: true,
+                authExchangeId: 'external',
+              )
+            : baiduSuccessor;
+      };
+      await storage.ensureInitialized();
+      await storage.beforeExportSettings();
+      expect(checks, 0);
+      final store = storage.storeFor(baidu.id);
+      addTearDown(() => storage.release(store));
+      if (uncertain) {
+        await expectLater(
+          store.list('/'),
+          throwsA(
+            isA<RemoteStorageException>().having(
+              (e) => e.code,
+              'code',
+              'auth_refresh_uncertain',
+            ),
+          ),
+        );
+        expect(storage.accounts.single.authUnconfirmed, isTrue);
+        expect(
+          rpc.calls.where((c) => c.$1 == 'saveAccount' || c.$1 == 'list'),
+          isEmpty,
+        );
+      } else {
+        await store.list('/');
+        final write = rpc.calls.singleWhere((c) => c.$1 == 'saveAccount').$2;
+        expect(write['addition'], baiduSuccessor.authorization);
+        expect(rpc.calls.where((c) => c.$1 == 'list'), hasLength(1));
+      }
+      expect(checks, 1);
+    });
+  }
+
+  for (final alias in [false, true]) {
+    for (final mismatch in [false, true]) {
+      test('首次 accounts 返回前导入百度，旧别名=$alias，接口冲突=$mismatch', () async {
+        final local = alias
+            ? baidu
+            : baidu.copyWith(authorization: {...legacyGrant});
+        final target = baidu.copyWith(id: alias ? 'a' : baidu.id);
+        appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+        final reading = Completer<void>();
+        final resume = Completer<void>();
+        final rpc = legacyBaiduRpc()
+          ..beforeReturningAccounts = () async {
+            reading.complete();
+            await resume.future;
+          };
+        if (mismatch) {
+          rpc.values[local.id]!['api_url_address'] =
+              'https://different.invalid/renew';
+        }
+        storage.configureOpenList(rpc, dataDir: dataDir.path);
+        final initializing = storage.ensureInitialized();
+        await reading.future;
+        try {
+          await storage.mergeImportedSettings([target.toJson()]);
+        } finally {
+          resume.complete();
+        }
+        await initializing;
+        final store = storage.storeFor(target.id);
+        addTearDown(() => storage.release(store));
+        if (mismatch) {
+          final conflict = throwsA(
+            isA<RemoteStorageException>().having(
+              (e) => e.code,
+              'code',
+              'auth_conflict',
+            ),
+          );
+          await expectLater(storage.beforeExportSettings(), conflict);
+          await expectLater(store.list('/'), conflict);
+          expect(
+            rpc.calls.where(
+              (c) => c.$1 == 'saveAccount' || c.$1 == 'deleteAccount',
+            ),
+            isEmpty,
+          );
+          expect(rpc.values.keys, [local.id]);
+        } else {
+          await storage.beforeExportSettings();
+          await store.list('/');
+          expect(rpc.values, {target.id: target.authorization});
+          expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), hasLength(1));
+          if (alias) {
+            expect(
+              rpc.calls.map((c) => c.$1),
+              containsAllInOrder([
+                'quiesceAccount',
+                'accounts',
+                'saveAccount',
+                'deleteAccount',
+              ]),
+            );
+          }
+        }
+      });
+    }
+  }
+
+  test('旧别名排空后令牌发生变化，不能创建新挂载或删除旧挂载', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+    final rpc = legacyBaiduRpc();
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    await storage.mergeImportedSettings([baidu.copyWith(id: 'a').toJson()]);
+    await storage.beforeExportSettings();
+    rpc.quiesce = () async {
+      rpc.values[baidu.id]!['AccessToken'] = 'changed';
+    };
+    final store = storage.storeFor('a');
+    addTearDown(() => storage.release(store));
+    final conflict = throwsA(
+      isA<RemoteStorageException>().having(
+        (e) => e.code,
+        'code',
+        'auth_conflict',
+      ),
+    );
+    await expectLater(store.list('/'), conflict);
+    await expectLater(storage.beforeExportSettings(), conflict);
+    expect(
+      rpc.calls.where((c) => c.$1 == 'saveAccount' || c.$1 == 'deleteAccount'),
+      isEmpty,
+    );
+    expect(rpc.values.keys, [baidu.id]);
+  });
+
+  test('百度同凭据导入尚无本机挂载，首次使用允许新建', () async {
+    final local = baidu.copyWith(authorization: {...legacyGrant});
+    appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+    final rpc = legacyBaiduRpc()..values.clear();
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.mergeImportedSettings([baidu.toJson()]);
+    await storage.ensureInitialized();
+    await storage.beforeExportSettings();
+    final store = storage.storeFor(baidu.id);
+    addTearDown(() => storage.release(store));
+    await store.list('/');
+    expect(rpc.values[baidu.id], baidu.authorization);
+    expect(
+      rpc.calls
+          .singleWhere((c) => c.$1 == 'saveAccount')
+          .$2['expected_auth_revision'],
+      0,
+    );
+  });
+
+  test('百度补版规范字段为空时采用唯一有效别名并保留配置', () async {
+    final local = baidu.copyWith(
+      authorization: {
+        ...baidu.authorization,
+        'refresh_token': '',
+        'RefreshToken': legacyGrant['refresh_token'],
+        'AccessToken': '',
+        'access_token': legacyGrant['AccessToken'],
+        'root_folder_id': 'kept',
+      },
+    );
+    appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+    final rpc = legacyBaiduRpc();
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    final store = storage.storeFor(baidu.id);
+    addTearDown(() => storage.release(store));
+    await store.list('/');
+    expect(rpc.values[baidu.id], {
+      ...baidu.authorization,
+      'root_folder_id': 'kept',
+    });
+    await storage.beforeExportSettings();
+    expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), hasLength(1));
+  });
+
+  for (final status in ['', 'temporary mount failure']) {
+    test('百度补版已提交但挂载中断，重启使用已提交序号恢复，status=$status', () async {
+      appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+      final rpc = legacyBaiduRpc();
+      var changes = 0;
+      storage.onAuthorizationChanged = () => changes++;
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      rpc.onSave = (id, auth) {
+        rpc.statuses[id] = status;
+        return auth;
+      };
+      final store = storage.storeFor(baidu.id);
+      await expectLater(
+        store.list('/'),
+        throwsA(isA<RemoteStorageException>()),
+      );
+      storage.release(store);
+      expect(rpc.revision, 1);
+      expect(changes, 0);
+      storage.dispose();
+      await appdata.loadDataForTesting(dataDir.path);
+      storage = RemoteStorageAccounts()
+        ..configureOpenList(rpc, dataDir: dataDir.path);
+      storage.onAuthorizationChanged = () => changes++;
+      rpc.onSave = (id, auth) {
+        rpc.statuses.remove(id);
+        return auth;
+      };
+      await storage.ensureInitialized();
+      await storage.beforeExportSettings();
+      final reopened = storage.storeFor(baidu.id);
+      addTearDown(() => storage.release(reopened));
+      await reopened.list('/');
+      await storage.beforeExportSettings();
+      await reopened.list('/again');
+      final writes = rpc.calls.where((c) => c.$1 == 'saveAccount');
+      expect(writes.map((c) => c.$2['expected_auth_revision']), [0, 1]);
+      expect(rpc.values[baidu.id], baidu.authorization);
+      expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+      expect(changes, 0);
+    });
+  }
+
+  test('百度补版期间轮换报错，立即读回已落盘的后继只通知一次', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+    final rpc = legacyBaiduRpc();
+    var changes = 0;
+    storage.onAuthorizationChanged = () => changes++;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    rpc.onSave = (_, auth) {
+      rpc.persisted = false;
+      rpc.beforeReturningAccounts = () async {
+        rpc.persisted = true;
+      };
+      return baiduSuccessor.authorization;
+    };
+    final store = storage.storeFor(baidu.id);
+    addTearDown(() => storage.release(store));
+    await expectLater(
+      store.list('/'),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (e) => e.code,
+          'code',
+          'auth_persist_failed',
+        ),
+      ),
+    );
+    expect(storage.accounts.single.authorization, baiduSuccessor.authorization);
+    expect(changes, 1);
+    await storage.beforeExportSettings();
+    await store.list('/again');
+    await storage.beforeExportSettings();
+    expect(changes, 1);
+    expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), hasLength(1));
+  });
+
+  for (final uncertain in [true, false]) {
+    test('百度仅改名后测试先预检，未确认=$uncertain', () async {
+      appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+      final rpc = legacyBaiduRpc();
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      var checks = 0;
+      storage.canCheckAuthorization = (_) => true;
+      storage.readLatestAuthorization = (local) async {
+        checks++;
+        expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
+        return uncertain
+            ? local.copyWith(authUnconfirmed: true, authExchangeId: 'x')
+            : baiduSuccessor;
+      };
+      final saved = await storage.save(baidu.copyWith(name: 'renamed'));
+      expect(saved.name, 'renamed');
+      expect(checks, 0);
+      expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
+      final store = storage.storeFor(saved.id);
+      addTearDown(() => storage.release(store));
+      if (uncertain) {
+        await expectLater(
+          store.test(),
+          throwsA(
+            isA<RemoteStorageException>().having(
+              (e) => e.code,
+              'code',
+              'auth_refresh_uncertain',
+            ),
+          ),
+        );
+        expect(
+          rpc.calls.where((c) => c.$1 == 'test' || c.$1 == 'saveAccount'),
+          isEmpty,
+        );
+      } else {
+        await store.test();
+        expect(
+          rpc.calls.singleWhere((c) => c.$1 == 'saveAccount').$2['addition'],
+          baiduSuccessor.authorization,
+        );
+        expect(rpc.calls.where((c) => c.$1 == 'test'), hasLength(1));
+      }
+      expect(checks, 1);
+    });
+  }
+
+  test('百度外部未确认后仅同次结清可继续补版，旧 ready 保留待注册意图', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+    final rpc = legacyBaiduRpc();
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    storage.canCheckAuthorization = (_) => true;
+    var remote = baidu.copyWith(authUnconfirmed: true, authExchangeId: 'x');
+    storage.readLatestAuthorization = (_) async => remote;
+    var changes = 0;
+    storage.onAuthorizationChanged = () => changes++;
+    final store = storage.storeFor(baidu.id);
+    addTearDown(() => storage.release(store));
+    final uncertain = throwsA(
+      isA<RemoteStorageException>().having(
+        (e) => e.code,
+        'code',
+        'auth_refresh_uncertain',
+      ),
+    );
+    await expectLater(store.list('/'), uncertain);
+    remote = baidu.copyWith(authExchangeId: 'other', authExchangeSettled: true);
+    await expectLater(store.list('/'), uncertain);
+    expect(
+      appdata.settings[appdataPendingOpenListAccountsKey],
+      contains(baidu.id),
+    );
+    expect(storage.accounts.single.authExchangeId, 'x');
+    expect(
+      rpc.calls.where((c) => c.$1 == 'saveAccount' || c.$1 == 'list'),
+      isEmpty,
+    );
+    remote = baidu.copyWith(authExchangeId: 'x', authExchangeSettled: true);
+    await store.list('/');
+    await storage.beforeExportSettings();
+    expect(storage.accounts.single.authExchangeId, 'x');
+    expect(storage.accounts.single.authExchangeSettled, isTrue);
+    expect(
+      rpc.calls.singleWhere((c) => c.$1 == 'saveAccount').$2['addition'],
+      baidu.authorization,
+    );
+    expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+    expect(changes, 0);
+  });
+
+  test('百度补版预检拒绝时间较晚但没有历史的不同凭据，不重放旧令牌', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+    final rpc = legacyBaiduRpc();
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    storage.canCheckAuthorization = (_) => true;
+    storage.readLatestAuthorization = (_) async => baidu.copyWith(
+      authorization: {
+        ...legacyGrant,
+        'refresh_token': 'unlinked',
+        'AccessToken': 'unlinked-access',
+        'token_updated_at': 99999,
+      },
+    );
+    final store = storage.storeFor(baidu.id);
+    addTearDown(() => storage.release(store));
+    await expectLater(
+      store.list('/'),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (e) => e.code,
+          'code',
+          'auth_conflict',
+        ),
+      ),
+    );
+    expect(storage.accounts.single.authorization, baidu.authorization);
+    expect(
+      rpc.calls.where((c) => c.$1 == 'saveAccount' || c.$1 == 'list'),
+      isEmpty,
+    );
+    storage.readLatestAuthorization = (_) async => baiduSuccessor;
+    await store.list('/');
+    expect(
+      rpc.calls.singleWhere((c) => c.$1 == 'saveAccount').$2['addition'],
+      baiduSuccessor.authorization,
+    );
+    await storage.beforeExportSettings();
+  });
+
+  test('百度重启后在 initialize 返回前导入可信后继，仍按原凭据复核旧挂载', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+    storage.configureOpenList(legacyBaiduRpc(), dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    storage.dispose();
+    await appdata.loadDataForTesting(dataDir.path);
+    final gate = Completer<void>();
+    final rpc = _MergeRpc(initializationGate: gate.future)
+      ..protocol = true
+      ..driver = baidu.driver
+      ..values[baidu.id] = {...legacyGrant};
+    storage = RemoteStorageAccounts()
+      ..configureOpenList(rpc, dataDir: dataDir.path);
+    final initializing = storage.ensureInitialized();
+    try {
+      expect(rpc.calls.single.$1, 'initialize');
+      await storage.mergeImportedSettings([baiduSuccessor.toJson()]);
+      expect(
+        storage.accounts.single.authorization,
+        baiduSuccessor.authorization,
+      );
+    } finally {
+      gate.complete();
+    }
+    await initializing;
+    await storage.beforeExportSettings();
+    final store = storage.storeFor(baidu.id);
+    addTearDown(() => storage.release(store));
+    await store.list('/');
+    await storage.beforeExportSettings();
+    expect(
+      rpc.calls.singleWhere((c) => c.$1 == 'saveAccount').$2['addition'],
+      baiduSuccessor.authorization,
+    );
+    expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+  });
+
+  test('百度自建客户端正序号同版同凭据允许同名归并和清理旧 ID', () async {
+    final local = baidu.copyWith(
+      authorization: {
+        ...baidu.authorization,
+        'use_online_api': false,
+        'api_url_address': '',
+        'client_id': 'test-client',
+        'client_secret': 'test-secret',
+      },
+    );
+    appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+    final rpc = legacyBaiduRpc()
+      ..values[local.id] = local.authorization
+      ..aliasRevisions[local.id] = 4;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    var changes = 0;
+    storage.onAuthorizationChanged = () => changes++;
+    await storage.ensureInitialized();
+    await storage.mergeImportedSettings([local.copyWith(id: 'a').toJson()]);
+    await storage.beforeExportSettings();
+    final store = storage.storeFor('a');
+    addTearDown(() => storage.release(store));
+    await store.list('/');
+    await storage.beforeExportSettings();
+    expect(rpc.values, {'a': local.authorization});
+    expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), hasLength(1));
+    expect(changes, 0);
+  });
+
+  test('百度同版已落盘但挂载限流，冷却后按实际序号重试且不通知轮换', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+    final rpc = legacyBaiduRpc();
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    var changes = 0;
+    storage.onAuthorizationChanged = () => changes++;
+    await storage.ensureInitialized();
+    rpc.onSave = (id, auth) {
+      rpc.statuses[id] = 'uinfo HTTP 429';
+      rpc.refreshFields = {
+        'auth_state': 'unknown',
+        'refresh_error_code': 'rate_limited',
+      };
+      return auth;
+    };
+    final store = storage.storeFor(baidu.id);
+    await expectLater(
+      store.test(),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (e) => e.code,
+          'code',
+          'rate_limited',
+        ),
+      ),
+    );
+    storage.release(store);
+    await storage.beforeExportSettings();
+    storage.dispose();
+    await appdata.loadDataForTesting(dataDir.path);
+    // 模拟重启时本机冷却已过，内核仍保留上次探测的 429。
+    appdata.implicitData['remoteStorageCooldowns'] = {baidu.id: 1};
+    storage = RemoteStorageAccounts()
+      ..configureOpenList(rpc, dataDir: dataDir.path);
+    storage.onAuthorizationChanged = () => changes++;
+    await storage.ensureInitialized();
+    await storage.beforeExportSettings();
+    final reopened = storage.storeFor(baidu.id);
+    addTearDown(() => storage.release(reopened));
+    rpc.onSave = (id, auth) {
+      rpc.statuses.remove(id);
+      rpc.refreshFields = {};
+      return auth;
+    };
+    await reopened.test();
+    await storage.beforeExportSettings();
+    expect(
+      rpc.calls
+          .where((c) => c.$1 == 'saveAccount')
+          .map((c) => c.$2['expected_auth_revision']),
+      [0, 1],
+    );
+    expect(rpc.values[baidu.id], baidu.authorization);
+    expect(changes, 0);
+  });
+
+  for (final changed in [false, true]) {
+    test('百度别名迁移写入报错后读回真实后继，重启复核旧 ID，旧凭据变化=$changed', () async {
+      appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+      final rpc = legacyBaiduRpc()..aliasRevisions[baidu.id] = 0;
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      var changes = 0;
+      storage.onAuthorizationChanged = () => changes++;
+      await storage.ensureInitialized();
+      await storage.mergeImportedSettings([baidu.copyWith(id: 'a').toJson()]);
+      rpc.onSave = (id, auth) {
+        expect(id, 'a');
+        expect(auth, baidu.authorization);
+        rpc.persisted = false;
+        rpc.beforeReturningAccounts = () async {
+          rpc.persisted = true;
+        };
+        return baiduSuccessor.authorization;
+      };
+      final store = storage.storeFor('a');
+      await expectLater(
+        store.test(),
+        throwsA(
+          isA<RemoteStorageException>().having(
+            (e) => e.code,
+            'code',
+            'auth_persist_failed',
+          ),
+        ),
+      );
+      storage.release(store);
+      expect(
+        storage.accounts.single.authorization,
+        baiduSuccessor.authorization,
+      );
+      expect(changes, 1);
+      storage.dispose();
+      await appdata.loadDataForTesting(dataDir.path);
+      storage = RemoteStorageAccounts()
+        ..configureOpenList(rpc, dataDir: dataDir.path);
+      storage.onAuthorizationChanged = () => changes++;
+      if (changed) rpc.values[baidu.id]!['AccessToken'] = 'other';
+      await storage.ensureInitialized();
+      final reopened = storage.storeFor('a');
+      addTearDown(() => storage.release(reopened));
+      if (changed) {
+        final conflict = throwsA(
+          isA<RemoteStorageException>().having(
+            (e) => e.code,
+            'code',
+            'auth_conflict',
+          ),
+        );
+        await expectLater(storage.beforeExportSettings(), conflict);
+        await expectLater(reopened.test(), conflict);
+        expect(rpc.values, contains(baidu.id));
+        expect(rpc.calls.where((c) => c.$1 == 'deleteAccount'), isEmpty);
+      } else {
+        await storage.beforeExportSettings();
+        await reopened.test();
+        await storage.beforeExportSettings();
+        expect(rpc.values, {'a': baiduSuccessor.authorization});
+        expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+      }
+      expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), hasLength(1));
+      expect(changes, 1);
+    });
+  }
+
+  for (final readBack in [false, true]) {
+    test('百度真实轮换已保存但挂载未就绪，恢复后仅通知一次，异常读回=$readBack', () async {
+      appdata.settings[remoteStorageAccountsSetting] = [baidu.toJson()];
+      final rpc = legacyBaiduRpc();
+      storage.configureOpenList(rpc, dataDir: dataDir.path);
+      var changes = 0;
+      storage.onAuthorizationChanged = () => changes++;
+      rpc.onSave = (id, auth) {
+        rpc.statuses[id] = 'mount failed';
+        rpc.refreshFields = {
+          'auth_state': 'unknown',
+          'refresh_error_code': 'operation_failed',
+        };
+        if (readBack) {
+          rpc.persisted = false;
+          rpc.beforeReturningAccounts = () async {
+            rpc.persisted = true;
+          };
+        }
+        return baiduSuccessor.authorization;
+      };
+      final store = storage.storeFor(baidu.id);
+      addTearDown(() => storage.release(store));
+      await expectLater(
+        store.test(),
+        throwsA(
+          isA<RemoteStorageException>().having(
+            (e) => e.code,
+            'code',
+            readBack ? 'auth_persist_failed' : 'operation_failed',
+          ),
+        ),
+      );
+      expect(changes, 1);
+      expect(
+        storage.accounts.single.authorization,
+        baiduSuccessor.authorization,
+      );
+      await storage.beforeExportSettings();
+      rpc.onSave = (id, auth) {
+        expect(auth, baiduSuccessor.authorization);
+        rpc.statuses.remove(id);
+        rpc.refreshFields = {};
+        return auth;
+      };
+      await store.test();
+      await storage.beforeExportSettings();
+      await store.test();
+      expect(
+        rpc.calls
+            .where((c) => c.$1 == 'saveAccount')
+            .map((c) => c.$2['expected_auth_revision']),
+        [0, 1],
+      );
+      expect(changes, 1);
+    });
+  }
+
   test('旧版无版本 A 首次补齐基线后救回 B，重启只提交已确认的后继', () async {
     const account = StorageAccount(
       id: 'old',
@@ -2329,6 +3216,8 @@ class _MergeRpc implements OpenListRpcClient {
   _MergeRpc({this.initializationGate, this.onList});
 
   bool protocol = false;
+  String? driver;
+  final aliasRevisions = <String, int>{};
   int revision = 0;
   bool persisted = true;
   bool unconfirmed = false;
@@ -2339,10 +3228,11 @@ class _MergeRpc implements OpenListRpcClient {
   Map<String, String?> refreshFields = const {'refresh_error_code': ''};
   Map<String, dynamic> row(String id) => {
     'id': id,
+    if (driver != null) 'driver': driver,
     'addition': values[id],
-    'status': 'work',
-    'disabled': false,
-    'auth_revision': revision,
+    'status': statuses[id] ?? 'work',
+    'disabled': disabled.contains(id),
+    'auth_revision': aliasRevisions[id] ?? revision,
     'persisted': persisted,
     'auth_unconfirmed': unconfirmed,
     if (exchange.isNotEmpty) ...{
@@ -2385,6 +3275,9 @@ class _MergeRpc implements OpenListRpcClient {
       }
     }
     if (protocol && method == 'accounts') {
+      final wait = beforeReturningAccounts;
+      beforeReturningAccounts = null;
+      if (wait != null) await wait();
       return {
         'data': {'accounts': values.keys.map(row).toList()},
       };
