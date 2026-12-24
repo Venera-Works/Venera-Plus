@@ -684,7 +684,11 @@ void main() {
 // Set RHTTP_TEST_LIBRARY to the matching signed rhttp prebuilt (as in the
 // existing native callback smoke test). No app build or external server.
 void _nativeTests() {
-  final library = Platform.environment['RHTTP_TEST_LIBRARY'];
+  final path = Platform.environment['RHTTP_TEST_LIBRARY']?.trim();
+  final library = path == null || path.isEmpty ? null : path;
+  final nativeSkip = library == null
+      ? 'Set RHTTP_TEST_LIBRARY to run the native loopback tests'
+      : null;
   group(
     'native loopback',
     () {
@@ -692,10 +696,13 @@ void _nativeTests() {
       late Uri origin;
       final requests = <(int, String?, String?)>[];
       final gates = <String, Completer<void>>{};
+      var rustInitialized = false;
       setUpAll(() async {
         await RustLib.init(externalLibrary: ExternalLibrary.open(library!));
+        rustInitialized = true;
       });
       tearDownAll(() async {
+        if (!rustInitialized) return;
         // Let native cancellation callbacks drain before the FRB port closes.
         await pumpEventQueue();
         RustLib.dispose();
@@ -797,7 +804,11 @@ void _nativeTests() {
           await (await get('/after')).stream.drain<void>();
           expect(requests.last.$1, isNot(requests.first.$1));
         },
-        skip: !isSqliteAvailable(),
+        skip:
+            nativeSkip ??
+            (!isSqliteAvailable()
+                ? 'SQLite native library is unavailable'
+                : null),
       );
 
       test(
@@ -876,8 +887,7 @@ void _nativeTests() {
         },
       );
     },
-    skip: library == null
-        ? 'Set RHTTP_TEST_LIBRARY to run the native loopback tests'
-        : false,
+    // 子测试显式指定 skip 时也要保留组的跳过原因，否则会绕过原生库初始化。
+    skip: nativeSkip,
   );
 }
