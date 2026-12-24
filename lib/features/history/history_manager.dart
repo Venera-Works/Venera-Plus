@@ -303,10 +303,25 @@ void configureHistoryReadingProgressCatalogResolver(
 }
 
 VoidCallback? _historyDataChangedHandler;
+VoidCallback? _historyDataPendingHandler;
 
 /// Covers durable history, reading-time and image-favorite changes in history.db.
 void configureHistoryDataChangedHandler(VoidCallback? handler) {
   _historyDataChangedHandler = handler;
+}
+
+/// Notifies synchronization that a local history edit exists before its
+/// delayed database write completes.
+void configureHistoryDataPendingHandler(VoidCallback? handler) {
+  _historyDataPendingHandler = handler;
+}
+
+// The same sync listener can subscribe to both stages. A database flush
+// must not count a page turn a second time during snapshot export.
+void _notifyReadingWriteCommitted() {
+  if (_historyDataChangedHandler != _historyDataPendingHandler) {
+    notifyHistoryDataChanged();
+  }
 }
 
 void notifyHistoryDataChanged() => _historyDataChangedHandler?.call();
@@ -634,7 +649,7 @@ class HistoryManager with ChangeNotifier {
         HistorySyncData.ensureSchema(db);
         return _historyWriteResult(_writeHistory(db, newItem), newItem);
       } finally {
-        db.dispose();
+        db.close();
       }
     });
   }
@@ -658,7 +673,7 @@ class HistoryManager with ChangeNotifier {
         );
         return actual == null ? null : _historyWriteResult(actual, item);
       } finally {
-        db.dispose();
+        db.close();
       }
     });
   }
@@ -674,7 +689,7 @@ class HistoryManager with ChangeNotifier {
         final actual = _readPersistedHistory(db, input);
         return actual == null ? null : _historyWriteResult(actual, input);
       } finally {
-        db.dispose();
+        db.close();
       }
     });
   }
@@ -731,6 +746,41 @@ class HistoryManager with ChangeNotifier {
   }
 
   Future<void> _asyncHistoryQueue = Future.value();
+
+  // While a snapshot is replacing history.db, replay only user operations
+  // against the eventual database (including a rollback), never an old row.
+  List<void Function()>? _deferredReading;
+
+  void beginDatabaseReplacement() {
+    if (_deferredReading != null) {
+      throw StateError('History import already active');
+    }
+    _deferredReading = [];
+    _queuedHistories.clear();
+    cachedHistories.clear();
+  }
+
+  Future<void> finishDatabaseReplacement() async {
+    final actions = _deferredReading;
+    _deferredReading = null;
+    if (actions == null || actions.isEmpty) return;
+    if (!isInitialized) await init();
+    for (final replay in actions) {
+      replay();
+    }
+    await flushReadingProgress();
+  }
+
+  History _freshReadingItem(History item) =>
+      find(item.id, item.type) ??
+      History.fromMap({
+        'type': item.type.value,
+        'id': item.id,
+        'title': item.title,
+        'subtitle': item.subtitle,
+        'cover': item.cover,
+        'time': DateTime.now().millisecondsSinceEpoch,
+      });
 
   void _mergeHistorySnapshot(History target, History other) {
     target.readingProgress = _progressForHistory(
@@ -841,12 +891,24 @@ class HistoryManager with ChangeNotifier {
     return next;
   }
 
-  Future<void> _writeHistoryAsync(History newItem, int generation) async {
+  Future<void> _writeHistoryAsync(
+    History newItem,
+    int generation, {
+    bool readingProgress = false,
+  }) async {
     final key = _historyKey(newItem.id, newItem.type);
     if (_writeGeneration(key) != generation || !isInitialized) return;
     final epoch = _historyCacheEpoch;
     final result = await _addHistoryAsync(_dbPath, newItem);
-    await _applyAsyncHistoryResult(newItem, generation, epoch, result);
+    await _applyAsyncHistoryResult(
+      newItem,
+      generation,
+      epoch,
+      result,
+      onCommit: readingProgress
+          ? _notifyReadingWriteCommitted
+          : notifyHistoryDataChanged,
+    );
   }
 
   Future<void> _applyAsyncHistoryResult(
@@ -855,7 +917,7 @@ class HistoryManager with ChangeNotifier {
     int epoch,
     _HistoryWriteResult? result, {
     History? durationTarget,
-    bool notifyChanges = true,
+    VoidCallback? onCommit,
   }) async {
     final key = _historyKey(input.id, input.type);
     while (true) {
@@ -892,9 +954,9 @@ class HistoryManager with ChangeNotifier {
         _mergeHistorySnapshot(actual, queued);
       }
       _cacheHistory(actual, compareCatalogs: false);
-      if (notifyChanges) {
+      if (onCommit != null) {
         notifyListeners();
-        notifyHistoryDataChanged();
+        onCommit();
       }
       return;
     }
@@ -904,11 +966,20 @@ class HistoryManager with ChangeNotifier {
   Future<void> addReadDuration(History item, Duration duration) {
     final durationMs = duration.inMilliseconds;
     if (durationMs <= 0) return Future.value();
+    final deferred = _deferredReading;
+    if (deferred != null) {
+      final saved = Completer<void>();
+      deferred.add(() {
+        saved.complete(addReadDuration(_freshReadingItem(item), duration));
+      });
+      return saved.future;
+    }
     final snapshot = _historySnapshotForWrite(item);
     final key = _historyKey(snapshot.id, snapshot.type);
     _advanceHistoryRevision(key);
     final generation = _writeGeneration(key);
     _queuedHistories[key] = snapshot;
+    _historyDataPendingHandler?.call();
     return _enqueueAsyncWrite(() async {
       if (!isInitialized) return;
       final epoch = _historyCacheEpoch;
@@ -924,18 +995,15 @@ class HistoryManager with ChangeNotifier {
         epoch,
         result,
         durationTarget: item,
-        notifyChanges: false,
       );
       if (isInitialized) {
         notifyListeners();
-        notifyHistoryDataChanged();
+        _notifyReadingWriteCommitted();
       }
     });
   }
 
-  Future<void> waitForAsyncWrites() {
-    return _asyncHistoryQueue;
-  }
+  Future<void> waitForAsyncWrites() => _asyncHistoryQueue;
 
   ReadingProgress recordReadingProgress(
     History item, {
@@ -948,6 +1016,29 @@ class HistoryManager with ChangeNotifier {
     void Function(String commandId, ReadingProgress progress)?
     onLocalProgressRecorded,
   }) {
+    final deferred = _deferredReading;
+    if (deferred != null) {
+      final progress = _progressForHistory(item).record(
+        position,
+        source: source,
+        sessionRoundId: sessionRoundId,
+        newRoundId: commandId,
+        catalog: catalog,
+        time: DateTime.now().millisecondsSinceEpoch,
+      );
+      if (commandId != null) onLocalProgressRecorded?.call(commandId, progress);
+      deferred.add(() {
+        recordReadingProgress(
+          _freshReadingItem(item),
+          position: position,
+          source: source,
+          sessionRoundId: sessionRoundId,
+          commandId: commandId,
+          catalog: catalog,
+        );
+      });
+      return progress;
+    }
     final key = _historyKey(item.id, item.type);
     _advanceHistoryRevision(key);
     final cached = cachedHistories[key] ?? find(item.id, item.type);
@@ -1003,6 +1094,7 @@ class HistoryManager with ChangeNotifier {
     _pendingReadingProgress[key] = History._copy(item);
     _scheduleReadingProgressFlush();
     _cacheHistory(item);
+    _historyDataPendingHandler?.call();
     notifyListeners();
     return progress;
   }
@@ -1026,6 +1118,8 @@ class HistoryManager with ChangeNotifier {
     });
   }
 
+  /// Flush debounced page turns and wait until the write queue (including
+  /// reading time added during the flush) has drained.
   Future<void> flushReadingProgress({String? id, ComicType? type}) async {
     bool matches(String key, History item) =>
         (id == null || item.id == id) && (type == null || item.type == type);
@@ -1036,7 +1130,9 @@ class HistoryManager with ChangeNotifier {
           .map((entry) => MapEntry(entry.key, History._copy(entry.value)))
           .toList(growable: false);
       if (batch.isEmpty) {
-        await waitForAsyncWrites();
+        final queue = _asyncHistoryQueue;
+        await queue;
+        if (!identical(queue, _asyncHistoryQueue)) continue;
         final pendingRemains = _pendingReadingProgress.entries.any(
           (entry) => matches(entry.key, entry.value),
         );
@@ -1053,7 +1149,13 @@ class HistoryManager with ChangeNotifier {
         final generation = _writeGeneration(entry.key);
         _queuedHistories[entry.key] = entry.value;
         writes.add(
-          _enqueueAsyncWrite(() => _writeHistoryAsync(entry.value, generation)),
+          _enqueueAsyncWrite(
+            () => _writeHistoryAsync(
+              entry.value,
+              generation,
+              readingProgress: true,
+            ),
+          ),
         );
       }
       try {
@@ -1711,11 +1813,11 @@ class HistoryManager with ChangeNotifier {
     for (final item in pending) {
       _writeHistory(_db, item);
     }
-    if (pending.isNotEmpty) notifyHistoryDataChanged();
+    if (pending.isNotEmpty) _notifyReadingWriteCommitted();
     _closed = true;
     isInitialized = false;
     _historyCacheEpoch++;
-    _db.dispose();
+    _db.close();
   }
 
   void notifyChanges() {

@@ -17,6 +17,7 @@ import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/network/remote_storage/remote_read_scheduler.dart';
 
 import 'app_dio.dart';
+import 'image_http3_fallback.dart';
 
 typedef ThumbnailLoadingConfigResolver =
     FutureOr<Map<String, dynamic>> Function(String sourceKey, String url);
@@ -225,8 +226,8 @@ abstract class ImageDownloader {
     final written = Future<void>(() async {
       try {
         await CacheManager().writeCache(key, bytes);
-      } catch (error, stack) {
-        Log.warning('Reader image cache', '$error\n$stack');
+      } catch (error) {
+        Log.warning('Reader image cache', imageFailureSummary(error));
       } finally {
         _pendingProcessedImages.remove(key);
       }
@@ -268,7 +269,15 @@ abstract class ImageDownloader {
     configureSourceImageLoading();
     _debugLoadComicImageUnwrapped = null;
     _debugComicImageTransport = null;
+    debugImageAdapter = null;
+    debugDeleteImageCache = null;
   }
+
+  @visibleForTesting
+  static HttpClientAdapter? debugImageAdapter;
+
+  @visibleForTesting
+  static Future<void> Function(String key)? debugDeleteImageCache;
 
   static ComicImageTransport? _debugComicImageTransport;
 
@@ -433,6 +442,55 @@ abstract class ImageDownloader {
     return headers;
   }
 
+  static AppDio _imageClient(
+    Map<String, dynamic> configs,
+    Map<String, dynamic> headers,
+  ) {
+    final dio = AppDio(_imageOptions(configs, headers));
+    if (debugImageAdapter case final adapter?) dio.httpClientAdapter = adapter;
+    return dio;
+  }
+
+  static BaseOptions _imageOptions(
+    Map<String, dynamic> configs,
+    Map<String, dynamic> headers,
+  ) {
+    final String method = configs['method'] ?? 'GET';
+    final plainGet =
+        method.toUpperCase() == 'GET' &&
+        configs['data'] == null &&
+        !headers.keys.any((name) => name.toLowerCase() == 'range');
+    final connectTimeout = configs['connectTimeout'];
+    final receiveTimeout = configs['receiveTimeout'];
+    final headerTimeout = configs[imageHeaderTimeoutKey];
+    return BaseOptions(
+      headers: headers,
+      method: method,
+      responseType: ResponseType.stream,
+      receiveDataWhenStatusError: !plainGet,
+      connectTimeout:
+          plainGet &&
+              connectTimeout is Duration &&
+              connectTimeout > Duration.zero
+          ? connectTimeout
+          : null,
+      receiveTimeout: !plainGet
+          ? null
+          : receiveTimeout is Duration &&
+                receiveTimeout > Duration.zero &&
+                receiveTimeout < defaultImageHeaderTimeout
+          ? receiveTimeout
+          : defaultImageHeaderTimeout,
+      extra: {
+        'allowImageHttp3Fallback': true,
+        if (plainGet)
+          imageHeaderTimeoutKey: headerTimeout is Duration
+              ? headerTimeout
+              : defaultImageHeaderTimeout,
+      },
+    );
+  }
+
   static Stream<ImageDownloadProgress> loadThumbnail(
     String url,
     String? sourceKey, [
@@ -485,6 +543,7 @@ abstract class ImageDownloader {
       checkParentVersion?.call();
     }
 
+    _ImageCallbacks? callbacks;
     try {
       if (version.pendingUpdate case final pending?) {
         await Future.any([pending, cancelToken.whenCancel]);
@@ -517,6 +576,7 @@ abstract class ImageDownloader {
         configs =
             await _thumbnailLoadingConfigResolver?.call(sourceKey, url) ?? {};
       }
+      callbacks = _ImageCallbacks(configs, cancelToken);
       if (cancelToken.isCancelled) return;
       final headers = _resolveImageHeaders(configs['headers']);
       final loadBytes = configs['loadBytes'] as ComicImageBytesLoader?;
@@ -545,14 +605,7 @@ abstract class ImageDownloader {
       if (loadBytes != null) {
         buffer = await loadBytes(cancelToken);
       } else {
-        final dio = AppDio(
-          BaseOptions(
-            headers: headers,
-            method: configs['method'] ?? 'GET',
-            responseType: ResponseType.stream,
-            extra: {'allowImageHttp3Fallback': true},
-          ),
-        );
+        final dio = _imageClient(configs, headers);
 
         String requestUrl = configs['url'] ?? url;
         if (requestUrl.startsWith('//')) {
@@ -582,11 +635,8 @@ abstract class ImageDownloader {
       }
       if (cancelToken.isCancelled) return;
 
-      if (configs['onResponse'] is JSInvokable) {
-        buffer = await _applyImageResponseCallback(
-          configs['onResponse'] as JSInvokable,
-          buffer,
-        );
+      if (callbacks.takeResponse() case final response?) {
+        buffer = await _applyImageResponseCallback(response, buffer);
       }
       if (cancelToken.isCancelled) return;
       if (buffer.isEmpty) throw const EmptyImageResponse();
@@ -603,6 +653,8 @@ abstract class ImageDownloader {
     } catch (_) {
       if (cancelToken.isCancelled) return;
       rethrow;
+    } finally {
+      callbacks?.dispose();
     }
   }
 
@@ -612,7 +664,7 @@ abstract class ImageDownloader {
   /// Cancel all loading images.
   static void cancelAllLoadingImages() {
     for (var wrapper in _loadingImages.values.toList()) {
-      wrapper.cancel();
+      wrapper.cancel(notifyListeners: true);
     }
     _loadingImages.clear();
   }
@@ -703,6 +755,7 @@ abstract class ImageDownloader {
     String cid,
     String eid, {
     ComicImageLoadTarget? target,
+    Future<void>? cancelSignal,
   }) {
     final cacheKey = getComicImageCacheKey(
       imageKey,
@@ -715,7 +768,7 @@ abstract class ImageDownloader {
     if (activeStream != null) {
       if (!activeStream.isClosed) {
         activeStream.readContext.promote(RemoteReadContext.current.priority);
-        return activeStream.stream;
+        return activeStream.subscribe(cancelSignal);
       }
       _loadingImages.remove(cacheKey);
     }
@@ -743,7 +796,7 @@ abstract class ImageDownloader {
       onCancel: cancelToken.cancel,
     );
     _loadingImages[cacheKey] = stream;
-    return stream.stream;
+    return stream.subscribe(cancelSignal);
   }
 
   /// Raise an existing image load when its pending ImageStream is reused by UI.
@@ -848,8 +901,6 @@ abstract class ImageDownloader {
       return;
     }
 
-    JSInvokable? onLoadFailed;
-
     var configs = <String, dynamic>{};
     if (sourceKey != null) {
       try {
@@ -868,7 +919,14 @@ abstract class ImageDownloader {
       }
     }
     var retriesRemaining = 5;
+    // A source which can replace its configuration already owns a retry loop.
+    final budget =
+        ImageRequestBudget.current ??
+        (configs['onLoadFailed'] is JSInvokable
+            ? ImageRequestBudget(retriesRemaining + 1)
+            : null);
     while (true) {
+      final callbacks = _ImageCallbacks(configs, cancelToken);
       String? requestCacheKey;
       try {
         final headers = _resolveImageHeaders(configs['headers']);
@@ -877,10 +935,6 @@ abstract class ImageDownloader {
           'headers': headers,
         };
 
-        final onLoadFailedConfig = effectiveConfigs['onLoadFailed'];
-        onLoadFailed = onLoadFailedConfig is JSInvokable
-            ? onLoadFailedConfig
-            : null;
         if (cancelToken.isCancelled) return;
         final loadBytes =
             effectiveConfigs['loadBytes'] as ComicImageBytesLoader?;
@@ -942,20 +996,13 @@ abstract class ImageDownloader {
               );
             }
           } else {
-            var dio = AppDio(
-              BaseOptions(
-                headers: headers,
-                method: effectiveConfigs['method'] ?? 'GET',
-                responseType: ResponseType.stream,
-                extra: {'allowImageHttp3Fallback': true},
-              ),
-            );
-
-            var req = await dio.request<ResponseBody>(
+            final dio = _imageClient(effectiveConfigs, headers);
+            Future<Response<ResponseBody>> send() => dio.request<ResponseBody>(
               effectiveConfigs['url'] ?? imageKey,
               data: effectiveConfigs['data'],
               cancelToken: cancelToken,
             );
+            final req = await (budget == null ? send() : budget.run(send));
             stream = req.data?.stream ?? (throw "Error: Empty response body.");
             expectedBytes = req.data!.contentLength;
             if (expectedBytes == -1) {
@@ -987,11 +1034,8 @@ abstract class ImageDownloader {
         }
         if (cancelToken.isCancelled) return;
 
-        if (effectiveConfigs['onResponse'] is JSInvokable) {
-          buffer = await _applyImageResponseCallback(
-            effectiveConfigs['onResponse'] as JSInvokable,
-            buffer,
-          );
+        if (callbacks.takeResponse() case final response?) {
+          buffer = await _applyImageResponseCallback(response, buffer);
         }
 
         if (cancelToken.isCancelled) return;
@@ -1025,32 +1069,73 @@ abstract class ImageDownloader {
       } catch (e) {
         if (cancelToken.isCancelled) return;
         if (requestCacheKey != null) {
-          await CacheManager().delete(requestCacheKey);
+          try {
+            await (debugDeleteImageCache ?? CacheManager().delete)(
+              requestCacheKey,
+            );
+          } catch (cleanupError) {
+            Log.warning(
+              'Image cache cleanup',
+              imageFailureSummary(cleanupError),
+            );
+          }
         }
         if (cancelToken.isCancelled) return;
-        final onLoadFailedCallback = onLoadFailed;
-        if (onLoadFailedCallback == null ||
+        if (imageRequestBlock(e) != null ||
+            budget?.exhausted == true ||
             !_shouldRetryImageLoad(
               retriesRemaining: retriesRemaining,
-              hasOnLoadFailed: true,
+              hasOnLoadFailed: callbacks.hasFailure,
             )) {
           rethrow;
         }
         retriesRemaining--;
-        onLoadFailed = null;
-        var newConfig = await _resolveImageLoadFailure(onLoadFailedCallback);
+        final newConfig = await _resolveImageLoadFailure(
+          callbacks.takeFailure()!,
+        );
         if (newConfig == null) {
           rethrow;
         }
         configs = newConfig;
       } finally {
-        final onLoadFailedCallback = onLoadFailed;
-        if (onLoadFailedCallback != null) {
-          onLoadFailed = null;
-          onLoadFailedCallback.free();
-        }
+        callbacks.dispose();
       }
     }
+  }
+}
+
+/// Each configured JS handle is either transferred to a callback runner
+/// (which frees it in finally), or released on early exit/cancellation.
+class _ImageCallbacks {
+  _ImageCallbacks(Map<String, dynamic> configs, CancelToken token) {
+    if (configs['onResponse'] case final JSInvokable value) _response = value;
+    if (configs['onLoadFailed'] case final JSInvokable value) _failure = value;
+    if (_response != null || _failure != null) {
+      unawaited(token.whenCancel.then((_) => dispose()));
+    }
+  }
+
+  JSInvokable? _response;
+  JSInvokable? _failure;
+  bool get hasFailure => _failure != null;
+
+  JSInvokable? takeResponse() {
+    final value = _response;
+    _response = null;
+    if (identical(value, _failure)) _failure = null;
+    return value;
+  }
+
+  JSInvokable? takeFailure() {
+    final value = _failure;
+    _failure = null;
+    if (identical(value, _response)) _response = null;
+    return value;
+  }
+
+  void dispose() {
+    takeResponse()?.free();
+    takeFailure()?.free();
   }
 }
 
@@ -1151,22 +1236,27 @@ class _StreamWrapper<T> {
     onClosed(this);
   }
 
-  Stream<T> get stream {
+  Stream<T> get stream => subscribe(null);
+
+  Stream<T> subscribe(Future<void>? cancelSignal) {
     if (isClosed) {
       throw Exception('Stream is closed');
     }
     var controller = StreamController<T>();
     controllers.add(controller);
-    controller.onCancel = () {
-      controllers.remove(controller);
-      if (controllers.isEmpty) {
-        cancel();
-      }
-    };
+    void detach() {
+      if (controllers.remove(controller) && controllers.isEmpty) cancel();
+    }
+
+    controller.onCancel = detach;
+    cancelSignal?.then((_) {
+      detach();
+      if (!controller.isClosed) unawaited(controller.close());
+    });
     return controller.stream;
   }
 
-  void cancel() {
+  void cancel({bool notifyListeners = false}) {
     if (isClosed) {
       return;
     }
@@ -1174,6 +1264,16 @@ class _StreamWrapper<T> {
     onCancel?.call();
     for (var controller in controllers) {
       if (!controller.isClosed) {
+        // A global stop is terminal for live consumers. Individual consumers
+        // detach silently, and unclaimed streams must not buffer an error.
+        if (notifyListeners && controller.hasListener) {
+          controller.addError(
+            DioException.requestCancelled(
+              requestOptions: RequestOptions(),
+              reason: 'Image loading cancelled',
+            ),
+          );
+        }
         controller.close();
       }
     }

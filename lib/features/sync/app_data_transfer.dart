@@ -25,6 +25,12 @@ bool _appDataImportInProgress = false;
 
 bool get isAppDataImporting => _appDataImportInProgress;
 
+// Only callbacks originating in the importer are echoes. User events run
+// outside this zone, even while the importer awaits a database or a file.
+final _importZoneKey = Object();
+bool get isAppDataImportNotification =>
+    isAppDataImporting && Zone.current[_importZoneKey] == true;
+
 FutureOr<void> Function(File archive, Directory destination)?
 _appDataArchiveExtractorForTesting;
 
@@ -69,8 +75,6 @@ Future<File> _exportAppData(
   bool useDraftExclusions = false,
   VoidCallback? authorizationCaptured,
 }) async {
-  await HistoryManager().flushReadingProgress();
-  await HistoryManager().waitForAsyncWrites();
   final includeAccounts = !sync || syncStorageAccountsEnabled;
   if (includeAccounts) {
     await RemoteStorageAccounts.instance.beforeExportSettings();
@@ -91,6 +95,9 @@ Future<File> _exportAppData(
       if (source.filePath.isNotEmpty && source.scriptDigest != null)
         File(source.filePath).name: (source.key, source.scriptDigest),
   };
+  // Drain page turns and reading-time writes after account preparation,
+  // immediately before the archive takes its copy of history.db.
+  await HistoryManager().flushReadingProgress();
   await Isolate.run(() async {
     final sourceDir = Directory(FilePath.join(dataPath, 'comic_source'));
     final files = sourceDir.listSync().whereType<File>().toList();
@@ -217,10 +224,35 @@ StorageAccount? decodeSnapshotAuthorization(
   );
 }
 
+/// Called only for guarded restores. The last check runs synchronously before
+/// taking ownership of the databases, with no asynchronous gap before close.
+class SnapshotApplyCancelled implements Exception {
+  const SnapshotApplyCancelled();
+}
+
+Future<bool> drainSnapshotWrites() async {
+  int generation;
+  bool saved;
+  do {
+    generation = appdata.dataWriteGeneration;
+    saved = await appdata.waitForQueuedDataSaves();
+    await HistoryManager().flushReadingProgress();
+  } while (generation != appdata.dataWriteGeneration);
+  return saved;
+}
+
+@visibleForTesting
+Future<void> Function()? debugAfterHistoryClosed;
+
+// Keep the UI-side commit guard out of the isolate's captured context.
+Future<void> _extractAppArchive(String archive, String destination) =>
+    Isolate.run(() => ZipFile.openAndExtract(archive, destination));
+
 Future<void> importAppData(
   File file, {
   bool checkVersion = false,
   bool allowSameOrOlderVersion = false,
+  bool Function()? canApply,
 }) async {
   var cacheDirPath = FilePath.join(App.cachePath, 'temp_data');
   var cacheDir = Directory(cacheDirPath);
@@ -229,13 +261,10 @@ Future<void> importAppData(
     cacheDir.deleteSync(recursive: true);
   }
   cacheDir.createSync();
-  _appDataImportInProgress = true;
   try {
     final archiveExtractor = _appDataArchiveExtractorForTesting;
     if (archiveExtractor == null) {
-      await Isolate.run(() {
-        ZipFile.openAndExtract(file.path, cacheDirPath);
-      });
+      await _extractAppArchive(file.path, cacheDirPath);
     } else {
       await Future.sync(() => archiveExtractor(file, cacheDir));
     }
@@ -243,12 +272,16 @@ Future<void> importAppData(
       FilePath.join(cacheDirPath, 'comic_source'),
     );
     Future<void> apply(ReloadImportedSources? reload) async {
-      success = await _applyExtractedData(
-        cacheDir,
-        comicSourceDir,
-        checkVersion,
-        allowSameOrOlderVersion,
-        reload,
+      success = await runZoned(
+        () => _applyExtractedData(
+          cacheDir,
+          comicSourceDir,
+          checkVersion,
+          allowSameOrOlderVersion,
+          reload,
+          canApply,
+        ),
+        zoneValues: {_importZoneKey: true},
       );
     }
 
@@ -258,7 +291,6 @@ Future<void> importAppData(
       await apply(null);
     }
   } finally {
-    _appDataImportInProgress = false;
     await cacheDir.deleteIgnoreError(recursive: true);
   }
   if (success) await notifyAppDataSettingsChanged();
@@ -270,6 +302,7 @@ Future<bool> _applyExtractedData(
   bool checkVersion,
   bool allowSameOrOlderVersion,
   ReloadImportedSources? reloadSources,
+  bool Function()? canApply,
 ) async {
   final backupDir = Directory(
     FilePath.join(
@@ -307,6 +340,7 @@ Future<bool> _applyExtractedData(
             FavoriteSyncData.ensureComicUpdateSchema(db);
             final archiveStates = FavoriteSyncData.readComicUpdateStates(db);
             if (archiveStates.isNotEmpty) {
+              _appDataImportInProgress = true;
               _applyImportedComicUpdates(archiveStates);
             }
           } finally {
@@ -318,6 +352,17 @@ Future<bool> _applyExtractedData(
     }
 
     await RemoteStorageAccounts.instance.beforeExportSettings(forImport: true);
+    final hasHistory = historyFile.existsSync();
+    final hasFavorites = localFavoriteFile.existsSync();
+    if (hasFavorites) await LocalFavoritesManager.cache?.waitForPendingReads();
+    if (hasHistory) await HistoryManager.cache?.waitForPendingReads();
+    if (canApply != null) {
+      final saved = await drainSnapshotWrites();
+      if (!saved || !canApply()) throw const SnapshotApplyCancelled();
+    } else if (hasHistory) {
+      await HistoryManager.cache?.flushReadingProgress();
+    }
+
     previousAccounts = RemoteStorageAccounts.instance.captureLocalAccounts();
     previousAppData =
         jsonDecode(jsonEncode(appdata.toJson())) as Map<String, dynamic>;
@@ -368,9 +413,49 @@ Future<bool> _applyExtractedData(
       }
     }
 
-    if (await historyFile.exists()) {
-      await _closeHistoryManagerForImport();
+    if (hasFavorites && checkVersion) {
+      final db = sqlite3.open(localFavoriteFile.path);
+      try {
+        FavoriteSyncData.ensureComicUpdateSchema(db);
+        db.execute('UPDATE comic_update_state SET last_check_time = NULL;');
+        if (_shouldMergeComicUpdates &&
+            preservedUpdateStates != null &&
+            preservedUpdateStates.isNotEmpty) {
+          FavoriteSyncData.mergeComicUpdateStates(db, preservedUpdateStates);
+        }
+        if (preservedCheckTimes != null && preservedCheckTimes.isNotEmpty) {
+          final stmt = db.prepare(
+            'UPDATE comic_update_state SET last_check_time = ? WHERE id = ? AND type = ?;',
+          );
+          try {
+            for (final entry in preservedCheckTimes.entries) {
+              stmt.execute([entry.value, entry.key.$1, entry.key.$2]);
+            }
+          } finally {
+            stmt.close();
+          }
+        }
+      } finally {
+        db.close();
+      }
+    }
+
+    // Everything above operates on temporary files or reads local state.
+    // Close both databases before yielding to another UI event.
+    _appDataImportInProgress = true;
+    if (hasHistory) {
+      final manager = HistoryManager();
+      manager.beginDatabaseReplacement();
       reloadHistory = true;
+      if (manager.isInitialized) manager.close();
+    }
+    if (hasFavorites) {
+      reloadLocalFavorites = true;
+      LocalFavoritesManager.cache?.close();
+    }
+    if (hasHistory) {
+      await debugAfterHistoryClosed?.call();
+      await HistoryManager().waitForPendingReads();
       await _replaceFileForImport(
         source: historyFile,
         targetPath: FilePath.join(App.dataPath, "history.db"),
@@ -379,35 +464,8 @@ Future<bool> _applyExtractedData(
         replacements: replacements,
       );
     }
-    if (await localFavoriteFile.exists()) {
-      if (checkVersion) {
-        final db = sqlite3.open(localFavoriteFile.path);
-        try {
-          FavoriteSyncData.ensureComicUpdateSchema(db);
-          db.execute('UPDATE comic_update_state SET last_check_time = NULL;');
-          if (_shouldMergeComicUpdates &&
-              preservedUpdateStates != null &&
-              preservedUpdateStates.isNotEmpty) {
-            FavoriteSyncData.mergeComicUpdateStates(db, preservedUpdateStates);
-          }
-          if (preservedCheckTimes != null && preservedCheckTimes.isNotEmpty) {
-            final stmt = db.prepare(
-              'UPDATE comic_update_state SET last_check_time = ? WHERE id = ? AND type = ?;',
-            );
-            try {
-              for (final entry in preservedCheckTimes.entries) {
-                stmt.execute([entry.value, entry.key.$1, entry.key.$2]);
-              }
-            } finally {
-              stmt.close();
-            }
-          }
-        } finally {
-          db.close();
-        }
-      }
-      await _closeLocalFavoritesManagerForImport();
-      reloadLocalFavorites = true;
+    if (hasFavorites) {
+      await LocalFavoritesManager.cache?.waitForPendingReads();
       await _replaceFileForImport(
         source: localFavoriteFile,
         targetPath: FilePath.join(App.dataPath, "local_favorite.db"),
@@ -495,7 +553,7 @@ Future<bool> _applyExtractedData(
     return true;
   } catch (error, stackTrace) {
     // Preflight did not change app data. A rollback save would rotate its backup.
-    if (previousAppData == null) rethrow;
+    if (previousAppData == null || !_appDataImportInProgress) rethrow;
     try {
       final settings = previousAppData['settings'];
       if (settings is Map) {
@@ -533,8 +591,14 @@ Future<bool> _applyExtractedData(
     }
     Error.throwWithStackTrace(error, stackTrace);
   } finally {
-    if (success || rolledBack) {
-      await backupDir.deleteIgnoreError(recursive: true);
+    final applying = _appDataImportInProgress;
+    _appDataImportInProgress = false;
+    try {
+      if (reloadHistory) await HistoryManager().finishDatabaseReplacement();
+    } finally {
+      if (!applying || success || rolledBack) {
+        await backupDir.deleteIgnoreError(recursive: true);
+      }
     }
   }
 }
@@ -824,7 +888,7 @@ Future<void> importPicaData(File file) async {
       } catch (e) {
         Log.error("Import Data", "Failed to import local favorite: $e");
       } finally {
-        db.dispose();
+        db.close();
       }
     }
     var historyFile = cacheDir.joinFile("history.db");
@@ -929,7 +993,7 @@ Future<void> importPicaData(File file) async {
       } catch (e, stack) {
         Log.error("Import Data", "Failed to import history: $e", stack);
       } finally {
-        db.dispose();
+        db.close();
       }
     }
   } finally {

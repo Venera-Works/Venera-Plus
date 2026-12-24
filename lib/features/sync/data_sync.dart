@@ -68,11 +68,14 @@ class DataSync with ChangeNotifier {
   static const _cleanupSnapshotLimit = 20;
 
   DataSync._() {
+    _initialTarget = _target;
+    _upgradeLocationKey();
     RemoteStorageAccounts.instance
       ..canCheckAuthorization = _canReadAuthorization
       ..readLatestAuthorization = _readAuthorization
       ..onAuthorizationChanged = _authorizationChanged;
     appdata.registerSyncDataRequestHandler(({domains}) => onDataChanged());
+    configureHistoryDataPendingHandler(onDataChanged);
     LocalFavoritesManager().addListener(onDataChanged);
     ComicSourceManager().addListener(onDataChanged);
     checkForAutomaticSync(startup: true);
@@ -133,6 +136,7 @@ class DataSync with ChangeNotifier {
   Future<StorageAccount?> _readAuthorization(StorageAccount value) async {
     if (!_canReadAuthorization(value)) return null;
     final epoch = _taskEpoch;
+    final target = _target;
     final location = _remoteLocation;
     final config = _validateConfig();
     final directory = location?.directory ?? _remoteDirectory;
@@ -148,8 +152,7 @@ class DataSync with ChangeNotifier {
     bool current() =>
         _isTaskCurrent(epoch) &&
         _canReadAuthorization(value) &&
-        _remoteLocation?.accountId == location?.accountId &&
-        _remoteLocation?.directory == location?.directory;
+        _target == target;
     try {
       final files = await store.list(directory, refresh: true);
       final latest = _latestSnapshot(files);
@@ -203,8 +206,76 @@ class DataSync with ChangeNotifier {
   static const _authorizationPausedKey = 'webdavAuthorizationPaused';
   bool get _authorizationOnly =>
       hasPendingChanges && appdata.implicitData[_authorizationOnlyKey] == true;
-  bool get _authorizationPaused =>
-      appdata.implicitData[_authorizationPausedKey] == true;
+  static const _pausesKey = 'webdavSyncPauses';
+  static const _noBaseline =
+      'Auto sync paused. No confirmed snapshot for this target.';
+  static const _missing =
+      'Auto sync paused. The confirmed snapshot is missing or changed.';
+  static const _fork =
+      'Auto sync paused. Multiple snapshots share the latest version.';
+  static const _diverged =
+      'Auto sync paused. Both local and cloud data have changed.';
+  static const _edited = 'Restore stopped. Local data changed during download.';
+  static const _remoteChanged =
+      'Restore stopped. The cloud snapshot changed during download.';
+  static const _verification =
+      'Auto sync paused. The uploaded snapshot could not be verified.';
+
+  static const _confirmedTargetKey = 'webdavSyncTarget';
+  late final String? _initialTarget;
+
+  /// The account editor preserves IDs across server and username changes.
+  /// Compare against the last confirmed binding, never a rotating credential.
+  bool needsInitialTransfer(RemoteLocation location) {
+    final last = appdata.implicitData['webdavLastBackup'];
+    final confirmed =
+        appdata.implicitData[_confirmedTargetKey] ??
+        (last is Map ? last['target'] : null) ??
+        _initialTarget;
+    return confirmed != _storeTarget(location);
+  }
+
+  String? get _target {
+    final location = _remoteLocation;
+    if (location != null) return _storeTarget(location);
+    final config = _validateConfig();
+    return config != null && config.isValid ? _webDavTarget(config) : null;
+  }
+
+  Map get _pauses {
+    final value = appdata.implicitData[_pausesKey];
+    return value is Map ? value : const {};
+  }
+
+  String? get pauseReason {
+    final reason = _pauses[_target];
+    if (reason is String) return reason.tl;
+    // Older clients only persisted a flag for authorization conflicts.
+    if (appdata.implicitData[_authorizationPausedKey] == true &&
+        _pauses.isEmpty) {
+      return 'A newer or conflicting snapshot is available. Sync manually to resolve it.'
+          .tl;
+    }
+    return null;
+  }
+
+  bool get _automaticPaused => pauseReason != null;
+
+  Future<Res<bool>> _pause(
+    String target,
+    String reason, {
+    bool pending = false,
+  }) async {
+    _cancelRealtimeUpload();
+    _scheduleTimer?.cancel();
+    appdata.implicitData[_pausesKey] = {..._pauses, target: reason};
+    if (_authorizationOnly) {
+      appdata.implicitData[_authorizationPausedKey] = true;
+    }
+    if (pending) appdata.implicitData['webdavSyncPending'] = true;
+    await appdata.writeImplicitData();
+    return Res.error(reason.tl);
+  }
 
   void _clearAuthorizationOnly() {
     appdata.implicitData.remove(_authorizationOnlyKey);
@@ -228,8 +299,8 @@ class DataSync with ChangeNotifier {
   void onDataChanged() {
     // Import notifications describe the downloaded snapshot, not local edits.
     if (_disposed ||
-        _isDownloading ||
-        isAppDataImporting ||
+        _applyingSnapshot ||
+        isAppDataImportNotification ||
         !hasConfiguration) {
       return;
     }
@@ -256,7 +327,7 @@ class DataSync with ChangeNotifier {
   void _scheduleRealtimeUpload() {
     if (_disposed ||
         _configuring ||
-        _authorizationPaused ||
+        _automaticPaused ||
         !isEnabled ||
         mode != DataSyncMode.realtime) {
       return;
@@ -349,7 +420,7 @@ class DataSync with ChangeNotifier {
   bool _canCheckForAutomaticSync(int epoch) =>
       _isTaskCurrent(epoch) &&
       !_configuring &&
-      !_authorizationPaused &&
+      !_automaticPaused &&
       isEnabled &&
       _activeTask == null &&
       _pendingTask == null;
@@ -445,6 +516,8 @@ class DataSync with ChangeNotifier {
       'webdavSyncPending',
       _authorizationOnlyKey,
       _authorizationPausedKey,
+      _pausesKey,
+      _confirmedTargetKey,
       'webdavLastBackup',
     ];
     final previous = {
@@ -492,6 +565,7 @@ class DataSync with ChangeNotifier {
       final selected = config.isEmpty && remoteLocation == null
           ? DataSyncMode.manual
           : syncMode;
+      appdata.implicitData[_confirmedTargetKey] = _target;
       appdata.implicitData['webdavSyncMode'] = selected.name;
       appdata.implicitData['webdavAutoSync'] = selected != DataSyncMode.manual;
       appdata.implicitData['webdavSyncIntervalMinutes'] =
@@ -632,7 +706,7 @@ class DataSync with ChangeNotifier {
       if (isEnabled &&
           mode == DataSyncMode.realtime &&
           hasPendingChanges &&
-          !_authorizationPaused &&
+          !_automaticPaused &&
           !_isDownloading) {
         await _uploadAutomatically();
       }
@@ -642,7 +716,7 @@ class DataSync with ChangeNotifier {
         hasPendingChanges &&
         !_isDownloading &&
         !_authFollowUp &&
-        !_authorizationPaused &&
+        !_automaticPaused &&
         _lastError == null);
   }
 
@@ -714,7 +788,7 @@ class DataSync with ChangeNotifier {
   }
 
   bool _isDownloading = false;
-  bool _downloadApplied = false;
+  bool _applyingSnapshot = false;
 
   bool get isDownloading => _isDownloading;
 
@@ -737,7 +811,9 @@ class DataSync with ChangeNotifier {
 
   RemoteFileStore? _activeStore;
 
-  String? get lastError => _lastError;
+  String? _errorTarget;
+  String? get lastError =>
+      (_errorTarget == _target ? _lastError : null) ?? pauseReason;
 
   @override
   void dispose() {
@@ -749,6 +825,7 @@ class DataSync with ChangeNotifier {
       ..readLatestAuthorization = null
       ..onAuthorizationChanged = null;
     appdata.registerSyncDataRequestHandler(null);
+    configureHistoryDataPendingHandler(null);
     LocalFavoritesManager().removeListener(onDataChanged);
     ComicSourceManager().removeListener(onDataChanged);
     unawaited(_activeStore?.cancelAll() ?? Future.value());
@@ -761,7 +838,7 @@ class DataSync with ChangeNotifier {
     isUploading: _isUploading,
     isDownloading: _isDownloading,
     lastSyncTime: (appdata.settings['lastSyncTime'] as int?) ?? 0,
-    lastError: _lastError,
+    lastError: lastError,
   );
 
   bool get isEnabled => mode != DataSyncMode.manual && hasConfiguration;
@@ -789,12 +866,9 @@ class DataSync with ChangeNotifier {
   Future<Res<bool>> _uploadAutomatically() => _requestUpload(automatic: true);
 
   Future<Res<bool>> _requestUpload({required bool automatic}) async {
-    if (automatic && _authorizationPaused) return const Res(true);
-    final guard = automatic && _authorizationOnly;
-    Future<Res<bool>> run() => _transferSnapshot(
-      _DataSyncTask.upload,
-      guardAuthorization: guard || automatic && _authorizationOnly,
-    );
+    if (automatic && _automaticPaused) return const Res(true);
+    Future<Res<bool>> run() =>
+        _transferSnapshot(_DataSyncTask.upload, automatic: automatic);
     _cancelRealtimeUpload();
     if (_activeTaskType == _DataSyncTask.download) {
       return const Res(true);
@@ -817,8 +891,11 @@ class DataSync with ChangeNotifier {
   /// Explicit downloads restore the latest remote snapshot, including an older
   /// or already restored backup. Automatic checks pass [force] as false.
   Future<Res<bool>> downloadData({bool force = true}) async {
+    if (!force && _automaticPaused) return const Res(true);
+    if (!force && hasPendingChanges) return _uploadAutomatically();
     _cancelRealtimeUpload();
-    Future<Res<bool>> run() => _downloadDataNow(force: force);
+    Future<Res<bool>> run() =>
+        _transferSnapshot(_DataSyncTask.download, automatic: !force);
     if (_activeTask != null) {
       return _schedulePendingTask(_DataSyncTask.download, run);
     }
@@ -841,7 +918,7 @@ class DataSync with ChangeNotifier {
         _pendingTask = null;
         _pendingTaskType = null;
         if (epoch != _taskEpoch ||
-            automatic && (_authorizationPaused || !hasPendingChanges)) {
+            automatic && (_automaticPaused || !hasPendingChanges)) {
           return Future<Res<bool>>.value(const Res(true));
         }
         return _startTask(task, run);
@@ -850,7 +927,7 @@ class DataSync with ChangeNotifier {
         _pendingTask = null;
         _pendingTaskType = null;
         if (epoch != _taskEpoch ||
-            automatic && (_authorizationPaused || !hasPendingChanges)) {
+            automatic && (_automaticPaused || !hasPendingChanges)) {
           return Future<Res<bool>>.value(const Res(true));
         }
         return _startTask(task, run);
@@ -896,10 +973,9 @@ class DataSync with ChangeNotifier {
     _activeTaskType = task;
     _isUploading = task == _DataSyncTask.upload;
     _isDownloading = task == _DataSyncTask.download;
-    _downloadApplied = false;
     _lastError = null;
-    final generation = _changeGeneration;
-    _activeGeneration = generation;
+    _errorTarget = _target;
+    _activeGeneration = _changeGeneration;
     _includedAuthorization = _authorizationGeneration;
     final stopwatch = Stopwatch()..start();
     if (hasConfiguration && !_configuring) {
@@ -912,20 +988,6 @@ class DataSync with ChangeNotifier {
       final result = await run();
       if (result.error) {
         _lastError = result.errorMessage;
-      } else if (hasConfiguration &&
-          task == _DataSyncTask.upload &&
-          generation == _changeGeneration &&
-          _includedAuthorization != _authorizationGeneration) {
-        // 普通编辑已随本次快照上传，此后只剩上传中发生的授权轮换。
-        appdata.implicitData[_authorizationOnlyKey] = true;
-        appdata.implicitData['webdavSyncPending'] = true;
-      } else if (hasConfiguration &&
-          generation == _changeGeneration &&
-          _includedAuthorization == _authorizationGeneration &&
-          (task == _DataSyncTask.upload || _downloadApplied)) {
-        _clearAuthorizationOnly();
-        appdata.implicitData['webdavSyncPending'] = false;
-        _authFollowUp = false;
       }
       return result;
     } catch (e, s) {
@@ -950,6 +1012,21 @@ class DataSync with ChangeNotifier {
     }
   }
 
+  void _acknowledgeChanges() {
+    if (!hasConfiguration || _activeGeneration != _changeGeneration) return;
+    if (_includedAuthorization != _authorizationGeneration) {
+      // An authorization rotation after export still needs a follow-up.
+      if (_isUploading) {
+        appdata.implicitData[_authorizationOnlyKey] = true;
+        appdata.implicitData['webdavSyncPending'] = true;
+      }
+      return;
+    }
+    _clearAuthorizationOnly();
+    appdata.implicitData['webdavSyncPending'] = false;
+    _authFollowUp = false;
+  }
+
   String _taskLogTag(_DataSyncTask task) {
     return task == _DataSyncTask.upload ? 'Upload Data' : 'Data Sync';
   }
@@ -966,18 +1043,19 @@ class DataSync with ChangeNotifier {
 
   bool _isTaskCurrent(int epoch) => !_disposed && epoch == _taskEpoch;
 
-  Future<Res<bool>> _downloadDataNow({required bool force}) =>
-      _transferSnapshot(_DataSyncTask.download, force: force);
-
   Future<Res<bool>> _transferSnapshot(
     _DataSyncTask task, {
-    bool force = true,
-    bool guardAuthorization = false,
+    required bool automatic,
   }) async {
+    if (automatic && _automaticPaused) return const Res(true);
     final debugTransfer = task == _DataSyncTask.upload
         ? debugUploadOverride
         : debugDownloadOverride;
-    if (debugTransfer != null) return debugTransfer();
+    if (debugTransfer != null) {
+      final result = await debugTransfer();
+      if (result.success && task == _DataSyncTask.upload) _acknowledgeChanges();
+      return result;
+    }
     final epoch = _taskEpoch;
     RemoteFileStore? store;
     try {
@@ -1002,21 +1080,78 @@ class DataSync with ChangeNotifier {
         target = _webDavTarget(config);
       }
       _activeStore = store;
-      return task == _DataSyncTask.upload
-          ? await _uploadToStore(
-              store,
-              directory,
-              target,
-              epoch,
-              guardAuthorization,
-            )
-          : await _downloadFromStore(
-              store,
-              directory,
-              target,
-              epoch,
-              force: force,
-            );
+      final uploading = task == _DataSyncTask.upload;
+      List<RemoteEntry> files;
+      try {
+        files = await store.list(directory, refresh: true);
+      } on RemoteStorageException catch (error) {
+        if (!error.isNotFound) rethrow;
+        if (automatic && _baseline(target) != null) {
+          if (!_isTaskCurrent(epoch) || _target != target) {
+            return const Res(true);
+          }
+          return await _pause(target, _missing);
+        }
+        if (!uploading) {
+          return automatic
+              ? const Res(true)
+              : const Res.error('No data file found');
+        }
+        if (!_isTaskCurrent(epoch) || _target != target) {
+          return const Res(true);
+        }
+        await store.mkdir(directory);
+        files = await store.list(directory, refresh: true);
+      }
+      if (!_isTaskCurrent(epoch) || _target != target) {
+        return const Res(true);
+      }
+      final latest = _latestSnapshot(files);
+      if (automatic) {
+        final conflict = _conflict(files, target, latest);
+        if (conflict != null) return await _pause(target, conflict);
+        final baseline = _baseline(target);
+        if (baseline != null) {
+          final common = files.singleWhere(
+            (file) => !file.isDirectory && file.name == baseline['name'],
+          );
+          final matches = await _matchesBaseline(
+            store,
+            directory,
+            baseline,
+            common,
+          );
+          if (!_isTaskCurrent(epoch) || _target != target) {
+            return const Res(true);
+          }
+          if (!matches) return await _pause(target, _missing);
+        }
+        // A check that started clean must not turn into a restore after an edit.
+        if (uploading
+            ? !hasPendingChanges
+            : (latest == null || _baseline(target)?['name'] == latest.name)) {
+          return const Res(true);
+        }
+      }
+      if (uploading) {
+        return await _uploadToStore(
+          store,
+          directory,
+          target,
+          epoch,
+          files,
+          automatic: automatic,
+        );
+      }
+      if (latest == null) return const Res.error('No data file found');
+      return await _downloadFromStore(
+        store,
+        directory,
+        target,
+        epoch,
+        files,
+        latest,
+      );
     } catch (error, stack) {
       Log.error(_taskLogTag(task), error, stack);
       return Res.error(error.toString());
@@ -1048,40 +1183,18 @@ class DataSync with ChangeNotifier {
     String directory,
     String target,
     int epoch,
-    bool guardAuthorization,
-  ) async {
+    List<RemoteEntry> files, {
+    required bool automatic,
+  }) async {
     File? data;
     final previousVersion = appdata.settings['dataVersion'] as int;
-    int? uploadingVersion;
-    var uploaded = false;
+    final names = files
+        .where((file) => !file.isDirectory)
+        .map((file) => file.name);
+    final uploadingVersion = _nextSnapshotVersion(previousVersion, names);
+    var committed = false;
     final stopwatch = Stopwatch()..start();
     try {
-      late List<RemoteEntry> files;
-      try {
-        files = await store.list(directory, refresh: true);
-      } on RemoteStorageException catch (error) {
-        if (error.code != 'not_found') rethrow;
-        await store.mkdir(directory);
-        files = await store.list(directory, refresh: true);
-      }
-      Log.info('Upload Data', '读取目录耗时 ${stopwatch.elapsedMilliseconds} ms');
-      if (!_isTaskCurrent(epoch)) return const Res(true);
-      final names = files
-          .where((file) => !file.isDirectory)
-          .map((file) => file.name)
-          .toList();
-      if (guardAuthorization &&
-          _hasUnmergedSnapshot(files, target, previousVersion)) {
-        // 授权变更不能替用户决定如何合并另一台设备的整包数据。
-        _cancelRealtimeUpload();
-        appdata.implicitData[_authorizationPausedKey] = true;
-        await appdata.writeImplicitData();
-        return Res.error(
-          'A newer or conflicting snapshot is available. Sync manually to resolve it.'
-              .tl,
-        );
-      }
-      uploadingVersion = _nextSnapshotVersion(previousVersion, names);
       appdata.settings['dataVersion'] = uploadingVersion;
       await appdata.saveData(false);
       stopwatch.reset();
@@ -1092,26 +1205,115 @@ class DataSync with ChangeNotifier {
         'Upload Data',
         '生成快照耗时 ${stopwatch.elapsedMilliseconds} ms，大小 $length 字节',
       );
-      if (!_isTaskCurrent(epoch)) return const Res(true);
+      if (!_isTaskCurrent(epoch) || _target != target) {
+        return const Res(true);
+      }
       final filename = _snapshotName(uploadingVersion);
       final path = '${normalizeRemoteDirectory(directory)}$filename';
-      stopwatch.reset();
+      final digest = await sha256.bind(data.openRead()).first;
+      if (!_isTaskCurrent(epoch) || _target != target) {
+        return const Res(true);
+      }
+      if (automatic) {
+        // Export can take minutes. Recheck before making any cloud write.
+        final current = await store.list(directory, refresh: true);
+        if (!_isTaskCurrent(epoch) || _target != target) {
+          return const Res(true);
+        }
+        if (!_sameSnapshots(files, current)) {
+          return await _pause(
+            target,
+            _conflict(current, target, _latestSnapshot(current)) ?? _diverged,
+          );
+        }
+      }
       if (syncStorageAccountsEnabled) {
         RemoteStorageAccounts.instance.checkAuthorizationForExport();
       }
-      await store.upload(data.path, path);
-      uploaded = true;
-      Log.info('Upload Data', '上传快照耗时 ${stopwatch.elapsedMilliseconds} ms');
-      if (!_isTaskCurrent(epoch)) return const Res(true);
-      await _rememberSnapshot(target, filename, _snapshotIdentity(filename));
-      appdata.settings['lastSyncTime'] = _now.millisecondsSinceEpoch;
-      await appdata.saveData(false);
-      await _cleanupSnapshots(store, directory, target, names, filename, epoch);
+      if (store.account.backend == StorageBackend.webdav) {
+        if (store is! ConditionalRemoteFileStore) {
+          throw UnsupportedError('WebDAV requires conditional creation');
+        }
+        await store.uploadCreateOnly(data.path, path);
+      } else {
+        await store.upload(data.path, path);
+      }
+      if (!_isTaskCurrent(epoch) || _target != target) {
+        return const Res(true);
+      }
+      final resolving = _automaticPaused;
+      final preserve = automatic
+          ? (_baseline(target)?['name'] as String?)
+          : null;
+      late final List<RemoteEntry> after;
+      try {
+        final readBack = await _readDigest(store, path);
+        if (!_isTaskCurrent(epoch) || _target != target) {
+          return const Res(true);
+        }
+        if (readBack != (length, digest.toString()) || length == 0) {
+          return await _pause(target, _verification, pending: true);
+        }
+        after = await store.list(directory, refresh: true);
+        if (!_isTaskCurrent(epoch) || _target != target) {
+          return const Res(true);
+        }
+        final uploaded = after
+            .where((e) => !e.isDirectory && e.name == filename)
+            .singleOrNull;
+        // webdav_client reports 0 when PROPFIND omits getcontentlength.
+        // The actual downloaded byte count and SHA-256 must always match.
+        if (uploaded == null ||
+            ((uploaded.size ?? 0) > 0 && uploaded.size != length)) {
+          return await _pause(target, _verification, pending: true);
+        }
+        if (_heads(after, uploaded).length != 1) {
+          return await _pause(target, _fork, pending: true);
+        }
+        // Local counters can be ahead of this target. Another writer may
+        // have advanced the old head without overtaking our new counter.
+        if (_latestSnapshot(after)?.name != filename ||
+            !_sameSnapshots(
+              files,
+              after.where((entry) => entry.name != filename),
+            )) {
+          return await _pause(target, _diverged, pending: true);
+        }
+        await _rememberSnapshot(
+          target,
+          uploaded,
+          digest: readBack.$2,
+          size: readBack.$1,
+        );
+        committed = true;
+      } catch (error, stack) {
+        Log.error('Upload Data', error, stack);
+        if (!_isTaskCurrent(epoch) || _target != target) {
+          return const Res(true);
+        }
+        return await _pause(target, _verification, pending: true);
+      }
+      // Keep disputed history on manual resolution. Retention cannot undo
+      // an already verified transfer, even when the server refuses DELETE.
+      if (!resolving && _isTaskCurrent(epoch)) {
+        try {
+          await _cleanupSnapshots(
+            store,
+            directory,
+            target,
+            files,
+            after,
+            filename,
+            epoch,
+            preserve: preserve,
+          );
+        } catch (error) {
+          Log.warning('Upload Data', '跳过旧快照清理：$error');
+        }
+      }
       return const Res(true);
     } finally {
-      if (!uploaded &&
-          uploadingVersion != null &&
-          appdata.settings['dataVersion'] == uploadingVersion) {
+      if (!committed && appdata.settings['dataVersion'] == uploadingVersion) {
         appdata.settings['dataVersion'] = previousVersion;
         await appdata.saveData(false);
       }
@@ -1119,41 +1321,158 @@ class DataSync with ChangeNotifier {
     }
   }
 
-  bool _hasUnmergedSnapshot(
+  Future<(int, String)> _readDigest(RemoteFileStore store, String path) async {
+    final copy = File(
+      FilePath.join(App.cachePath, 'verify-${const Uuid().v4()}.venera'),
+    );
+    try {
+      await store.download(path, copy.path);
+      return (
+        await copy.length(),
+        (await sha256.bind(copy.openRead()).first).toString(),
+      );
+    } finally {
+      await copy.deleteIgnoreError();
+    }
+  }
+
+  static String? _strongTag(RemoteEntry file) {
+    final value = file.eTag;
+    return value != null && RegExp(r'^"[^"\x00-\x20\x7f]+"$').hasMatch(value)
+        ? value
+        : null;
+  }
+
+  Future<bool> _matchesBaseline(
+    RemoteFileStore store,
+    String directory,
+    Map last,
+    RemoteEntry file,
+  ) async {
+    final size = last['size'];
+    final listed = file.size;
+    // webdav_client uses zero when PROPFIND omitted getcontentlength.
+    if (size is int &&
+        listed != null &&
+        listed != size &&
+        (listed != 0 || store.account.backend != StorageBackend.webdav)) {
+      return false;
+    }
+    final tag = _strongTag(file);
+    final digest = last['digest'];
+    if (digest is String && tag != null && tag == last['eTag']) return true;
+    // A name-only legacy record can be upgraded once. Without a strong
+    // validator even an unchanged length and timestamp cannot prove equality.
+    final path = '${normalizeRemoteDirectory(directory)}${file.name}';
+    late final (int, String) bytes;
+    try {
+      bytes = await _readDigest(store, path);
+    } on RemoteStorageException catch (error) {
+      if (error.isNotFound) return false;
+      rethrow;
+    }
+    final (length, hash) = bytes;
+    if (length <= 0 ||
+        (size is int && size != length) ||
+        (digest != null && digest != hash)) {
+      return false;
+    }
+    if ((digest == null || tag != last['eTag'] || size == null) &&
+        identical(last, appdata.implicitData['webdavLastBackup']) &&
+        last['target'] == _target) {
+      final updated = {
+        ...last,
+        'digest': hash,
+        'size': length,
+        'identity': _identity(file),
+      }..remove('eTag');
+      if (tag != null) updated['eTag'] = tag;
+      appdata.implicitData['webdavLastBackup'] = updated;
+      await appdata.writeImplicitData();
+    }
+    return true;
+  }
+
+  static Map? _baseline(String target) {
+    final last = appdata.implicitData['webdavLastBackup'];
+    return last is Map && last['target'] == target ? last : null;
+  }
+
+  static String _identity(RemoteEntry file) => _snapshotIdentity(
+    file.name,
+    eTag: file.eTag,
+    modifiedAt: file.modifiedAt,
+    size: file.size,
+  );
+
+  static bool _sameSnapshots(
+    Iterable<RemoteEntry> before,
+    Iterable<RemoteEntry> after,
+  ) {
+    List<String> identities(Iterable<RemoteEntry> entries) => [
+      for (final entry in entries)
+        if (!entry.isDirectory && _snapshotVersion(entry.name) != null)
+          jsonEncode([entry.name, entry.eTag, entry.modifiedAt, entry.size]),
+    ]..sort();
+    return listEquals(identities(before), identities(after));
+  }
+
+  static List<String> _heads(List<RemoteEntry> files, RemoteEntry latest) {
+    final version = _snapshotVersion(latest.name)!.$2;
+    return [
+      for (final file in files)
+        if (!file.isDirectory && _snapshotVersion(file.name)?.$2 == version)
+          _identity(file),
+    ]..sort();
+  }
+
+  String? _conflict(
     List<RemoteEntry> files,
     String target,
-    int version,
+    RemoteEntry? latest,
   ) {
-    final last = appdata.implicitData['webdavLastBackup'];
-    for (final file in files) {
-      if (file.isDirectory) continue;
-      final counter = _snapshotVersion(file.name)?.$2;
-      if (counter == null || counter < version) continue;
-      if (counter > version ||
-          last is! Map ||
-          last['target'] != target ||
-          last['name'] != file.name ||
-          last['identity'] !=
-              _snapshotIdentity(
-                file.name,
-                eTag: file.eTag,
-                modifiedAt: file.modifiedAt,
-                size: file.size,
-              )) {
-        return true;
+    final last = _baseline(target);
+    if (latest == null) return last == null ? null : _missing;
+    final heads = _heads(files, latest);
+    // An explicit restore acknowledges exactly the forks shown at that point.
+    final confirmed = last?['heads'];
+    if (heads.length > 1 &&
+        (last?['name'] != latest.name ||
+            confirmed is! List ||
+            !listEquals(confirmed, heads))) {
+      return _fork;
+    }
+    if (last == null) return _noBaseline;
+    final common = files
+        .where((file) => !file.isDirectory && file.name == last['name'])
+        .singleOrNull;
+    if (common == null || _snapshotVersion(common.name) == null) {
+      return _missing;
+    }
+    if (last['digest'] == null) {
+      if (last['identity'] != null && _identity(common) != last['identity']) {
+        return _missing;
+      }
+      if (!_hasUniqueSnapshotName(common.name) &&
+          (last['identity'] == null ||
+              (common.eTag?.isNotEmpty != true && common.modifiedAt == null))) {
+        return _noBaseline;
       }
     }
-    return false;
+    if (latest.name != common.name && hasPendingChanges) return _diverged;
+    return null;
   }
 
   Future<void> _cleanupSnapshots(
     RemoteFileStore store,
     String directory,
     String target,
-    List<String> names,
+    List<RemoteEntry> files,
+    List<RemoteEntry> after,
     String uploaded,
-    int epoch,
-  ) async {
+    int epoch, {
+    required String? preserve,
+  }) async {
     final previous = appdata.implicitData['webdavLastCleanup'];
     final lastTime = previous is Map && previous['target'] == target
         ? previous['time']
@@ -1161,6 +1480,9 @@ class DataSync with ChangeNotifier {
     final elapsed = lastTime is int
         ? _now.difference(DateTime.fromMillisecondsSinceEpoch(lastTime))
         : null;
+    final names = files
+        .where((file) => !file.isDirectory)
+        .map((file) => file.name);
     final count =
         names.where((name) => _snapshotVersion(name) != null).length + 1;
     if (elapsed != null &&
@@ -1169,77 +1491,106 @@ class DataSync with ChangeNotifier {
         count < _cleanupSnapshotLimit) {
       return;
     }
-    final stopwatch = Stopwatch()..start();
-    try {
-      // 只清理本次上传前已看到的旧快照，不再次列目录或触碰并发新快照。
-      final obsolete = _snapshotsToPrune(names, uploaded);
-      for (final name in obsolete) {
-        if (!_isTaskCurrent(epoch)) return;
-        await store.delete('${normalizeRemoteDirectory(directory)}$name');
+    // A clean peer still needs the previous common snapshot to recognize
+    // this automatic upload as a remote-only change.
+    final obsolete = _snapshotsToPrune(names, uploaded)..remove(preserve);
+    if (obsolete.isNotEmpty) {
+      // RemoteFileStore.delete has no precondition. Never use it as a fallback.
+      if (store.account.backend != StorageBackend.webdav ||
+          store is! ConditionalRemoteFileStore) {
+        Log.info('Upload Data', '存储后端不支持条件删除，保留旧快照');
+        return;
       }
-      if (!_isTaskCurrent(epoch)) return;
-      appdata.implicitData['webdavLastCleanup'] = {
-        'target': target,
-        'time': _now.millisecondsSinceEpoch,
-      };
-      await appdata.writeImplicitData();
-      Log.info(
-        'Upload Data',
-        '清理 ${obsolete.length} 份旧快照，耗时 ${stopwatch.elapsedMilliseconds} ms',
-      );
-    } catch (error, stack) {
-      Log.error('Upload Data', '清理旧快照失败：$error', stack);
+      final plan = <String, String>{};
+      for (final name in obsolete) {
+        final before = files.where((f) => f.name == name).single;
+        final current = after.where((f) => f.name == name).single;
+        final tag = _strongTag(before);
+        if (current.isDirectory || tag == null || tag != current.eTag) {
+          Log.info('Upload Data', '缺少一致的强 ETag，保留旧快照');
+          continue;
+        }
+        plan['${normalizeRemoteDirectory(directory)}$name'] = tag;
+      }
+      for (final entry in plan.entries) {
+        if (!_isTaskCurrent(epoch) || _target != target) return;
+        await store.deleteIfMatch(entry.key, entry.value);
+      }
     }
+    if (!_isTaskCurrent(epoch)) return;
+    appdata.implicitData['webdavLastCleanup'] = {
+      'target': target,
+      'time': _now.millisecondsSinceEpoch,
+    };
+    await appdata.writeImplicitData();
   }
 
   Future<Res<bool>> _downloadFromStore(
     RemoteFileStore store,
     String directory,
     String target,
-    int epoch, {
-    required bool force,
-  }) async {
-    File? localFile;
+    int epoch,
+    List<RemoteEntry> files,
+    RemoteEntry file,
+  ) async {
+    final localFile = File(
+      FilePath.join(App.cachePath, 'restore-${const Uuid().v4()}.venera'),
+    );
     try {
-      final files = await store.list(directory, refresh: true);
-      if (!_isTaskCurrent(epoch)) return const Res(true);
-      final file = _latestSnapshot(files);
-      if (file == null) return const Res.error('No data file found');
-      final identity = _snapshotIdentity(
-        file.name,
-        eTag: file.eTag,
-        modifiedAt: file.modifiedAt,
-        size: file.size,
+      await store.download(
+        '${normalizeRemoteDirectory(directory)}${file.name}',
+        localFile.path,
       );
-      if (!force &&
-          _shouldSkipSnapshot(
-            target,
-            file.name,
-            identity,
-            hasMetadata:
-                file.eTag?.isNotEmpty == true || file.modifiedAt != null,
-          )) {
-        return const Res(true);
+      if (!_isTaskCurrent(epoch)) return const Res(true);
+      final size = await localFile.length();
+      if (size == 0 || ((file.size ?? 0) > 0 && file.size != size)) {
+        return await _pause(target, _remoteChanged);
       }
-      localFile = File(FilePath.join(App.cachePath, file.name));
-      await store.download(file.path, localFile.path);
+      final digest = (await sha256.bind(localFile.openRead()).first).toString();
+      final after = await store.list(directory, refresh: true);
       if (!_isTaskCurrent(epoch)) return const Res(true);
-      await importAppData(
-        localFile,
-        checkVersion: true,
-        allowSameOrOlderVersion: true,
+      final heads = _heads(files, file);
+      if (!_sameSnapshots(files, after)) {
+        return await _pause(target, _remoteChanged);
+      }
+      // Check once after the transfer and again after extraction and account
+      // preflight, immediately before closing or changing local data.
+      bool current() => _isTaskCurrent(epoch) && _target == target;
+      final saved = await drainSnapshotWrites();
+      if (!current()) return const Res(true);
+      if (_activeGeneration != _changeGeneration || !saved) {
+        return await _pause(target, _edited, pending: true);
+      }
+      try {
+        await importAppData(
+          localFile,
+          checkVersion: true,
+          allowSameOrOlderVersion: true,
+          canApply: () => current() && _activeGeneration == _changeGeneration,
+        );
+      } on SnapshotApplyCancelled {
+        if (!current()) return const Res(true);
+        return await _pause(target, _edited, pending: true);
+      }
+      if (!current()) return const Res(true);
+      _applyingSnapshot = true;
+      try {
+        HistoryManager().notifyChanges();
+        LocalFavoritesManager().notifyChanges();
+        ImageFavoriteManager().notifyChanges();
+      } finally {
+        _applyingSnapshot = false;
+      }
+      await _rememberSnapshot(
+        target,
+        file,
+        heads: heads,
+        digest: digest,
+        size: size,
       );
-      _downloadApplied = true;
-      if (!_isTaskCurrent(epoch)) return const Res(true);
-      await _rememberSnapshot(target, file.name, identity);
-      HistoryManager().notifyChanges();
-      LocalFavoritesManager().notifyChanges();
-      ImageFavoriteManager().notifyChanges();
-      appdata.settings['lastSyncTime'] = _now.millisecondsSinceEpoch;
-      await appdata.saveData(false);
       return const Res(true);
     } finally {
-      if (localFile != null) await localFile.deleteIgnoreError();
+      await localFile.deleteIgnoreError();
     }
   }
 
@@ -1256,6 +1607,13 @@ class DataSync with ChangeNotifier {
   }
 
   static (int, int)? _snapshotVersion(String name) {
+    if (name.contains('/') ||
+        name.contains(r'\') ||
+        name.contains('%') ||
+        name.contains('?') ||
+        name.contains('#')) {
+      return null;
+    }
     final match = RegExp(r'^(\d+)-(\d+)(?:-(.+))?\.venera$').firstMatch(name);
     if (match == null) return null;
     final day = int.tryParse(match.group(1)!);
@@ -1334,38 +1692,144 @@ class DataSync with ChangeNotifier {
       )
       .toString();
 
-  static String _storeTarget(RemoteLocation location) => sha256
-      .convert(
-        utf8.encode(jsonEncode(['store', location.normalized().toJson()])),
-      )
-      .toString();
+  static String _storeTarget(RemoteLocation location) {
+    final account = RemoteStorageAccounts.instance.account(location.accountId);
+    final auth = account?.authorization ?? const <String, dynamic>{};
+    // Only include stable addressing fields. Never use passwords, cookies,
+    // OAuth access/refresh tokens or authorization revision counters.
+    final identity = <String, String>{};
+    for (final key in const [
+      'url',
+      'endpoint',
+      'server',
+      'base_url',
+      'root',
+      'root_path',
+      'root_folder_id',
+      'root_id',
+      'drive_id',
+      'user',
+      'username',
+      'user_id',
+      'uid',
+      'account_id',
+      'email',
+      'principal',
+      'tenant_id',
+    ]) {
+      final value = auth[key]?.toString().trim();
+      if (value == null || value.isEmpty) continue;
+      identity[key] = switch (key) {
+        'url' ||
+        'endpoint' ||
+        'server' ||
+        'base_url' => normalizeWebDavEndpointUrl(value),
+        'root' || 'root_path' => normalizeRemoteDirectory(value),
+        _ => value,
+      };
+    }
+    return sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              'store',
+              location.normalized().toJson(),
+              account?.backend.name,
+              account?.driver,
+              identity,
+            ]),
+          ),
+        )
+        .toString();
+  }
 
-  bool _shouldSkipSnapshot(
-    String target,
-    String name,
-    String identity, {
-    required bool hasMetadata,
-  }) {
-    final version = _snapshotVersion(name)!.$2;
-    final current = appdata.settings['dataVersion'] as int;
-    if (version < current) return true;
-    final previous = appdata.implicitData['webdavLastBackup'];
-    return previous is Map &&
-        previous['target'] == target &&
-        (_hasUniqueSnapshotName(name) || hasMetadata) &&
-        previous['identity'] == identity;
+  void _upgradeLocationKey() {
+    final location = _remoteLocation;
+    if (location == null || !hasConfiguration) return;
+    final implicit = appdata.implicitData;
+    if (implicit[_confirmedTargetKey] != null) return;
+    // Opening a manual settings page without any previous sync is read-only.
+    if (mode == DataSyncMode.manual &&
+        implicit['webdavLastBackup'] == null &&
+        _pauses.isEmpty &&
+        implicit[_authorizationPausedKey] != true) {
+      return;
+    }
+    final old = sha256
+        .convert(
+          utf8.encode(jsonEncode(['store', location.normalized().toJson()])),
+        )
+        .toString();
+    final last = implicit['webdavLastBackup'];
+    final current = _storeTarget(location);
+    if (last is Map && last['target'] == old) {
+      implicit['webdavLastBackup'] = {...last, 'target': current};
+    }
+    if (_pauses.containsKey(old)) {
+      implicit[_pausesKey] = {..._pauses, current: _pauses[old]}..remove(old);
+    } else if (_pauses.isEmpty && implicit[_authorizationPausedKey] == true) {
+      implicit[_pausesKey] = {current: _diverged};
+    }
+    implicit[_confirmedTargetKey] = last is Map && last['target'] != old
+        ? last['target']
+        : current;
+    // The next attempt or configuration save persists the migrated identity.
   }
 
   Future<void> _rememberSnapshot(
     String target,
-    String name,
-    String identity,
-  ) async {
-    appdata.implicitData['webdavLastBackup'] = {
-      'target': target,
-      'name': name,
-      'identity': identity,
+    RemoteEntry file, {
+    List<String>? heads,
+    required String digest,
+    required int size,
+  }) async {
+    final implicit = appdata.implicitData;
+    final oldTime = appdata.settings['lastSyncTime'];
+    final keys = [
+      'webdavLastBackup',
+      _confirmedTargetKey,
+      _pausesKey,
+      _authorizationPausedKey,
+      _authorizationOnlyKey,
+      'webdavSyncPending',
+    ];
+    final previous = {
+      for (final key in keys)
+        if (implicit.containsKey(key)) key: implicit[key],
     };
-    await appdata.writeImplicitData();
+    try {
+      appdata.settings['lastSyncTime'] = _now.millisecondsSinceEpoch;
+      await appdata.saveData(false);
+      implicit[_confirmedTargetKey] = target;
+      implicit['webdavLastBackup'] = {
+        'target': target,
+        'name': file.name,
+        'identity': _identity(file),
+        if (heads != null && heads.length > 1) 'heads': heads,
+        'digest': digest,
+        'size': size,
+        'eTag': ?_strongTag(file),
+      };
+      if (_pauses.containsKey(target)) {
+        implicit[_pausesKey] = {..._pauses}..remove(target);
+      }
+      implicit.remove(_authorizationPausedKey);
+      _acknowledgeChanges();
+      await appdata.writeImplicitData();
+    } catch (_) {
+      for (final key in keys) {
+        implicit.remove(key);
+      }
+      implicit.addAll(previous);
+      if (_activeGeneration != _changeGeneration ||
+          _includedAuthorization != _authorizationGeneration) {
+        implicit['webdavSyncPending'] = true;
+        if (_activeGeneration != _changeGeneration) {
+          implicit.remove(_authorizationOnlyKey);
+        }
+      }
+      appdata.settings['lastSyncTime'] = oldTime;
+      rethrow;
+    }
   }
 }

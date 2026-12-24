@@ -308,7 +308,8 @@ class _WebdavSettingState extends State<_WebdavSetting> {
     final previous = raw is Map ? RemoteLocation.fromJson(raw) : null;
     return DataSync.mode == DataSyncMode.manual ||
         previous?.accountId != location.accountId ||
-        previous?.directory != location.directory;
+        previous?.directory != location.directory ||
+        DataSync().needsInitialTransfer(location);
   }
 
   @override

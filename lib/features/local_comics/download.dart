@@ -32,6 +32,7 @@ import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/file_downloader.dart';
+import 'package:venera_plus/network/image_http3_fallback.dart';
 import 'package:venera_plus/network/images.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart'
     show RemoteStorageException;
@@ -655,10 +656,24 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
   @visibleForTesting
   Future<void>? get debugResumeFuture => _resumeFuture;
 
-  Future<Res<T>> _runDownloadStepWithRetry<T>(Future<T> Function() task) async {
+  Future<Res<T>> _runDownloadStepWithRetry<T>(
+    Future<T> Function() task, {
+    bool cover = false,
+  }) async {
     try {
       return Res(await _retry!.run(task, retryUnknown: true));
     } catch (error) {
+      if (cover) {
+        if (!isDownloadCancellation(error)) {
+          Log.error('Download cover', imageFailureSummary(error));
+        }
+        return Res.error(
+          DownloadFailureReason.classify(
+            error,
+            fallback: DownloadFailureReason.image,
+          ).label.tl,
+        );
+      }
       return Res.error(error.toString());
     }
   }
@@ -705,9 +720,9 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
           onWaitingChanged: notifyListeners,
         );
         await _download(generation, retryOnly);
-      } catch (error, stack) {
+      } catch (error) {
         if (_isCurrentRun(generation)) {
-          Log.error('Download', error, stack);
+          Log.error('Download', imageFailureSummary(error));
           _setError('Error: $error');
         }
       } finally {
@@ -1400,11 +1415,14 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
         await for (var progress in ImageDownloader.loadThumbnail(
           comic!.cover,
           source.key,
+          null,
+          _retry!.cancelSignal,
         )) {
           if (progress.imageBytes != null) {
             data = progress.imageBytes;
           }
         }
+        if (!_isCurrentRun(generation)) throw const DownloadCancelled();
         if (data == null) {
           throw "Failed to download cover";
         }
@@ -1416,13 +1434,12 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
           () => _isCurrentRun(generation),
         );
         return "file://${file.path}";
-      });
+      }, cover: true);
       if (!_isCurrentRun(generation)) {
         return;
       }
       if (res.error) {
-        Log.error("Download", res.errorMessage!);
-        _setError("Error: ${res.errorMessage}");
+        _setError(res.errorMessage!);
         return;
       } else {
         _cover = res.data;
@@ -1883,8 +1900,8 @@ class _ImageDownloadWrapper {
     if (isCancelled) return;
     isCancelled = true;
     _cancelling = _iterator?.cancel();
-    _cancelling?.catchError((Object error, StackTrace stack) {
-      Log.error('Download cancellation', error, stack);
+    _cancelling?.catchError((Object error, StackTrace _) {
+      Log.error('Download cancellation', imageFailureSummary(error));
     });
   }
 
@@ -1892,7 +1909,7 @@ class _ImageDownloadWrapper {
     try {
       await task._retry!.run(_download, retryUnknown: true);
       isComplete = !isCancelled;
-    } catch (failure, stack) {
+    } catch (failure) {
       if (!isCancelled && task._isCurrentRun(generation)) {
         error = failure;
         canSkip = canSkipUnavailableDownloadImage(failure);
@@ -1903,7 +1920,7 @@ class _ImageDownloadWrapper {
             fallback: DownloadFailureReason.image,
           );
           task._failures[(chapter, index)] = reason;
-          Log.error('Download', reason.label, stack);
+          Log.error('Download image', imageFailureSummary(failure));
         }
       }
     }

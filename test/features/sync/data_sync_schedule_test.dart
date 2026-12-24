@@ -206,21 +206,24 @@ void main() {
     },
   );
 
-  scheduleTest('download import notifications do not schedule an upload', (
-    clock,
-    calls,
-  ) async {
-    final sync = DataSync();
-    DataSync.debugDownloadOverride = () async {
-      calls.downloads++;
-      sync.onDataChanged();
-      return const Res(true);
-    };
-    await clock.elapse(const Duration(minutes: 60));
-    expect(calls.downloads, 1);
-    expect(sync.hasPendingChanges, isFalse);
-    expect(calls.uploads, 0);
-  });
+  scheduleTest(
+    'an edit during a network check stays pending until the next interval',
+    (clock, calls) async {
+      final sync = DataSync();
+      DataSync.debugDownloadOverride = () async {
+        calls.downloads++;
+        sync.onDataChanged();
+        return const Res(true);
+      };
+      await clock.elapse(const Duration(minutes: 30));
+      expect(calls.downloads, 1);
+      expect(sync.hasPendingChanges, isTrue);
+      expect(calls.uploads, 0);
+      await clock.elapse(const Duration(minutes: 30));
+      expect(calls.uploads, 1);
+      expect(sync.hasPendingChanges, isFalse);
+    },
+  );
 
   scheduleTest('download without a newer snapshot keeps local edits pending', (
     clock,

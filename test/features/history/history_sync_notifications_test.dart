@@ -71,7 +71,7 @@ void main() {
       });
 
       test(
-        'page turns notify after persistence and reading time is already durable',
+        'sync sees edits immediately while durable listeners wait for SQLite',
         () async {
           final item = _history();
           manager.addHistory(item);
@@ -95,12 +95,21 @@ void main() {
             source: ReadingNavigationSource.userForward,
           );
           expect(persistedPages, isEmpty);
-          expect(sync.hasPendingChanges, isFalse);
+          expect(sync.hasPendingChanges, isTrue);
           await manager.flushReadingProgress();
           expect(persistedPages, [2]);
           expect(sync.hasPendingChanges, isTrue);
 
-          await manager.addReadDuration(item, const Duration(seconds: 3));
+          appdata.implicitData['webdavSyncPending'] = false;
+          await manager.addReadDuration(item, Duration.zero);
+          expect(sync.hasPendingChanges, isFalse);
+          final writing = manager.addReadDuration(
+            item,
+            const Duration(seconds: 3),
+          );
+          expect(sync.hasPendingChanges, isTrue);
+          expect(persistedDurations.last, 0);
+          await writing;
           expect(persistedDurations.last, 3000);
         },
       );

@@ -102,15 +102,16 @@ Future<File> _createArchive(
   return archiveFile;
 }
 
+Future<void> _extractInto(String path, String destination) =>
+    Isolate.run(() => ZipFile.openAndExtract(path, destination));
+
 Future<Directory> _extractArchive(File archive, Directory root) async {
   final extracted = Directory(
     p.join(root.path, 'extracted-${_nextArchiveId++}'),
   )..createSync(recursive: true);
   final archivePath = archive.path;
   final destinationPath = extracted.path;
-  await Isolate.run(() {
-    ZipFile.openAndExtract(archivePath, destinationPath);
-  });
+  await _extractInto(archivePath, destinationPath);
   return extracted;
 }
 
@@ -141,7 +142,7 @@ String? _historyTitle(String id) {
     );
     return rows.isEmpty ? null : rows.first['title'] as String?;
   } finally {
-    database.dispose();
+    database.close();
   }
 }
 
@@ -1662,8 +1663,305 @@ void main() {
         },
       );
 
+      Future<_SyncWebDav> readingSyncServer() async {
+        final server = await _SyncWebDav.start();
+        addTearDown(server.close);
+        server.syncDirectoryExists = true;
+        DataSync.debugClientFactory = (endpoint) {
+          final client = endpoint.createClient();
+          client.c.httpClientAdapter = IOHttpClientAdapter();
+          return client;
+        };
+        appdata.settings.remove('syncRemoteLocation');
+        appdata.settings['webdav'] = [server.url, '', ''];
+        appdata.implicitData.clear();
+        await appdata.saveData(false);
+        configureHistoryDataChangedHandler(DataSync().onDataChanged);
+        addTearDown(() => configureHistoryDataChangedHandler(null));
+        return server;
+      }
+
+      for (final edit in ['page', 'duration', 'favorite']) {
+        test(
+          'a real $edit edit during extraction stops restore before close',
+          () async {
+            final server = await readingSyncServer();
+            final sync = DataSync();
+            final history = HistoryManager();
+            final favorites = LocalFavoritesManager();
+            _addHistory('reading', 'Local');
+            favorites.createFolder('local');
+            final item = history.find('reading', ComicType.local)!
+              ..maxPage = 30;
+            expect((await sync.uploadData()).success, isTrue);
+            final baseline = appdata.implicitData['webdavLastBackup'];
+            server.files['2-2-peer.venera'] =
+                server.files[server.snapshotNames.single]!;
+            final started = Completer<void>();
+            final resume = Completer<void>();
+            var closed = false;
+            debugAfterHistoryClosed = () async {
+              closed = true;
+            };
+            addTearDown(() {
+              debugAfterHistoryClosed = null;
+              configureAppDataArchiveExtractorForTesting(null);
+            });
+            configureAppDataArchiveExtractorForTesting((
+              file,
+              destination,
+            ) async {
+              await _extractInto(file.path, destination.path);
+              started.complete();
+              await resume.future;
+            });
+            final download = sync.downloadData(force: false);
+            await started.future.timeout(const Duration(seconds: 5));
+            Future<void>? duration;
+            late int generation;
+            try {
+              expect(isAppDataImporting, isFalse);
+              switch (edit) {
+                case 'page':
+                  history.recordReadingProgress(
+                    item,
+                    position: const ReadingPosition(ep: 1, page: 13),
+                    source: ReadingNavigationSource.userForward,
+                  );
+                case 'duration':
+                  duration = history.addReadDuration(
+                    item,
+                    const Duration(seconds: 8),
+                  );
+                case 'favorite':
+                  favorites.addComic(
+                    'local',
+                    FavoriteItem(
+                      id: 'new',
+                      name: 'New',
+                      coverPath: 'cover.jpg',
+                      author: 'author',
+                      type: ComicType.local,
+                      tags: const [],
+                    ),
+                  );
+              }
+              generation = favorites.generation;
+              expect(sync.hasPendingChanges, isTrue);
+            } finally {
+              resume.complete();
+            }
+            final result = await download;
+            await duration;
+            expect(result.error, isTrue);
+            expect(sync.pauseReason, contains('during download'));
+            expect(sync.hasPendingChanges, isTrue);
+            expect(closed, isFalse);
+            expect(favorites.generation, generation);
+            expect(appdata.implicitData['webdavLastBackup'], baseline);
+            expect(
+              Directory(p.join(App.cachePath, 'temp_data')).existsSync(),
+              isFalse,
+            );
+            final row = history.imageFavoritesDatabase
+                .select('SELECT page,read_duration_ms FROM history')
+                .single;
+            expect(row['page'], edit == 'page' ? 13 : 1);
+            expect(row['read_duration_ms'], edit == 'duration' ? 8000 : 0);
+            expect(
+              favorites.getFolderComics('local').map((comic) => comic.id),
+              edit == 'favorite' ? ['new'] : isEmpty,
+            );
+          },
+        );
+      }
+
+      for (final fail in [false, true]) {
+        test(
+          'reading writes while history is closed replay on the final database rollback=$fail',
+          () async {
+            await readingSyncServer();
+            final sync = DataSync();
+            final history = HistoryManager();
+            _addHistory('reading', 'Cloud');
+            final item = history.find('reading', ComicType.local)!
+              ..maxPage = 30;
+            await history.addReadDuration(item, const Duration(seconds: 2));
+            expect((await sync.uploadData()).success, isTrue);
+            await history.addReadDuration(item, const Duration(seconds: 9));
+            item.readEpisode.add('old-only');
+            item.title = 'Stale';
+            history.addHistory(item);
+            appdata.implicitData['webdavSyncPending'] = false;
+            Future<void>? duration;
+            debugAfterHistoryClosed = () async {
+              expect(history.isInitialized, isFalse);
+              history.recordReadingProgress(
+                item,
+                position: const ReadingPosition(ep: 1, page: 14),
+                source: ReadingNavigationSource.userForward,
+              );
+              duration = history.addReadDuration(
+                item,
+                const Duration(seconds: 3),
+              );
+              if (fail) throw StateError('abort after close');
+            };
+            addTearDown(() => debugAfterHistoryClosed = null);
+            final result = await sync.downloadData();
+            await duration?.timeout(const Duration(seconds: 5));
+            expect(result.error, fail, reason: result.errorMessage);
+            expect(duration, isNotNull);
+            expect(history.isInitialized, isTrue);
+            expect(sync.hasPendingChanges, isTrue);
+            final restored = history.find('reading', ComicType.local)!;
+            expect(restored.page, 14);
+            expect(restored.readDurationMs, fail ? 14000 : 5000);
+            expect(history.getTotalReadDurationMs(), fail ? 14000 : 5000);
+            if (!fail) {
+              expect(restored.title, 'Cloud');
+              expect(restored.readEpisode, isNot(contains('old-only')));
+            }
+          },
+        );
+      }
+
+      for (final edit in ['page', 'duration']) {
+        test(
+          'download waits for a real $edit write before deciding to restore',
+          () async {
+            final server = await readingSyncServer();
+            final sync = DataSync();
+            final history = HistoryManager();
+            _addHistory('reading', 'Local');
+            final item = history.find('reading', ComicType.local)!
+              ..maxPage = 30;
+            expect((await sync.uploadData()).success, isTrue);
+            final baseline = appdata.implicitData['webdavLastBackup'];
+            expect(sync.hasPendingChanges, isFalse);
+            // This archive contains the old page and no reading duration.
+            server.files['2-2-peer.venera'] =
+                server.files[server.snapshotNames.single]!;
+            final started = Completer<void>();
+            final release = Completer<void>();
+            server.beforeGet = () {
+              started.complete();
+              return release.future;
+            };
+            final download = sync.downloadData(force: false);
+            await started.future.timeout(const Duration(seconds: 5));
+            final writing = Completer<void>();
+            final resume = Completer<void>();
+            history.debugBeforeAsyncHistoryResultApplied = () {
+              if (!writing.isCompleted) writing.complete();
+              return resume.future;
+            };
+            Future<void>? duration;
+            var finished = false;
+            final result = download.whenComplete(() => finished = true);
+            try {
+              if (edit == 'page') {
+                history.recordReadingProgress(
+                  item,
+                  position: const ReadingPosition(ep: 1, page: 12),
+                  source: ReadingNavigationSource.userForward,
+                );
+                expect(
+                  history.imageFavoritesDatabase
+                      .select('SELECT page FROM history')
+                      .single['page'],
+                  1,
+                );
+              } else {
+                duration = history.addReadDuration(
+                  item,
+                  const Duration(seconds: 7),
+                );
+              }
+              release.complete();
+              expect(sync.hasPendingChanges, isTrue);
+              await writing.future.timeout(const Duration(seconds: 5));
+              expect(finished, isFalse);
+              expect(sync.isDownloading, isTrue);
+            } finally {
+              if (!release.isCompleted) release.complete();
+              history.debugBeforeAsyncHistoryResultApplied = null;
+              resume.complete();
+            }
+            expect((await result).error, isTrue);
+            await duration;
+            expect(sync.hasPendingChanges, isTrue);
+            expect(sync.pauseReason, contains('during download'));
+            expect(appdata.implicitData['webdavLastBackup'], baseline);
+            expect(HistoryManager(), same(history));
+            final db = sqlite3.open(
+              p.join(App.dataPath, 'history.db'),
+              mode: OpenMode.readOnly,
+            );
+            try {
+              final row = db
+                  .select('SELECT page, read_duration_ms FROM history')
+                  .single;
+              expect(row['page'], edit == 'page' ? 12 : 1);
+              expect(row['read_duration_ms'], edit == 'duration' ? 7000 : 0);
+            } finally {
+              db.close();
+            }
+          },
+        );
+      }
+
       test(
-        'WebDAV automatically skips older snapshots and downloads newer snapshots without upload loop',
+        'realtime upload packs pending page turns and reading time once',
+        () async {
+          final server = await readingSyncServer();
+          final sync = DataSync();
+          final history = HistoryManager();
+          _addHistory('reading', 'Local');
+          final item = history.find('reading', ComicType.local)!..maxPage = 30;
+          appdata.implicitData['webdavSyncPending'] = false;
+          appdata.implicitData['webdavSyncMode'] = 'realtime';
+          history.recordReadingProgress(
+            item,
+            position: const ReadingPosition(ep: 1, page: 12),
+            source: ReadingNavigationSource.userForward,
+          );
+          expect(sync.hasPendingChanges, isTrue);
+          final duration = history.addReadDuration(
+            item,
+            const Duration(seconds: 7),
+          );
+          await sync.debugWaitForUploadBeforeClose();
+          await duration;
+          expect(sync.lastError, isNull);
+          expect(sync.hasPendingChanges, isFalse);
+          expect(
+            server.requests.where((request) => request.startsWith('PUT ')),
+            hasLength(1),
+          );
+          final extracted = await _extractServerSnapshot(
+            server,
+            server.snapshotNames.single,
+            root,
+          );
+          final db = sqlite3.open(
+            p.join(extracted.path, 'history.db'),
+            mode: OpenMode.readOnly,
+          );
+          try {
+            final row = db
+                .select('SELECT page, read_duration_ms FROM history')
+                .single;
+            expect(row['page'], 12);
+            expect(row['read_duration_ms'], 7000);
+          } finally {
+            db.close();
+          }
+        },
+      );
+
+      test(
+        'WebDAV pauses without a baseline and restores manually without upload loop',
         () async {
           final server = await _SyncWebDav.start();
           addTearDown(server.close);
@@ -1688,7 +1986,8 @@ void main() {
 
           final sync = DataSync();
           appdata.implicitData['webdavSyncMode'] = DataSyncMode.realtime.name;
-          expect((await sync.downloadData(force: false)).success, isTrue);
+          expect((await sync.downloadData(force: false)).error, isTrue);
+          expect(sync.pauseReason, isNotNull);
           expect(
             server.requests.where((request) => request.startsWith('GET ')),
             isEmpty,
@@ -1854,6 +2153,7 @@ class _SyncWebDav {
   final rootFiles = <String, Uint8List>{};
   final comicUpdateFiles = <String, Uint8List>{};
   final requests = <String>[];
+  Future<void> Function()? beforeGet;
   var syncDirectoryExists = false;
   var comicUpdateDirectoryExists = false;
 
@@ -1925,6 +2225,7 @@ class _SyncWebDav {
         request.response.statusCode = HttpStatus.ok;
       }
     } else if (path.startsWith(syncDirectory)) {
+      if (request.method == 'GET') await beforeGet?.call();
       _handleFile(request, body.toBytes(), path, syncDirectory, files);
     } else if (path == root || path == '/dav') {
       if (request.method == 'PROPFIND') {
@@ -1965,6 +2266,10 @@ class _SyncWebDav {
         }
         break;
       case 'DELETE':
+        if (request.headers.value('if-match') != '"$name"') {
+          request.response.statusCode = HttpStatus.preconditionFailed;
+          break;
+        }
         directoryFiles.remove(name);
         request.response.statusCode = HttpStatus.noContent;
         break;
@@ -1992,7 +2297,7 @@ class _SyncWebDav {
           (name) =>
               '''
 <D:response><D:href>$directory${Uri.encodeComponent(name)}</D:href>
-<D:propstat><D:prop><D:resourcetype/></D:prop>
+<D:propstat><D:prop><D:resourcetype/><D:getetag>"$name"</D:getetag></D:prop>
 <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>''',
         )
         .join();

@@ -322,6 +322,12 @@ class MyLogInterceptor extends Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
     final request = err.requestOptions;
+    if (err is CloudflareException ||
+        request.extra['allowImageHttp3Fallback'] == true) {
+      Log.error('Network', 'Image request: ${imageFailureSummary(err)}');
+      handler.next(err);
+      return;
+    }
 
     final safeRequestHeaders = _sanitizeHeaders(
       request.headers,
@@ -407,6 +413,10 @@ class MyLogInterceptor extends Interceptor {
     ResponseInterceptorHandler handler,
   ) {
     final requestOptions = response.requestOptions;
+    if (requestOptions.extra['allowImageHttp3Fallback'] == true) {
+      handler.next(response);
+      return;
+    }
 
     final safeHeaders = _sanitizeHeaders(
       response.headers.map.map(
@@ -435,6 +445,13 @@ class MyLogInterceptor extends Interceptor {
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (options.extra['allowImageHttp3Fallback'] == true) {
+      options.connectTimeout ??= const Duration(seconds: 15);
+      options.receiveTimeout ??= const Duration(seconds: 15);
+      options.sendTimeout ??= const Duration(seconds: 15);
+      handler.next(options);
+      return;
+    }
     final extraMaskedHeaders = _getExtraMaskedHeaders(options);
 
     final safeHeaders = _sanitizeHeaders(
@@ -668,12 +685,91 @@ class RHttpAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    final ordinary =
+        options.extra[imageHeaderTimeoutKey] is Duration &&
+        options.method.toUpperCase() == 'GET' &&
+        options.data == null &&
+        requestStream == null &&
+        !options.headers.keys.any((key) => key.toLowerCase() == 'range');
+    if (!ordinary) return _fetchOnce(options, requestStream, cancelFuture);
+
+    final budget = ImageRequestBudget.current;
+    // Dio handles receiveTimeout as an idle timer after headers arrive.
+    if ((options.receiveTimeout ?? Duration.zero) <= Duration.zero) {
+      options.receiveTimeout = defaultImageHeaderTimeout;
+    }
+    var cancelled = false;
+    final cancellation = cancelFuture?.then<void>((_) {
+      cancelled = true;
+    });
+    for (var attempt = 0; ; attempt++) {
+      if (cancelled || options.cancelToken?.isCancelled == true) {
+        throw DioException.requestCancelled(
+          requestOptions: options,
+          reason: 'Image request cancelled',
+        );
+      }
+      try {
+        return await _fetchOnce(
+          options,
+          null,
+          cancelFuture,
+          headerTimeout: imageHeaderTimeout(options),
+          budget: budget,
+        );
+      } catch (error) {
+        if (cancelled) {
+          throw DioException.requestCancelled(
+            requestOptions: options,
+            reason: 'Image request cancelled',
+          );
+        }
+        if (budget != null ||
+            error is ImageHttp3FallbackFailure ||
+            attempt >= 2 ||
+            !isImageSendInterruption(error)) {
+          rethrow;
+        }
+        final delay = Completer<void>();
+        final timer = Timer(
+          Duration(milliseconds: 250 << attempt),
+          delay.complete,
+        );
+        try {
+          await Future.any<void>([delay.future, ?cancellation]);
+        } finally {
+          timer.cancel();
+        }
+      }
+    }
+  }
+
+  Future<ResponseBody> _fetchOnce(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture, {
+    Duration? headerTimeout,
+    ImageRequestBudget? budget,
+  }) async {
+    void beginSend() {
+      if (budget?.tryConsume() == false) {
+        throw DioException.connectionError(
+          requestOptions: options,
+          reason: 'No image attempts remaining',
+        );
+      }
+    }
+
     if (options.headers['User-Agent'] == null &&
         options.headers['user-agent'] == null) {
       options.headers['User-Agent'] = "VeneraPlus/v${App.version}";
     }
 
-    var transfer = _RHttpResponseStream(createCancelToken());
+    final allowFallback = options.extra['allowImageHttp3Fallback'] == true;
+    var transfer = _RHttpResponseStream(
+      createCancelToken(),
+      image: allowFallback || headerTimeout != null,
+    );
     var cancelled = false;
     if (cancelFuture != null) {
       unawaited(
@@ -686,17 +782,44 @@ class RHttpAdapter implements HttpClientAdapter {
 
     late rhttp.HttpResponse res;
     try {
-      if (options.extra['allowImageHttp3Fallback'] != true) {
-        res = await request(options, requestStream, transfer.cancelToken);
+      if (!allowFallback) {
+        beginSend();
+        final pending = request(options, requestStream, transfer.cancelToken);
+        res = headerTimeout == null
+            ? await pending
+            : await transfer.waitForHeaders(pending, options, headerTimeout);
       } else {
-        final configured = await settings;
+        var configured = await settings;
+        final connect = options.connectTimeout;
+        if (headerTimeout != null &&
+            connect != null &&
+            connect > Duration.zero) {
+          final timeouts =
+              configured.timeoutSettings ?? const rhttp.TimeoutSettings();
+          final limit = timeouts.connectTimeout;
+          if (limit == null || limit <= Duration.zero || connect < limit) {
+            configured = configured.copyWith(
+              timeoutSettings: timeouts.copyWith(connectTimeout: connect),
+            );
+          }
+        }
         try {
-          res = await performRequest(
+          if (cancelled) {
+            throw DioException.requestCancelled(
+              requestOptions: options,
+              reason: 'Image request cancelled',
+            );
+          }
+          beginSend();
+          final pending = performRequest(
             options,
             requestStream,
             transfer.cancelToken,
             configured,
           );
+          res = headerTimeout == null
+              ? await pending
+              : await transfer.waitForHeaders(pending, options, headerTimeout);
         } catch (originalError) {
           final eligible =
               !cancelled &&
@@ -706,40 +829,38 @@ class RHttpAdapter implements HttpClientAdapter {
               requestStream == null &&
               configured.httpVersionPref == rhttp.HttpVersionPref.all &&
               configured.proxySettings == const rhttp.ProxySettings.noProxy() &&
+              imageRequestBlock(originalError) == null &&
               isImageTlsConnectionInterruption(originalError);
-          if (!eligible) rethrow;
-          await transfer.cancel();
-          if (cancelled || transfer.cleanupError != null) rethrow;
-          transfer = _RHttpResponseStream(createCancelToken());
-          final fallback = transfer;
-          final timeout = imageHttp3HeaderTimeout(options, configured);
-          var expired = false;
-          final pending = performRequest(
-            options,
-            null,
-            fallback.cancelToken,
-            configured.copyWith(httpVersionPref: rhttp.HttpVersionPref.http3),
-          );
-          unawaited(
-            pending.then<void>((lateResponse) {
-              if (expired && lateResponse is rhttp.HttpStreamResponse) {
-                fallback.attach(lateResponse.body);
-              }
-            }, onError: (Object error, StackTrace stack) {}),
-          );
+          if (!eligible || budget?.exhausted == true) rethrow;
+          final cleanup = transfer.cancel();
+          if (headerTimeout != null && cancelFuture != null) {
+            await Future.any<void>([cleanup, cancelFuture]);
+          } else {
+            await cleanup;
+          }
+          // The budget may have changed while the TCP request was released.
+          // Keep the original connection error if there is no send left.
+          if (cancelled ||
+              transfer.cleanupError != null ||
+              budget?.tryConsume() == false) {
+            rethrow;
+          }
+          transfer = _RHttpResponseStream(createCancelToken(), image: true);
           try {
-            res = await pending.timeout(
-              timeout,
-              onTimeout: () {
-                expired = true;
-                throw DioException.connectionTimeout(
-                  requestOptions: options,
-                  timeout: timeout,
-                );
-              },
+            res = await transfer.waitForHeaders(
+              performRequest(
+                options,
+                null,
+                transfer.cancelToken,
+                configured.copyWith(
+                  httpVersionPref: rhttp.HttpVersionPref.http3,
+                ),
+              ),
+              options,
+              imageHttp3HeaderTimeout(options, configured),
             );
           } catch (fallbackError) {
-            await fallback.cancel();
+            if (!transfer.isCancelled) await transfer.cancel();
             if (cancelled) {
               throw DioException.requestCancelled(
                 requestOptions: options,
@@ -754,7 +875,11 @@ class RHttpAdapter implements HttpClientAdapter {
         }
       }
     } catch (_) {
-      transfer.finish();
+      if (headerTimeout != null && !transfer.isCancelled) {
+        unawaited(transfer.cancel());
+      } else {
+        transfer.finish();
+      }
       rethrow;
     }
     if (res is! rhttp.HttpStreamResponse) {
@@ -808,7 +933,7 @@ class RHttpAdapter implements HttpClientAdapter {
 }
 
 class _RHttpResponseStream {
-  _RHttpResponseStream(this.cancelToken) {
+  _RHttpResponseStream(this.cancelToken, {required this.image}) {
     _controller = StreamController<Uint8List>(
       onListen: () => _subscription?.resume(),
       onPause: () => _subscription?.pause(),
@@ -818,6 +943,57 @@ class _RHttpResponseStream {
   }
 
   final rhttp.CancelToken cancelToken;
+  final bool image;
+  void Function()? _cancelHeaders;
+
+  Future<rhttp.HttpResponse> waitForHeaders(
+    Future<rhttp.HttpResponse> pending,
+    RequestOptions options,
+    Duration timeout,
+  ) async {
+    final headers = Completer<rhttp.HttpResponse>();
+    _cancelHeaders = () {
+      if (!headers.isCompleted) {
+        headers.completeError(
+          DioException.requestCancelled(
+            requestOptions: options,
+            reason: 'Image request cancelled',
+          ),
+        );
+      }
+    };
+    final timer = Timer(timeout, () {
+      if (headers.isCompleted) return;
+      headers.completeError(
+        DioException.receiveTimeout(requestOptions: options, timeout: timeout),
+      );
+      // Cleanup must not extend the deadline or cancel the caller's token.
+      unawaited(cancel());
+    });
+    unawaited(
+      pending.then<void>(
+        (response) {
+          if (!headers.isCompleted) {
+            headers.complete(response);
+          } else if (response is rhttp.HttpStreamResponse) {
+            // Already cancelled: attach installs the error handler and disposes
+            // the late subscription, including errors from native cancellation.
+            attach(response.body);
+          }
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!headers.isCompleted) headers.completeError(error, stack);
+        },
+      ),
+    );
+    try {
+      return await headers.future;
+    } finally {
+      timer.cancel();
+      _cancelHeaders = null;
+    }
+  }
+
   late final StreamController<Uint8List> _controller;
   StreamSubscription<Uint8List>? _subscription;
   Future<void>? _cancellation;
@@ -855,6 +1031,7 @@ class _RHttpResponseStream {
     if (_finished) return Future<void>.value();
     if (_cancelled) return _cancellation ?? Future<void>.value();
     _cancelled = true;
+    _cancelHeaders?.call();
     unawaited(_controller.close());
     // Both operations can fail asynchronously. In particular, cancelling FRB's
     // async* receive stream can return its pending STREAM_CANCEL_ERROR through
@@ -884,7 +1061,10 @@ class _RHttpResponseStream {
       }
       // The consumer has already rejected or cancelled the response. Unexpected
       // cleanup failures remain visible; active body errors are forwarded above.
-      Log.warning('Network stream cleanup', '$error\n$stack');
+      Log.warning(
+        'Network stream cleanup',
+        image ? '${error.runtimeType}' : '$error\n$stack',
+      );
       cleanupError = error;
     }
   }

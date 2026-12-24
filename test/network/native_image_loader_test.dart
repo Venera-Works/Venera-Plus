@@ -499,9 +499,19 @@ void main() {
           await ui.cancel();
           expect(token.isCancelled, isFalse);
 
+          final cancellation = expectLater(
+            preload,
+            throwsA(
+              isA<DioException>().having(
+                CancelToken.isCancel,
+                'cancelled',
+                true,
+              ),
+            ),
+          );
           ImageDownloader.cancelAllLoadingImages();
           expect(token.isCancelled, isTrue);
-          await preload.timeout(const Duration(seconds: 1));
+          await cancellation.timeout(const Duration(seconds: 1));
           await pumpEventQueue();
           expect(retries, 0);
           expect(onLoadFailed.destroyCount, 1);

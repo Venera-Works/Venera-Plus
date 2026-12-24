@@ -83,9 +83,57 @@ class AnimatedImage extends StatefulWidget {
   State<AnimatedImage> createState() => _AnimatedImageState();
 }
 
+// Scroll-aware resolution can bind the completer after the widget detaches.
+// Remember only the guard flag, never a widget listener or keep-alive handle.
+class _GuardedImageStream extends ImageStream {
+  bool _detached = false;
+
+  void guardErrors() {
+    if (_detached) return;
+    _detached = true;
+    completer?.addEphemeralErrorListener(_AnimatedImageState._onDetachedError);
+  }
+
+  @override
+  void setCompleter(ImageStreamCompleter value) {
+    if (_detached) {
+      value.addEphemeralErrorListener(_AnimatedImageState._onDetachedError);
+    }
+    super.setCompleter(value);
+  }
+}
+
+class _ScrollAwareProvider extends ScrollAwareImageProvider<Object> {
+  const _ScrollAwareProvider({
+    required super.context,
+    required super.imageProvider,
+  });
+
+  @override
+  ImageStream createStream(ImageConfiguration configuration) =>
+      _GuardedImageStream();
+
+  @override
+  void resolveStreamForKey(
+    ImageConfiguration configuration,
+    ImageStream stream,
+    Object key,
+    ImageErrorListener handleError,
+  ) {
+    // ScrollAwareImageProvider re-enters this method after a deferred frame.
+    // Skip stale work before even looking up the key in the image cache.
+    if (stream is _GuardedImageStream &&
+        stream._detached &&
+        stream.completer == null) {
+      return;
+    }
+    super.resolveStreamForKey(configuration, stream, key, handleError);
+  }
+}
+
 class _AnimatedImageState extends State<AnimatedImage>
     with WidgetsBindingObserver {
-  ImageStream? _imageStream;
+  _GuardedImageStream? _imageStream;
   ImageInfo? _imageInfo;
   ImageChunkEvent? _loadingProgress;
   bool _isListeningToStream = false;
@@ -98,7 +146,7 @@ class _AnimatedImageState extends State<AnimatedImage>
 
   static final Map<int, Size> _cache = {};
 
-  static clear() => _cache.clear();
+  static void clear() => _cache.clear();
 
   @override
   void initState() {
@@ -146,6 +194,7 @@ class _AnimatedImageState extends State<AnimatedImage>
     _completerHandle?.dispose();
     _completerHandle = null;
     _imageStream = null;
+    _lastException = null;
     if (!widget.gaplessPlayback) {
       setState(() => _replaceImage(info: null));
     }
@@ -174,7 +223,7 @@ class _AnimatedImageState extends State<AnimatedImage>
   }
 
   void _resolveImage() {
-    final ScrollAwareImageProvider provider = ScrollAwareImageProvider<Object>(
+    final provider = _ScrollAwareProvider(
       context: _scrollAwareContext,
       imageProvider: widget.image,
     );
@@ -186,7 +235,7 @@ class _AnimatedImageState extends State<AnimatedImage>
             : null,
       ),
     );
-    _updateSourceStream(newStream);
+    _updateSourceStream(newStream as _GuardedImageStream);
   }
 
   ImageStreamListener? _imageStreamListener;
@@ -237,24 +286,24 @@ class _AnimatedImageState extends State<AnimatedImage>
   // Updates _imageStream to newStream, and moves the stream listener
   // registration from the old stream to the new stream (if a listener was
   // registered).
-  void _updateSourceStream(ImageStream newStream) {
+  void _updateSourceStream(_GuardedImageStream newStream) {
     if (_imageStream?.key == newStream.key) {
       return;
     }
 
     if (_isListeningToStream) {
-      _imageStream?.removeListener(_getListener());
-    }
-    _completerHandle?.dispose();
-    _completerHandle = null;
-
-    if (!widget.gaplessPlayback) {
-      setState(() {
-        _replaceImage(info: null);
-      });
+      _detachListener();
+    } else {
+      _completerHandle?.dispose();
+      _completerHandle = null;
+      if (!TickerMode.valuesOf(context).enabled) {
+        newStream.guardErrors();
+      }
     }
 
     setState(() {
+      if (!widget.gaplessPlayback) _replaceImage(info: null);
+      _lastException = null;
       _loadingProgress = null;
       _frameNumber = null;
       _wasSynchronouslyLoaded = false;
@@ -296,8 +345,18 @@ class _AnimatedImageState extends State<AnimatedImage>
       _completerHandle ??= stream.completer?.keepAlive();
     }
 
-    stream.removeListener(_getListener());
+    _detachListener();
     _isListeningToStream = false;
+  }
+
+  // A cache or another consumer may keep the pending stream alive. Do not
+  // retain this State or suppress errors for listeners still on screen.
+  static void _onDetachedError(Object error, StackTrace? stackTrace) {}
+
+  void _detachListener() {
+    final stream = _imageStream!;
+    stream.guardErrors();
+    stream.removeListener(_getListener());
   }
 
   @override

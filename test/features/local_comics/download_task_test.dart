@@ -16,6 +16,8 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/res.dart';
+import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/network/cloudflare.dart';
 import 'package:venera_plus/network/images.dart';
 
 import '../../support/sqlite.dart';
@@ -537,6 +539,65 @@ void main() {
         manager = LocalManager();
         await manager.init();
       }
+
+      test(
+        'pause immediately cancels a cover awaiting its first byte',
+        () async {
+          final started = Completer<CancelToken>();
+          final pending = Completer<Uint8List>();
+          addTearDown(ImageDownloader.debugResetSourceImageLoading);
+          addTearDown(CacheManager.resetForTesting);
+          ImageDownloader.configureSourceImageLoading(
+            thumbnailLoadingConfig: (_, _) => {
+              'loadBytes': (CancelToken token) {
+                started.complete(token);
+                return pending.future;
+              },
+            },
+          );
+          final task = imageTask('cover-pause');
+          manager.addTask(task);
+          final token = await started.future.timeout(_queueDeadline);
+          task.pause();
+          await token.whenCancel.timeout(const Duration(seconds: 1));
+          await task.debugResumeFuture!.timeout(const Duration(seconds: 1));
+          expect(task.isPaused, isTrue);
+          pending.complete(png);
+          await pumpEventQueue();
+          expect(task.cover, 'cover.png');
+        },
+      );
+
+      test('cover failure logs only a stable category', () async {
+        addTearDown(ImageDownloader.debugResetSourceImageLoading);
+        addTearDown(CacheManager.resetForTesting);
+        const url =
+            'https://example.invalid/signed-private-path?custom=secret-token';
+        var attempts = 0;
+        ImageDownloader.configureSourceImageLoading(
+          thumbnailLoadingConfig: (_, _) => {
+            'loadBytes': (CancelToken token) async {
+              attempts++;
+              throw CloudflareException(url);
+            },
+          },
+        );
+        final muted = Log.isMuted;
+        Log.isMuted = false;
+        addTearDown(() => Log.isMuted = muted);
+        Log.clear();
+        final task = imageTask('cover-blocked');
+        manager.addTask(task);
+        await task.debugResumeFuture!.timeout(_queueDeadline);
+        expect(attempts, 1);
+        final logs = Log.logs
+            .where((item) => item.title == 'Download cover')
+            .single;
+        expect(logs.content, 'cloudflare (HTTP 403)');
+        expect(Log.logs.join(), isNot(contains('signed-private-path')));
+        expect(Log.logs.join(), isNot(contains('secret-token')));
+        expect(task.message, isNot(contains(url)));
+      });
 
       test('分项补页只请求选中章节和页，失败、重启与全部补齐保留未选记录', () async {
         const id = 'targeted-repair';

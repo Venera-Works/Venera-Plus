@@ -8,7 +8,7 @@ import 'package:webdav_client/webdav_client.dart' hide File;
 import 'models.dart';
 import 'remote_file_store.dart';
 
-class WebDavFileStore implements RemoteFileStore {
+class WebDavFileStore implements ConditionalRemoteFileStore {
   WebDavFileStore(
     this.account, {
     Client? client,
@@ -224,6 +224,32 @@ class WebDavFileStore implements RemoteFileStore {
     }
   }
 
+  @override
+  Future<void> deleteIfMatch(String path, String strongETag) async {
+    if (!RegExp(r'^"[^"\x00-\x20\x7f]+"$').hasMatch(strongETag)) {
+      throw ArgumentError('Conditional deletion requires a strong ETag');
+    }
+    final response = await _run(
+      (token) => _webdav.c.req<Object?>(
+        _webdav,
+        'DELETE',
+        path,
+        cancelToken: token,
+        optionsHandler: (options) {
+          options.headers ??= {};
+          options.headers!['If-Match'] = strongETag;
+        },
+      ),
+    );
+    if (response.statusCode != 200 && response.statusCode != 204) {
+      throw RemoteStorageException(
+        'Conditional deletion failed',
+        code: '${response.statusCode}',
+      );
+    }
+  }
+
+  @override
   Future<void> uploadCreateOnly(String localPath, String remotePath) async {
     final guard = InterceptorsWrapper(
       onRequest: (options, handler) {

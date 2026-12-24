@@ -269,6 +269,7 @@ class ReaderImageProvider
           cid,
           eid,
           target: target,
+          cancelSignal: BaseImageProvider.cancelSignalOf(checkStop),
         )) {
           checkStop();
           chunkEvents.add(
@@ -289,6 +290,7 @@ class ReaderImageProvider
           }
         }
       }
+      checkStop();
       if (imageBytes == null) {
         throw "Error: Empty response body.";
       }

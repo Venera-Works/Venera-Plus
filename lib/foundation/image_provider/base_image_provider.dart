@@ -18,6 +18,7 @@ import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
 import 'package:venera_plus/foundation/missing_download_page.dart';
+import 'package:venera_plus/network/image_http3_fallback.dart';
 import 'package:venera_plus/network/images.dart' show EmptyImageResponse;
 import 'package:venera_plus/network/remote_storage/remote_file_store.dart';
 
@@ -118,6 +119,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
   ) async {
     try {
       int retryTime = 1;
+      final budget = ImageRequestBudget.current ?? ImageRequestBudget(4);
 
       void checkStop() {
         if (stopCompleter.isCompleted) {
@@ -132,7 +134,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
 
       while (data == null && !stopCompleter.isCompleted) {
         try {
-          final loaded = await load(chunkEvents, checkStop);
+          final loaded = await budget.run(() => load(chunkEvents, checkStop));
           checkStop();
           if (loaded.isEmpty) throw const EmptyImageResponse();
           data = loaded;
@@ -147,7 +149,9 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
           );
         } catch (e) {
           checkStop();
-          if (e is MissingDownloadPage ||
+          if (budget.exhausted ||
+              imageRequestBlock(e) != null ||
+              e is MissingDownloadPage ||
               e is StateError ||
               (e is DioException && CancelToken.isCancel(e)) ||
               (e is RemoteStorageException &&
@@ -167,7 +171,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
               message.contains('Invalid Status Code: 403')) {
             rethrow;
           }
-          if (message.contains('handshake')) {
+          if (message.contains('handshake') && !isImageSendInterruption(e)) {
             if (retryTime < 5) {
               retryTime = 5;
             }
@@ -207,11 +211,8 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
         }
         codecSpan?.finish(bytes: bytes.length);
         unawaited(
-          cacheImageAfterDecoding().catchError((
-            Object error,
-            StackTrace stack,
-          ) {
-            Log.warning('Image cache', '$error\n$stack');
+          cacheImageAfterDecoding().catchError((Object error, StackTrace _) {
+            Log.warning('Image cache', imageFailureSummary(error));
           }),
         );
         return diagnostics == null
@@ -239,9 +240,9 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
     } on _ImageLoadingStopException {
       scheduleMicrotask(evict);
       rethrow;
-    } catch (e, s) {
+    } catch (e) {
       scheduleMicrotask(evict);
-      Log.error("Image Loading", e, s);
+      Log.error("Image Loading", imageFailureSummary(e));
       rethrow;
     } finally {
       chunkEvents.close();

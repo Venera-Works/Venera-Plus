@@ -2,12 +2,16 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart' show CancelToken, DioException;
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
+import 'package:venera_plus/network/cloudflare.dart';
+import 'package:venera_plus/network/image_http3_fallback.dart';
 import 'package:venera_plus/network/images.dart';
+import 'package:rhttp/rhttp.dart' as rhttp;
 import '../support/sqlite.dart';
 
 class _FakeJSInvokable extends JSInvokable {
@@ -34,6 +38,165 @@ void main() {
     ImageDownloader.debugResetSourceImageLoading();
     ImageDownloader.cancelAllLoadingImages();
   });
+
+  for (final (message, reason) in [
+    (
+      'CloudflareException: https://example.invalid',
+      ImageRequestBlock.cloudflare,
+    ),
+    (
+      'RhttpInvalidCertificateException: bad certificate',
+      ImageRequestBlock.certificate,
+    ),
+    ('DioException [request cancelled]: stopped', ImageRequestBlock.cancelled),
+  ]) {
+    test(
+      'rejected JS response stops config retry for ${reason.name}',
+      () async {
+        final root = Directory.systemTemp.createTempSync('image-config-');
+        addTearDown(() async {
+          await CacheManager.resetForTesting();
+          await root.delete(recursive: true);
+        });
+        App.dataPath = App.cachePath = root.path;
+        CacheManager.debugDisableInitialScan = true;
+        final error = JSError(message);
+        expect(imageRequestBlock(error), reason);
+        final response = _FakeJSInvokable((_) => Future<Object>.error(error));
+        final retry = _FakeJSInvokable((_) => fail('terminal JS failure'));
+        ImageDownloader.configureSourceImageLoading(
+          comicImageLoadingConfig: (_, _, _, _, {target}) => {
+            'onResponse': response,
+            'onLoadFailed': retry,
+          },
+        );
+        ImageDownloader.debugComicImageTransport = (_, _) => Uint8List(1);
+        await expectLater(
+          ImageDownloader.loadComicImageBytes(
+            'https://example.invalid/blocked',
+            'source',
+            'comic',
+            'chapter',
+          ),
+          throwsA(same(error)),
+        );
+        expect(response.destroyCount, 1);
+        expect(retry.destroyCount, 1);
+      },
+      skip: !isSqliteAvailable(),
+    );
+  }
+
+  test(
+    'unused JS callbacks are released on timeout, replacement and cancellation',
+    () async {
+      final root = Directory.systemTemp.createTempSync('image-callbacks-');
+      addTearDown(() async {
+        await CacheManager.resetForTesting();
+        await root.delete(recursive: true);
+      });
+      App.dataPath = App.cachePath = root.path;
+      CacheManager.debugDisableInitialScan = true;
+      final first = _FakeJSInvokable((_) => fail('failed attempt'));
+      final second = _FakeJSInvokable((args) => args.single);
+      final retry = _FakeJSInvokable(
+        (_) => {'url': 'second', 'onResponse': second},
+      );
+      ImageDownloader.configureSourceImageLoading(
+        comicImageLoadingConfig: (_, _, _, _, {target}) => {
+          'url': 'first',
+          'onResponse': first,
+          'onLoadFailed': retry,
+        },
+      );
+      ImageDownloader.debugComicImageTransport = (url, _) {
+        if (url == 'first') throw TimeoutException('headers');
+        return Uint8List.fromList([1]);
+      };
+      await ImageDownloader.loadComicImageBytes(
+        'first',
+        'source',
+        'comic',
+        'chapter',
+      );
+      for (final callback in [first, second, retry]) {
+        expect(callback.destroyCount, 1);
+      }
+      final started = Completer<void>();
+      final pending = Completer<Uint8List>();
+      final unused = _FakeJSInvokable((_) => fail('cancelled'));
+      final failure = _FakeJSInvokable((_) => fail('cancelled'));
+      ImageDownloader.configureSourceImageLoading(
+        thumbnailLoadingConfig: (_, _) => {
+          'onResponse': unused,
+          'onLoadFailed': failure,
+          'loadBytes': (CancelToken token) {
+            started.complete();
+            return pending.future;
+          },
+        },
+      );
+      final stop = Completer<void>();
+      final done = ImageDownloader.loadThumbnail(
+        'cover-url',
+        'source',
+        null,
+        stop.future,
+      ).drain<void>();
+      await started.future.timeout(const Duration(seconds: 2));
+      stop.complete();
+      await done;
+      await pumpEventQueue();
+      expect(unused.destroyCount, 1);
+      expect(failure.destroyCount, 1);
+      pending.complete(Uint8List(1));
+      await pumpEventQueue();
+      expect(unused.destroyCount, 1);
+      expect(failure.destroyCount, 1);
+    },
+    skip: !isSqliteAvailable(),
+  );
+
+  test(
+    'terminal image failures bypass and release the source retry callback',
+    () async {
+      final root = Directory.systemTemp.createTempSync('image-block-');
+      addTearDown(() async {
+        await CacheManager.resetForTesting();
+        await root.delete(recursive: true);
+      });
+      App.dataPath = App.cachePath = root.path;
+      CacheManager.debugDisableInitialScan = true;
+      const url = 'https://example.invalid/test.jpg';
+      final request = rhttp.HttpRequest(url: url);
+      for (final error in [
+        CloudflareException(url),
+        ImageHttp3FallbackFailure(
+          originalError: rhttp.RhttpConnectionException(
+            request,
+            'connection reset',
+          ),
+          fallbackError: rhttp.RhttpInvalidCertificateException(
+            request: request,
+            message: 'invalid',
+          ),
+        ),
+      ]) {
+        final callback = _FakeJSInvokable((_) => fail('must not retry'));
+        ImageDownloader.configureSourceImageLoading(
+          comicImageLoadingConfig: (sourceKey, imageKey, cid, eid, {target}) =>
+              {'url': url, 'onLoadFailed': callback},
+        );
+        ImageDownloader.debugComicImageTransport = (_, _) => throw error;
+        await expectLater(
+          ImageDownloader.loadComicImageBytes(url, 'source', 'cid', 'eid'),
+          throwsA(same(error)),
+        );
+        expect(callback.destroyCount, 1);
+      }
+    },
+    skip: !isSqliteAvailable(),
+  );
 
   test('loadComicImage stops retrying when retry budget is exhausted', () {
     expect(
@@ -264,18 +427,23 @@ void main() {
 
     ImageDownloader.debugLoadComicImageUnwrapped =
         (imageKey, sourceKey, cid, eid, {target}) => source.stream;
-    final subscription = ImageDownloader.loadComicImage(
-      'image-2',
-      'source',
-      'comic',
-      'chapter',
-    ).listen((_) {});
+    final cancellation = expectLater(
+      ImageDownloader.loadComicImage(
+        'image-2',
+        'source',
+        'comic',
+        'chapter',
+      ).drain<void>(),
+      throwsA(
+        isA<DioException>().having(CancelToken.isCancel, 'cancelled', true),
+      ),
+    );
     await pumpEventQueue();
 
     ImageDownloader.cancelAllLoadingImages();
 
     await sourceCanceled.future.timeout(const Duration(seconds: 1));
-    await subscription.cancel();
+    await cancellation;
   });
 
   group('ComicImageLoadTarget & ImageDownloader target behavior', () {
@@ -739,10 +907,16 @@ void main() {
         );
         await pumpEventQueue();
 
+        final cancellation = expectLater(
+          preloadFuture,
+          throwsA(
+            isA<DioException>().having(CancelToken.isCancel, 'cancelled', true),
+          ),
+        );
         ImageDownloader.cancelAllLoadingImages();
 
         await sourceCanceled.future.timeout(const Duration(seconds: 1));
-        await preloadFuture.timeout(const Duration(seconds: 1));
+        await cancellation.timeout(const Duration(seconds: 1));
       },
     );
 

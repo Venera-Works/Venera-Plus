@@ -13,6 +13,7 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
+import 'package:venera_plus/network/webdav.dart';
 import '../../support/sqlite.dart';
 
 const _account = StorageAccount(
@@ -244,7 +245,7 @@ void main() {
       expect(sync.lastError, isNotNull);
       expect(rpc.uploaded, hasLength(1));
       expect(rpc.deleted, isEmpty);
-      expect(rpc.downloaded, isEmpty);
+      expect(rpc.downloaded, rpc.uploaded);
       expect(appdata.settings['dataVersion'], 10);
       await appdata.writeImplicitData();
       DataSync.resetForTesting();
@@ -327,7 +328,7 @@ void main() {
     expect((await sync.uploadData()).success, isTrue);
     expect(sync.hasPendingChanges, isFalse);
     expect(rpc.uploaded, hasLength(2));
-    expect(rpc.downloaded, isEmpty);
+    expect(rpc.downloaded, rpc.uploaded);
   });
 
   for (final failure in ['auth_refresh_required', 'invalid_grant']) {
@@ -393,9 +394,160 @@ void main() {
     });
   }
 
+  void useConditionalWebDav() {
+    appdata.settings.remove('syncRemoteLocation');
+    appdata.settings['webdav'] = ['https://example.com/dav', '', ''];
+    DataSync.debugClientFactory = (endpoint) {
+      final client = endpoint.createClient();
+      client.c.httpClientAdapter = _SyncDavAdapter(rpc);
+      return client;
+    };
+  }
+
+  const accountLocation = RemoteLocation(
+    accountId: 'same',
+    directory: '/VeneraPlus/',
+  );
+  void bindWebDav({
+    String url = 'https://example.com/dav',
+    String user = 'one',
+    String password = 'pw',
+  }) {
+    final account = StorageAccount(
+      id: 'same',
+      backend: StorageBackend.webdav,
+      driver: 'webdav',
+      name: 'DAV',
+      authorization: {'url': url, 'user': user, 'password': password},
+    );
+    appdata.settings[remoteStorageAccountsSetting] = [account.toJson()];
+    appdata.settings['syncRemoteLocation'] = accountLocation.toJson();
+    RemoteStorageAccounts.instance.debugWebDavStoreFactory = (account) {
+      final client = WebDavEndpoint(
+        url: 'https://example.com/dav',
+        user: '',
+        password: '',
+      ).createClient();
+      client.c.httpClientAdapter = _SyncDavAdapter(rpc);
+      return WebDavFileStore(account, client: client, optimizeTransfers: true);
+    };
+    addTearDown(
+      () => RemoteStorageAccounts.instance.debugWebDavStoreFactory = null,
+    );
+  }
+
   test(
-    'cloud upload retains ten snapshots after adding a thirteenth',
+    'account WebDAV forwards both conditional create and conditional delete',
     () async {
+      bindWebDav();
+      final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
+      rpc.files.add('/sync/$day-1.venera');
+      final result = await DataSync().uploadData();
+      expect(result.success, isTrue, reason: result.errorMessage);
+      expect(rpc.createConditions, ['*']);
+      expect(rpc.deleteConditions, ['"first"']);
+      expect(rpc.deleted, ['/sync/$day-1.venera']);
+    },
+  );
+
+  test('rebinding the server during export prevents the stale write', () async {
+    bindWebDav();
+    final sync = DataSync();
+    sync.onDataChanged();
+    final producer = DataSync.debugSnapshotProducer!;
+    DataSync.debugSnapshotProducer = () {
+      bindWebDav(url: 'https://other.example.com/dav');
+      return producer();
+    };
+    await sync.uploadData();
+    expect(rpc.uploaded, isEmpty);
+    expect(sync.hasPendingChanges, isTrue);
+    expect(appdata.implicitData['webdavLastBackup'], isNull);
+    expect(sync.needsInitialTransfer(accountLocation), isTrue);
+  });
+
+  for (final change in ['url', 'user']) {
+    test(
+      'editing WebDAV $change keeps the old pause and baseline isolated',
+      () async {
+        bindWebDav();
+        final sync = DataSync();
+        expect((await sync.uploadData()).success, isTrue);
+        final before = appdata.implicitData['webdavLastBackup'];
+        bindWebDav(url: 'https://EXAMPLE.com:443/dav/', password: 'rotated');
+        expect(sync.needsInitialTransfer(accountLocation), isFalse);
+        expect((await sync.downloadData(force: false)).success, isTrue);
+        rpc.files.clear();
+        expect((await sync.downloadData(force: false)).error, isTrue);
+        expect(sync.pauseReason, isNotNull);
+        if (change == 'url') {
+          bindWebDav(url: 'https://another.example.com/dav');
+        } else {
+          bindWebDav(user: 'two');
+        }
+        expect(sync.needsInitialTransfer(accountLocation), isTrue);
+        expect(sync.pauseReason, isNull);
+        expect(sync.lastError, isNull);
+        expect((await sync.downloadData(force: false)).success, isTrue);
+        expect(sync.pauseReason, isNull);
+        expect(appdata.implicitData['webdavLastBackup'], before);
+        bindWebDav();
+        expect(sync.pauseReason, isNotNull);
+      },
+    );
+  }
+
+  test(
+    'OAuth rotation retains the target but switching drive, subject or driver does not',
+    () async {
+      const location = RemoteLocation(
+        accountId: 'sync-cloud',
+        directory: '/sync/',
+      );
+      void bind(
+        String token, {
+        String root = 'root',
+        String user = 'one',
+        String driver = 'GoogleDrive',
+      }) {
+        appdata.settings[remoteStorageAccountsSetting] = [
+          {
+            ..._account
+                .copyWith(
+                  authorization: {
+                    'root_folder_id': root,
+                    'user_id': user,
+                    'access_token': token,
+                    'refresh_token': token,
+                    'auth_version': token,
+                  },
+                )
+                .toJson(),
+            'driver': driver,
+          },
+        ];
+      }
+
+      bind('before');
+      final sync = DataSync();
+      expect((await sync.uploadData()).success, isTrue);
+      bind('after');
+      expect(sync.needsInitialTransfer(location), isFalse);
+      expect((await sync.downloadData(force: false)).success, isTrue);
+      expect(rpc.downloaded, rpc.uploaded);
+      bind('after', root: 'other');
+      expect(sync.needsInitialTransfer(location), isTrue);
+      bind('after', user: 'two');
+      expect(sync.needsInitialTransfer(location), isTrue);
+      bind('after', driver: 'BaiduNetdisk');
+      expect(sync.needsInitialTransfer(location), isTrue);
+    },
+  );
+
+  test(
+    'conditional WebDAV cleanup retains ten snapshots after adding a thirteenth',
+    () async {
+      useConditionalWebDav();
       for (var day = 1; day <= 12; day++) {
         rpc.files.add('/sync/$day-1.venera');
       }
@@ -416,8 +568,9 @@ void main() {
   );
 
   test(
-    'cloud upload removes every prior same-day snapshot before count cleanup',
+    'WebDAV upload removes prior same-day snapshots before count cleanup',
     () async {
+      useConditionalWebDav();
       final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
       // The next upload must have a distinct name so the retention code can
       // protect it while removing all older snapshots from the same day.
@@ -466,6 +619,7 @@ void main() {
   });
 
   test('清理在十五分钟内合并执行', () async {
+    useConditionalWebDav();
     var now = DateTime(2026, 11, 17, 12);
     DataSync.debugNow = () => now;
     final sync = DataSync();
@@ -477,10 +631,11 @@ void main() {
     expect((await sync.uploadData()).success, isTrue);
     expect(rpc.snapshotPaths, hasLength(1));
     expect(rpc.deleted, hasLength(2));
-    expect(rpc.listed, ['/sync/', '/sync/', '/sync/']);
+    expect(rpc.listed, List.filled(6, '/sync/'));
   });
 
   test('达到二十份快照时提前清理', () async {
+    useConditionalWebDav();
     final now = DateTime(2026, 11, 17, 12);
     DataSync.debugNow = () => now;
     final sync = DataSync();
@@ -1322,13 +1477,13 @@ void main() {
           rpc.files.add('/sync/comic_updates/old-device.json');
           expect((await sync.uploadData()).success, isTrue);
           expect((await sync.downloadData(force: false)).success, isTrue);
-          expect(rpc.listed, ['/sync/', '/sync/']);
+          expect(rpc.listed, List.filled(3, '/sync/'));
           expect(
             rpc.requestedPaths.any((path) => path.contains('comic_updates')),
             isFalse,
           );
           expect(rpc.files, contains('/sync/comic_updates/old-device.json'));
-          expect(rpc.downloaded, isEmpty);
+          expect(rpc.downloaded, rpc.uploaded);
         });
 
         test(
@@ -1358,8 +1513,10 @@ void main() {
               ]);
             };
 
-            expect((await sync.uploadData()).success, isTrue);
-
+            expect((await sync.uploadData()).error, isTrue);
+            expect(sync.hasPendingChanges, isTrue);
+            expect(sync.pauseReason, isNotNull);
+            expect(appdata.implicitData['webdavLastBackup'], isNull);
             expect(rpc.snapshotPaths, hasLength(13));
             expect(rpc.deleted, isEmpty);
           },
@@ -1386,19 +1543,86 @@ void main() {
           },
         );
 
-        test(
-          'failed cleanup retains a successful upload and its counter',
-          () async {
-            final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
-            rpc.files.add('/sync/$day-1.venera');
-            rpc.failDelete = true;
-
+        for (final reason
+            in webDav ? ['weak', 'missing', 'failed'] : ['OpenList']) {
+          test('verified upload survives skipped cleanup: $reason', () async {
+            var now = DateTime(2026, 11, 17, 12);
+            DataSync.debugNow = () => now;
+            if (reason == 'weak') rpc.eTag = 'W/"old"';
+            if (reason == 'missing') rpc.eTag = null;
+            rpc.failDelete = reason == 'failed';
+            final day = now.millisecondsSinceEpoch ~/ 86400000;
+            final old = '/sync/$day-1.venera';
+            rpc.files.add(old);
             expect((await sync.uploadData()).success, isTrue);
+            final common = rpc.uploaded.single;
+            final before = appdata.implicitData['webdavLastBackup'];
+            expect(before['name'], common.split('/').last);
+            // Force a cleanup window with an obsolete file distinct from the
+            // previous common snapshot protected during automatic uploads.
+            now = now.add(const Duration(minutes: 16));
+            appdata.implicitData['webdavSyncMode'] = 'realtime';
+            sync.onDataChanged();
+            await sync.debugWaitForUploadBeforeClose();
+            expect(rpc.uploaded, hasLength(2));
+            final latest = rpc.uploaded.last;
+            final baseline = appdata.implicitData['webdavLastBackup'];
+            expect(baseline['name'], latest.split('/').last);
+            expect(baseline['target'], before['target']);
+            expect(appdata.settings['dataVersion'], 3);
+            expect(sync.hasPendingChanges, isFalse);
+            expect(sync.pauseReason, isNull);
+            expect(sync.lastError, isNull);
+            expect(rpc.deleted, isEmpty);
+            expect(rpc.files, containsAll([old, common, latest]));
+            expect(
+              rpc.deleteAttempts,
+              reason == 'failed' ? [old, old] : isEmpty,
+            );
+            final checks = rpc.listed.length;
+            expect((await sync.downloadData(force: false)).success, isTrue);
+            expect(rpc.listed, hasLength(checks + 1));
+            expect(
+              rpc.downloaded,
+              reason == 'weak' || reason == 'missing'
+                  ? [common, common, latest, latest]
+                  : rpc.uploaded,
+            );
+            expect(rpc.uploaded, hasLength(2));
+            expect(sync.pauseReason, isNull);
+          });
+        }
 
-            expect(appdata.settings['dataVersion'], 2);
-            expect(rpc.snapshotPaths, contains(rpc.uploaded.single));
-          },
-        );
+        if (webDav) {
+          test(
+            'baseline is durable before DELETE and edits during cleanup remain pending',
+            () async {
+              final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
+              rpc.files.add('/sync/$day-1.venera');
+              sync.onDataChanged();
+              Map? committed;
+              rpc.onDelete = () {
+                committed =
+                    jsonDecode(
+                          File(
+                            '${directory.path}/implicitData.json',
+                          ).readAsStringSync(),
+                        )
+                        as Map;
+                sync.onDataChanged();
+              };
+              final result = await sync.uploadData();
+              expect(result.success, isTrue, reason: result.errorMessage);
+              expect(
+                committed?['webdavLastBackup']['name'],
+                rpc.uploaded.single.split('/').last,
+              );
+              expect(committed?['webdavSyncPending'], isFalse);
+              expect(sync.hasPendingChanges, isTrue);
+              expect(sync.pauseReason, isNull);
+            },
+          );
+        }
 
         test('failed snapshot export restores the durable version', () async {
           appdata.settings['dataVersion'] = 5;
@@ -1437,54 +1661,116 @@ void main() {
           },
         );
 
+        test('no baseline pauses even with the same local version', () async {
+          appdata.settings['dataVersion'] = 7;
+          rpc.files.add('/sync/1-7.venera');
+          expect((await sync.downloadData(force: false)).error, isTrue);
+          expect(sync.pauseReason, contains('No confirmed'));
+          expect(sync.hasPendingChanges, isFalse);
+          sync.onDataChanged();
+          await sync.downloadData(force: false);
+          expect(sync.hasPendingChanges, isTrue);
+          expect(rpc.downloaded, isEmpty);
+          expect(rpc.uploaded, isEmpty);
+        });
+
+        for (final kind in ['length', 'etag', 'weak', 'absent']) {
+          for (final pending in [true, false]) {
+            test(
+              'generated snapshot same-name replacement: $kind pending=$pending',
+              () async {
+                if (kind == 'weak') rpc.eTag = 'W/"weak"';
+                if (kind == 'absent') rpc.eTag = null;
+                expect((await sync.uploadData()).success, isTrue);
+                final name = rpc.uploaded.single;
+                final previous = appdata.implicitData['webdavLastBackup'];
+                expect(previous['size'], 8);
+                expect(previous['digest'], matches(RegExp(r'^[a-f0-9]{64}$')));
+                expect(
+                  previous['eTag'],
+                  kind == 'weak' || kind == 'absent' ? null : '"first"',
+                );
+                if (kind == 'etag') rpc.eTag = '"second"';
+                rpc.contents[name] = kind == 'length'
+                    ? 'longer snapshot'
+                    : 'Snapshot';
+                if (pending) sync.onDataChanged();
+                expect((await sync.downloadData(force: false)).error, isTrue);
+                expect(sync.pauseReason, contains('missing or changed'));
+                expect(sync.hasPendingChanges, pending);
+                expect(rpc.uploaded, hasLength(1));
+                expect(rpc.downloaded, hasLength(kind == 'length' ? 1 : 2));
+                expect(rpc.deleted, isEmpty);
+                expect(appdata.implicitData['webdavLastBackup'], previous);
+              },
+            );
+          }
+        }
+
         test(
-          'automatic download imports an unknown equal counter without uploading',
+          'name-only baseline is upgraded and validator churn rechecks identical bytes',
           () async {
-            appdata.settings['dataVersion'] = 7;
-            appdata.settings['cacheSize'] = 2048;
-            appdata.implicitData['webdavSyncMode'] = 'realtime';
-            rpc.files.addAll(['/sync/999-6.venera', '/sync/1-7.venera']);
-            rpc.downloadContent = jsonEncode({
-              'dataVersion': 7,
-              'cacheSize': 512,
-            });
-
+            expect((await sync.uploadData()).success, isTrue);
+            final record = appdata.implicitData['webdavLastBackup'];
+            appdata.implicitData['webdavLastBackup'] = {
+              'name': record['name'],
+              'target': record['target'],
+            };
             expect((await sync.downloadData(force: false)).success, isTrue);
-
-            expect(rpc.downloaded, ['/sync/1-7.venera']);
-            expect(appdata.settings['cacheSize'], 512);
-            expect(rpc.uploaded, isEmpty);
-            expect(sync.hasPendingChanges, isFalse);
+            expect(
+              appdata.implicitData['webdavLastBackup']['digest'],
+              record['digest'],
+            );
+            rpc.eTag = '"changed"';
+            expect((await sync.downloadData(force: false)).success, isTrue);
+            expect((await sync.downloadData(force: false)).success, isTrue);
+            expect(rpc.downloaded, hasLength(3));
+            expect(sync.pauseReason, isNull);
           },
         );
 
-        test(
-          'automatic download skips a known identity and imports changed legacy metadata',
-          () async {
+        for (final missing in ['empty', 'replaced', 'newer', 'fork']) {
+          test('automatic checks pause for a $missing baseline', () async {
             rpc.files.add('/sync/1-7.venera');
-            rpc.eTag = 'first';
             rpc.downloadContent = jsonEncode({
               'dataVersion': 7,
               'cacheSize': 512,
             });
+            expect((await sync.downloadData()).success, isTrue);
+            final baseline = appdata.implicitData['webdavLastBackup'];
             expect((await sync.downloadData(force: false)).success, isTrue);
-            expect((await sync.downloadData(force: false)).success, isTrue);
-            expect(rpc.downloaded, hasLength(1));
-
-            rpc.eTag = 'second';
-            rpc.downloadContent = jsonEncode({
-              'dataVersion': 7,
-              'cacheSize': 1024,
-            });
-            expect((await sync.downloadData(force: false)).success, isTrue);
-
-            expect(rpc.downloaded, hasLength(2));
-            expect(appdata.settings['cacheSize'], 1024);
-          },
-        );
+            expect(sync.hasPendingChanges, isFalse);
+            if (missing == 'replaced') {
+              rpc.eTag = '"second"';
+              rpc.downloadContent = jsonEncode({
+                'dataVersion': 7,
+                'cacheSize': 333,
+              });
+            } else if (missing == 'fork') {
+              rpc.files.add('/sync/2-7-peer.venera');
+            } else {
+              rpc.files.clear();
+              if (missing == 'newer') rpc.files.add('/sync/2-8.venera');
+            }
+            expect((await sync.downloadData(force: false)).error, isTrue);
+            expect(sync.pauseReason, isNotNull);
+            expect(rpc.downloaded, hasLength(missing == 'replaced' ? 2 : 1));
+            expect(appdata.implicitData['webdavLastBackup'], baseline);
+            expect(rpc.deleted, isEmpty);
+            expect(rpc.uploaded, isEmpty);
+            if (missing == 'fork') {
+              expect((await sync.downloadData()).success, isTrue);
+              expect(sync.pauseReason, isNull);
+              expect((await sync.downloadData(force: false)).success, isTrue);
+              expect(rpc.downloaded, hasLength(2));
+              rpc.files.add('/sync/3-7-new.venera');
+              expect((await sync.downloadData(force: false)).error, isTrue);
+            }
+          });
+        }
 
         test(
-          'automatic checks re-read legacy backups without trustworthy metadata',
+          'legacy metadata-free baseline is checked by digest without re-import',
           () async {
             rpc.files.add('/sync/1-7.venera');
             rpc.eTag = null;
@@ -1492,40 +1778,200 @@ void main() {
               'dataVersion': 7,
               'cacheSize': 512,
             });
+            expect((await sync.downloadData()).success, isTrue);
             expect((await sync.downloadData(force: false)).success, isTrue);
             rpc.downloadContent = jsonEncode({
               'dataVersion': 7,
-              'cacheSize': 1024,
+              'cacheSize': 123,
             });
-
-            expect((await sync.downloadData(force: false)).success, isTrue);
-
-            expect(rpc.downloaded, hasLength(2));
-            expect(appdata.settings['cacheSize'], 1024);
-          },
-        );
-
-        test(
-          'unique names skip known uploads and recognize a peer with the same counter',
-          () async {
-            expect((await sync.uploadData()).success, isTrue);
-            expect((await sync.downloadData(force: false)).success, isTrue);
-            expect(rpc.downloaded, isEmpty);
-            const peer =
-                '/sync/999999-1-99999999999999999999-ffffffffffffffffffffffffffffffff.venera';
-            rpc.files.add(peer);
-            rpc.downloadContent = jsonEncode({
-              'dataVersion': 1,
-              'cacheSize': 512,
-            });
-
-            expect((await sync.downloadData(force: false)).success, isTrue);
-            expect((await sync.downloadData(force: false)).success, isTrue);
-
-            expect(rpc.downloaded, [peer]);
+            expect((await sync.downloadData(force: false)).error, isTrue);
+            expect(sync.pauseReason, isNotNull);
             expect(appdata.settings['cacheSize'], 512);
           },
         );
+
+        for (final race in ['none', 'export', 'upload']) {
+          test(
+            'automatic upload preserves the common snapshot and detects a peer during $race',
+            () async {
+              final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
+              final common = '/sync/$day-10.venera';
+              final peer = '/sync/$day-11-peer.venera';
+              rpc.files.add(common);
+              rpc.downloadContent = jsonEncode({'dataVersion': 10});
+              expect((await sync.downloadData()).success, isTrue);
+              final baseline = appdata.implicitData['webdavLastBackup'];
+              appdata.settings['dataVersion'] = 20;
+              sync.onDataChanged();
+              if (race == 'export') {
+                final producer = DataSync.debugSnapshotProducer!;
+                DataSync.debugSnapshotProducer = () {
+                  rpc.files.add(peer);
+                  return producer();
+                };
+              } else if (race == 'upload') {
+                rpc.onSnapshotUpload = (_) => rpc.files.add(peer);
+              }
+              appdata.implicitData['webdavSyncMode'] = 'realtime';
+              await sync.debugWaitForUploadBeforeClose();
+              expect(rpc.files, contains(common));
+              expect(rpc.deleted, isEmpty);
+              expect(rpc.uploaded, hasLength(race == 'export' ? 0 : 1));
+              if (race == 'none') {
+                expect(sync.lastError, isNull);
+                expect(sync.hasPendingChanges, isFalse);
+                expect(appdata.settings['dataVersion'], 21);
+              } else {
+                expect(sync.pauseReason, isNotNull);
+                expect(rpc.files, contains(peer));
+                expect(sync.hasPendingChanges, isTrue);
+                expect(appdata.implicitData['webdavLastBackup'], baseline);
+                expect(appdata.settings['dataVersion'], 20);
+              }
+            },
+          );
+        }
+
+        for (final upload in [true, false]) {
+          test(
+            'offline divergence pauses until manual resolution, upload=$upload',
+            () async {
+              final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
+              rpc.files.add('/sync/$day-10.venera');
+              rpc.downloadContent = jsonEncode({
+                'dataVersion': 10,
+                'cacheSize': 512,
+              });
+              expect((await sync.downloadData()).success, isTrue);
+              final old = appdata.implicitData['webdavLastBackup'];
+              appdata.settings['cacheSize'] = 111;
+              sync.onDataChanged();
+              rpc.files.add('/sync/$day-11-peer.venera');
+              rpc.downloadContent = jsonEncode({
+                'dataVersion': 11,
+                'cacheSize': 222,
+              });
+              appdata.implicitData['webdavSyncMode'] = 'realtime';
+              await sync.debugWaitForUploadBeforeClose();
+              expect(sync.pauseReason, contains('Both local'));
+              expect(sync.hasPendingChanges, isTrue);
+              expect(appdata.implicitData['webdavLastBackup'], old);
+              expect(rpc.uploaded, isEmpty);
+              expect(rpc.deleted, isEmpty);
+              expect(rpc.downloaded, hasLength(1));
+              expect(rpc.snapshotPaths, hasLength(2));
+              expect(appdata.settings['cacheSize'], 111);
+              final listed = rpc.listed.length;
+              sync.onDataChanged();
+              sync.checkForAutomaticSync(startup: true);
+              await sync.debugWaitForUploadBeforeClose();
+              await sync.downloadData(force: false);
+              expect(rpc.listed, hasLength(listed));
+              rpc.failUpload = true;
+              expect((await sync.uploadData()).error, isTrue);
+              expect(sync.pauseReason, isNotNull);
+              rpc.failUpload = false;
+              final result = await (upload
+                  ? sync.uploadData()
+                  : sync.downloadData());
+              expect(result.success, isTrue, reason: result.errorMessage);
+              expect(sync.pauseReason, isNull);
+              expect(sync.hasPendingChanges, isFalse);
+              expect(appdata.settings['cacheSize'], upload ? 111 : 222);
+              expect(appdata.settings['dataVersion'], upload ? 12 : 11);
+              expect(rpc.deleted, isEmpty);
+              expect((await sync.downloadData(force: false)).success, isTrue);
+              expect(rpc.uploaded, hasLength(upload ? 1 : 0));
+            },
+          );
+        }
+
+        for (final edit in ['favorite', 'settings', 'none']) {
+          test(
+            'remote-only update checks edits before restore: $edit',
+            () async {
+              rpc.files.add('/sync/1-10.venera');
+              rpc.downloadContent = jsonEncode({
+                'dataVersion': 10,
+                'cacheSize': 111,
+              });
+              expect((await sync.downloadData()).success, isTrue);
+              final old = appdata.implicitData['webdavLastBackup'];
+              rpc.files.add('/sync/1-11.venera');
+              rpc.downloadContent = jsonEncode({
+                'dataVersion': 11,
+                'cacheSize': 222,
+              });
+              final started = Completer<void>();
+              final release = Completer<void>();
+              rpc.onDownload = () {
+                started.complete();
+                return release.future;
+              };
+              final transfer = sync.downloadData(force: false);
+              await started.future.timeout(const Duration(seconds: 5));
+              Future<void>? save;
+              if (edit == 'favorite') LocalFavoritesManager().notifyChanges();
+              if (edit == 'settings') {
+                appdata.settings['cacheSize'] = 333;
+                save = appdata.saveData();
+              }
+              release.complete();
+              final result = await transfer;
+              await save;
+              expect(result.error, edit != 'none', reason: result.errorMessage);
+              expect(sync.hasPendingChanges, edit != 'none');
+              expect(rpc.uploaded, isEmpty);
+              if (edit == 'none') {
+                expect(appdata.settings['cacheSize'], 222);
+                expect(sync.pauseReason, isNull);
+              } else {
+                expect(sync.pauseReason, contains('during download'));
+                expect(appdata.implicitData['webdavLastBackup'], old);
+                expect(
+                  appdata.settings['cacheSize'],
+                  edit == 'settings' ? 333 : 111,
+                );
+              }
+            },
+          );
+        }
+
+        for (final damage in ['missing', 'short', 'corrupt', 'fork', 'newer']) {
+          test(
+            'upload verification preserves old files and baseline: $damage',
+            () async {
+              final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
+              final oldPath = '/sync/$day-10.venera';
+              rpc.files.add(oldPath);
+              rpc.downloadContent = jsonEncode({'dataVersion': 10});
+              expect((await sync.downloadData()).success, isTrue);
+              final old = appdata.implicitData['webdavLastBackup'];
+              sync.onDataChanged();
+              rpc.onSnapshotUpload = (path) {
+                switch (damage) {
+                  case 'missing':
+                    rpc.files.remove(path);
+                  case 'short':
+                    rpc.contents[path] = 'short';
+                  case 'corrupt':
+                    rpc.contents[path] = 'Snapshot';
+                  case 'fork':
+                    rpc.files.add('/sync/$day-11-peer.venera');
+                  case 'newer':
+                    rpc.files.add('/sync/$day-12-peer.venera');
+                }
+              };
+              expect((await sync.uploadData()).error, isTrue);
+              expect(appdata.settings['dataVersion'], 10);
+              expect(sync.hasPendingChanges, isTrue);
+              expect(sync.pauseReason, isNotNull);
+              expect(appdata.implicitData['webdavLastBackup'], old);
+              expect(rpc.deleted, isEmpty);
+              expect(rpc.files, contains(oldPath));
+            },
+          );
+        }
 
         test(
           'explicit download restores an older snapshot and reapplies a known one',
@@ -1536,7 +1982,7 @@ void main() {
               'dataVersion': 7,
               'cacheSize': 512,
             });
-            expect((await sync.downloadData(force: false)).success, isTrue);
+            expect((await sync.downloadData(force: false)).error, isTrue);
             expect(rpc.downloaded, isEmpty);
 
             expect((await sync.downloadData()).success, isTrue);
@@ -1554,14 +2000,14 @@ void main() {
           () async {
             rpc.files.add('/sync/1-7.venera');
             rpc.downloadContent = 'invalid archive';
-            expect((await sync.downloadData(force: false)).error, isTrue);
+            expect((await sync.downloadData()).error, isTrue);
             expect(appdata.implicitData['webdavLastBackup'], isNull);
             rpc.downloadContent = jsonEncode({
               'dataVersion': 7,
               'cacheSize': 512,
             });
 
-            expect((await sync.downloadData(force: false)).success, isTrue);
+            expect((await sync.downloadData()).success, isTrue);
 
             expect(rpc.downloaded, hasLength(2));
             expect(appdata.settings['cacheSize'], 512);
@@ -1717,6 +2163,10 @@ class _SyncRpc implements OpenListRpcClient {
   final files = <String>{};
   final contents = <String, String>{};
   final deleted = <String>[];
+  final deleteAttempts = <String>[];
+  final createConditions = <Object?>[];
+  final deleteConditions = <Object?>[];
+  void Function()? onDelete;
   final uploaded = <String>[];
   final downloaded = <String>[];
   final cancelled = <String>[];
@@ -1725,7 +2175,8 @@ class _SyncRpc implements OpenListRpcClient {
   var failUpload = false;
   var failDelete = false;
   var blockTransfer = false;
-  String? eTag = 'first';
+  String? eTag = '"first"';
+  Future<void> Function()? onDownload;
   String downloadContent = 'not an archive';
   void Function(String path)? onSnapshotUpload;
 
@@ -1803,6 +2254,8 @@ class _SyncRpc implements OpenListRpcClient {
                   'path': path,
                   'isDirectory': false,
                   if (eTag != null) 'eTag': eTag,
+                  if (contents.containsKey(path))
+                    'size': utf8.encode(contents[path]!).length,
                 },
             ],
           },
@@ -1817,6 +2270,9 @@ class _SyncRpc implements OpenListRpcClient {
         files.add(path);
         if (_isSnapshotPath(path)) {
           uploaded.add(path);
+          contents[path] = await File(
+            request['localPath'] as String,
+          ).readAsString();
           onSnapshotUpload?.call(path);
         } else {
           contents[path] = await File(
@@ -1830,6 +2286,7 @@ class _SyncRpc implements OpenListRpcClient {
       case 'download':
         final path = request['path'] as String;
         if (_isSnapshotPath(path)) downloaded.add(path);
+        await onDownload?.call();
         await File(
           request['localPath'] as String,
         ).writeAsString(contents[path] ?? downloadContent);
@@ -1848,6 +2305,7 @@ class _SyncRpc implements OpenListRpcClient {
           },
         };
       case 'delete':
+        deleteAttempts.add(request['path'] as String);
         if (failDelete) {
           return const {
             'error': {'code': 'failed', 'message': 'delete failed'},
@@ -1885,7 +2343,7 @@ class _SyncDavAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    if (requestStream != null) await requestStream.drain<void>();
+    final body = await requestStream?.expand((chunk) => chunk).toList();
     final path = options.uri.path;
     final logicalPath = path.replaceFirst('/dav/VeneraPlus/', '/sync/');
     rpc.requestedPaths.add(logicalPath);
@@ -1897,8 +2355,11 @@ class _SyncDavAdapter implements HttpClientAdapter {
           final eTag = rpc.eTag == null
               ? ''
               : '<D:getetag>${rpc.eTag}</D:getetag>';
+          final size = rpc.contents[file] == null
+              ? ''
+              : '<D:getcontentlength>${utf8.encode(rpc.contents[file]!).length}</D:getcontentlength>';
           return '<D:response><D:href>/dav/VeneraPlus/$name</D:href>'
-              '<D:propstat><D:prop><D:resourcetype/>$eTag</D:prop>'
+              '<D:propstat><D:prop><D:resourcetype/>$eTag$size</D:prop>'
               '<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>';
         }).join();
         return ResponseBody.fromString(
@@ -1913,15 +2374,27 @@ class _SyncDavAdapter implements HttpClientAdapter {
           },
         );
       case 'PUT':
+        rpc.createConditions.add(options.headers['If-None-Match']);
         if (rpc.failUpload) return ResponseBody.fromString('', 500);
+        rpc.contents[logicalPath] = utf8.decode(body!);
         rpc.uploaded.add(logicalPath);
         rpc.files.add(logicalPath);
         rpc.onSnapshotUpload?.call(logicalPath);
         return ResponseBody.fromString('', 201);
       case 'GET':
         rpc.downloaded.add(logicalPath);
-        return ResponseBody.fromString(rpc.downloadContent, 200);
+        await rpc.onDownload?.call();
+        return ResponseBody.fromString(
+          rpc.contents[logicalPath] ?? rpc.downloadContent,
+          200,
+        );
       case 'DELETE':
+        rpc.deleteConditions.add(options.headers['If-Match']);
+        rpc.deleteAttempts.add(logicalPath);
+        rpc.onDelete?.call();
+        if (options.headers['If-Match'] != rpc.eTag) {
+          return ResponseBody.fromString('', 412);
+        }
         if (rpc.failDelete) return ResponseBody.fromString('', 500);
         rpc.deleted.add(logicalPath);
         rpc.files.remove(logicalPath);

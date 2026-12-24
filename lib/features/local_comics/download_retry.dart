@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:rhttp/rhttp.dart';
+import 'package:venera_plus/network/image_http3_fallback.dart';
 
 class DownloadCancelled implements Exception {
   const DownloadCancelled();
@@ -34,7 +35,8 @@ class DownloadRetry {
   ];
 
   final _waits = <Completer<void>, Timer>{};
-  bool _cancelled = false;
+  final _stop = Completer<void>();
+  Future<void> get cancelSignal => _stop.future;
 
   bool get isWaiting => _waits.isNotEmpty;
 
@@ -46,12 +48,12 @@ class DownloadRetry {
   }
 
   void cancel() {
-    _cancelled = true;
+    if (!_stop.isCompleted) _stop.complete();
     wake();
   }
 
   void _checkActive() {
-    if (_cancelled || !isActive()) {
+    if (_stop.isCompleted || !isActive()) {
       throw const DownloadCancelled();
     }
   }
@@ -60,10 +62,12 @@ class DownloadRetry {
     Future<T> Function() action, {
     bool retryUnknown = false,
   }) async {
+    final budget =
+        ImageRequestBudget.current ?? ImageRequestBudget(delays.length + 1);
     for (var attempt = 0; ; attempt++) {
       _checkActive();
       try {
-        return await action();
+        return await budget.run(action);
       } catch (error) {
         _checkActive();
         final kind = _classify(error);
@@ -77,7 +81,7 @@ class DownloadRetry {
         } else {
           delay = null;
         }
-        if (delay == null) rethrow;
+        if (delay == null || budget.exhausted) rethrow;
         final done = Completer<void>();
         _waits[done] = Timer(delay, done.complete);
         onWaitingChanged();
@@ -96,8 +100,7 @@ enum _Failure { connection, terminal, unknown }
 
 bool isDownloadCancellation(Object error) =>
     error is DownloadCancelled ||
-    error is RhttpCancelException ||
-    error is DioException && error.type == DioExceptionType.cancel;
+    imageRequestBlock(error) == ImageRequestBlock.cancelled;
 
 /// 仅将稳定类别写入下载队列，不保存请求内容或异常文本。
 enum DownloadFailureReason {
@@ -106,6 +109,7 @@ enum DownloadFailureReason {
   invalid('Unsupported image data'),
   access('Sign in or check access permissions'),
   certificate('Certificate validation failed'),
+  cloudflare('Cloudflare verification required'),
   storage('Could not read or write local files'),
   chapter('Could not load the chapter image list'),
   image('Could not download this image'),
@@ -120,21 +124,34 @@ enum DownloadFailureReason {
     int depth = 0,
   }) {
     if (depth > 8) return fallback;
+    switch (imageRequestBlock(error)) {
+      case ImageRequestBlock.certificate:
+        return certificate;
+      case ImageRequestBlock.cloudflare:
+        return cloudflare;
+      case ImageRequestBlock.cancelled:
+        return fallback;
+      case null:
+        break;
+    }
+    if (error is ImageHttp3FallbackFailure) {
+      return classify(
+        error.fallbackError,
+        fallback: fallback,
+        depth: depth + 1,
+      );
+    }
     if (error is UnsupportedDownloadImage) return invalid;
     if (error is FileSystemException) return storage;
-    if (error is TlsException || error is RhttpInvalidCertificateException) {
-      return certificate;
-    }
     if (error is RhttpStatusCodeException) {
       if (error.statusCode == 401 || error.statusCode == 403) return access;
       if (error.statusCode == 404 || error.statusCode == 410) return missing;
     }
     if (error is DioException) {
-      if (error.type == DioExceptionType.badCertificate) return certificate;
       final status = error.response?.statusCode;
       if (status == 401 || status == 403) return access;
       if (status == 404 || status == 410) return missing;
-      if (error.error case final Object cause) {
+      if (error.error case final Object cause when !identical(error, cause)) {
         return classify(
           cause,
           fallback: _classify(error) == _Failure.connection
@@ -153,7 +170,7 @@ enum DownloadFailureReason {
 
 /// Skipping never hides cancellation, authentication, TLS or local write errors.
 bool canSkipUnavailableDownloadImage(Object error, [int depth = 0]) {
-  if (depth > 8) return false;
+  if (depth > 8 || imageRequestBlock(error) != null) return false;
   if (error is UnsupportedDownloadImage) return true;
   if (error is DioException && error.type == DioExceptionType.badResponse) {
     return const [404, 410].contains(error.response?.statusCode);
@@ -162,7 +179,14 @@ bool canSkipUnavailableDownloadImage(Object error, [int depth = 0]) {
 }
 
 _Failure _classify(Object error, [int depth = 0]) {
-  if (depth > 8) return _Failure.terminal;
+  if (depth > 8 || imageRequestBlock(error) != null) return _Failure.terminal;
+  if (error is ImageHttp3FallbackFailure) {
+    return _classify(error.originalError, depth + 1) == _Failure.connection &&
+            _classify(error.fallbackError, depth + 1) == _Failure.connection
+        ? _Failure.connection
+        : _Failure.terminal;
+  }
+  if (isImageSendInterruption(error)) return _Failure.connection;
   if (error is DownloadCancelled || error is UnsupportedDownloadImage) {
     return _Failure.terminal;
   }
@@ -179,7 +203,9 @@ _Failure _classify(Object error, [int depth = 0]) {
             : _Failure.connection;
       case DioExceptionType.unknown:
         final cause = error.error;
-        return cause == null ? _Failure.unknown : _classify(cause, depth + 1);
+        if (cause == null) return _Failure.unknown;
+        if (identical(cause, error)) return _Failure.terminal;
+        return _classify(cause, depth + 1);
       case DioExceptionType.badCertificate:
       case DioExceptionType.badResponse:
       case DioExceptionType.cancel:

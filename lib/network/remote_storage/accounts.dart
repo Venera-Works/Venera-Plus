@@ -43,6 +43,9 @@ class RemoteReadPolicy {
 }
 
 class RemoteStorageAccounts with ChangeNotifier {
+  @visibleForTesting
+  WebDavFileStore Function(StorageAccount account)? debugWebDavStoreFactory;
+
   RemoteStorageAccounts({OpenListRpcClient? openListRpc})
     : _openListRpc = openListRpc;
   static final instance = RemoteStorageAccounts();
@@ -893,10 +896,12 @@ class RemoteStorageAccounts with ChangeNotifier {
     }
 
     final delegate = switch (account.backend) {
-      StorageBackend.webdav => WebDavFileStore(
-        account,
-        optimizeTransfers: optimizeWebDavTransfers,
-      ),
+      StorageBackend.webdav =>
+        debugWebDavStoreFactory?.call(account) ??
+            WebDavFileStore(
+              account,
+              optimizeTransfers: optimizeWebDavTransfers,
+            ),
       StorageBackend.openlist => OpenListFileStore(
         account,
         _usesAppVersion(account) && _openListRpc != null
@@ -4243,7 +4248,7 @@ class _OperationTimes {
   }
 }
 
-class _StatusTrackingStore implements RemoteFileStore {
+class _StatusTrackingStore implements ConditionalRemoteFileStore {
   _StatusTrackingStore(
     this._delegate,
     this._version,
@@ -4326,6 +4331,20 @@ class _StatusTrackingStore implements RemoteFileStore {
   }) => _run(
     () => _delegate.download(remotePath, localPath, onProgress: onProgress),
   );
+  ConditionalRemoteFileStore get _conditional {
+    final store = _delegate;
+    if (store is ConditionalRemoteFileStore) return store;
+    throw UnsupportedError('Storage does not support conditional operations');
+  }
+
+  @override
+  Future<void> uploadCreateOnly(String localPath, String remotePath) =>
+      _run(() => _conditional.uploadCreateOnly(localPath, remotePath));
+
+  @override
+  Future<void> deleteIfMatch(String path, String strongETag) =>
+      _run(() => _conditional.deleteIfMatch(path, strongETag));
+
   @override
   Future<void> mkdir(String path) => _run(() => _delegate.mkdir(path));
   @override
