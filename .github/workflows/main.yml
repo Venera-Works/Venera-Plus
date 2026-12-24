@@ -207,6 +207,15 @@ jobs:
             fi
           done
 
+  Sync_Gitee_Release:
+    needs: Finalize_Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/gitee_sync.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+    secrets:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+
   Mark_Release_Failed:
     runs-on: ubuntu-22.04
     needs: [Prepare_Release, Build_All]
