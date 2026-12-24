@@ -355,12 +355,33 @@ class _NetworkSectionState extends State<_NetworkSection> {
     }
   }
 
-  Future<void> _toggleFavorite(bool isAdded, {String? folderId}) async {
+  bool _canToggle(String? folderId) {
+    final state = widget.networkState;
+    if (state._pending.contains(folderId)) return false;
+    if (folderId == null ||
+        !widget.comicSource.favoriteData!.singleFolderForSingleComic) {
+      return true;
+    }
+    return state._pending.isEmpty &&
+        (addedFolders.isEmpty || addedFolders.contains(folderId));
+  }
+
+  Future<void> _toggleFavorite({
+    required bool expectedAdded,
+    String? folderId,
+  }) async {
+    if (!mounted) return;
     final state = widget.networkState;
     final route = _route;
+    // 请求可能在下一帧前完成，旧按钮或行不能反向提交刚完成的操作。
+    final isAdded = folderId == null
+        ? state.isFavorite ?? false
+        : addedFolders.contains(folderId);
     if (route == null ||
         !route.isCurrent ||
         !state.isCurrent ||
+        isAdded != expectedAdded ||
+        !_canToggle(folderId) ||
         !state._begin(folderId)) {
       return;
     }
@@ -399,7 +420,9 @@ class _NetworkSectionState extends State<_NetworkSection> {
   }
 
   Widget _buildSingleFolder() {
-    var isFavorite = widget.networkState.isFavorite ?? false;
+    final isFavorite = widget.networkState.isFavorite ?? false;
+    final busy = !_canToggle(null);
+    void toggle() => _toggleFavorite(expectedAdded: isFavorite);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -414,6 +437,7 @@ class _NetworkSectionState extends State<_NetworkSection> {
           ),
         ),
         ListTile(
+          onTap: busy ? null : toggle,
           title: Row(
             children: [
               Flexible(
@@ -439,16 +463,13 @@ class _NetworkSectionState extends State<_NetworkSection> {
               ],
             ],
           ),
-          trailing: widget.networkState._pending.contains(null)
+          trailing: busy
               ? const SizedBox(
                   width: 20,
                   height: 20,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : _HoverButton(
-                  isFavorite: isFavorite,
-                  onTap: () => _toggleFavorite(isFavorite),
-                ),
+              : _HoverButton(isFavorite: isFavorite, onTap: toggle),
         ),
       ],
     );
@@ -483,16 +504,13 @@ class _NetworkSectionState extends State<_NetworkSection> {
           ...?folders?.entries.map((entry) {
             var name = entry.value;
             var id = entry.key;
-            var isAdded = addedFolders.contains(id);
-            // When `singleFolderForSingleComic` is `false`, all add and remove buttons are clickable.
-            // When `singleFolderForSingleComic` is `true`, the remove button is always clickable,
-            // while the add button is only clickable if the comic has not been added to any list.
-            var enabled =
-                !(widget.comicSource.favoriteData!.singleFolderForSingleComic &&
-                    addedFolders.isNotEmpty &&
-                    !isAdded);
+            final isAdded = addedFolders.contains(id);
+            final enabled = _canToggle(id);
+            void toggle() =>
+                _toggleFavorite(expectedAdded: isAdded, folderId: id);
 
             return ListTile(
+              onTap: enabled ? toggle : null,
               title: Row(
                 children: [
                   Flexible(
@@ -527,7 +545,7 @@ class _NetworkSectionState extends State<_NetworkSection> {
                   : _HoverButton(
                       isFavorite: isAdded,
                       enabled: enabled,
-                      onTap: () => _toggleFavorite(isAdded, folderId: id),
+                      onTap: toggle,
                     ),
             );
           }),

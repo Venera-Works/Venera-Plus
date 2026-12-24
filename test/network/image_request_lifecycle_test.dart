@@ -19,6 +19,7 @@ import 'package:venera_plus/network/app_dio.dart';
 import 'package:venera_plus/network/cloudflare.dart';
 import 'package:venera_plus/network/cookie_jar.dart';
 import 'package:venera_plus/network/image_http3_fallback.dart';
+import 'package:venera_plus/network/image_connection_pool.dart';
 import 'package:venera_plus/network/images.dart';
 
 import '../support/sqlite.dart';
@@ -35,6 +36,36 @@ class _Token extends rhttp.CancelToken {
   final cancelled = Completer<void>();
   @override
   Future<void> cancel() async => cancelled.complete();
+}
+
+class _CreatingTransport extends RHttpAdapter {
+  _CreatingTransport(ImageConnectionPool pool)
+    : super(imageSource: 'source', imagePool: pool);
+
+  final tokens = <_Token>[];
+  @override
+  Future<rhttp.ClientSettings> get settings async => const rhttp.ClientSettings(
+    throwOnStatusCode: false,
+    proxySettings: rhttp.ProxySettings.noProxy(),
+    dnsSettings: rhttp.DnsSettings.static(),
+    tlsSettings: rhttp.TlsSettings(),
+    redirectSettings: rhttp.RedirectSettings.limited(5),
+  );
+
+  @override
+  rhttp.CancelToken createCancelToken() {
+    final token = _Token();
+    tokens.add(token);
+    return token;
+  }
+
+  @override
+  Future<rhttp.HttpResponse> performRequest(
+    RequestOptions options,
+    Stream<Uint8List>? body,
+    rhttp.CancelToken token,
+    rhttp.ClientSettings configured,
+  ) async => fail('a failed client creation must not send a request');
 }
 
 class _Transport extends RHttpAdapter {
@@ -279,6 +310,93 @@ void main() {
   );
 
   group('production image options and adapter', () {
+    for (final reader in [false, true]) {
+      for (final timeout in [false, true]) {
+        test(
+          '${reader ? 'reader' : 'download'} bounds pooled creation ${timeout ? 'timeouts' : 'failures'} across script replacements',
+          () async {
+            final pending = <Completer<rhttp.RhttpClient>>[];
+            final creationError = rhttp.RhttpConnectionException(
+              _request,
+              'connection reset',
+            );
+            var creations = 0;
+            final pool = ImageConnectionPool(
+              createClient: (_) async {
+                creations++;
+                if (!timeout) throw creationError;
+                final gate = Completer<rhttp.RhttpClient>();
+                pending.add(gate);
+                return gate.future;
+              },
+            );
+            final adapter = _CreatingTransport(pool);
+            ImageDownloader.debugImageAdapter = adapter;
+            addTearDown(() async {
+              pool.clear();
+              for (final gate in pending) {
+                gate.completeError(creationError);
+              }
+              await pumpEventQueue();
+            });
+            var configs = 0;
+            Map<String, dynamic> config() {
+              configs++;
+              return {
+                imageHeaderTimeoutKey: const Duration(milliseconds: 20),
+                'onLoadFailed': _Callback(config),
+              };
+            }
+
+            ImageDownloader.configureSourceImageLoading(
+              comicImageLoadingConfig: (_, _, _, _, {target}) => config(),
+            );
+            final expected = timeout
+                ? isA<DioException>().having(
+                    (e) => e.type,
+                    'timeout',
+                    DioExceptionType.receiveTimeout,
+                  )
+                : isA<DioException>().having(
+                    (e) => e.error,
+                    'creation error',
+                    same(creationError),
+                  );
+            if (reader) {
+              expect(await _providerError(_reader), expected);
+            } else {
+              late DownloadRetry retry;
+              retry = DownloadRetry(
+                isActive: () => true,
+                onWaitingChanged: () {
+                  if (retry.isWaiting) retry.wake();
+                },
+              );
+              await expectLater(
+                retry.run(
+                  () => ImageDownloader.loadComicImageUnwrapped(
+                    _url,
+                    'source',
+                    'comic',
+                    'chapter',
+                  ).drain<void>(),
+                  retryUnknown: true,
+                ),
+                throwsA(expected),
+              );
+            }
+            expect(creations, reader ? 4 : 7);
+            expect(configs, creations);
+            expect(adapter.tokens, hasLength(creations));
+            expect(
+              adapter.tokens.every((t) => !t.cancelled.isCompleted),
+              isTrue,
+            );
+          },
+        );
+      }
+    }
+
     for (final reader in [false, true]) {
       test(
         'dual protocol resets share the ${reader ? 'reader' : 'download'} send budget',

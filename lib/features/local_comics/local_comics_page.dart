@@ -40,7 +40,23 @@ class LocalComicsPage extends StatefulWidget {
   State<LocalComicsPage> createState() => _LocalComicsPageState();
 }
 
+enum _FavoriteFilter {
+  all,
+  favorited,
+  notFavorited;
+
+  String get label => switch (this) {
+    all => 'All'.tl,
+    favorited => 'Favorited'.tl,
+    notFavorited => 'Not favorited'.tl,
+  };
+}
+
 class _LocalComicsPageState extends State<LocalComicsPage> {
+  final _favorites = LocalFavoritesManager();
+  var _favoriteFilter = _FavoriteFilter.all;
+  bool _favoritesDirty = false;
+  late List<LocalComic> _searchMatches;
   late List<LocalComic> comics;
   late List<LocalComicCategory> _categories;
 
@@ -94,12 +110,40 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
         !_categories.any((category) => category.id == _categoryId)) {
       _categoryId = LocalManager.uncategorized;
     }
-    comics = manager.search(
+    _searchMatches = manager.search(
       _searchController.text,
       sortType: sortType,
       categoryId: _categoryId,
       tags: _selectedTags,
     );
+    _applyFavoriteFilter();
+  }
+
+  bool _matchesFavoriteFilter(LocalComic comic) =>
+      _favoriteFilter == _FavoriteFilter.all ||
+      _favorites.isExist(comic.id, comic.comicType) ==
+          (_favoriteFilter == _FavoriteFilter.favorited);
+
+  void _applyFavoriteFilter() {
+    _favoritesDirty = false;
+    comics = _favoriteFilter == _FavoriteFilter.all
+        ? _searchMatches
+        : _searchMatches.where(_matchesFavoriteFilter).toList();
+  }
+
+  void _onFavoritesChanged() {
+    // 批量加夹会逐本通知。合并同一批通知，写操作则在确认前同步刷新。
+    if (_favoriteFilter == _FavoriteFilter.all || _favoritesDirty) return;
+    _favoritesDirty = true;
+    scheduleMicrotask(_flushPendingFavoriteFilterRefresh);
+  }
+
+  void _flushPendingFavoriteFilterRefresh() {
+    if (!mounted || !_favoritesDirty) return;
+    setState(() {
+      _applyFavoriteFilter();
+      reconcileSelection();
+    });
   }
 
   void _closeSearch() {
@@ -139,6 +183,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
       moving: true,
     );
     if (!mounted || id == null) return;
+    _flushPendingFavoriteFilterRefresh();
     final candidates = {
       for (final comic in fromSelection ? selectedComics.keys : visibleComics)
         (comic.id, comic.comicType): comic,
@@ -168,16 +213,51 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     };
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Row(
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Expanded(
-            child: Align(
-              alignment: AlignmentDirectional.centerStart,
+          TextButton.icon(
+            onPressed: _pickCategory,
+            icon: const Icon(Icons.folder_outlined),
+            label: Text(
+              categoryName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          MenuAnchor(
+            menuChildren: [
+              for (final option in _FavoriteFilter.values)
+                MenuItemButton(
+                  leadingIcon: option == _favoriteFilter
+                      ? const Icon(Icons.check)
+                      : const SizedBox.square(dimension: 24),
+                  onPressed: () {
+                    if (_favoriteFilter == option) return;
+                    setState(() {
+                      _favoriteFilter = option;
+                      _applyFavoriteFilter();
+                      reconcileSelection();
+                    });
+                  },
+                  child: Text(option.label),
+                ),
+            ],
+            builder: (context, controller, _) => Tooltip(
+              message: 'Local Favorites'.tl,
               child: TextButton.icon(
-                onPressed: _pickCategory,
-                icon: const Icon(Icons.folder_outlined),
+                key: const Key('local-favorite-filter'),
+                onPressed: controller.isOpen
+                    ? controller.close
+                    : controller.open,
+                icon: Icon(
+                  _favoriteFilter == _FavoriteFilter.favorited
+                      ? Icons.favorite
+                      : Icons.favorite_border,
+                ),
                 label: Text(
-                  categoryName,
+                  _favoriteFilter.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -204,6 +284,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     sortType = LocalSortType.fromString(sort);
     _loadComics();
     LocalManager().addListener(update);
+    _favorites.addListener(_onFavoritesChanged);
     appdata.settings.addListener(onSettingsChanged);
     super.initState();
   }
@@ -211,6 +292,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
   @override
   void dispose() {
     LocalManager().removeListener(update);
+    _favorites.removeListener(_onFavoritesChanged);
     appdata.settings.removeListener(onSettingsChanged);
     _searchController.dispose();
     super.dispose();
@@ -267,12 +349,30 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     update();
   }
 
+  bool _isVisibleDeleteTarget(
+    LocalComic target, {
+    bool requireSelection = false,
+  }) {
+    if (!mounted) return false;
+    _flushPendingFavoriteFilterRefresh();
+    if (requireSelection &&
+        (selectedComics.length != 1 ||
+            !selectedComics.values.single ||
+            !_sameLocalWork(selectedComics.keys.single, target))) {
+      return false;
+    }
+    return visibleComics.any((comic) => _sameLocalWork(comic, target));
+  }
+
   Widget buildMultiSelectMenu() {
     final selection = selectedComics.keys.toList();
-    bool isCurrent() =>
-        mounted &&
-        listEquals(selectedComics.keys.toList(), selection) &&
-        selection.every((comic) => matchComicKeyword(comic) == null);
+    bool isCurrent() {
+      if (!mounted || selection.isEmpty) return false;
+      _flushPendingFavoriteFilterRefresh();
+      return listEquals(selectedComics.keys.toList(), selection) &&
+          selection.every((comic) => matchComicKeyword(comic) == null);
+    }
+
     return MenuButton(
       entries: [
         MenuEntry(
@@ -280,7 +380,17 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
           text: "Delete".tl,
           onClick: () {
             if (!isCurrent()) return;
-            deleteLocalComics(selection, isCurrent: isCurrent).then((value) {
+            deleteLocalComics(
+              selection,
+              isCurrent: isCurrent,
+              // 部分删章成功会重建实例，重试时核对同一本作品和有效选择。
+              isChapterTargetCurrent: selection.length == 1
+                  ? () => _isVisibleDeleteTarget(
+                      selection.single,
+                      requireSelection: true,
+                    )
+                  : null,
+            ).then((value) {
               if (value && mounted) {
                 setState(() {
                   multiSelectMode = false;
@@ -294,7 +404,12 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
           icon: Icons.favorite_border,
           text: "Add to favorites".tl,
           onClick: () {
-            if (isCurrent()) addFavorite(selection);
+            if (!isCurrent()) return;
+            addFavoriteSelection(
+              () => isCurrent()
+                  ? selectedComics.keys.toList()
+                  : const <LocalComic>[],
+            );
           },
         ),
         if (selection.isNotEmpty)
@@ -358,6 +473,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
   }
 
   void selectAll() {
+    _flushPendingFavoriteFilterRefresh();
     setState(() {
       selectedComics = {for (final comic in visibleComics) comic: true};
     });
@@ -370,6 +486,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
   }
 
   void invertSelection() {
+    _flushPendingFavoriteFilterRefresh();
     setState(() {
       selectedComics = {
         for (final comic in visibleComics)
@@ -381,7 +498,9 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
   @override
   Widget build(BuildContext context) {
     final hasSearch =
-        _searchController.text.trim().isNotEmpty || _selectedTags.isNotEmpty;
+        _searchController.text.trim().isNotEmpty ||
+        _selectedTags.isNotEmpty ||
+        _favoriteFilter != _FavoriteFilter.all;
     List<Widget> selectActions = [
       IconButton(
         icon: const Icon(Icons.select_all),
@@ -578,7 +697,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                           ),
                       ],
               ),
-            if (!multiSelectMode) SliverToBoxAdapter(child: _buildFilters()),
+            SliverToBoxAdapter(child: _buildFilters()),
             if (comics.isEmpty)
               SliverFillRemaining(
                 hasScrollBody: false,
@@ -625,15 +744,17 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                 comics: comics,
                 selections: selectedComics,
                 onLongPressed: (c, heroID) {
+                  if (!_matchesFavoriteFilter(c as LocalComic)) return;
                   setState(() {
                     multiSelectMode = true;
-                    selectedComics[c as LocalComic] = true;
+                    selectedComics[c] = true;
                   });
                 },
                 onTap: (c, heroID) {
+                  if (!_matchesFavoriteFilter(c as LocalComic)) return;
                   if (multiSelectMode) {
                     setState(() {
-                      if (selectedComics.containsKey(c as LocalComic)) {
+                      if (selectedComics.containsKey(c)) {
                         selectedComics.remove(c);
                       } else {
                         selectedComics[c] = true;
@@ -646,8 +767,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                     openComic(
                       context,
                       c,
-                      read:
-                          (c as LocalComic).cloudOriginal?.isIncomplete == true,
+                      read: c.cloudOriginal?.isIncomplete == true,
                       heroID: heroID,
                     );
                   }
@@ -759,7 +879,11 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                       icon: Icons.delete,
                       text: "Delete".tl,
                       onClick: () {
-                        deleteLocalComics([c]).then((value) {
+                        bool isCurrent() => _isVisibleDeleteTarget(c);
+                        if (!isCurrent()) return;
+                        deleteLocalComics([c], isCurrent: isCurrent).then((
+                          value,
+                        ) {
                           if (value && mounted && multiSelectMode) {
                             setState(() {
                               multiSelectMode = false;
@@ -930,9 +1054,16 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
 typedef ExportComicFunc =
     Future<File> Function(LocalComic comic, String outFilePath);
 
+bool _sameLocalWork(LocalComic current, LocalComic target) =>
+    current.id == target.id &&
+    current.comicType == target.comicType &&
+    current.createdAt == target.createdAt &&
+    current.directory == target.directory;
+
 Future<bool> deleteLocalComics(
   List<LocalComic> comics, {
   bool Function()? isCurrent,
+  bool Function()? isChapterTargetCurrent,
 }) async {
   final rootContext = App.rootContext;
   final manager = LocalManager();
@@ -941,11 +1072,7 @@ Future<bool> deleteLocalComics(
     final current = <LocalComic>[];
     for (final selected in comics) {
       final comic = manager.find(selected.id, selected.comicType);
-      if (comic == null ||
-          comic.createdAt != selected.createdAt ||
-          comic.directory != selected.directory) {
-        return null;
-      }
+      if (comic == null || !_sameLocalWork(comic, selected)) return null;
       current.add(comic);
     }
     return current;
@@ -992,7 +1119,11 @@ Future<bool> deleteLocalComics(
   final current = currentComics();
   if (current == null || current.isEmpty) return false;
   if (action == _LocalDeleteAction.chapters) {
-    showDeleteChaptersPopWindow(rootContext, current.single);
+    showDeleteChaptersPopWindow(
+      rootContext,
+      current.single,
+      isCurrent: isChapterTargetCurrent ?? isCurrent,
+    );
     return false;
   }
   final loading = removeComicFile
@@ -1102,8 +1233,9 @@ Future<void> openComicFolder(LocalComic comic) async {
 
 void showDeleteChaptersPopWindow(
   BuildContext context,
-  LocalComic selectedComic,
-) {
+  LocalComic selectedComic, {
+  bool Function()? isCurrent,
+}) {
   final manager = LocalManager();
   final comic = manager.find(selectedComic.id, selectedComic.comicType);
   if (comic == null) return;
@@ -1178,7 +1310,11 @@ void showDeleteChaptersPopWindow(
                       onPressed: deleting || selectedChapters.isEmpty
                           ? null
                           : () async {
-                              if (deleting) return;
+                              if (deleting || !route.isCurrent) return;
+                              if (isCurrent?.call() == false) {
+                                route.navigator?.pop();
+                                return;
+                              }
                               setState(() => deleting = true);
                               final loading = showLoadingDialog(
                                 context,

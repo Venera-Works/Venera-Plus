@@ -704,6 +704,124 @@ void main() {
   );
 
   for (final multi in [false, true]) {
+    Future<List<(String, bool, Completer<Res<bool>>)>> openNetworkPanel(
+      WidgetTester tester,
+    ) async {
+      final requests = <(String, bool, Completer<Res<bool>>)>[];
+      final fixture = await _createFixture(
+        tester,
+        grouped: false,
+        chapterless: true,
+        favoriteData: FavoriteData(
+          key: 'test-favorites',
+          title: 'Favorites',
+          multiFolder: multi,
+          singleFolderForSingleComic: multi,
+          loadComic: null,
+          loadNext: null,
+          loadFolders: multi
+              ? ([id]) async => const Res({
+                  'x': 'Folder X',
+                  'y': 'Folder Y',
+                }, subData: <String>[])
+              : null,
+          addOrDelFavorite: (_, folder, adding, _) {
+            final result = Completer<Res<bool>>();
+            requests.add((folder, adding, result));
+            return result.future;
+          },
+        ),
+      );
+      ComicSource.find(fixture.sourceKey)!.setAccount('ok');
+      appdata.settings['autoCloseFavoritePanel'] = false;
+      await tester.pumpWidget(fixture.page);
+      await _waitForText(tester, 'Read');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('comic-detail-favorite')));
+      await tester.pumpAndSettle();
+      return requests;
+    }
+
+    String title() => multi ? 'Folder X' : 'Network Favorites'.tl;
+    Finder row() => find.widgetWithText(ListTile, title());
+    Finder body() => find.descendant(of: row(), matching: find.text(title()));
+    Finder button(String label) =>
+        find.descendant(of: row(), matching: find.text(label.tl));
+
+    testWidgets('网络收藏快速成功后重绘前旧按钮与旧行不能反向提交 (multi=$multi)', (tester) async {
+      captureNotices();
+      final requests = await openNetworkPanel(tester);
+      final network = tester
+          .widget<ComicFavoritePanel>(find.byType(ComicFavoritePanel))
+          .networkState!;
+      for (final adding in [true, false]) {
+        final count = requests.length;
+        final oldRow = tester.widget<ListTile>(row());
+        final action = button(adding ? 'Add' : 'Remove');
+        await tester.tap(adding ? body() : action);
+        expect(requests, hasLength(count + 1));
+        expect(requests.last.$2, adding);
+        requests.last.$3.complete(const Res(true));
+        // 仅让 Future 的完成回调执行，不推进帧。旧界面仍展示刚才的动作。
+        await Future<void>.value();
+        expect(network.isFavorite, adding);
+        expect(tester.widget<ListTile>(row()), same(oldRow));
+        expect(action, findsOneWidget);
+        await tester.tap(action);
+        await tester.tap(body());
+        expect(requests, hasLength(count + 1));
+        await tester.pumpAndSettle();
+        expect(button(adding ? 'Remove' : 'Add'), findsOneWidget);
+      }
+    }, skip: !isSqliteAvailable());
+
+    testWidgets('网络收藏整行与按钮互斥，失败可重试 (multi=$multi)', (tester) async {
+      final notices = captureNotices();
+      final requests = await openNetworkPanel(tester);
+      for (final adding in [true, false]) {
+        final count = requests.length;
+        final action = button(adding ? 'Add' : 'Remove');
+        final point = tester.getCenter(action);
+        await tester.tap(body());
+        // 同一帧按钮尚未被进度指示器替换，仍须拦住重复点击。
+        await tester.tap(action);
+        await tester.pump();
+        expect(tester.widget<ListTile>(row()).onTap, isNull);
+        await tester.tap(body());
+        await tester.tapAt(point);
+        if (multi) {
+          final other = find.widgetWithText(ListTile, 'Folder Y');
+          expect(tester.widget<ListTile>(other).onTap, isNull);
+          await tester.tap(find.text('Folder Y'));
+        }
+        expect(requests, hasLength(count + 1));
+        expect(requests.last.$1, multi ? 'x' : '');
+        expect(requests.last.$2, adding);
+        requests.last.$3.complete(const Res(true));
+        await tester.pumpAndSettle();
+        expect(button(adding ? 'Remove' : 'Add'), findsOneWidget);
+        if (multi) {
+          expect(
+            tester
+                .widget<ListTile>(find.widgetWithText(ListTile, 'Folder Y'))
+                .onTap,
+            adding ? isNull : isNotNull,
+          );
+        }
+      }
+      await tester.tap(button('Add'));
+      await tester.tap(body());
+      expect(requests, hasLength(3));
+      requests.last.$3.complete(const Res.error('failed'));
+      await tester.pumpAndSettle();
+      expect(notices.last, 'failed');
+      await tester.tap(body());
+      expect(requests, hasLength(4));
+      requests.last.$3.complete(const Res(true));
+      await tester.pumpAndSettle();
+      expect(button('Remove'), findsOneWidget);
+    }, skip: !isSqliteAvailable());
+
     testWidgets('同源切换登录会话后不复用旧收藏和在途请求 (multi=$multi)', (tester) async {
       final old = Completer<Res<bool>>();
       final current = Completer<Res<bool>>();

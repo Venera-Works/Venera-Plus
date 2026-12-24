@@ -18,6 +18,7 @@ import 'package:venera_plus/network/remote_storage/remote_read_scheduler.dart';
 
 import 'app_dio.dart';
 import 'image_http3_fallback.dart';
+import 'image_connection_pool.dart';
 
 typedef ThumbnailLoadingConfigResolver =
     FutureOr<Map<String, dynamic>> Function(String sourceKey, String url);
@@ -443,10 +444,16 @@ abstract class ImageDownloader {
   }
 
   static AppDio _imageClient(
+    String? sourceKey,
     Map<String, dynamic> configs,
     Map<String, dynamic> headers,
   ) {
-    final dio = AppDio(_imageOptions(configs, headers));
+    final options = _imageOptions(configs, headers);
+    final dio =
+        options.extra.containsKey(imageHeaderTimeoutKey) &&
+            ImageConnectionPool.acceptsSource(sourceKey)
+        ? AppDio.forImages(options, imageSource: sourceKey)
+        : AppDio(options);
     if (debugImageAdapter case final adapter?) dio.httpClientAdapter = adapter;
     return dio;
   }
@@ -605,7 +612,7 @@ abstract class ImageDownloader {
       if (loadBytes != null) {
         buffer = await loadBytes(cancelToken);
       } else {
-        final dio = _imageClient(configs, headers);
+        final dio = _imageClient(sourceKey, configs, headers);
 
         String requestUrl = configs['url'] ?? url;
         if (requestUrl.startsWith('//')) {
@@ -667,6 +674,7 @@ abstract class ImageDownloader {
       wrapper.cancel(notifyListeners: true);
     }
     _loadingImages.clear();
+    ImageConnectionPool.shared.clear();
   }
 
   /// Preload a comic image from the network or cache.
@@ -996,7 +1004,7 @@ abstract class ImageDownloader {
               );
             }
           } else {
-            final dio = _imageClient(effectiveConfigs, headers);
+            final dio = _imageClient(sourceKey, effectiveConfigs, headers);
             Future<Response<ResponseBody>> send() => dio.request<ResponseBody>(
               effectiveConfigs['url'] ?? imageKey,
               data: effectiveConfigs['data'],

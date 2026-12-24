@@ -17,6 +17,7 @@ import 'package:venera_plus/network/proxy.dart';
 import '../foundation/app.dart';
 import 'cloudflare.dart';
 import 'image_http3_fallback.dart';
+import 'image_connection_pool.dart';
 import 'cookie_jar.dart';
 
 export 'package:dio/dio.dart';
@@ -481,9 +482,14 @@ class MyLogInterceptor extends Interceptor {
 }
 
 class AppDio with DioMixin {
-  AppDio([BaseOptions? options]) {
+  AppDio([BaseOptions? options]) : this._(options, RHttpAdapter());
+
+  AppDio.forImages(BaseOptions options, {required String? imageSource})
+    : this._(options, RHttpAdapter(imageSource: imageSource));
+
+  AppDio._(BaseOptions? options, RHttpAdapter adapter) {
     this.options = options ?? BaseOptions();
-    httpClientAdapter = RHttpAdapter();
+    httpClientAdapter = adapter;
     if (App.isInitialized) {
       interceptors.add(
         CookieManagerSql.dynamic(() => SingleInstanceCookieJar.instance),
@@ -538,8 +544,14 @@ class AppDio with DioMixin {
 }
 
 class RHttpAdapter implements HttpClientAdapter {
-  RHttpAdapter({this.reuseConnections = false});
+  RHttpAdapter({
+    this.reuseConnections = false,
+    this.imageSource,
+    ImageConnectionPool? imagePool,
+  }) : _imagePool = imagePool ?? ImageConnectionPool.shared;
 
+  final String? imageSource;
+  final ImageConnectionPool _imagePool;
   final bool reuseConnections;
   Future<rhttp.RhttpClient>? _clientInitialization;
   rhttp.RhttpClient? _client;
@@ -599,20 +611,10 @@ class RHttpAdapter implements HttpClientAdapter {
   @protected
   rhttp.CancelToken createCancelToken() => rhttp.CancelToken();
 
-  @protected
-  Future<rhttp.HttpResponse> request(
+  Future<rhttp.HttpResponse> _sendConfigured(
     RequestOptions options,
     Stream<Uint8List>? requestStream,
-    rhttp.CancelToken cancelToken,
-  ) async {
-    return performRequest(options, requestStream, cancelToken, await settings);
-  }
-
-  @protected
-  Future<rhttp.HttpResponse> performRequest(
-    RequestOptions options,
-    Stream<Uint8List>? requestStream,
-    rhttp.CancelToken cancelToken,
+    _RHttpResponseStream transfer,
     rhttp.ClientSettings configured,
   ) async {
     if (reuseConnections) {
@@ -642,7 +644,7 @@ class RHttpAdapter implements HttpClientAdapter {
       if (identical(initialization, _clientInitialization)) _client = client;
       try {
         return await client.request(
-          cancelToken: cancelToken,
+          cancelToken: transfer.startNative(options),
           method: rhttp.HttpMethod(options.method),
           url: options.uri.toString(),
           expectBody: rhttp.HttpExpectBody.stream,
@@ -662,6 +664,21 @@ class RHttpAdapter implements HttpClientAdapter {
         if (!identical(initialization, _clientInitialization)) client.dispose();
       }
     }
+    return performRequest(
+      options,
+      requestStream,
+      transfer.startNative(options),
+      configured,
+    );
+  }
+
+  @protected
+  Future<rhttp.HttpResponse> performRequest(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    rhttp.CancelToken cancelToken,
+    rhttp.ClientSettings configured,
+  ) async {
     return rhttp.Rhttp.request(
       cancelToken: cancelToken,
       method: rhttp.HttpMethod(options.method),
@@ -676,6 +693,50 @@ class RHttpAdapter implements HttpClientAdapter {
           ),
         ),
       ),
+    );
+  }
+
+  Future<rhttp.HttpResponse> _sendImage(
+    RequestOptions options,
+    rhttp.ClientSettings configured,
+    _RHttpResponseStream transfer,
+    void Function() beginSend,
+  ) async {
+    // The header deadline also covers asynchronous pool creation. A token
+    // which never reached rhttp has no native reference to cancel.
+    final waiting = transfer.awaitingClient = Completer<void>();
+    // Creation failures and timeouts are attempts too. The eventual send
+    // spends this same attempt, even if the pool declines the request.
+    beginSend();
+    final lease = await _imagePool.acquire(
+      source: imageSource,
+      request: options,
+      settings: configured,
+      cancelSignal: waiting.future,
+    );
+    if (transfer.isCancelled ||
+        options.cancelToken?.isCancelled == true ||
+        _closed) {
+      lease?.release();
+      throw DioException.requestCancelled(
+        requestOptions: options,
+        reason: 'Image request cancelled',
+      );
+    }
+    transfer.lease = lease;
+    transfer.awaitingClient = null;
+    if (lease == null) {
+      return _sendConfigured(options, null, transfer, configured);
+    }
+    return lease.client.request(
+      cancelToken: transfer.startNative(options),
+      method: rhttp.HttpMethod(options.method),
+      url: options.uri.toString(),
+      expectBody: rhttp.HttpExpectBody.stream,
+      headers: rhttp.HttpHeaders.rawMap({
+        for (final entry in options.headers.entries)
+          entry.key: entry.value.toString().trim(),
+      }),
     );
   }
 
@@ -780,16 +841,34 @@ class RHttpAdapter implements HttpClientAdapter {
       );
     }
 
+    Future<rhttp.ClientSettings> resolveSettings() async {
+      if (cancelFuture == null) return settings;
+      final configured = await Future.any<rhttp.ClientSettings?>([
+        settings,
+        cancelFuture.then((_) => null),
+      ]);
+      if (configured == null) {
+        throw DioException.requestCancelled(
+          requestOptions: options,
+          reason: 'Request cancelled before sending',
+        );
+      }
+      return configured;
+    }
+
     late rhttp.HttpResponse res;
     try {
       if (!allowFallback) {
         beginSend();
-        final pending = request(options, requestStream, transfer.cancelToken);
+        final pending = resolveSettings().then(
+          (configured) =>
+              _sendConfigured(options, requestStream, transfer, configured),
+        );
         res = headerTimeout == null
             ? await pending
             : await transfer.waitForHeaders(pending, options, headerTimeout);
       } else {
-        var configured = await settings;
+        var configured = await resolveSettings();
         final connect = options.connectTimeout;
         if (headerTimeout != null &&
             connect != null &&
@@ -804,25 +883,40 @@ class RHttpAdapter implements HttpClientAdapter {
           }
         }
         try {
-          if (cancelled) {
+          if (cancelled || options.cancelToken?.isCancelled == true) {
             throw DioException.requestCancelled(
               requestOptions: options,
               reason: 'Image request cancelled',
             );
           }
-          beginSend();
-          final pending = performRequest(
-            options,
-            requestStream,
-            transfer.cancelToken,
-            configured,
-          );
-          res = headerTimeout == null
-              ? await pending
-              : await transfer.waitForHeaders(pending, options, headerTimeout);
+          if (headerTimeout != null &&
+              imageSource != null &&
+              !reuseConnections) {
+            res = await transfer.waitForHeaders(
+              _sendImage(options, configured, transfer, beginSend),
+              options,
+              headerTimeout,
+            );
+          } else {
+            beginSend();
+            final pending = _sendConfigured(
+              options,
+              requestStream,
+              transfer,
+              configured,
+            );
+            res = headerTimeout == null
+                ? await pending
+                : await transfer.waitForHeaders(
+                    pending,
+                    options,
+                    headerTimeout,
+                  );
+          }
         } catch (originalError) {
           final eligible =
               !cancelled &&
+              transfer.awaitingClient == null &&
               options.method.toUpperCase() == 'GET' &&
               options.uri.scheme == 'https' &&
               options.data == null &&
@@ -848,10 +942,10 @@ class RHttpAdapter implements HttpClientAdapter {
           transfer = _RHttpResponseStream(createCancelToken(), image: true);
           try {
             res = await transfer.waitForHeaders(
-              performRequest(
+              _sendConfigured(
                 options,
                 null,
-                transfer.cancelToken,
+                transfer,
                 configured.copyWith(
                   httpVersionPref: rhttp.HttpVersionPref.http3,
                 ),
@@ -886,9 +980,16 @@ class RHttpAdapter implements HttpClientAdapter {
       transfer.finish();
       throw Exception("Invalid response type: ${res.runtimeType}");
     }
-    // Attach before handing the headers to Dio, which may reject the response
-    // without ever listening to its body.
-    transfer.attach(res.body);
+    // Timed requests attach atomically when their headers arrive. Other
+    // responses also need a listener before Dio can reject their status.
+    if (!transfer.handlesHeaders) {
+      try {
+        transfer.attach(res.body);
+      } catch (_) {
+        unawaited(transfer.cancel());
+        rethrow;
+      }
+    }
     if (transfer.isCancelled) {
       throw DioException.requestCancelled(
         requestOptions: options,
@@ -943,8 +1044,32 @@ class _RHttpResponseStream {
   }
 
   final rhttp.CancelToken cancelToken;
+  bool _sentToNative = false;
+
+  // An unbound rhttp token waits forever for its first native reference.
+  // Only hand it out after settings and client acquisition have completed.
+  rhttp.CancelToken startNative(RequestOptions options) {
+    if (_cancelled || options.cancelToken?.isCancelled == true) {
+      throw DioException.requestCancelled(
+        requestOptions: options,
+        reason: 'Request cancelled before sending',
+      );
+    }
+    _sentToNative = true;
+    return cancelToken;
+  }
+
   final bool image;
+  Completer<void>? awaitingClient;
+  ImageConnectionLease? lease;
   void Function()? _cancelHeaders;
+  Future<void>? _headerCleanup;
+  bool get handlesHeaders => _headerCleanup != null;
+
+  void _release() {
+    lease?.release();
+    lease = null;
+  }
 
   Future<rhttp.HttpResponse> waitForHeaders(
     Future<rhttp.HttpResponse> pending,
@@ -970,21 +1095,32 @@ class _RHttpResponseStream {
       // Cleanup must not extend the deadline or cancel the caller's token.
       unawaited(cancel());
     });
-    unawaited(
-      pending.then<void>(
-        (response) {
-          if (!headers.isCompleted) {
-            headers.complete(response);
-          } else if (response is rhttp.HttpStreamResponse) {
-            // Already cancelled: attach installs the error handler and disposes
-            // the late subscription, including errors from native cancellation.
-            attach(response.body);
+    // The caller waits only for headers. A cancelled pooled transport keeps
+    // its lease until the native result and any late body have settled.
+    _headerCleanup = pending.then<void>(
+      (response) async {
+        if (headers.isCompleted) {
+          if (response is rhttp.HttpStreamResponse) {
+            await _guardCancellation(
+              () => response.body
+                  .listen(null, onError: (Object _, StackTrace _) {})
+                  .cancel(),
+            );
           }
-        },
-        onError: (Object error, StackTrace stack) {
-          if (!headers.isCompleted) headers.completeError(error, stack);
-        },
-      ),
+          return;
+        }
+        try {
+          // No gap between accepting the response and owning its stream:
+          // cancellation may run before the caller resumes from its await.
+          if (response is rhttp.HttpStreamResponse) attach(response.body);
+          headers.complete(response);
+        } catch (error, stack) {
+          headers.completeError(error, stack);
+        }
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!headers.isCompleted) headers.completeError(error, stack);
+      },
     );
     try {
       return await headers.future;
@@ -1010,7 +1146,10 @@ class _RHttpResponseStream {
         if (!_cancelled) _controller.add(bytes);
       },
       onError: (Object error, StackTrace stack) {
-        if (!_cancelled) _controller.addError(error, stack);
+        if (!_cancelled) {
+          _controller.addError(error, stack);
+          if (lease != null) unawaited(cancel());
+        }
       },
       onDone: finish,
     );
@@ -1023,7 +1162,9 @@ class _RHttpResponseStream {
   }
 
   void finish() {
+    if (_cancelled || _finished) return;
     _finished = true;
+    _release();
     unawaited(_controller.close());
   }
 
@@ -1032,14 +1173,16 @@ class _RHttpResponseStream {
     if (_cancelled) return _cancellation ?? Future<void>.value();
     _cancelled = true;
     _cancelHeaders?.call();
+    awaitingClient?.complete();
     unawaited(_controller.close());
     // Both operations can fail asynchronously. In particular, cancelling FRB's
     // async* receive stream can return its pending STREAM_CANCEL_ERROR through
     // subscription.cancel(), outside the stream's onError handler.
     return _cancellation = Future.wait<void>([
-      _guardCancellation(cancelToken.cancel),
+      if (_sentToNative) _guardCancellation(cancelToken.cancel),
+      if (lease != null && _headerCleanup != null) _headerCleanup!,
       _cancelSubscription(),
-    ]).then((_) {});
+    ]).then((_) => _release());
   }
 
   Future<void> _cancelSubscription() async {

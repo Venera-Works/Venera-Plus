@@ -182,14 +182,17 @@ class _FavoritesPageState extends State<FavoritesPage> {
           top: 0,
           bottom: 0,
           duration: const Duration(milliseconds: 200),
-          child: FavoritesFolderSidebar(
-            selectedFolder: folder,
-            isNetworkSelected: isNetwork,
-            onFolderSelected: setFolder,
-            onFolderListReady: (list) {
-              folderList = list;
-            },
-          ).fixWidth(_kLeftBarWidth),
+          child: ExcludeFocus(
+            excluding: narrow,
+            child: FavoritesFolderSidebar(
+              selectedFolder: folder,
+              isNetworkSelected: isNetwork,
+              onFolderSelected: setFolder,
+              onFolderListReady: (list) {
+                folderList = list;
+              },
+            ).fixWidth(_kLeftBarWidth),
+          ),
         ),
         Positioned(
           top: 0,
