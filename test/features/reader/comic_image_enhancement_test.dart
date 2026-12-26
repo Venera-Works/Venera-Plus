@@ -465,12 +465,14 @@ void main() {
       appdata.settings['customImageProcessing'] =
           'function processImage(bytes){ return bytes; }';
       var reads = 0, processed = 0, settled = 0;
+      late Uint8List oversizedView;
       ReaderImageProvider.debugProcessImage = (bytes) {
         processed++;
         if (variant == 'oversized') {
           // A small PNG view still retains the complete backing allocation.
           final large = Uint8List(4097)..setAll(0, bytes);
-          return Uint8List.sublistView(large, 0, bytes.length);
+          oversizedView = Uint8List.sublistView(large, 0, bytes.length);
+          return oversizedView;
         }
         return Uint8List.fromList(bytes);
       };
@@ -594,6 +596,11 @@ void main() {
           );
           token = await slow.started.future;
         });
+        // This case tests reuse of *available* processed bytes. Clearing the
+        // pool and releasing the backend otherwise leaves only a weak reference.
+        final zoomInput = variant == 'disabled zoom'
+            ? pool.read(provider.sourceIdentity)
+            : null;
         appdata.settings['srEnabled'] = false;
         state.resetEnhancement();
         state.disableEnhancement();
@@ -615,11 +622,21 @@ void main() {
           expect(state.showingAi, isTrue);
           expect(frame().width, 160);
         } else {
+          expect(zoomInput, isNotNull);
+          final target = provider.withDecodeScale(2, const Size(80, 160));
+          expect(
+            PaintingBinding.instance.imageCache.statusForKey(target).tracked,
+            isFalse,
+          );
           slow.release.complete();
           zoom.scale = 2;
-          await _wait(tester, state, () => frame().width == 80);
+          await _wait(tester, state, () {
+            expect(reads, 1, reason: 'Zoom must not enter the reload stream');
+            return frame().width == 80;
+          });
           expect(state.showingAi, isFalse);
           await color(true);
+          expect(state.sourceFrame?.input?.target, same(zoomInput));
         }
         expect((reads, processed), (1, 1));
       } else if (variant == 'same size' || variant == 'resized') {
@@ -722,6 +739,9 @@ void main() {
           state.enhancementStatus.value.issue,
           EnhancementIssue.sourceBudget,
         );
+        // Rejection leaves only a weak reference in the frame. Keep the
+        // exact processed view alive through the budget check.
+        expect(state.sourceFrame?.input?.target, same(oversizedView));
         zoom.scale = 2;
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 150));
