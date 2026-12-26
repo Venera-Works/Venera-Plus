@@ -21,6 +21,8 @@ class ImageEnhancementCache {
   int get writeEpoch => _epoch;
   Future<void> _tail = Future.value();
   DateTime _lastTouch = DateTime.fromMillisecondsSinceEpoch(0);
+  // FileStat can round distinct touches to the same second on Linux.
+  final _accessOrder = <String, int>{};
 
   Future<T> _serial<T>(Future<T> Function() body) {
     final result = _tail.then((_) => body());
@@ -42,13 +44,18 @@ class ImageEnhancementCache {
         ? now
         : _lastTouch.add(const Duration(milliseconds: 1));
     await file.setLastModified(_lastTouch);
+    _accessOrder[file.path] = _lastTouch.millisecondsSinceEpoch;
   }
 
   Future<Uint8List?> read(String key) => _serial(() async {
     final file = _file(key);
-    if (!await file.exists()) return null;
+    if (!await file.exists()) {
+      _accessOrder.remove(file.path);
+      return null;
+    }
     if (await file.length() > limitBytes()) {
       await file.delete();
+      _accessOrder.remove(file.path);
       return null;
     }
     final bytes = await file.readAsBytes();
@@ -93,10 +100,19 @@ class ImageEnhancementCache {
       entries.add((file, stat));
     }
     if (trim) {
-      entries.sort((a, b) => a.$2.modified.compareTo(b.$2.modified));
+      entries.sort((a, b) {
+        final order = (_accessOrder[a.$1.path] ?? 0).compareTo(
+          _accessOrder[b.$1.path] ?? 0,
+        );
+        if (order != 0) return order;
+        // Only files untouched by this instance need the persisted order.
+        final modified = a.$2.modified.compareTo(b.$2.modified);
+        return modified != 0 ? modified : a.$1.path.compareTo(b.$1.path);
+      });
       for (final (file, stat) in entries) {
         if (total <= limitBytes()) break;
         await file.delete();
+        _accessOrder.remove(file.path);
         total -= stat.size;
       }
     }
@@ -109,6 +125,7 @@ class ImageEnhancementCache {
     _epoch++;
     return _serial(() async {
       if (await directory.exists()) await directory.delete(recursive: true);
+      _accessOrder.clear();
     });
   }
 }
