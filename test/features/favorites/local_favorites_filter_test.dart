@@ -57,15 +57,84 @@ void _select(WidgetTester tester, FavoriteItem comic) {
   ).menuBuilder!(comic).firstWhere((entry) => entry.text == 'Select').onClick();
 }
 
+class _FilterWrite {
+  _FilterWrite() {
+    // Start a single real-time deadline before the first UI pump. A timeout
+    // ends the wait, but the queue may still be using this fixture's path.
+    finished = _save();
+    result = finished.timeout(
+      const Duration(seconds: 10),
+      onTimeout: () {
+        timedOut = true;
+        return AsyncError(
+          TestFailure(
+            'Filter write did not settle within 10 seconds in ${App.dataPath}',
+          ),
+          StackTrace.current,
+        );
+      },
+    );
+  }
+
+  late final Future<AsyncError?> finished;
+  late final Future<AsyncError?> result;
+  bool completed = false;
+  bool reported = false;
+  bool timedOut = false;
+
+  Future<AsyncError?> _save() async {
+    try {
+      await appdata.writeImplicitData();
+      return null;
+    } catch (error, stack) {
+      if (timedOut) {
+        debugPrint('Filter write failed after timeout: $error\n$stack');
+      }
+      return AsyncError(error, stack);
+    } finally {
+      completed = true;
+    }
+  }
+
+  void report(AsyncError? failure) {
+    reported = true;
+    if (failure != null) {
+      Error.throwWithStackTrace(failure.error, failure.stackTrace);
+    }
+  }
+}
+
+_FilterWrite? _pendingFilterWrite;
+
+Future<void> _confirmReadFilter(
+  WidgetTester tester, {
+  bool settle = false,
+}) async {
+  await tester.runAsync(() async {
+    try {
+      await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+    } finally {
+      // Confirm discards its implicit write. Queue a barrier in the same real
+      // I/O zone, since waitForQueuedDataSaves only tracks saveData.
+      _pendingFilterWrite = _FilterWrite();
+    }
+  });
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+  }
+  final write = _pendingFilterWrite!;
+  write.report(await tester.runAsync<AsyncError?>(() => write.result));
+}
+
 Future<void> _setReadFilter(WidgetTester tester, String filter) async {
   await tester.tap(find.byTooltip('Filter'));
   await tester.pumpAndSettle();
   final select = tester.widget<Select>(find.byType(Select));
   select.onTap!(readFilterList.indexOf(filter));
   await tester.pump();
-  await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
-  await tester.pumpAndSettle();
-  await runWidgetIo(tester, appdata.writeImplicitData);
+  await _confirmReadFilter(tester, settle: true);
 }
 
 void main() {
@@ -79,10 +148,15 @@ void main() {
   late _History history;
   late Directory directory;
   late String previousDataPath;
+  var fixtureActive = false;
 
   setUpAll(OpenCC.init);
 
   setUp(() {
+    if (_pendingFilterWrite != null) {
+      throw TestFailure('Previous filter write is still using ${App.dataPath}');
+    }
+    fixtureActive = true;
     previousSettings = jsonDecode(jsonEncode(appdata.toJson()['settings']));
     previousImplicitData = Map.of(appdata.implicitData);
     previousFavorites = LocalFavoritesManager.cache;
@@ -107,15 +181,35 @@ void main() {
   });
 
   tearDown(() async {
-    LocalFavoritesManager.cache = previousFavorites;
-    HistoryManager.cache = previousHistory;
-    favorites.dispose();
-    history.dispose();
-    configureComicWidgets();
-    appdata.implicitData = previousImplicitData;
-    appdata.settings.replaceAll(previousSettings);
-    App.dataPath = previousDataPath;
-    await directory.delete(recursive: true);
+    if (!fixtureActive) return;
+    fixtureActive = false;
+    final write = _pendingFilterWrite;
+    void restorePathAndData() {
+      appdata.implicitData = previousImplicitData;
+      App.dataPath = previousDataPath;
+      _pendingFilterWrite = null;
+    }
+
+    try {
+      if (write != null && !write.reported) {
+        write.report(await write.result);
+      }
+    } finally {
+      LocalFavoritesManager.cache = previousFavorites;
+      HistoryManager.cache = previousHistory;
+      favorites.dispose();
+      history.dispose();
+      configureComicWidgets();
+      appdata.settings.replaceAll(previousSettings);
+      if (write == null || write.completed) {
+        restorePathAndData();
+        await directory.delete(recursive: true);
+      } else {
+        // Queued writes resolve App.dataPath when they start. Keep the directory
+        // and prevent reuse of the globals until the actual write settles.
+        unawaited(write.finished.then((_) => restorePathAndData()));
+      }
+    }
   });
 
   Future<void> showFolder(WidgetTester tester, String folder) async {
@@ -856,9 +950,7 @@ void main() {
         readFilterList.indexOf('UnCompleted'),
       );
       await tester.pump();
-      await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
-      await tester.pump();
-      await runWidgetIo(tester, appdata.writeImplicitData);
+      await _confirmReadFilter(tester);
       expect(_grid(tester).comics.first, same(original.first));
       expect(position.pixels, 3200);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
@@ -1507,9 +1599,7 @@ void main() {
         final select = tester.widget<Select>(find.byType(Select));
         select.onTap!(readFilterList.indexOf(filter));
         await tester.pump();
-        await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
-        await tester.pump();
-        await runWidgetIo(tester, appdata.writeImplicitData);
+        await _confirmReadFilter(tester);
         await waitForGrid();
       }
 
