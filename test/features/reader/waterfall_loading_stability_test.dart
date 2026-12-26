@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
+import 'dart:typed_data';
+import 'package:image/image.dart' as img;
+import 'package:venera_plus/features/reader/automatic_enhancement.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +25,9 @@ import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'package:venera_plus/foundation/image_enhancement/cache.dart';
+import 'package:venera_plus/foundation/image_enhancement/scheduler.dart';
+import 'package:venera_plus/foundation/image_enhancement/residency.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/image_provider/reader_image.dart';
@@ -171,19 +177,25 @@ void main() {
       await directory.delete(recursive: true);
     });
 
-    Future<_ReaderState> openReader(WidgetTester tester) async {
+    Future<_ReaderState> openReader(WidgetTester tester, {_FlowAi? ai}) async {
       tester.view.physicalSize = _viewportSize;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final key = GlobalKey<_ReaderState>();
-      await tester.pumpWidget(MaterialApp(home: _Reader(key: key)));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: _Reader(key: key, ai: ai),
+        ),
+      );
+      final reader = key.currentState!;
       addTearDown(() async {
         await tester.pumpWidget(const SizedBox.shrink());
         source.completeAll();
+        ai?.release();
         await tester.pump(const Duration(seconds: 1));
+        await reader.drainEnhancements(tester);
       });
-      final reader = key.currentState!;
       reader.onReaderContentReady();
       await _frames(tester);
       expect(source.requests['one'], hasLength(1));
@@ -593,6 +605,288 @@ void main() {
     );
 
     testWidgets(
+      'mounted candidates cannot evict visible flow inputs or oscillate under pressure',
+      (tester) async {
+        final pool = ReaderSources(maxCount: 2, maxBytes: 12);
+        addTearDown(pool.dispose);
+        final current = Uint8List(6);
+        final old = Uint8List(6);
+        final incoming = Uint8List(6);
+        final first = Object(), second = Object();
+        pool.visible = {first};
+        expect(pool.put(first, current), isTrue);
+        final warm = pool.pin(old)!;
+        expect(pool.put(second, incoming, speculative: true), isFalse);
+        expect(pool.read(first), same(current));
+        var capacity = 0;
+        pool.onCapacity = () => capacity++;
+        warm.release();
+        expect(capacity, 1);
+        expect(pool.put(second, incoming, speculative: true), isTrue);
+        pool.visible = {first, second};
+        expect(pool.put('outside', Uint8List(6), speculative: true), isFalse);
+        expect(pool.read(first), same(current));
+        expect(pool.read(second), same(incoming));
+        var limit = 16;
+        var decodes = 0;
+        final textures = ReaderTextures(
+          budget: () => limit,
+          decoder: (_) async {
+            decodes++;
+            final recorder = ui.PictureRecorder();
+            ui.Canvas(recorder).drawColor(Colors.blue, ui.BlendMode.src);
+            final picture = recorder.endRecording();
+            final image = picture.toImageSync(2, 2);
+            picture.dispose();
+            return image;
+          },
+        );
+        addTearDown(textures.dispose);
+        textures.visible = {first, second};
+        const size = (width: 2, height: 2);
+        var evictions = 0;
+        final a = await textures.acquire(
+          'a',
+          current,
+          size,
+          first,
+          () => evictions++,
+          protectVisible: true,
+        );
+        a.dispose();
+        await expectLater(
+          textures.acquire(
+            'b',
+            incoming,
+            size,
+            second,
+            () => evictions++,
+            protectVisible: true,
+          ),
+          throwsA(EnhancementIssue.texture),
+        );
+        expect((evictions, decodes), (0, 1));
+        expect(textures.fits('b', size), isFalse);
+        textures.visible = {second};
+        textures.trim(pressure: true);
+        expect((evictions, textures.bytes), (1, 0));
+        expect(textures.fits('b', size), isTrue);
+        final b = await textures.acquire(
+          'b',
+          incoming,
+          size,
+          second,
+          () => evictions++,
+          protectVisible: true,
+        );
+        b.dispose();
+        limit = 8;
+        textures.trim();
+        expect(textures.fits('b', size), isFalse);
+        limit = 16;
+        expect(textures.fits('b', size), isTrue);
+        expect((evictions, decodes), (2, 2));
+      },
+    );
+
+    testWidgets(
+      'visible input survives blocked resolution and a texture miss recovers without disk',
+      (tester) async {
+        appdata.settings['srEnabled'] = true;
+        final ai = _FlowAi(pressure: true);
+        for (final id in [21, 22]) {
+          final png = img.encodePng(
+            img.Image(width: 40, height: 60)..setPixelRgb(0, 0, id, 0, 0),
+          );
+          // Two valid small images, each backed by a distinct 13 MiB view.
+          final buffer = Uint8List(13 << 20)..setAll(0, png);
+          final bytes = Uint8List.sublistView(buffer, 0, png.length);
+          ai.frames[id] = bytes;
+          _FlowSource(2, id % 10).attach(bytes);
+        }
+        final reader = await openReader(tester, ai: ai);
+        final flow = reader.imageViewController as ContinuousModeState;
+        final pool = reader.enhancementSources;
+        ComicImageState? page(int number) => reader.visibleEnhancements.entries
+            .where((e) => e.key.chapter == 2 && e.key.page == number)
+            .firstOrNull
+            ?.value;
+        Future<void> until(bool Function() settled) async {
+          final clock = Stopwatch()..start();
+          while (!settled() && clock.elapsed < const Duration(seconds: 10)) {
+            await tester.pump(const Duration(milliseconds: 16));
+            await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+            expect(pool.bytes, lessThanOrEqualTo(pool.maxBytes));
+            expect(tester.takeException(), isNull);
+          }
+          expect(
+            settled(),
+            isTrue,
+            reason:
+                'inputs=${ai.calls}, slots=${reader.visibleEnhancements.keys}, '
+                'first=${page(1)?.enhancementStatus.value}, second=${page(2)?.enhancementStatus.value}',
+          );
+        }
+
+        await until(() => ai.resolving && page(1) != null);
+        final first = page(1)!;
+        expect(pool.pinnedCount, 1);
+        expect(pool.read(first.sourceIdentity), same(ai.frames[21]));
+        final viewport = tester.getRect(find.byType(ScrollablePositionedList));
+        final firstRect = tester.getRect(_image(2, 1));
+        flow.scrollController.jumpTo(
+          flow.scrollController.offset +
+              firstRect.bottom -
+              viewport.bottom +
+              120,
+        );
+        await until(
+          () =>
+              page(2)?.enhancementStatus.value.issue ==
+              EnhancementIssue.sourceBudget,
+        );
+        expect(page(1), same(first));
+        expect(pool.read(first.sourceIdentity), same(ai.frames[21]));
+        expect(ai.calls, isEmpty);
+        ai.resolveGate.complete();
+        await until(() => ai.blocked != null);
+        expect(ai.calls, [21]);
+        expect(pool.pinnedCount, 1);
+        ai.release();
+        // No refresh or interaction here: returning quota must wake page two.
+        await until(
+          () =>
+              page(1)?.showingAi == true &&
+              page(2)?.enhancementStatus.value.issue ==
+                  EnhancementIssue.texture,
+        );
+        expect(ai.calls, [21, 22]);
+        expect(pool.pinnedCount, 0);
+        expect(reader.enhancementTextures.bytes, 80 * 120 * 4);
+        expect(reader.enhancements.cache.directory.existsSync(), isFalse);
+        final second = page(2)!;
+        expect(pool.read(second.sourceIdentity), same(ai.frames[22]));
+        final secondRect = tester.getRect(_image(2, 2));
+        flow.scrollController.jumpTo(
+          flow.scrollController.offset + secondRect.top - viewport.top,
+        );
+        await until(() => page(1) == null && page(2)?.showingAi == true);
+        expect(page(2), same(second));
+        expect(page(2)!.enhancementStatus.value.cached, isFalse);
+        expect(page(2)!.enhancementStatus.value.issue, isNull);
+        expect(ai.calls, [21, 22, 22]);
+        expect(reader.enhancementTextures.bytes, 80 * 120 * 4);
+        expect(pool.pinnedCount, 0);
+      },
+      skip: !ExternalCliImageEnhancer.supported,
+    );
+
+    testWidgets(
+      'automatic AI abandons offscreen work and keeps the prepend and cross-chapter anchors',
+      (tester) async {
+        appdata.settings['srEnabled'] = true;
+        final ai = _FlowAi();
+        for (final id in [21, 23, 24, 18]) {
+          final provider = _FlowSource(id ~/ 10, id % 10);
+          provider.attach(ai.frames[id]!);
+        }
+        final reader = await openReader(tester, ai: ai);
+        expect(reader.automaticEnhancement.enabled, isTrue);
+        final flow = reader.imageViewController as ContinuousModeState;
+        ComicImageState? visible(int chapter, int page) => reader
+            .visibleEnhancements
+            .entries
+            .where((e) => e.key.chapter == chapter && e.key.page == page)
+            .firstOrNull
+            ?.value;
+        Future<void> until(bool Function() ready) async {
+          final watch = Stopwatch()..start();
+          while (!ready() && watch.elapsed < const Duration(seconds: 10)) {
+            await tester.pump(const Duration(milliseconds: 16));
+            await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+            expect(tester.takeException(), isNull);
+          }
+          expect(
+            ready(),
+            isTrue,
+            reason:
+                'Inputs: ${ai.calls}, enabled: ${reader.automaticEnhancement.enabled}, '
+                'pages: ${reader.visibleEnhancements.entries.map((e) => (e.key, e.value.enhancementStatus.value, reader.enhancementSources.read(e.value.sourceIdentity)?.length))}',
+          );
+          await tester.pump();
+        }
+
+        await until(() => visible(2, 1) != null);
+        expect(visible(2, 1)!.sourceFrame?.input?.target, same(ai.frames[21]));
+        await until(() => ai.blocked != null);
+        final abandoned = visible(2, 1)!;
+        expect(abandoned.enhancementStatus.value.busy, isTrue);
+        final resident = reader.enhancementSources;
+        expect(resident.read(abandoned.sourceIdentity), same(ai.frames[21]));
+        reader.didHaveMemoryPressure();
+        expect(resident.read(abandoned.sourceIdentity), same(ai.frames[21]));
+        expect(resident.pinnedCount, 1);
+        expect(ai.blocked!.canceled, isFalse);
+        flow.itemScrollController.jumpTo(index: 3, alignment: -0.2);
+        await until(
+          () =>
+              ai.blocked!.canceled &&
+              visible(2, 3) != null &&
+              !flow.scrollController.position.isScrollingNotifier.value,
+        );
+        final anchor = tester.getRect(_image(2, 3));
+        ai.release();
+        await until(
+          () =>
+              visible(2, 3)?.showingAi == true &&
+              visible(2, 4)?.showingAi == true,
+        );
+        expect(abandoned.showingAi, isFalse);
+        expect(tester.getRect(_image(2, 3)), anchor);
+        expect(source.requests['one']!.single.isCompleted, isFalse);
+        source.complete('one');
+        await until(
+          () =>
+              itemCount(tester) == _pageCount * 2 + 2 &&
+              visible(2, 3)?.showingAi == true &&
+              flow.isActiveEnhancementPage(visible(2, 3)!),
+        );
+        expect(tester.getRect(_image(2, 3)).top, closeTo(anchor.top, 0.01));
+        expect((reader.chapter, reader.page), (2, 3));
+
+        flow.itemScrollController.jumpTo(index: _pageCount);
+        await _frames(tester);
+        final viewport = tester.getRect(find.byType(ScrollablePositionedList));
+        final neighbor = _image(2, 1, skipOffstage: false);
+        final delta = tester.getRect(neighbor).top - viewport.bottom + 32;
+        flow.scrollController.jumpTo(flow.scrollController.offset + delta);
+        await until(
+          () => visible(1, _pageCount) != null && visible(2, 1) != null,
+        );
+        final top = tester.getRect(_image(1, _pageCount)).top;
+        await until(
+          () =>
+              visible(1, _pageCount)?.showingAi == true &&
+              visible(2, 1)?.showingAi == true,
+        );
+        expect(
+          tester.getRect(neighbor).intersect(viewport).height,
+          closeTo(32, 1),
+        );
+        expect(tester.getRect(_image(1, _pageCount)).top, closeTo(top, 0.01));
+        expect((reader.chapter, reader.page), (1, _pageCount));
+        expect(ai.calls.where((id) => id == 21), hasLength(2));
+        expect(ai.calls, containsAll([18, 23, 24]));
+        expect(
+          reader.visibleEnhancements.values.every(flow.isActiveEnhancementPage),
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+      },
+      skip: !ExternalCliImageEnhancer.supported,
+    );
+
+    testWidgets(
       'newly visible neighboring chapter refreshes slots without a page turn',
       (tester) async {
         appdata.settings['srEnabled'] = true;
@@ -779,7 +1073,7 @@ void main() {
 }
 
 class _Reader extends Reader {
-  _Reader({super.key, this.loadSavedPosition = false})
+  _Reader({super.key, this.loadSavedPosition = false, this.ai})
     : super(
         type: _type,
         cid: 'waterfall-book',
@@ -800,12 +1094,66 @@ class _Reader extends Reader {
       );
 
   final bool loadSavedPosition;
+  final _FlowAi? ai;
 
   @override
   ReaderState createState() => _ReaderState();
 }
 
 class _ReaderState extends ReaderState {
+  // ReaderState's default scheduler owns the process-wide cache. Its serial
+  // Future chain must never outlive the FakeAsync zone of a widget test.
+  late final bool _pressure = (widget as _Reader).ai?.pressure == true;
+  late final _fixtureTextures = _pressure
+      ? ReaderTextures(budget: () => 80 * 120 * 4)
+      : super.enhancementTextures;
+  @override
+  ReaderTextures get enhancementTextures => _fixtureTextures;
+  ImageEnhancementScheduler? _fixtureScheduler;
+  @override
+  ImageEnhancementScheduler get enhancements =>
+      _fixtureScheduler ??= ImageEnhancementScheduler(
+        sources: enhancementSources,
+        cache: ImageEnhancementCache(
+          Directory('${App.cachePath}/sr_cache'),
+          limitBytes: () =>
+              _pressure ? 1 : (appdata.settings['srCacheMiB'] as int) << 20,
+        ),
+      );
+
+  // The superclass invalidates its private scheduler, so forward the same
+  // lifecycle events to the fixture instance as well as running its real logic.
+  @override
+  void invalidateEnhancements({bool configurationChanged = false}) {
+    super.invalidateEnhancements(configurationChanged: configurationChanged);
+    _fixtureScheduler?.invalidate(resetFailures: configurationChanged);
+  }
+
+  @override
+  void dispose() {
+    _fixtureScheduler?.invalidate();
+    super.dispose();
+  }
+
+  Future<void> drainEnhancements(WidgetTester tester) async {
+    final scheduler = _fixtureScheduler;
+    if (scheduler == null) return;
+    await runWidgetIo(tester, () async {
+      // Cancellation settles subscribers before the global worker exits.
+      // This zero-budget restore queues behind it and stops before disk I/O.
+      await scheduler.restore('fixture-drain', (width: 1, height: 1), 0).result;
+      await scheduler.cache.size();
+    });
+  }
+
+  late final _fixturePolicy = _createPolicy();
+  AutomaticEnhancement _createPolicy() {
+    final ai = (widget as _Reader).ai;
+    return ai == null ? super.automaticEnhancement : _FlowAutomatic(this, ai);
+  }
+
+  @override
+  AutomaticEnhancement get automaticEnhancement => _fixturePolicy;
   final navigationEvents =
       <({int chapter, int page, ReadingNavigationSource source})>[];
   int _reload = 0;
@@ -856,6 +1204,85 @@ class _ReaderState extends ReaderState {
         ? const ReaderImages()
         : ContinuousMode(key: ValueKey(_reload), crossChapter: true),
   );
+}
+
+class _FlowSource extends ReaderImageProvider {
+  _FlowSource(int chapter, int page)
+    : super(
+        _images(chapter)[page - 1],
+        _sourceKey,
+        'waterfall-book',
+        _chapters.ids.elementAt(chapter - 1),
+        page,
+        chapter: chapter,
+        enableResize: true,
+        target: calculateReaderImageTarget(
+          mode: ReaderMode.waterfallTopToBottom,
+          viewportSize: _viewportSize,
+          devicePixelRatio: 1,
+          page: page,
+          totalImages: _pageCount,
+        ),
+      );
+
+  void attach(Uint8List bytes) {
+    final stream = PaintingBinding.instance.imageCache.putIfAbsent(
+      this,
+      () => throw StateError('Missing waterfall fixture stream'),
+    )!;
+    onDecodedBytes(stream, bytes);
+  }
+}
+
+class _FlowAutomatic extends AutomaticEnhancement {
+  _FlowAutomatic(super.reader, this.ai);
+  final _FlowAi ai;
+  @override
+  Future<ExternalCliImageEnhancer> resolve() async {
+    if (ai.pressure && !ai.resolving) {
+      ai.resolving = true;
+      await ai.resolveGate.future;
+    }
+    return ai;
+  }
+}
+
+class _FlowAi extends ExternalCliImageEnhancer {
+  _FlowAi({this.pressure = false})
+    : super(engine: 'fixture', executable: '', models: '', modelId: 'flow');
+  final bool pressure;
+  bool resolving = false;
+  final resolveGate = Completer<void>();
+  final calls = <int>[];
+  final frames = {
+    for (final id in [21, 23, 24, 18])
+      id: img.encodePng(
+        img.Image(width: 40, height: 60)..setPixelRgb(0, 0, id, 0, 0),
+      ),
+  };
+  final _gate = Completer<void>();
+  EnhancementCancellation? blocked;
+  void release() {
+    if (!resolveGate.isCompleted) resolveGate.complete();
+    if (!_gate.isCompleted) _gate.complete();
+  }
+
+  @override
+  Future<Uint8List> enhance(
+    Uint8List source,
+    ComicPreset preset,
+    EnhancementCancellation token,
+  ) async {
+    final id = img.decodePng(source)!.getPixel(0, 0).r.toInt();
+    calls.add(id);
+    if (id == 21 && blocked == null) {
+      blocked = token;
+      await _gate.future;
+    }
+    return img.encodePng(
+      img.Image(width: 80, height: 120)..setPixelRgb(0, 0, id, 0, 0),
+    );
+  }
 }
 
 class _Scaffold extends ReaderScaffold {

@@ -3,6 +3,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:venera_plus/features/reader/automatic_enhancement.dart';
+import 'package:venera_plus/features/reader/comic_image.dart';
+import 'package:venera_plus/features/reader/gallery_page_plan.dart';
+import 'package:venera_plus/features/reader/images.dart';
+import 'package:venera_plus/features/reader/reader_page.dart';
+import '../widget_test_io.dart';
 import 'package:venera_plus/foundation/image_enhancement/residency.dart';
 import 'package:venera_plus/foundation/image_provider/reader_image.dart';
 import 'package:venera_plus/features/settings/storage.dart'
@@ -67,6 +73,131 @@ class _Backend implements ImageEnhancerBackend {
     } finally {
       active--;
     }
+  }
+}
+
+// The idle policy needs a settled foreground slot and a source identity,
+// but never a widget tree, a provider load, a GPU or an executable.
+const EnhancementSlot _current = (
+  chapter: 1,
+  eid: 'ep',
+  page: 1,
+  part: GalleryImagePart.full,
+);
+
+class _Displayed extends ComicImageState {
+  _Displayed() {
+    enhancementStatus.value = (
+      mode: EnhancementMode.ai2x,
+      busy: false,
+      issue: null,
+      ms: 1,
+      cached: false,
+      size: (width: 20, height: 30),
+    );
+  }
+  @override
+  EnhancementSlot get slot => _current;
+  @override
+  Object get sourceIdentity => 'current';
+  @override
+  bool get visibleInReader => true;
+  @override
+  bool get showingAi => true;
+}
+
+class _IdleGallery extends Fake implements GalleryModeState {
+  final observations = <List<EnhancementSlot>>[];
+  String target = 'next';
+  int get lookups => observations.length;
+  @override
+  bool get mounted => true;
+  @override
+  Object nextEnhancementSource(Iterable<EnhancementSlot> slots) {
+    observations.add(slots.toList());
+    return target;
+  }
+
+  @override
+  String toString({Object? minLevel}) => 'idle gallery';
+}
+
+class _IdleReader extends Fake implements ReaderState {
+  _IdleReader(this.enhancements);
+  @override
+  final ImageEnhancementScheduler enhancements;
+  @override
+  ReaderSources get enhancementSources => enhancements.sources;
+  @override
+  final enhancementTextures = ReaderTextures(budget: () => 1 << 20);
+  @override
+  final visibleEnhancements = <EnhancementSlot, ComicImageState>{
+    _current: _Displayed(),
+  };
+  final gallery = _IdleGallery();
+  @override
+  ReaderImageViewController get imageViewController => gallery;
+  @override
+  bool eligibleForEnhancement(ComicImageState page) => true;
+  @override
+  String readerSetting(String key) => ComicPreset.mangaLine.name;
+  @override
+  String toString({Object? minLevel}) => 'idle reader';
+}
+
+class _IdleBackend extends ExternalCliImageEnhancer {
+  _IdleBackend(this.inner)
+    : super(
+        engine: inner.engine,
+        modelId: inner.modelId,
+        executable: '',
+        models: '',
+      );
+  final _Backend inner;
+  @override
+  Future<Uint8List> enhance(
+    Uint8List source,
+    ComicPreset preset,
+    EnhancementCancellation token,
+  ) => inner.enhance(source, preset, token);
+}
+
+class _IdlePolicy extends AutomaticEnhancement {
+  _IdlePolicy(super.reader, this.backend);
+  final _IdleBackend backend;
+  @override
+  bool get enabled => true;
+  @override
+  Future<ExternalCliImageEnhancer> resolve() async => backend;
+}
+
+class _PausedCache extends ImageEnhancementCache {
+  _PausedCache(super.directory) : super(limitBytes: () => 1 << 20);
+  final release = Completer<void>();
+  final reading = Completer<void>();
+  final reads = <String>[];
+  @override
+  Future<Uint8List?> read(String key) async {
+    reads.add(key);
+    if (!reading.isCompleted) reading.complete();
+    await release.future;
+    return _png(32, 48);
+  }
+}
+
+class _WriteCache extends ImageEnhancementCache {
+  _WriteCache(super.directory) : super(limitBytes: () => 1 << 20);
+  final writing = Completer<void>();
+  final release = Completer<void>();
+  @override
+  Future<void> write(
+    String key,
+    Uint8List bytes,
+    int epoch, {
+    bool Function()? canceled,
+  }) async {
+    writing.complete();
+    await release.future;
   }
 }
 
@@ -215,6 +346,250 @@ void main() {
     expect((await right.result).status, EnhancementStatus.ready);
     expect(backend.calls, 1);
   });
+
+  testWidgets(
+    'idle AI only uses an available next source and hands it to the visible page',
+    (tester) async {
+      final reader = _IdleReader(scheduler);
+      final cli = _IdleBackend(backend);
+      final policy = _IdlePolicy(reader, cli);
+      final pool = reader.enhancementSources;
+      pool.onAvailable = policy.sourceReady;
+      try {
+        pool.put('current', _png(10, 15));
+        pool.put('later', _png(19, 29));
+        policy.sync(moving: true);
+        await tester.pump(const Duration(milliseconds: 160));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(reader.gallery.lookups, 1);
+        expect(reader.gallery.observations.single, [_current]);
+        expect(backend.calls, 0);
+        expect(pool.pinnedCount, 0);
+        expect(cache.directory.existsSync(), isFalse);
+
+        expect(pool.put('next', source), isTrue);
+        await tester.pump(const Duration(milliseconds: 399));
+        expect(reader.gallery.lookups, 1);
+        expect(reader.gallery.observations.single, [_current]);
+        expect(pool.pinnedCount, 0);
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(reader.gallery.lookups, 2);
+        expect(reader.gallery.observations.last, [_current]);
+        late EnhancementCancellation token;
+        await runWidgetIo(tester, () async {
+          token = await backend.started.future;
+        });
+        expect(backend.calls, 1);
+        expect(pool.pinnedCount, 1);
+        final visible = scheduler.request(
+          pool.read('next')!,
+          EnhancementMode.ai2x,
+          ComicPreset.mangaLine,
+          cli,
+          manual: false,
+          textureBudget: reader.enhancementTextures.maxBytes,
+        );
+        policy.foregroundSubscribed('next');
+        expect(token.canceled, isFalse);
+        expect(scheduler.queuedCount, 0);
+        backend.gate.complete();
+        late EnhancementResult result;
+        await runWidgetIo(tester, () async {
+          result = await visible.result;
+        });
+        expect(result.status, EnhancementStatus.ready);
+        expect(result.dimensions, (width: 32, height: 48));
+        expect(result.cached, isFalse);
+        expect(backend.calls, 1);
+        expect(backend.peak, 1);
+        expect(pool.pinnedCount, 0);
+        expect(cache.directory.listSync(), hasLength(1));
+      } finally {
+        policy.dispose();
+        pool.dispose();
+        reader.enhancementTextures.dispose();
+      }
+    },
+  );
+
+  test(
+    'source-free restoration is serial, coalesced and independently cancelable',
+    () async {
+      final paused = _PausedCache(temp);
+      scheduler = ImageEnhancementScheduler(cache: paused, limits: normal);
+      const size = (width: 32, height: 48);
+      final left = scheduler.restore('one', size, 1 << 20);
+      await paused.reading.future;
+      final right = scheduler.restore('one', size, 1 << 20);
+      final removed = scheduler.restore('removed', size, 1 << 20);
+      final next = scheduler.restore('two', size, 1 << 20);
+      var current = true;
+      var checks = 0;
+      final pinned = ExternalCliImageEnhancer(
+        engine: 'waifu2x',
+        executable: '',
+        models: '',
+        modelId: 'before-replacement',
+        isCurrent: () async {
+          checks++;
+          return current;
+        },
+      );
+      final stale = scheduler.restore(
+        'changed',
+        size,
+        1 << 20,
+        backend: pinned,
+      );
+      final twin = scheduler.restore('changed', size, 1 << 20, backend: pinned);
+      expect(scheduler.queuedCount, 3);
+      current = false;
+      expect(checks, 0);
+      left.cancel();
+      removed.cancel();
+      expect(paused.reads, ['one']);
+      expect(scheduler.queuedCount, 2);
+      paused.release.complete();
+      expect((await left.result).status, EnhancementStatus.canceled);
+      expect((await removed.result).status, EnhancementStatus.canceled);
+      expect((await right.result).cached, isTrue);
+      expect((await next.result).cached, isTrue);
+      for (final sub in [stale, twin]) {
+        final result = await sub.result;
+        expect(result.issue, EnhancementIssue.missingModel);
+        expect(result.bytes, isNull);
+        expect(result.cached, isFalse);
+      }
+      expect(checks, 1);
+      expect(paused.reads, ['one', 'two', 'changed']);
+      expect(scheduler.sources.pinnedCount, 0);
+    },
+  );
+
+  test(
+    'inference ends before cache write and late listeners observe the current phase',
+    () async {
+      final paused = _WriteCache(temp);
+      scheduler = ImageEnhancementScheduler(cache: paused, limits: normal);
+      final first = <bool>[], joined = <bool>[], lateJoin = <bool>[];
+      EnhancementSubscription request(List<bool> events) => scheduler.request(
+        source,
+        EnhancementMode.ai2x,
+        ComicPreset.mangaLine,
+        backend,
+        onInference: events.add,
+      );
+      final a = request(first);
+      final token = await backend.started.future;
+      token.onInference!();
+      final b = request(joined);
+      backend.gate.complete();
+      await paused.writing.future;
+      final c = request(lateJoin);
+      paused.release.complete();
+      await Future.wait([a.result, b.result, c.result]);
+      expect(first, [false, true, false]);
+      expect(joined, [true, false]);
+      expect(lateJoin, [false]);
+      expect(backend.calls, 1);
+    },
+  );
+
+  for (final retarget in [false, true]) {
+    testWidgets(
+      'warm target respects the exact frame and viewport retarget=$retarget',
+      (tester) async {
+        final reader = _IdleReader(scheduler);
+        final policy = _IdlePolicy(reader, _IdleBackend(backend));
+        final frame = SourceFrame();
+        final pool = scheduler.sources;
+        pool.put('next', source, frame: frame);
+        try {
+          policy.sync(moving: false);
+          await tester.pump(const Duration(milliseconds: 40));
+          await tester.pump(const Duration(milliseconds: 400));
+          late EnhancementCancellation token;
+          await runWidgetIo(tester, () async {
+            token = await backend.started.future;
+          });
+          if (retarget) {
+            reader.gallery.target = 'closer';
+            policy.sync(moving: false);
+            expect(token.canceled, isTrue);
+            expect(pool.pinnedCount, 0);
+          }
+          pool.trim();
+          expect(pool.read('next'), isNull);
+          backend.gate.complete();
+          // A distinctly keyed request is a FIFO barrier for the previous job.
+          await runWidgetIo(tester, () async {
+            await submit(_png(12, 14)).result;
+          });
+          await tester.pump();
+          if (retarget) {
+            expect(frame.cached, isNull);
+          } else {
+            final saved = frame.cached!;
+            expect(saved.identity, (
+              EnhancementMode.ai2x,
+              backend.engine,
+              backend.modelId,
+              2,
+              ComicPreset.mangaLine,
+            ));
+            expect(saved.size, (width: 32, height: 48));
+            final replacement = SourceFrame();
+            pool.put('next', _png(4, 7), frame: replacement);
+            expect(pool.frameOf('next')!.cached, isNull);
+            late EnhancementResult restored;
+            await runWidgetIo(tester, () async {
+              restored = await scheduler
+                  .restore(saved.key, saved.size, 1 << 20)
+                  .result;
+            });
+            expect(restored.cached, isTrue);
+            expect(backend.calls, 2);
+          }
+        } finally {
+          policy.dispose();
+          pool.dispose();
+          reader.enhancementTextures.dispose();
+        }
+      },
+    );
+  }
+
+  test(
+    'automatic failures are suppressed until an explicit successful retry',
+    () async {
+      EnhancementSubscription automatic({bool background = false}) =>
+          scheduler.request(
+            source,
+            EnhancementMode.ai2x,
+            ComicPreset.mangaLine,
+            backend,
+            manual: false,
+            background: background,
+          );
+      backend.fail = true;
+      final warm = automatic(background: true);
+      await backend.started.future;
+      final joined = automatic();
+      backend.gate.complete();
+      expect((await warm.result).issue, EnhancementIssue.process);
+      expect((await joined.result).issue, EnhancementIssue.process);
+      for (var i = 0; i < 4; i++) {
+        expect((await automatic().result).issue, EnhancementIssue.process);
+      }
+      expect(backend.calls, 1);
+      expect(scheduler.sources.pinnedCount, 0);
+      backend.fail = false;
+      expect((await submit().result).status, EnhancementStatus.ready);
+      expect(backend.calls, 2);
+      expect((await automatic().result).cached, isTrue);
+      expect(backend.calls, 2);
+    },
+  );
 
   test('texture budget skips before inference', () async {
     backend.gate.complete();

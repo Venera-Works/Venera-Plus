@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'enhancement_panel.dart';
+import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:flutter/material.dart';
@@ -144,9 +145,13 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     if (_isOpen && (_topBarFocus.hasFocus || _bottomBarFocus.hasFocus)) {
       context.reader.focusNode.requestFocus();
     }
+    context.reader.setupHint.value = false;
     setState(() {
       _isOpen = !_isOpen;
-      if (!_isOpen) _showEnhancement = false;
+      if (!_isOpen) {
+        _showEnhancement = false;
+        _endComparison();
+      }
     });
     context.reader.autoReading.pause('menu', _isOpen);
     _applySystemUiMode();
@@ -216,7 +221,9 @@ class ReaderScaffoldState extends State<ReaderScaffold>
             absorbing: context.reader.isPageAnimating,
             child: NotificationListener<ScrollNotification>(
               onNotification: (notification) {
-                context.reader.refreshEnhancementPages();
+                context.reader.refreshEnhancementPages(
+                  moving: notification is ScrollUpdateNotification,
+                );
                 return false;
               },
               child: widget.child,
@@ -285,6 +292,63 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                     ),
                   ),
                 ),
+              ),
+            ),
+          ),
+        if (!_isOpen &&
+            !_isOnChapterCommentsPage &&
+            _readerSetting('srEnabled') == true)
+          Positioned(
+            left: padding.left + 12,
+            right: padding.right + 12,
+            bottom: padding.bottom + 16,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: context.reader.setupHint,
+              builder: (context, show, _) {
+                if (!show) return const SizedBox.shrink();
+                return Center(
+                  child: Material(
+                    elevation: 4,
+                    borderRadius: BorderRadius.circular(16),
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        TextButton.icon(
+                          icon: const Icon(Icons.auto_fix_high_outlined),
+                          label: Text(
+                            'AI tools not configured. Tap to set up.'.tl,
+                          ),
+                          onPressed: () {
+                            context.reader.setupHint.value = false;
+                            openOrClose();
+                            setState(() => _showEnhancement = true);
+                          },
+                        ),
+                        IconButton(
+                          tooltip: 'Close'.tl,
+                          icon: const Icon(Icons.close),
+                          onPressed: () =>
+                              context.reader.setupHint.value = false,
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        if (_isOpen &&
+            !_showEnhancement &&
+            !_isOnChapterCommentsPage &&
+            _readerSetting('srEnabled') == true &&
+            ExternalCliImageEnhancer.supported)
+          Positioned(
+            left: padding.left + 12,
+            right: padding.right + 12,
+            bottom: kBottomBarHeight + padding.bottom + 8,
+            child: Center(
+              child: EnhancementSummary(
+                onOpen: () => setState(() => _showEnhancement = true),
               ),
             ),
           ),
@@ -668,6 +732,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     }
   }
 
+  void _endComparison() {
+    for (final page in context.reader.visibleEnhancements.values) {
+      if (page.comparing) page.compareAt(null);
+    }
+  }
+
   Widget buildBottom() {
     final padding = MediaQuery.paddingOf(context);
     final buttons = [
@@ -678,6 +748,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           isSelected: _showEnhancement,
           onPressed: () {
             context.reader.refreshEnhancementPages();
+            if (_showEnhancement) _endComparison();
             setState(() => _showEnhancement = !_showEnhancement);
           },
         ),

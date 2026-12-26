@@ -622,10 +622,14 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           icon: Icons.auto_fix_high_outlined,
         ),
         SwitchListTile(
-          title: Text('Enable manual page enhancement'.tl),
+          title: Text(
+            ExternalCliImageEnhancer.supported
+                ? 'Automatic AI 2×'.tl
+                : 'Enable manual page enhancement'.tl,
+          ),
           subtitle: Text(
             ExternalCliImageEnhancer.supported
-                ? 'Use the reader toolbar to compare the original, Crisp and AI 2×.'
+                ? 'Automatically upscale visible pages. Use the reader toolbar to compare or turn it off.'
                       .tl
                 : 'Crisp is available. AI 2× requires Windows x64.'.tl,
           ),

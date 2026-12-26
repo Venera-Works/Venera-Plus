@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:venera_plus/network/images.dart'
+    show ComicImageLoadTarget, ComicImageTargetFit;
+import 'package:venera_plus/foundation/image_provider/reader_image.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +16,7 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/reader/auto_reading.dart';
+import 'package:venera_plus/features/reader/automatic_enhancement.dart';
 import 'package:venera_plus/features/reader/enhancement_panel.dart';
 import 'package:venera_plus/features/reader/gallery_page_plan.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
@@ -75,6 +80,7 @@ void main() {
       previousSync = DataSync.instance;
       directory = Directory.systemTemp.createTempSync('gallery-widget-');
       App.cachePath = directory.path;
+      App.dataPath = directory.path;
       database = sqlite3.openInMemory();
       HistoryManager.cache = _History(database);
       ImageFavoriteManager().init();
@@ -129,18 +135,56 @@ void main() {
       await directory.delete(recursive: true);
     });
 
-    Future<_ReaderState> openReader(WidgetTester tester) async {
+    Future<_ReaderState> openReader(
+      WidgetTester tester, {
+      _GalleryAi? ai,
+      ui.Image? cached,
+    }) async {
+      if (cached != null) {
+        tester.view.physicalSize = const Size(800, 600);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        for (var page = 1; page <= images.length; page++) {
+          for (final width in [400.0, 800.0]) {
+            final target = ComicImageLoadTarget(
+              logicalWidth: width,
+              logicalHeight: 600,
+              devicePixelRatio: 1,
+              fit: ComicImageTargetFit.contain,
+            );
+            final provider = ReaderImageProvider(
+              images[page - 1],
+              null,
+              'gallery-book',
+              'one',
+              page,
+              chapter: 1,
+              enableResize: true,
+              target: target,
+            );
+            PaintingBinding.instance.imageCache.putIfAbsent(
+              provider,
+              () => OneFrameImageStreamCompleter(
+                Future.value(ImageInfo(image: cached.clone())),
+              ),
+            );
+          }
+        }
+      }
       final key = GlobalKey<_ReaderState>();
       await tester.pumpWidget(
         MaterialApp(
-          home: _Reader(key: key, images: images),
+          home: _Reader(key: key, images: images, ai: ai),
         ),
       );
+      final reader = key.currentState!;
       addTearDown(() async {
         await tester.pumpWidget(const SizedBox.shrink());
+        ai?.release();
         await tester.pump(const Duration(seconds: 1));
+        await reader.drainEnhancements(tester);
       });
-      final reader = key.currentState!;
       reader.onReaderContentReady();
       await _waitFor(
         tester,
@@ -156,6 +200,293 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(EnhancementPanel), findsOneWidget);
     }
+
+    Future<void> waitForAuto(WidgetTester tester, bool Function() ready) async {
+      final clock = Stopwatch()..start();
+      while (!ready() && clock.elapsed < const Duration(seconds: 10)) {
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        expect(tester.takeException(), isNull);
+      }
+      expect(ready(), isTrue);
+      await tester.pump();
+    }
+
+    testWidgets(
+      'cached frames without tools prompt once for the spread and retain setup on retry',
+      (tester) async {
+        appdata.settings['srEnabled'] = true;
+        appdata.settings['srEngine'] = 'waifu2x';
+        appdata.settings['srWaifu2xExecutable'] = '';
+        appdata.settings['srWaifu2xModels'] = '';
+        appdata.settings['readerScreenPicNumberForLandscape'] = 2;
+        appdata.settings['readerScreenPicNumberForPortrait'] = 2;
+        final ai = _GalleryAi()..unconfigured = true;
+        // Use real cache-only frames. No processed bridge or network loader.
+        final original = await tester.runAsync(() async {
+          final codec = await ui.instantiateImageCodec(
+            image.encodePng(image.Image(width: 100, height: 150)),
+          );
+          try {
+            return (await codec.getNextFrame()).image;
+          } finally {
+            codec.dispose();
+          }
+        });
+        addTearDown(original!.dispose);
+        final reader = await openReader(tester, ai: ai, cached: original);
+        await waitForAuto(
+          tester,
+          () =>
+              reader.visibleEnhancements.length == 2 &&
+              reader.visibleEnhancements.values.every(
+                (p) =>
+                    p.enhancementStatus.value.issue ==
+                    EnhancementIssue.missingTool,
+              ),
+        );
+        final hint = find.text('AI tools not configured. Tap to set up.');
+        expect(hint, findsOneWidget);
+        expect(
+          reader.visibleEnhancements.values.every(
+            (p) => p.sourceFrame?.input == null,
+          ),
+          isTrue,
+        );
+        await tester.tap(hint);
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(ChoiceChip, 'AI 2×'));
+        await tester.pump();
+        expect(find.text('Configure AI tools'), findsOneWidget);
+        expect(find.text('Download and set up waifu2x'), findsOneWidget);
+        tester.state<_ScaffoldState>(find.byType(_Scaffold)).openOrClose();
+        await tester.pumpAndSettle();
+        expect(hint, findsNothing);
+        ai.unconfigured = false;
+        appdata.settings['srWaifu2xExecutable'] = 'fixture';
+        await waitForAuto(
+          tester,
+          () =>
+              reader.visibleEnhancements.isNotEmpty &&
+              reader.visibleEnhancements.values.every(
+                (p) =>
+                    p.enhancementStatus.value.issue ==
+                    EnhancementIssue.unavailable,
+              ),
+        );
+        expect(ai.inputs, isEmpty);
+        expect(hint, findsNothing);
+      },
+      skip: !ExternalCliImageEnhancer.supported,
+    );
+
+    testWidgets(
+      'same-path repair on the next page dismisses the one-time tools hint',
+      (tester) async {
+        appdata.settings['srEnabled'] = true;
+        final ai = _GalleryAi()..unconfigured = true;
+        final reader = await openReader(tester, ai: ai);
+        final gallery = reader.imageViewController as GalleryModeState;
+        final hint = find.text('AI tools not configured. Tap to set up.');
+        await waitForAuto(tester, () => reader.setupHint.value);
+        expect(hint, findsOneWidget);
+        final path = appdata.settings['srWaifu2xExecutable'];
+        ai.unconfigured = false;
+        gallery.controller.jumpToPage(2);
+        await waitForAuto(
+          tester,
+          () => reader.visibleEnhancements.entries.any(
+            (e) => e.key.page == 2 && e.value.showingAi,
+          ),
+        );
+        expect(appdata.settings['srWaifu2xExecutable'], path);
+        expect(reader.setupHint.value, isFalse);
+        expect(hint, findsNothing);
+        ai.unconfigured = true;
+        gallery.controller.jumpToPage(3);
+        await waitForAuto(
+          tester,
+          () => reader.visibleEnhancements.entries.any(
+            (e) =>
+                e.key.page == 3 &&
+                e.value.enhancementStatus.value.issue ==
+                    EnhancementIssue.missingTool,
+          ),
+        );
+        expect(reader.setupHint.value, isFalse);
+        expect(hint, findsNothing);
+      },
+      skip: !ExternalCliImageEnhancer.supported,
+    );
+
+    testWidgets(
+      'one running half follows its sibling and an opaque route suspends the reader',
+      (tester) async {
+        appdata.settings['srEnabled'] = true;
+        appdata.settings['splitDualPage'] = true;
+        final wide = File('${directory.path}/slow.png')
+          ..writeAsBytesSync(
+            image.encodePng(image.Image(width: 218, height: 150)),
+          );
+        images = ['file://${wide.path}', images[1]];
+        final ai = _GalleryAi()..holdWidth = 218;
+        final reader = await openReader(tester, ai: ai);
+        final gallery = reader.imageViewController as GalleryModeState;
+        await waitForAuto(
+          tester,
+          () => ai.lateToken != null && gallery.totalVisualImagePages == 3,
+        );
+        final initial = reader.visibleEnhancements.keys.first.part;
+        gallery.controller.jumpToPage(2);
+        await waitForAuto(
+          tester,
+          () => reader.visibleEnhancements.entries.any(
+            (entry) =>
+                entry.key.part != initial &&
+                entry.value.enhancementStatus.value.busy,
+          ),
+        );
+        expect(ai.lateToken!.canceled, isFalse);
+        ai.release();
+        await waitForAuto(
+          tester,
+          () => reader.visibleEnhancements.values.any((page) => page.showingAi),
+        );
+        expect(ai.inputs, [218]);
+        final navigator = Navigator.of(reader.context);
+        final covered = navigator.push<void>(
+          MaterialPageRoute(
+            builder: (_) => const Scaffold(body: Text('cover')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(reader.automaticEnhancement.enabled, isFalse);
+        expect(reader.visibleEnhancements, isEmpty);
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(ai.inputs, [218]);
+        navigator.pop();
+        await tester.pumpAndSettle();
+        await covered;
+        await waitForAuto(
+          tester,
+          () => reader.visibleEnhancements.values.any((page) => page.showingAi),
+        );
+        expect(ai.inputs.where((width) => width == 218), hasLength(1));
+      },
+      skip: !ExternalCliImageEnhancer.supported,
+    );
+
+    testWidgets(
+      'automatic AI follows the gallery, respects comparison and drops a disabled chapter result',
+      (tester) async {
+        appdata.settings['srEnabled'] = false;
+        appdata.settings['splitDualPage'] = true;
+        images = [images.last, images[1]];
+        final next = File('${directory.path}/chapter-two.png')
+          ..writeAsBytesSync(
+            image.encodePng(image.Image(width: 92, height: 150)),
+          );
+        final ai = _GalleryAi();
+        final reader = await openReader(tester, ai: ai);
+        final gallery = reader.imageViewController as GalleryModeState;
+        await _waitFor(tester, () => gallery.totalVisualImagePages == 3);
+        expect(ai.inputs, isEmpty);
+        tester.state<_ScaffoldState>(find.byType(_Scaffold)).openOrClose();
+        await tester.pumpAndSettle();
+
+        Future<void> until(bool Function() ready) async {
+          final watch = Stopwatch()..start();
+          while (!ready() && watch.elapsed < const Duration(seconds: 10)) {
+            // Advance the real viewport debounce and allow codec/isolate events.
+            await tester.pump(const Duration(milliseconds: 20));
+            await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+            expect(tester.takeException(), isNull);
+          }
+          expect(
+            ready(),
+            isTrue,
+            reason:
+                'Inputs: ${ai.inputs}, enabled: ${reader.automaticEnhancement.enabled}, '
+                'pages: ${reader.visibleEnhancements.entries.map((e) => (e.key, e.value.enhancementStatus.value, reader.enhancementSources.read(e.value.sourceIdentity)?.length))}',
+          );
+          await tester.pump();
+        }
+
+        ComicImageState? visible(int chapter, int page) => reader
+            .visibleEnhancements
+            .entries
+            .where((e) => e.key.chapter == chapter && e.key.page == page)
+            .firstOrNull
+            ?.value;
+        appdata.settings.setActiveReaderSetting(
+          reader.cid,
+          reader.type.sourceKey,
+          'srEnabled',
+          true,
+        );
+        await until(() => visible(1, 1)?.showingAi == true);
+        final first = visible(1, 1)!;
+        final part = first.slot!.part;
+        expect(part, isNot(GalleryImagePart.full));
+        expect(first.enhancementStatus.value.size, (width: 400, height: 300));
+        expect(ai.inputs.where((w) => w == 200), hasLength(1));
+
+        // Choose the original before the idle timer can start page two.
+        await tester.tap(find.byTooltip('Compare page enhancements'));
+        await tester.pump();
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Original image'));
+        await tester.pump();
+        reader.update();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(first.showingAi, isFalse);
+        expect(first.enhancementStatus.value.mode, EnhancementMode.off);
+        expect(first.enhancementStatus.value.busy, isFalse);
+        expect(reader.readerSetting('srEnabled'), isTrue);
+        tester.state<_ScaffoldState>(find.byType(_Scaffold)).openOrClose();
+        await tester.pumpAndSettle();
+
+        gallery.controller.jumpToPage(2);
+        await until(
+          () =>
+              visible(1, 1)?.showingAi == true &&
+              visible(1, 1)?.slot?.part != part,
+        );
+        expect(visible(1, 1)!.enhancementStatus.value.cached, isTrue);
+        expect(ai.inputs.where((w) => w == 200), hasLength(1));
+        gallery.controller.jumpToPage(3);
+        await until(() => visible(1, 2)?.showingAi == true);
+        expect(visible(1, 2)!.enhancementStatus.value.size, (
+          width: 200,
+          height: 300,
+        ));
+        expect(ai.inputs.where((w) => w == 100), hasLength(1));
+
+        expect(reader.toChapter(2), isTrue);
+        expect(reader.visibleEnhancements, isEmpty);
+        reader.images = ['file://${next.path}'];
+        reader.onReaderContentReady();
+        await until(() => ai.lateToken != null && visible(2, 1) != null);
+        final second = visible(2, 1)!;
+        expect(second.enhancementStatus.value.busy, isTrue);
+        appdata.settings.setActiveReaderSetting(
+          reader.cid,
+          reader.type.sourceKey,
+          'srEnabled',
+          false,
+        );
+        expect(ai.lateToken!.canceled, isTrue);
+        ai.release();
+        await until(() => ai.returned.isCompleted);
+        expect(reader.visibleEnhancements, isEmpty);
+        expect(second.showingAi, isFalse);
+        expect(second.enhancementStatus.value.mode, EnhancementMode.off);
+        expect(reader.enhancementTextures.bytes, 0);
+        expect(reader.enhancementSources.pinnedCount, 0);
+        expect(ai.inputs.where((w) => w == 92), hasLength(1));
+      },
+      skip: !ExternalCliImageEnhancer.supported,
+    );
 
     for (final direction in [
       ReaderMode.galleryLeftToRight,
@@ -814,12 +1145,14 @@ void main() {
 }
 
 class _Reader extends Reader {
-  _Reader({super.key, required this.images})
+  _Reader({super.key, required this.images, this.ai})
     : super(
         type: ComicType.local,
         cid: 'gallery-book',
         name: 'Gallery book',
-        chapters: const ComicChapters({'one': 'One'}),
+        chapters: ai == null
+            ? const ComicChapters({'one': 'One'})
+            : const ComicChapters({'one': 'One', 'two': 'Two'}),
         initialPage: 1,
         history: History.fromMap({
           'id': 'gallery-book',
@@ -833,11 +1166,60 @@ class _Reader extends Reader {
         tags: const [],
       );
   final List<String> images;
+  final _GalleryAi? ai;
   @override
   ReaderState createState() => _ReaderState();
 }
 
 class _ReaderState extends ReaderState {
+  // ReaderState's default scheduler owns the process-wide cache. Its serial
+  // Future chain must never outlive the FakeAsync zone of a widget test.
+  ImageEnhancementScheduler? _fixtureScheduler;
+  @override
+  ImageEnhancementScheduler get enhancements =>
+      _fixtureScheduler ??= ImageEnhancementScheduler(
+        sources: enhancementSources,
+        cache: ImageEnhancementCache(
+          Directory('${App.cachePath}/sr_cache'),
+          limitBytes: () => (appdata.settings['srCacheMiB'] as int) << 20,
+        ),
+      );
+
+  // The superclass invalidates its private scheduler, so forward the same
+  // lifecycle events to the fixture instance as well as running its real logic.
+  @override
+  void invalidateEnhancements({bool configurationChanged = false}) {
+    super.invalidateEnhancements(configurationChanged: configurationChanged);
+    _fixtureScheduler?.invalidate(resetFailures: configurationChanged);
+  }
+
+  @override
+  void dispose() {
+    _fixtureScheduler?.invalidate();
+    super.dispose();
+  }
+
+  Future<void> drainEnhancements(WidgetTester tester) async {
+    final scheduler = _fixtureScheduler;
+    if (scheduler == null) return;
+    await runWidgetIo(tester, () async {
+      // Cancellation settles subscribers before the global worker exits.
+      // This zero-budget restore queues behind it and stops before disk I/O.
+      await scheduler.restore('fixture-drain', (width: 1, height: 1), 0).result;
+      await scheduler.cache.size();
+    });
+  }
+
+  late final _fixturePolicy = _createPolicy();
+  AutomaticEnhancement _createPolicy() {
+    final ai = (widget as _Reader).ai;
+    return ai == null
+        ? super.automaticEnhancement
+        : _GalleryAutomatic(this, ai);
+  }
+
+  @override
+  AutomaticEnhancement get automaticEnhancement => _fixturePolicy;
   final navigationEvents =
       <
         ({
@@ -882,7 +1264,9 @@ class _ReaderState extends ReaderState {
     child: Overlay.wrap(
       child: _Scaffold(
         child: mode.isGallery
-            ? const GalleryMode()
+            ? ((widget as _Reader).ai == null
+                  ? const GalleryMode()
+                  : GalleryMode(key: ValueKey(chapter)))
             : ContinuousMode(crossChapter: mode.isWaterfall),
       ),
     ),
@@ -910,6 +1294,50 @@ class _ScaffoldState extends ReaderScaffoldState {
   void updatePage() {
     pageUpdates++;
     super.updatePage();
+  }
+}
+
+class _GalleryAutomatic extends AutomaticEnhancement {
+  _GalleryAutomatic(super.reader, this.ai);
+  final _GalleryAi ai;
+  @override
+  Future<ExternalCliImageEnhancer> resolve() async {
+    if (ai.unconfigured) throw EnhancementIssue.missingTool;
+    return ai;
+  }
+}
+
+class _GalleryAi extends ExternalCliImageEnhancer {
+  _GalleryAi()
+    : super(engine: 'fixture', executable: '', models: '', modelId: 'gallery');
+  int holdWidth = 92;
+  bool unconfigured = false;
+  final inputs = <int>[];
+  final _gate = Completer<void>();
+  final returned = Completer<void>();
+  EnhancementCancellation? lateToken;
+
+  void release() {
+    if (!_gate.isCompleted) _gate.complete();
+  }
+
+  @override
+  Future<Uint8List> enhance(
+    Uint8List source,
+    ComicPreset preset,
+    EnhancementCancellation token,
+  ) async {
+    final input = image.decodePng(source)!;
+    inputs.add(input.width);
+    token.onInference?.call();
+    if (input.width == holdWidth && lateToken == null) {
+      lateToken = token;
+      await _gate.future;
+      returned.complete();
+    }
+    return image.encodePng(
+      image.Image(width: input.width * 2, height: input.height * 2),
+    );
   }
 }
 

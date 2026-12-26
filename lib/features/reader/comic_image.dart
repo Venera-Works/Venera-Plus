@@ -20,6 +20,26 @@ import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/features/reader/gallery_page_plan.dart';
 import 'auto_reading.dart';
 
+class _ComparisonClip extends CustomClipper<Rect> {
+  const _ComparisonClip(this.content, this.fraction, this.original);
+  final Rect content;
+  final double fraction;
+  final bool original;
+  @override
+  Rect getClip(Size size) {
+    final x = content.left + content.width * fraction;
+    return original
+        ? Rect.fromLTRB(content.left, content.top, x, content.bottom)
+        : Rect.fromLTRB(x, content.top, content.right, content.bottom);
+  }
+
+  @override
+  bool shouldReclip(_ComparisonClip oldClipper) =>
+      oldClipper.content != content ||
+      oldClipper.fraction != fraction ||
+      oldClipper.original != original;
+}
+
 class ComicImage extends StatefulWidget {
   /// Modified from flutter Image
   ComicImage({
@@ -255,7 +275,79 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   ReaderTextures get _textures =>
       _reader?.enhancementTextures ?? _fallbackTextures;
-  Uint8List? get _processed => _sources.read(sourceIdentity);
+  SourceFrame? _frame;
+  SourceFrame? get sourceFrame => _frame;
+  Uint8List? get _processed {
+    final frame = _sources.frameOf(sourceIdentity);
+    if (frame != null && !identical(frame, _frame)) return null;
+    return _sources.read(sourceIdentity);
+  }
+
+  bool _needsTexture = false;
+  SourceLease? _preparing;
+
+  bool get canRetrySource {
+    final bytes = _processed ?? _frame?.input?.target;
+    return bytes != null && _sources.canPin(bytes);
+  }
+
+  void _releasePreparing() {
+    _preparing?.release();
+    _preparing = null;
+  }
+
+  bool get canRestoreTexture {
+    final cached = _frame?.cached;
+    return _needsTexture &&
+        cached != null &&
+        _textures.fits(cached.key, cached.size);
+  }
+
+  void _claimVisibleSource() {
+    if (_processed != null) {
+      _sourceRejected = false;
+      return;
+    }
+    final frame = _frame;
+    final bytes = frame?.input?.target;
+    _sourceRejected =
+        bytes != null && !_sources.put(sourceIdentity, bytes, frame: frame);
+  }
+
+  void _reserveInput() {
+    _claimVisibleSource();
+    final bytes = _processed;
+    if (bytes == null) return;
+    _preparing = _sources.pin(bytes);
+    _sourceRejected = _preparing == null;
+  }
+
+  void disableEnhancement() {
+    _managedSource = false;
+    _sourceRejected = false;
+    _needsTexture = false;
+  }
+
+  void transferHalf() {
+    final sub = _subscription;
+    final frame = _frame;
+    final identity = _pendingIdentity;
+    final reader = _reader;
+    if (reader == null ||
+        sub == null ||
+        frame == null ||
+        identity == null ||
+        widget.wideImagePart == null ||
+        widget.wideImagePart == GalleryImagePart.full ||
+        identity.$1 != EnhancementMode.ai2x) {
+      return;
+    }
+    _subscription = null;
+    sub.observeInference(null);
+    reader.automaticEnhancement.offerHalf(frame, identity, sub);
+  }
+
+  AiIdentity? _pendingIdentity;
   EnhancementMode retryMode = EnhancementMode.crisp;
   ReaderImageProvider? _reloadProvider;
   ImageStream? _reloadStream;
@@ -265,13 +357,23 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       : EnhancementIssue.unavailable;
 
   void _admitSource(ImageStreamCompleter? completer) {
-    final bytes = ReaderImageProvider.processedBytesOf(completer);
-    _sourceRejected = bytes != null && !_sources.put(sourceIdentity, bytes);
+    if (completer == null) return;
+    _frame = ReaderImageProvider.frameOf(completer);
+    final bytes = _frame!.input?.target;
+    _sourceRejected =
+        bytes != null &&
+        !_sources.put(
+          sourceIdentity,
+          bytes,
+          speculative: _reader != null,
+          frame: _frame,
+        );
   }
 
   ImageStreamListener? _reloadListener;
   bool _managedSource = false;
   SourceLease? _restoreLease;
+  bool _passiveRestore = false;
 
   void _cancelReload() {
     final pending = _reloadProvider;
@@ -292,6 +394,19 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   void _releaseRestore() {
     _restoreLease?.release();
     _restoreLease = null;
+    _passiveRestore = false;
+  }
+
+  final inferring = FrameValue(false);
+  final comparison = FrameValue<double?>(null);
+  bool get showingAi =>
+      _showEnhanced && enhancementStatus.value.mode == EnhancementMode.ai2x;
+  bool get comparing => comparison.value != null;
+
+  void compareAt(double? fraction) {
+    if (!activeForEnhancement || (fraction != null && !showingAi)) return;
+    if (comparison.value == fraction) return;
+    setState(() => comparison.value = fraction);
   }
 
   (EnhancementMode, String, String, int, ComicPreset)? _retainedIdentity;
@@ -332,15 +447,19 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   void _cancelEnhancement() {
     _requestId++;
+    comparison.value = null;
+    inferring.value = false;
     _cancelReload();
+    _releasePreparing();
     _releaseRestore();
+    _pendingIdentity = null;
     _subscription?.cancel();
     _subscription = null;
   }
 
   void resetEnhancement({bool restoreZoom = true}) {
     if (_enhanced == null &&
-        _restoreLease == null &&
+        !_passiveRestore &&
         _subscription == null &&
         _reloadStream == null &&
         !enhancementStatus.value.busy &&
@@ -370,6 +489,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     if (!activeForEnhancement) return;
     final revision = _requestId;
     if (restore) {
+      _passiveRestore = true;
       final bytes = _processed;
       if (bytes != null) _restoreLease = _sources.pin(bytes);
       SchedulerBinding.instance.addPostFrameCallback((_) {
@@ -498,6 +618,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     ComicPreset preset,
     ImageEnhancementScheduler scheduler, {
     ImageEnhancerBackend? backend,
+    bool automatic = false,
   }) async {
     if (mode == EnhancementMode.off) {
       compareOriginal();
@@ -510,6 +631,12 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     }
     _cancelEnhancement();
     retryMode = mode;
+    // Reserve before the first await. Siblings start in viewport order and
+    // the scheduler pins the same buffer synchronously before we let go.
+    if (_baseImage is ReaderImageProvider &&
+        (automatic || !_managedSource || _sourceRejected || _reader != null)) {
+      _reserveInput();
+    }
     _managedSource = true;
     if (_enhanced == null) _textures.release(this);
     final id = _requestId;
@@ -533,7 +660,14 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       );
     });
     try {
-      if (_baseImage is ReaderImageProvider &&
+      final frame = _frame;
+      final cached = mode == EnhancementMode.ai2x ? frame?.cached : null;
+      if (!automatic &&
+          (_reader == null ||
+              backend != null ||
+              mode != EnhancementMode.ai2x) &&
+          cached == null &&
+          _baseImage is ReaderImageProvider &&
           _processed == null &&
           (_enhanced == null || _retainedIdentity?.$1 != mode)) {
         throw _missingSource;
@@ -542,8 +676,14 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           backend ??
           (mode == EnhancementMode.crisp
               ? const CrispImageEnhancer()
+              : _reader != null
+              ? await _reader!.automaticEnhancement.resolve()
               : await EnhancementModels.local.resolve(preset));
       if (!current()) return;
+      if (mode == EnhancementMode.ai2x &&
+          selected is ExternalCliImageEnhancer) {
+        _reader?.toolsResolved(this);
+      }
       final identity = (
         mode,
         selected.engine,
@@ -567,35 +707,91 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         return;
       }
       final provider = _baseImage;
+      if (_preparing == null && _sourceRejected) _claimVisibleSource();
       final bytes =
-          _processed ?? (provider is MemoryImage ? provider.bytes : null);
-      if (bytes == null) throw _missingSource;
-      if (!_sources.put(sourceIdentity, bytes)) {
-        throw EnhancementIssue.sourceBudget;
+          _preparing?.bytes ??
+          _processed ??
+          (provider is MemoryImage ? provider.bytes : null);
+      final transferred = frame == null
+          ? null
+          : _reader?.automaticEnhancement.takeHalf(frame, identity);
+      if (transferred == null &&
+          bytes == null &&
+          (cached == null || cached.identity != identity)) {
+        throw _missingSource;
       }
       _textures.release(this);
       _retainedIdentity = null;
       _replaceEnhanced(null);
-      final sub = _subscription = scheduler.request(
-        bytes,
-        mode,
-        preset,
-        selected,
-        writeEpoch: epoch,
-        textureBudget: _textures.maxBytes,
-      );
+      _pendingIdentity = identity;
+      _needsTexture = false;
+      void phase(bool running) {
+        if (current()) inferring.value = running;
+      }
+
+      final EnhancementSubscription sub;
+      if (transferred != null) {
+        sub = transferred..observeInference(phase);
+      } else if (bytes == null) {
+        final saved = cached!;
+        sub = scheduler.restore(
+          saved.key,
+          saved.size,
+          _textures.maxBytes,
+          backend: selected is ExternalCliImageEnhancer ? selected : null,
+        );
+      } else {
+        sub = scheduler.request(
+          bytes,
+          mode,
+          preset,
+          selected,
+          manual: !automatic,
+          writeEpoch: epoch,
+          textureBudget: _textures.maxBytes,
+          onInference: phase,
+        );
+      }
+      _subscription = sub;
+      _releasePreparing();
+      if (mode == EnhancementMode.ai2x) {
+        _reader?.automaticEnhancement.foregroundSubscribed(sourceIdentity);
+      }
       final result = await sub.result;
       if (!current()) return;
+      if (result.cached && scheduler.cache.writeEpoch != epoch) {
+        throw EnhancementIssue.unavailable;
+      }
       _subscription = null;
-      if (result.bytes == null) throw result.issue ?? EnhancementIssue.output;
+      _pendingIdentity = null;
+      inferring.value = false;
+      if (result.bytes == null) {
+        if (result.issue == EnhancementIssue.unavailable &&
+            _sourceRejected &&
+            frame?.input?.target != null) {
+          throw EnhancementIssue.sourceBudget;
+        }
+        throw result.issue ?? EnhancementIssue.output;
+      }
+      if (mode == EnhancementMode.ai2x && frame != null) {
+        frame.cached = (
+          identity: identity,
+          key: result.key!,
+          size: result.dimensions!,
+        );
+      }
       final image = await _textures.acquire(
         result.key!,
         result.bytes!,
         result.dimensions!,
         this,
         () {
-          if (activeForEnhancement) resetEnhancement();
+          if (!activeForEnhancement) return;
+          final restore = showingAi;
+          resetEnhancement();
+          _needsTexture = restore;
         },
+        protectVisible: automatic,
       );
       if (!current()) {
         image.dispose();
@@ -616,6 +812,13 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       });
     } catch (error) {
       if (!current()) return;
+      _subscription = null;
+      _pendingIdentity = null;
+      inferring.value = false;
+      _needsTexture =
+          error == EnhancementIssue.texture &&
+          mode == EnhancementMode.ai2x &&
+          _frame?.cached != null;
       if (wasEnhanced && _enhanced != null && error == _missingSource) {
         setState(() {
           enhancementStatus.value = (
@@ -641,6 +844,8 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         size: null,
       );
       _scheduleDecodeUpgrade();
+    } finally {
+      if (id == _requestId) _releasePreparing();
     }
   }
 
@@ -668,6 +873,16 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       : AutoReadingImageState.loading;
 
   Object get autoReadingIdentity => _resolvedImage ?? widget.image;
+
+  Rect? get viewportBounds {
+    if (!activeForEnhancement) return null;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+    return MatrixUtils.transformRect(
+      box.getTransformTo(null),
+      Offset.zero & box.size,
+    );
+  }
 
   bool get visibleInReader => visibleArea > 0;
   double get visibleArea {
@@ -755,10 +970,11 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _onZoom(PhotoViewControllerValue value) {
-    _reader?.refreshEnhancementPages();
+    _reader?.refreshEnhancementPages(moving: true);
     if (_showEnhanced || _reloadStream != null) return;
     final scale = _getDecodeScale(value);
     if (scale == _requestedDecodeScale) return;
+    if (!_managedSource && _passiveRestore) _releaseRestore();
     _requestedDecodeScale = scale;
     _queueDecodeRequest();
   }
@@ -891,6 +1107,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   @override
   void deactivate() {
+    transferHalf();
     _active = false;
     _reader?.detachEnhancementPage(this);
     resetEnhancement();
@@ -914,6 +1131,8 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     _textures.release(this);
     _fallbackSources.dispose();
     _fallbackTextures.dispose();
+    comparison.dispose();
+    inferring.dispose();
     enhancementStatus.dispose();
     assert(_imageStream != null);
     WidgetsBinding.instance.removeObserver(this);
@@ -955,6 +1174,13 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         oldProvider.sourceIdentity != newProvider.sourceIdentity;
     if (widget.image != oldWidget.image || changedSource) {
       _reloadedBase = null;
+      _frame =
+          changedSource &&
+              widget.image == oldWidget.image &&
+              _imageStream?.completer != null
+          ? ReaderImageProvider.frameOf(_imageStream!.completer!)
+          : null;
+      _needsTexture = false;
       _managedSource = false;
       _sourceRejected = false;
       _releaseRestore();
@@ -962,6 +1188,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     if (widget.image != oldWidget.image ||
         changedSource ||
         widget.wideImagePart != oldWidget.wideImagePart) {
+      if (!changedSource && widget.image == oldWidget.image) transferHalf();
       resetEnhancement(restoreZoom: false);
       _reader?.refreshEnhancementPages();
     }
@@ -1029,11 +1256,19 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     if (_reloadStream != null) return;
     var image = _baseImage;
     final sourceSize = _sourceSize;
-    final restoring = _restoreLease != null;
+    final restoring = _passiveRestore;
     if (image is ReaderImageProvider && sourceSize != null) {
       final scaled = image.withDecodeScale(_decodeScale, sourceSize);
-      final bytes = _processed ?? _restoreLease?.bytes;
-      if (bytes == null && _managedSource) {
+      final bytes =
+          _processed ??
+          _restoreLease?.bytes ??
+          (!_managedSource ? _frame?.input?.target : null);
+      if (bytes == null &&
+          (_managedSource ||
+              restoring ||
+              (_reader != null &&
+                  _reader!.readerSetting('srEnabled') == true))) {
+        if (restoring) _releaseRestore();
         if (scaled == _resolvedImage) return;
         // Resolve the exact resident completer directly. A deferred provider
         // could miss after eviction and accidentally run the source again.
@@ -1151,12 +1386,16 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     _sourceSize ??= ReaderImageProvider.sourceSizeOf(_imageStream?.completer);
     if (isFirstBaseFrame) {
       _reader?.refreshEnhancementPages();
-      if (_reader?.readerSetting('srEnabled') == true ||
-          (widget.image is ReaderImageProvider &&
-              (widget.image as ReaderImageProvider).sourceTicket != null &&
-              _reader == null)) {
-        _managedSource = true;
-        _admitSource(_imageStream?.completer);
+      final completer = _imageStream?.completer;
+      if (widget.image is ReaderImageProvider) {
+        _managedSource =
+            _reader?.readerSetting('srEnabled') == true ||
+            (_reader == null &&
+                (widget.image as ReaderImageProvider).sourceTicket != null);
+        if (_managedSource ||
+            (_reader != null && ExternalCliImageEnhancer.supported)) {
+          _admitSource(completer);
+        }
       }
       _layoutSize = Size(
         imageInfo.image.width.toDouble(),
@@ -1398,7 +1637,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
               isWide;
           final shouldSplit = !hasSinglePart && widget.splitWideImage && isWide;
           // build image
-          Widget result = hasSinglePart
+          Widget layer(ui.Image painted) => hasSinglePart
               ? _SinglePartWideImage(
                   image: painted,
                   part: widget.wideImagePart!,
@@ -1453,6 +1692,56 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
                   filterQuality: widget.filterQuality,
                 );
 
+          Widget result = layer(painted);
+          final split = comparison.value;
+          if (showingAi && split != null) {
+            final display = hasSinglePart
+                ? wideImagePartDisplaySize(imageSize, widget.wideImagePart)
+                : shouldSplit
+                ? splitWideImageDisplaySize(imageSize)
+                : imageSize;
+            result = LayoutBuilder(
+              builder: (context, constraints) {
+                final size = constraints.constrain(
+                  Size(width ?? display.width, height ?? display.height),
+                );
+                final fitted = applyBoxFit(
+                  widget.fit ?? BoxFit.scaleDown,
+                  display,
+                  size,
+                );
+                final content = widget.alignment
+                    .resolve(Directionality.of(context))
+                    .inscribe(fitted.destination, Offset.zero & size);
+                return SizedBox.fromSize(
+                  size: size,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (split < 1)
+                        ClipRect(
+                          clipper: _ComparisonClip(content, split, false),
+                          child: layer(painted),
+                        ),
+                      if (split > 0)
+                        ClipRect(
+                          clipper: _ComparisonClip(content, split, true),
+                          child: layer(_imageInfo!.image),
+                        ),
+                      if (split > 0 && split < 1)
+                        Positioned(
+                          left: content.left + content.width * split - 1,
+                          top: content.top,
+                          height: content.height,
+                          width: 2,
+                          child: const ColoredBox(color: Colors.white),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            );
+          }
           if (!widget.excludeFromSemantics) {
             result = Semantics(
               container: widget.semanticLabel != null,

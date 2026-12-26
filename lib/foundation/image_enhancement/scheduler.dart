@@ -41,9 +41,24 @@ class EnhancementResult {
 class EnhancementSubscription {
   final _result = Completer<EnhancementResult>();
   Future<EnhancementResult> get result => _result.future;
+  void Function(bool)? _inference;
+  void observeInference(void Function(bool)? listener) {
+    _inference = listener;
+    listener?.call(_inferring);
+  }
+
+  bool _inferring = false;
+  void _setInference(bool value) {
+    if (_inferring == value) return;
+    _inferring = value;
+    _inference?.call(value);
+  }
+
   void Function()? _detach;
 
   void _finish(EnhancementResult value) {
+    _setInference(false);
+    _inference = null;
     _detach = null;
     if (!_result.isCompleted) _result.complete(value);
   }
@@ -65,14 +80,17 @@ class _Job {
     this.limits,
   );
   final String key;
-  final SourceLease lease;
-  Uint8List get source => lease.bytes;
-  final ImageEnhancerBackend backend;
+  final SourceLease? lease;
+  Uint8List get source => lease!.bytes;
+  final ImageEnhancerBackend? backend;
+  Dimensions? restoreSize;
   final ComicPreset preset;
   final int scale;
   final int epoch;
   final EnhancementLimits limits;
   int? textureBudget;
+  bool inferring = false;
+  int priority = 0;
   late final String options;
   final token = EnhancementCancellation();
   final listeners = <EnhancementSubscription>{};
@@ -93,6 +111,9 @@ class ImageEnhancementScheduler {
   final _pending = <EnhancementSubscription>{};
   final _failures = <(String, String), int>{};
   final _hung = <String>{};
+  // Suppress repeat automatic attempts on the same failing content during a
+  // session. An explicit retry always bypasses this bounded negative cache.
+  final _automaticFailures = <String, EnhancementResult>{};
   static const _pausedCli = EnhancementResult(
     EnhancementStatus.skipped,
     issue: EnhancementIssue.hung,
@@ -106,7 +127,9 @@ class ImageEnhancementScheduler {
     }
     for (final item in _queue.toList()) {
       final (job, owner) = item;
-      if (job.backend is! ExternalCliImageEnhancer) continue;
+      if (job.restoreSize != null || job.backend is! ExternalCliImageEnhancer) {
+        continue;
+      }
       _queue.remove(item);
       owner._complete(job, _pausedCli);
     }
@@ -114,7 +137,19 @@ class ImageEnhancementScheduler {
 
   void _complete(_Job job, EnhancementResult result) {
     _jobs.removeWhere((_, value) => identical(value, job));
-    job.lease.release();
+    if (!job.token.canceled) {
+      if (result.status == EnhancementStatus.ready) {
+        _automaticFailures.remove(job.key);
+      } else if (result.status == EnhancementStatus.failed ||
+          result.issue == EnhancementIssue.invalid ||
+          result.issue == EnhancementIssue.animated) {
+        _automaticFailures[job.key] = result;
+        if (_automaticFailures.length > 32) {
+          _automaticFailures.remove(_automaticFailures.keys.first);
+        }
+      }
+    }
+    job.lease?.release();
     for (final listener in job.listeners) {
       listener._finish(
         job.token.canceled ? EnhancementResult.canceled : result,
@@ -136,6 +171,7 @@ class ImageEnhancementScheduler {
     _generation++;
     if (resetFailures) {
       _failures.clear();
+      _automaticFailures.clear();
       _hung.clear();
     }
     for (final listener in _pending.toList()) {
@@ -157,10 +193,12 @@ class ImageEnhancementScheduler {
     ComicPreset preset,
     ImageEnhancerBackend backend, {
     bool manual = true,
+    bool background = false,
+    void Function(bool)? onInference,
     int? writeEpoch,
     int? textureBudget,
   }) {
-    final sub = EnhancementSubscription();
+    final sub = EnhancementSubscription().._inference = onInference;
     if (mode == EnhancementMode.off) {
       sub._finish(const EnhancementResult(EnhancementStatus.skipped));
       return sub;
@@ -200,19 +238,31 @@ class ImageEnhancementScheduler {
         job.listeners.remove(sub);
         if (job.listeners.isEmpty) {
           job.token.cancel();
-          job.lease.release();
+          job.lease?.release();
           _jobs.remove(id);
           _queue.remove((job, this));
         }
       };
-      if (manual && _queue.remove((job, this))) _queue.insert(0, (job, this));
+      sub._inferring = job.inferring;
+      sub._inference?.call(job.inferring);
+      final priority = manual
+          ? 2
+          : background
+          ? 0
+          : 1;
+      if (priority > job.priority && _queue.remove((job, this))) {
+        job.priority = priority;
+        final index = _queue.indexWhere((item) => item.$1.priority < priority);
+        _queue.insert(index < 0 ? _queue.length : index, (job, this));
+      }
       unawaited(_pump());
     }
 
     // Subscribe synchronously when the other half already owns this buffer.
     for (final entry in _jobs.entries) {
       final job = entry.value;
-      if (identical(bytes, job.source) &&
+      if (job.lease != null &&
+          identical(bytes, job.source) &&
           entry.key.endsWith(suffix) &&
           job.options == options) {
         attach(entry.key, job);
@@ -253,6 +303,12 @@ class ImageEnhancementScheduler {
         if (existing != null) {
           lease.release();
           attach(id, existing);
+          return;
+        }
+        final failed = _automaticFailures[key];
+        if (!manual && failed != null) {
+          lease.release();
+          sub._finish(failed);
           return;
         }
         final job = _Job(key, lease, backend, preset, mode.scale, epoch, budget)
@@ -303,10 +359,106 @@ class ImageEnhancementScheduler {
     }
   });
 
+  // A still-cached base completer may outlive its source pool across reader
+  // sessions. Only reuse the result previously associated with that exact frame.
+  EnhancementSubscription restore(
+    String key,
+    Dimensions size,
+    int textureBudget, {
+    ExternalCliImageEnhancer? backend,
+  }) {
+    final sub = EnhancementSubscription();
+    final budget =
+        limits ??
+        EnhancementLimits(
+          desktop: App.isDesktop,
+          lowMemory:
+              PaintingBinding.instance.imageCache.maximumSizeBytes <=
+              (100 << 20),
+        );
+    final epoch = cache.writeEpoch;
+    final identity = jsonEncode([
+      backend?.engine,
+      backend?.modelId,
+      backend?.isCurrent != null,
+    ]);
+    final id =
+        'restore:$key:$size:$textureBudget:${budget.maxPixels}:$epoch:$identity';
+    final job = _jobs.putIfAbsent(id, () {
+      final next =
+          _Job(key, null, backend, ComicPreset.mangaLine, 1, epoch, budget)
+            ..restoreSize = size
+            ..textureBudget = textureBudget
+            ..priority = 1;
+      final at = _queue.indexWhere((entry) => entry.$1.priority == 0);
+      _queue.insert(at < 0 ? _queue.length : at, (next, this));
+      return next;
+    });
+    job.listeners.add(sub);
+    sub._detach = () {
+      job.listeners.remove(sub);
+      if (job.listeners.isEmpty) {
+        job.token.cancel();
+        _jobs.remove(id);
+        _queue.remove((job, this));
+      }
+    };
+    unawaited(_pump());
+    return sub;
+  }
+
+  Future<EnhancementResult> _restore(_Job job) async {
+    final size = job.restoreSize!;
+    final issue = job.limits.check(size.width, size.height, 1, 1);
+    if (issue != null || size.width * size.height * 4 > job.textureBudget!) {
+      return EnhancementResult(
+        EnhancementStatus.skipped,
+        issue: issue ?? EnhancementIssue.texture,
+      );
+    }
+    const missing = EnhancementResult(
+      EnhancementStatus.skipped,
+      issue: EnhancementIssue.unavailable,
+    );
+    bool stale() => job.token.canceled || job.epoch != cache.writeEpoch;
+    try {
+      if (stale()) return missing;
+      final bytes = await cache.read(job.key);
+      if (bytes == null || stale()) return missing;
+      if (!await _valid(bytes, size, job.limits) || stale()) return missing;
+      // A queued hit can outlive the resolved files. Verify once per shared
+      // restore after reading/validating the image and before publishing it.
+      final backend = job.backend;
+      if (backend is ExternalCliImageEnhancer) {
+        try {
+          await backend.verifyIdentity();
+        } catch (error) {
+          return EnhancementResult(
+            EnhancementStatus.skipped,
+            issue: error is EnhancementIssue
+                ? error
+                : EnhancementIssue.missingModel,
+          );
+        }
+        if (stale()) return missing;
+      }
+      return EnhancementResult(
+        EnhancementStatus.ready,
+        key: job.key,
+        bytes: bytes,
+        dimensions: size,
+        cached: true,
+      );
+    } catch (_) {
+      return missing;
+    }
+  }
+
   Future<EnhancementResult> _run(_Job job) async {
     final watch = Stopwatch()..start();
     final token = job.token;
-    final backend = job.backend;
+    if (job.restoreSize != null) return _restore(job);
+    final backend = job.backend!;
     final identity = (backend.engine, backend.modelId);
     token.onHung = () {
       _hung.add(backend.engine);
@@ -331,6 +483,10 @@ class ImageEnhancementScheduler {
       try {
         final cached = await cache.read(job.key);
         if (cached != null && await _valid(cached, dimensions, job.limits)) {
+          if (backend is ExternalCliImageEnhancer) {
+            await backend.verifyIdentity();
+          }
+          token.check();
           return success(cached, true);
         }
       } on FileSystemException {
@@ -340,7 +496,27 @@ class ImageEnhancementScheduler {
       if (_hung.contains(backend.engine)) throw EnhancementIssue.hung;
       if ((_failures[identity] ?? 0) >= 3) throw EnhancementIssue.paused;
       running = true;
-      final output = await backend.enhance(job.source, job.preset, token);
+      token.onInference = () {
+        job.inferring = true;
+        for (final listener in job.listeners.toList()) {
+          listener._setInference(true);
+        }
+      };
+      token.check();
+      final Uint8List output;
+      try {
+        output = await backend.enhance(job.source, job.preset, token);
+      } finally {
+        job.inferring = false;
+        token.onInference = null;
+        for (final listener in job.listeners.toList()) {
+          listener._setInference(false);
+        }
+      }
+      token.check();
+      if (backend is ExternalCliImageEnhancer) {
+        await backend.verifyIdentity();
+      }
       token.check();
       if (!await _valid(output, dimensions, job.limits)) {
         throw EnhancementIssue.output;

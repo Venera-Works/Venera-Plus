@@ -21,6 +21,38 @@ import 'package:venera_plus/network/images.dart';
 
 import '../../widget_test_io.dart';
 
+class _SlowAi extends _TwoTone {
+  final started = Completer<EnhancementCancellation>();
+  final release = Completer<void>();
+  @override
+  Future<Uint8List> enhance(
+    Uint8List source,
+    ComicPreset preset,
+    EnhancementCancellation token,
+  ) async {
+    if (!started.isCompleted) {
+      started.complete(token);
+      await release.future;
+    }
+    return super.enhance(source, preset, token);
+  }
+}
+
+class _BlueAi extends _TwoTone {
+  @override
+  Future<Uint8List> enhance(
+    Uint8List source,
+    ComicPreset preset,
+    EnhancementCancellation token,
+  ) async {
+    final output = img.Image(width: 160, height: 80, numChannels: 4);
+    for (final pixel in output) {
+      pixel.setRgba(0, 0, 255, pixel.y > 40 ? 0 : 255);
+    }
+    return img.encodePng(output);
+  }
+}
+
 class _TwoTone implements ImageEnhancerBackend {
   @override
   String get engine => 'two-tone';
@@ -418,6 +450,8 @@ void main() {
     'disabled',
     'failed',
     'oversized',
+    're-enable during inference',
+    'disabled zoom',
   ]) {
     testWidgets('source lifetime, reload and original zoom: $variant', (
       tester,
@@ -546,7 +580,49 @@ void main() {
       final bounds = tester.getRect(finder);
       final base = frame();
       expect(base.width, 40);
-      if (variant == 'same size' || variant == 'resized') {
+      if (variant == 're-enable during inference' ||
+          variant == 'disabled zoom') {
+        final slow = _SlowAi();
+        late Future<void> first;
+        late EnhancementCancellation token;
+        await runWidgetIo(tester, () async {
+          first = state.enhance(
+            EnhancementMode.ai2x,
+            ComicPreset.mangaLine,
+            scheduler,
+            backend: slow,
+          );
+          token = await slow.started.future;
+        });
+        appdata.settings['srEnabled'] = false;
+        state.resetEnhancement();
+        state.disableEnhancement();
+        pool.clear();
+        expect(token.canceled, isTrue);
+        await runWidgetIo(tester, () => first);
+        expect(state.showingAi, isFalse);
+        if (variant == 're-enable during inference') {
+          appdata.settings['srEnabled'] = true;
+          final second = state.enhance(
+            EnhancementMode.ai2x,
+            ComicPreset.mangaLine,
+            scheduler,
+            backend: slow,
+          );
+          slow.release.complete();
+          await runWidgetIo(tester, () => second);
+          await tester.pump();
+          expect(state.showingAi, isTrue);
+          expect(frame().width, 160);
+        } else {
+          slow.release.complete();
+          zoom.scale = 2;
+          await _wait(tester, state, () => frame().width == 80);
+          expect(state.showingAi, isFalse);
+          await color(true);
+        }
+        expect((reads, processed), (1, 1));
+      } else if (variant == 'same size' || variant == 'resized') {
         zoom.scale = 2;
         await _wait(tester, state, () => frame().width == 80);
         await color(true);
@@ -735,6 +811,250 @@ void main() {
         image.dispose();
         pool.release(owner);
         expect(pool.bytes, 0);
+        pool.dispose();
+      },
+    );
+  }
+
+  testWidgets(
+    'contain comparison clips transparent layers at the content edge, not the letterbox',
+    (tester) async {
+      final original = img.Image(width: 80, height: 40, numChannels: 4);
+      for (final pixel in original) {
+        pixel.setRgba(255, 0, 0, pixel.x < 40 ? 0 : 255);
+      }
+      final boundary = GlobalKey();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: RepaintBoundary(
+              key: boundary,
+              child: ColoredBox(
+                color: const Color(0xff00ff00),
+                child: ComicImage(
+                  image: MemoryImage(img.encodePng(original)),
+                  width: 240,
+                  height: 40,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.none,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final state = tester.state<ComicImageState>(find.byType(ComicImage));
+      await _wait(tester, state, () => state.hasSettledBase);
+      await runWidgetIo(
+        tester,
+        () => state.enhance(
+          EnhancementMode.ai2x,
+          ComicPreset.mangaLine,
+          scheduler,
+          backend: _BlueAi(),
+        ),
+      );
+      await tester.pump();
+      expect(state.showingAi, isTrue);
+      for (final fraction in [0.0, 0.25, 0.75, 1.0]) {
+        state.compareAt(fraction);
+        await tester.pump();
+        await runWidgetIo(tester, () async {
+          final paint =
+              boundary.currentContext!.findRenderObject()!
+                  as RenderRepaintBoundary;
+          final raster = await paint.toImage();
+          try {
+            final data = (await raster.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            ))!;
+            expect((raster.width, raster.height), (240, 40));
+            for (final x in [60, 80, 90, 110, 130, 150, 159, 180]) {
+              for (final y in [10, 30]) {
+                final inside = x >= 80 && x < 160;
+                final left = x < 80 + fraction * 80;
+                final expected = !inside
+                    ? 0x00ff00ff
+                    : left
+                    ? (x < 120 ? 0x00ff00ff : 0xff0000ff)
+                    : (y > 20 ? 0x00ff00ff : 0x0000ffff);
+                expect(
+                  data.getUint32(4 * (y * raster.width + x)),
+                  expected,
+                  reason: 'fraction=$fraction, pixel ($x,$y)',
+                );
+              }
+            }
+          } finally {
+            raster.dispose();
+          }
+        });
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  for (final part in <GalleryImagePart?>[
+    GalleryImagePart.full,
+    null,
+    GalleryImagePart.left,
+    GalleryImagePart.right,
+  ]) {
+    testWidgets(
+      'comparison wipe samples both textures without refetch: ${part ?? 'stacked'}',
+      (tester) async {
+        final oldProcessing = appdata.settings['enableCustomImageProcessing'];
+        final oldScript = appdata.settings['customImageProcessing'];
+        final oldEnabled = appdata.settings['srEnabled'];
+        addTearDown(() {
+          ReaderImageProvider.debugProcessImage = null;
+          appdata.settings['enableCustomImageProcessing'] = oldProcessing;
+          appdata.settings['customImageProcessing'] = oldScript;
+          appdata.settings['srEnabled'] = oldEnabled;
+        });
+        appdata.settings['srEnabled'] = true;
+        appdata.settings['enableCustomImageProcessing'] = true;
+        appdata.settings['customImageProcessing'] =
+            'function processImage(bytes){ return bytes; }';
+        final original = img.Image(width: 80, height: 40);
+        for (final pixel in original) {
+          pixel.setRgb(pixel.x < 40 ? 32 : 192, pixel.y < 20 ? 64 : 160, 96);
+        }
+        final bytes = img.encodePng(original);
+        var reads = 0, modified = 0, processed = 0, settled = 0;
+        Uint8List modify(Uint8List data) {
+          modified++;
+          return Uint8List.fromList(data);
+        }
+
+        ReaderImageProvider.debugProcessImage = (data) {
+          processed++;
+          return Uint8List.fromList(data);
+        };
+        ImageDownloader.debugLoadComicImageUnwrapped =
+            (key, source, cid, eid, {target}) async* {
+              reads++;
+              yield ImageDownloadProgress(
+                currentBytes: bytes.length,
+                totalBytes: bytes.length,
+                imageBytes: modify(bytes),
+                diskCacheKey: ImageDownloader.getComicImageCacheKey(
+                  key,
+                  source,
+                  cid,
+                  eid,
+                  target: target,
+                ),
+              );
+            };
+        final pool = ReaderSources();
+        final zoom = PhotoViewController(initialScale: 1)
+          ..getInitialScale = () => 1;
+        final boundary = GlobalKey();
+        final provider = ReaderImageProvider(
+          'wipe-$part',
+          'source',
+          'book',
+          'ep',
+          1,
+          sourceTicket: pool.ticket,
+          enableResize: true,
+          target: ComicImageLoadTarget(
+            logicalWidth: 80,
+            fit: ComicImageTargetFit.fitWidth,
+          ),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Center(
+              child: RepaintBoundary(
+                key: boundary,
+                child: ComicImage(
+                  image: provider,
+                  width: 80,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.none,
+                  splitWideImage: part == null,
+                  wideImagePart: part,
+                  zoomController: zoom,
+                  onLoadSettled: () => settled++,
+                ),
+              ),
+            ),
+          ),
+        );
+        final finder = find.byType(ComicImage);
+        final state = tester.state<ComicImageState>(finder);
+        await _wait(tester, state, () => state.hasSettledBase);
+        await tester.pump();
+        final bounds = tester.getRect(finder);
+        await runWidgetIo(
+          tester,
+          () => state.enhance(
+            EnhancementMode.ai2x,
+            ComicPreset.mangaLine,
+            scheduler,
+            backend: backend,
+          ),
+        );
+        await tester.pump();
+        expect(state.showingAi, isTrue);
+        zoom.scale = 2;
+        zoom.position = const Offset(11, -7);
+        await tester.pump();
+        final paint =
+            boundary.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        for (final fraction in [0.0, 0.5, 1.0, 0.0]) {
+          state.compareAt(fraction);
+          await tester.pump();
+          expect(tester.getRect(finder), bounds);
+          expect(zoom.scale, 2);
+          expect(zoom.position, const Offset(11, -7));
+          await runWidgetIo(tester, () async {
+            final raster = await paint.toImage();
+            try {
+              final pixels = (await raster.toByteData(
+                format: ui.ImageByteFormat.rawRgba,
+              ))!;
+              final band = part == GalleryImagePart.full ? 40 : 80;
+              expect(raster.width, 80);
+              expect(raster.height, part == null ? 160 : band);
+              for (final x in [20, 60]) {
+                for (var y = band ~/ 4; y < raster.height; y += band ~/ 2) {
+                  final left = switch (part) {
+                    GalleryImagePart.full => x < 40,
+                    GalleryImagePart.left => true,
+                    GalleryImagePart.right => false,
+                    null => y >= band,
+                  };
+                  final bottom = y % band >= band ~/ 2;
+                  final offset = (y * raster.width + x) * 4;
+                  final expected = x < fraction * raster.width
+                      ? [left ? 32 : 192, bottom ? 160 : 64, 96, 255]
+                      : [left ? 255 : 0, bottom ? 255 : 0, left ? 0 : 255, 255];
+                  expect(
+                    List.generate(4, (i) => pixels.getUint8(offset + i)),
+                    expected,
+                    reason: 'wipe=$fraction x=$x y=$y',
+                  );
+                }
+              }
+            } finally {
+              raster.dispose();
+            }
+          });
+        }
+        state.compareAt(null);
+        await tester.pump();
+        expect(state.comparing, isFalse);
+        expect(state.showingAi, isTrue);
+        expect(
+          (reads, modified, processed, settled, backend.calls),
+          (1, 1, 1, 1, 1),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        zoom.dispose();
         pool.dispose();
       },
     );

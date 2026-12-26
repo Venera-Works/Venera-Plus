@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' show getCrc32;
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import 'backend.dart';
@@ -12,7 +13,36 @@ const modelPackageLimit = 256 << 20;
 // Read the raw central records before any decoder can collapse duplicate
 // filenames or inflate data (including the bodies of symbolic links).
 class ModelArchive {
-  ModelArchive(this.bytes, String engine) : data = ByteData.sublistView(bytes) {
+  ModelArchive(Uint8List bytes, String engine) : this._(bytes, engine, false);
+
+  // Only the pinned upstream release can enter the executable extraction path.
+  static const windowsPackage = 'waifu2x-ncnn-vulkan-20250915-windows';
+  static const windowsLength = 35497352;
+  static const windowsDigest =
+      '7425be94b94e4c8f37a1e433ac0e0100c43790e2c37418f4b65d8235adfbdc87';
+  static const program = 'waifu2x-ncnn-vulkan.exe';
+  static const _cunet = 'models-cunet';
+
+  factory ModelArchive.windowsRelease(Uint8List bytes) {
+    if (bytes.length != windowsLength ||
+        sha256.convert(bytes).toString() != windowsDigest) {
+      throw const FormatException('Invalid waifu2x release');
+    }
+    return ModelArchive._(bytes, 'waifu2x', true);
+  }
+
+  ModelArchive._(this.bytes, String engine, bool official)
+    : data = ByteData.sublistView(bytes) {
+    final requiredFiles = <String>{
+      if (official) ...[
+        program,
+        'vcomp140.dll',
+        'LICENSE',
+        for (final preset in ComicPreset.values)
+          for (final extension in ['param', 'bin'])
+            '$_cunet/${modelWeight(engine, _cunet, preset).stem}.$extension',
+      ],
+    };
     if (!modelFamilies.containsKey(engine)) throw EnhancementIssue.family;
     if (bytes.length > modelPackageLimit) _invalid();
     var end = bytes.length - 22;
@@ -93,6 +123,23 @@ class ModelArchive {
           )) {
         _invalid();
       }
+      if (official) {
+        if (parts.first != windowsPackage) _invalid();
+        final relative = parts.skip(1).join('/');
+        if (!dir && requiredFiles.remove(relative)) {
+          if (length == 0) _invalid();
+          _files.add((
+            name: relative,
+            start: start,
+            end: start + compressed,
+            length: length,
+            crc: _u32(at + 16),
+            method: method,
+          ));
+        }
+        at = next;
+        continue;
+      }
       for (var j = 0; j < parts.length; j++) {
         if (!modelFamilies.values.any(
           (families) => families.contains(parts[j]),
@@ -131,6 +178,11 @@ class ModelArchive {
       }
       at = next;
     }
+    if (official) {
+      if (at != end || requiredFiles.isNotEmpty) _invalid();
+      family = _cunet;
+      return;
+    }
     if (at != end || _files.isEmpty || folder == null) _invalid();
     family = folder.split('/').last;
   }
@@ -148,9 +200,9 @@ class ModelArchive {
   void extract(Directory folder) {
     folder.createSync();
     for (final entry in _files) {
-      final out = File(
-        p.join(folder.path, entry.name),
-      ).openSync(mode: FileMode.write);
+      final file = File(p.joinAll([folder.path, ...entry.name.split('/')]));
+      file.parent.createSync();
+      final out = file.openSync(mode: FileMode.write);
       try {
         final sink = _WeightSink(out, entry.length);
         final input = entry.method == 8

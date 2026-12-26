@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -6,7 +7,7 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart'
-    show MaterialApp, Scaffold, TextField, SizedBox;
+    show MaterialApp, Scaffold, TextField, SizedBox, FilledButton;
 import 'package:venera_plus/features/settings/enhancement.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:image/image.dart' as img;
@@ -14,6 +15,7 @@ import 'package:path/path.dart' as p;
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/image_enhancement/models.dart';
+import 'package:venera_plus/foundation/image_enhancement/model_archive.dart';
 import 'package:venera_plus/network/app_dio.dart';
 
 import '../widget_test_io.dart';
@@ -47,6 +49,54 @@ class _Adapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _LockedStage extends Fake implements Directory {
+  _LockedStage(this.inner);
+  final Directory inner;
+  bool attempted = false;
+  @override
+  String get path => inner.path;
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    attempted = true;
+    throw FileSystemException('busy', path);
+  }
+}
+
+class _CleanupRoot extends Fake implements Directory {
+  _CleanupRoot(this.inner);
+  final Directory inner;
+  late _LockedStage stage;
+  @override
+  String get path => inner.path;
+  @override
+  Future<Directory> create({bool recursive = false}) =>
+      inner.create(recursive: recursive);
+  @override
+  Future<Directory> createTemp([String? prefix]) async =>
+      stage = _LockedStage(await inner.createTemp(prefix));
+}
+
+class _FirstWrite extends Fake implements RandomAccessFile {
+  _FirstWrite(this.file, this.written);
+  final RandomAccessFile file;
+  final Completer<void> written;
+
+  @override
+  Future<RandomAccessFile> writeFrom(
+    List<int> buffer, [
+    int start = 0,
+    int? end,
+  ]) async {
+    await file.writeFrom(buffer, start, end);
+    await file.flush();
+    if (!written.isCompleted) written.complete();
+    return this;
+  }
+
+  @override
+  Future<void> close() => file.close();
+}
+
 class _Done extends Fake implements Process {
   @override
   Stream<List<int>> get stdout => const Stream.empty();
@@ -59,6 +109,20 @@ class _Done extends Fake implements Process {
 void main() {
   late Directory temp;
   late EnhancementModels models;
+  // The production setup service captures App.dataPath once. Pin that one
+  // singleton to a suite-owned sandbox even if tests are run in random order.
+  late Directory setupSandbox;
+  setUpAll(() async {
+    setupSandbox = await Directory.systemTemp.createTemp('waifu-setup-');
+    App.dataPath = setupSandbox.path;
+    expect(
+      EnhancementModels.local.root.path,
+      p.join(setupSandbox.path, 'sr_models'),
+    );
+  });
+  tearDownAll(() async {
+    await setupSandbox.delete(recursive: true);
+  });
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('model-import-');
     models = EnhancementModels(Directory(p.join(temp.path, 'sr_models')));
@@ -69,6 +133,15 @@ void main() {
     });
   });
 
+  void Function() downloadAction(WidgetTester tester) {
+    final download = find.ancestor(
+      of: find.text('Download and set up waifu2x'),
+      matching: find.byWidgetPredicate((w) => w is FilledButton),
+    );
+    expect(download, findsOneWidget);
+    return tester.widget<FilledButton>(download).onPressed!;
+  }
+
   Future<Directory> install(Uint8List data, {String engine = 'waifu2x'}) async {
     final file = await File(p.join(temp.path, 'models.zip')).writeAsBytes(data);
     return models.importZip(
@@ -78,6 +151,397 @@ void main() {
       preset: ComicPreset.mangaLine,
     );
   }
+
+  // This is the actual upstream directory layout, not a replacement trust
+  // manifest. Synthetic entries must never be accepted as executable code.
+  const rootName = 'waifu2x-ncnn-vulkan-20250915-windows';
+  final weights = [
+    for (final stem in [
+      'scale2.0x_model',
+      'noise0_scale2.0x_model',
+      'noise1_scale2.0x_model',
+    ])
+      for (final ext in ['param', 'bin']) '$rootName/models-cunet/$stem.$ext',
+  ];
+  final releaseNames = [
+    '$rootName/waifu2x-ncnn-vulkan.exe',
+    '$rootName/vcomp140.dll',
+    '$rootName/LICENSE',
+    ...weights,
+  ];
+  final uri = Uri.https(
+    'github.com',
+    '/nihui/waifu2x-ncnn-vulkan/releases/download/20250915/$rootName.zip',
+  );
+
+  test(
+    'Windows release layout supports every preset, offline ZIP cannot install tools',
+    () async {
+      expect(ModelArchive.windowsPackage, rootName);
+      expect(ModelArchive.program, 'waifu2x-ncnn-vulkan.exe');
+      expect(ModelArchive.windowsLength, 35497352);
+      expect(
+        ModelArchive.windowsDigest,
+        '7425be94b94e4c8f37a1e433ac0e0100c43790e2c37418f4b65d8235adfbdc87',
+      );
+      final folder = await install(_zip(weights));
+      expect(p.basename(folder.path), 'models-cunet');
+      for (final preset in ComicPreset.values) {
+        expect(checkWeights('waifu2x', folder.path, preset), preset.noise);
+      }
+      final existing = models.root.listSync().single.path;
+      for (final names in [
+        releaseNames,
+        [...weights, '$rootName/../escape.bin'],
+        [...weights, '$rootName/models-cunet/../../waifu2x-ncnn-vulkan.exe'],
+        [...weights, '$rootName/models-cunet/vcomp140.dll'],
+      ]) {
+        await expectLater(
+          install(_zip(names)),
+          throwsA(anyOf(isA<FormatException>(), EnhancementIssue.family)),
+        );
+        expect(models.root.listSync().single.path, existing);
+      }
+      expect(
+        temp
+            .listSync(recursive: true)
+            .whereType<File>()
+            .any(
+              (file) =>
+                  ['.dll', '.exe'].contains(p.extension(file.path)) ||
+                  p.basename(file.path) == 'escape.bin',
+            ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'correct names and length cannot substitute for the pinned release digest',
+    () async {
+      final layout = _zip(releaseNames);
+      final bytes = Uint8List(ModelArchive.windowsLength)..setAll(0, layout);
+      expect(() => ModelArchive.windowsRelease(bytes), throwsFormatException);
+      final adapter = _Adapter(ResponseBody(Stream.value(layout), 200));
+      final client = Dio()..httpClientAdapter = adapter;
+      addTearDown(() => client.close(force: true));
+      await expectLater(
+        models.download(
+          uri,
+          ModelArchive.windowsDigest,
+          CancelToken(),
+          client: client,
+          maxBytes: ModelArchive.windowsLength,
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'reason',
+            contains('SHA-256'),
+          ),
+        ),
+      );
+      expect(models.root.listSync(), isEmpty);
+    },
+  );
+
+  // A successful production parse necessarily needs the byte-exact official
+  // asset. Opt in with a local fixture, never download or extract executables.
+  const archivePath = String.fromEnvironment('WAIFU2X_WINDOWS_ZIP');
+  test(
+    'authenticated Windows release contains the entire executable allowlist',
+    () {
+      final bytes = File(archivePath).readAsBytesSync();
+      final release = ModelArchive.windowsRelease(bytes);
+      expect(release.family, 'models-cunet');
+      expect(models.root.existsSync(), isFalse);
+    },
+    skip: archivePath.isEmpty
+        ? 'Provide the unmodified official ZIP via WAIFU2X_WINDOWS_ZIP'
+        : false,
+  );
+
+  test(
+    'cancel the pinned transfer after the first chunk and remove the partial archive',
+    () async {
+      final opened = Completer<void>();
+      final stopped = Completer<void>();
+      final stream = StreamController<Uint8List>(
+        onCancel: () => stopped.complete(),
+      );
+      final adapter = _Adapter(ResponseBody(stream.stream, 200));
+      final client = Dio()..httpClientAdapter = adapter;
+      addTearDown(() => client.close(force: true));
+      final token = CancelToken();
+      // Leave the stream open after one chunk and wait for actual disk I/O.
+      stream.onListen = () => stream.add(_zip(releaseNames));
+      final download = models.download(
+        uri,
+        ModelArchive.windowsDigest,
+        token,
+        client: client,
+        maxBytes: ModelArchive.windowsLength,
+        openPart: (file) async =>
+            _FirstWrite(await file.open(mode: FileMode.write), opened),
+      );
+      final rejection = expectLater(download, throwsA(isA<DioException>()));
+      try {
+        await opened.future.timeout(const Duration(seconds: 5));
+        expect(
+          models.root
+              .listSync(recursive: true)
+              .whereType<File>()
+              .where((f) => f.path.endsWith('.part') && f.lengthSync() > 0),
+          hasLength(1),
+        );
+      } finally {
+        token.cancel();
+        await rejection;
+        await adapter.aborted.future.timeout(const Duration(seconds: 5));
+        await stopped.future.timeout(const Duration(seconds: 5));
+        await stream.close();
+      }
+      expect(models.root.listSync(), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'manual tool selection revokes a pending Windows setup before transport',
+    (tester) async {
+      App.dataPath = temp.path;
+      App.cachePath = temp.path;
+      appdata.settings['language'] = 'en-US';
+      appdata.settings['srEngine'] = 'waifu2x';
+      appdata.settings['srWaifu2xExecutable'] = '';
+      appdata.settings['srWaifu2xModels'] = '';
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: WaifuSetup())),
+      );
+      final start = downloadAction(tester);
+      final manual = p.join(temp.path, 'manual', 'waifu2x-ncnn-vulkan.exe');
+      final folder = p.join(temp.path, 'manual', 'models-cunet');
+      final root = EnhancementModels.local.root;
+      expect(root.path, p.join(setupSandbox.path, 'sr_models'));
+      var reachedTransfer = false;
+      await runWidgetIo(tester, () async {
+        final outer = Zone.current;
+        // Keep the transfer guard active until the real handler has unwound.
+        await IOOverrides.runZoned(
+          () async {
+            final pending = Future<void>.sync(start);
+            appdata.settings['srWaifu2xExecutable'] = manual;
+            appdata.settings['srWaifu2xModels'] = folder;
+            await pending;
+          },
+          createFile: (path) {
+            if (path.endsWith('.part')) {
+              reachedTransfer = true;
+              throw StateError('Real setup transport is forbidden');
+            }
+            return outer.run(() => File(path));
+          },
+        );
+      });
+      await tester.pump();
+      expect(reachedTransfer, isFalse);
+      expect(appdata.settings['srWaifu2xExecutable'], manual);
+      expect(appdata.settings['srWaifu2xModels'], folder);
+      expect(root.listSync(), isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    skip: !ExternalCliImageEnhancer.supported,
+  );
+
+  test(
+    'cleanup failure after verified publication does not report a failed transfer',
+    () async {
+      final payload = _zip(weights);
+      final digest = sha256.convert(payload).toString();
+      final root = _CleanupRoot(models.root);
+      final dio = Dio()
+        ..httpClientAdapter = _Adapter(
+          ResponseBody(Stream.value(payload), 200),
+        );
+      addTearDown(() => dio.close(force: true));
+      final verified = await EnhancementModels(root).download(
+        Uri.https('example.invalid', '/fixture.zip'),
+        digest,
+        CancelToken(),
+        client: dio,
+      );
+      expect(root.stage.attempted, isTrue);
+      expect(verified.path, p.join(root.path, '$digest.zip'));
+      expect(verified.readAsBytesSync(), orderedEquals(payload));
+      expect(root.stage.inner.listSync(), isEmpty);
+    },
+  );
+
+  for (final outcome in [
+    'manual',
+    'primary failure',
+    'queued snapshot during primary failure',
+    'projection failure',
+    'published',
+  ]) {
+    testWidgets(
+      'Windows setup preserves selected and durable paths: $outcome',
+      (tester) async {
+        App.dataPath = temp.path;
+        App.cachePath = temp.path;
+        appdata.settings['language'] = 'en-US';
+        appdata.settings['srEngine'] = 'waifu2x';
+        appdata.settings['srWaifu2xExecutable'] = '';
+        appdata.settings['srWaifu2xModels'] = '';
+        final primary = File(p.join(temp.path, 'appdata.json'));
+        final projection = File(p.join(temp.path, 'syncdata.json'));
+        final published = Directory(p.join(temp.path, 'published'))
+          ..createSync();
+        final exe = File(p.join(published.path, ModelArchive.program))
+          ..writeAsStringSync('fixture');
+        final manual = Directory(p.join(published.path, 'models-cunet'))
+          ..createSync();
+        final sentinel = File(p.join(manual.path, 'owned.txt'))
+          ..writeAsStringSync('keep');
+        late Completer<File> done;
+        late CancelToken cancellation;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WaifuSetup.withCompletion((token) {
+                cancellation = token;
+                return done.future;
+              }),
+            ),
+          ),
+        );
+        final start = downloadAction(tester);
+        final before = appdata.dataWriteGeneration;
+        if (outcome == 'primary failure') {
+          Directory(primary.path).createSync();
+        } else if (outcome == 'projection failure') {
+          Directory(projection.path).createSync();
+        }
+        final queuedFailure =
+            outcome == 'queued snapshot during primary failure';
+        bool? saved;
+        Future<void>? overlapping;
+        // The handler's zone owns saveData's persistent queue tail. Move the
+        // invocation and the completion gate together, not just the final await.
+        await runWidgetIo(tester, () async {
+          done = Completer<File>();
+          final outer = Zone.current;
+          final pending = IOOverrides.runZoned(
+            () => Future<void>.sync(start),
+            createFile: (path) {
+              if (queuedFailure &&
+                  overlapping == null &&
+                  p.equals(path, '${primary.path}.tmp')) {
+                // Capture a second, still tentative snapshot while only the
+                // first write fails. The correction must preserve this edit.
+                appdata.settings['srPreset'] = 'legacyScan';
+                overlapping = appdata.saveData(false);
+                throw FileSystemException('first primary write failed', path);
+              }
+              return outer.run(() => File(path));
+            },
+          );
+          try {
+            if (outcome == 'manual') {
+              appdata.settings['srWaifu2xModels'] = manual.path;
+            }
+          } finally {
+            done.complete(exe);
+            await pending;
+          }
+          await overlapping;
+          if (outcome != 'manual') {
+            saved = await appdata.waitForQueuedDataSaves();
+          }
+        });
+        expect(
+          appdata.dataWriteGeneration,
+          before +
+              (outcome == 'manual'
+                  ? 0
+                  : queuedFailure
+                  ? 3
+                  : 1),
+        );
+        if (outcome == 'manual') {
+          expect(cancellation.isCancelled, isTrue);
+        } else {
+          expect(saved, outcome == 'published' || queuedFailure);
+        }
+        await tester.pump();
+        expect(find.text('Cancel download'), findsNothing);
+        if (outcome == 'manual') {
+          expect(appdata.settings['srWaifu2xModels'], manual.path);
+          expect(appdata.settings['srWaifu2xExecutable'], '');
+          expect(primary.existsSync(), isFalse);
+        } else if (queuedFailure) {
+          expect(overlapping, isNotNull);
+          expect(appdata.settings['srWaifu2xExecutable'], '');
+          expect(appdata.settings['srPreset'], 'legacyScan');
+          final persisted = jsonDecode(primary.readAsStringSync())['settings'];
+          expect(persisted['srWaifu2xExecutable'] ?? '', '');
+          expect(persisted['srPreset'], 'legacyScan');
+          final backup = jsonDecode(
+            File('${primary.path}.bak').readAsStringSync(),
+          );
+          expect(backup['settings']['srWaifu2xExecutable'], exe.path);
+        } else if (outcome == 'primary failure') {
+          expect(appdata.settings['srWaifu2xExecutable'], '');
+          expect(primary.existsSync(), isFalse);
+        } else {
+          expect(appdata.settings['srWaifu2xExecutable'], exe.path);
+          final persisted = jsonDecode(primary.readAsStringSync());
+          expect(persisted['settings']['srWaifu2xExecutable'], exe.path);
+          if (outcome == 'projection failure') {
+            expect(projection.existsSync(), isFalse);
+          }
+        }
+        expect(sentinel.readAsStringSync(), 'keep');
+        expect(exe.existsSync(), isTrue);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      skip: !ExternalCliImageEnhancer.supported,
+    );
+  }
+
+  test(
+    'same-path repair and same-size executable or weight changes invalidate a resolved backend',
+    () async {
+      final folder = Directory(p.join(temp.path, 'models-cunet'))..createSync();
+      final program = File(p.join(temp.path, 'tool.exe'))
+        ..writeAsBytesSync([0, 1]);
+      appdata.settings['srEngine'] = 'waifu2x';
+      appdata.settings['srWaifu2xExecutable'] = program.path;
+      appdata.settings['srWaifu2xModels'] = folder.path;
+      final weight = File(p.join(folder.path, 'scale2.0x_model.bin'))
+        ..writeAsBytesSync([0, 2]);
+      await expectLater(
+        models.resolve(ComicPreset.mangaLine),
+        throwsA(EnhancementIssue.missingModel),
+      );
+      File(p.join(folder.path, 'scale2.0x_model.param')).writeAsBytesSync([3]);
+      var resolved = await models.resolve(ComicPreset.mangaLine);
+      for (final changed in [weight, program]) {
+        await resolved.verifyIdentity();
+        final stamp = changed.lastModifiedSync();
+        changed.writeAsBytesSync([4, 5]);
+        changed.setLastModifiedSync(stamp);
+        await expectLater(
+          resolved.verifyIdentity(),
+          throwsA(EnhancementIssue.missingModel),
+        );
+        final replacement = await models.resolve(ComicPreset.mangaLine);
+        expect(replacement.modelId, isNot(resolved.modelId));
+        resolved = replacement;
+      }
+    },
+  );
 
   testWidgets('manual folder selection wins over a delayed model import', (
     tester,
@@ -94,12 +558,16 @@ void main() {
       File(p.join(dir.path, 'scale2.0x_model.$ext')).writeAsBytesSync([1]);
     }
     final pending = Completer<Directory?>();
+    final edited = Completer<void>();
     final changes = <String>[];
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: EnhancementToolSettings(
-            changed: changes.add,
+            changed: (key) {
+              changes.add(key);
+              if (!edited.isCompleted) edited.complete();
+            },
             preset: ComicPreset.mangaLine,
             importPackage: (_, _) => pending.future,
           ),
@@ -108,16 +576,25 @@ void main() {
     );
     await tester.tap(find.text('Import model ZIP'));
     await tester.pump();
-    await tester.tap(find.text('Model folder (optional)'));
+    // _edit awaits the dialog before enqueuing the save. Enter its real
+    // async zone on the opening tap, including when this test runs first.
+    final before = appdata.dataWriteGeneration;
+    await tester.runAsync(
+      () => tester.tap(find.text('Model folder (optional)')),
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await tester.enterText(find.byType(TextField), dir.path);
     await tester.tap(find.text('Confirm'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
+    late bool saved;
     await runWidgetIo(tester, () async {
-      await appdata.waitForQueuedDataSaves();
+      await edited.future;
+      saved = await appdata.waitForQueuedDataSaves();
     });
+    expect(appdata.dataWriteGeneration, before + 1);
+    expect(saved, isTrue);
     expect(appdata.settings['srWaifu2xModels'], dir.path);
     pending.complete(Directory(p.join(temp.path, 'late', 'models-cunet')));
     await tester.pumpAndSettle();

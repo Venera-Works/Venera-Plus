@@ -7,6 +7,16 @@ import 'package:flutter/scheduler.dart';
 
 import 'backend.dart';
 
+typedef AiIdentity = (EnhancementMode, String, String, int, ComicPreset);
+typedef CachedAi = ({AiIdentity identity, String key, Dimensions size});
+
+/// Metadata belongs to one processed stream, never a URL or a page number.
+/// It may survive source eviction without retaining the stream or its pixels.
+class SourceFrame {
+  CachedAi? cached;
+  WeakReference<Uint8List>? input;
+}
+
 /// Provider keys in Flutter's cache may outlive the reader. A ticket never
 /// retains the reader and cannot publish after its generation has ended.
 class SourceTicket {
@@ -17,7 +27,7 @@ class SourceTicket {
   final int _generation;
   bool _revoked = false;
   void revoke(Object key) {
-    pool?._data.remove(key);
+    pool?._remove(key);
     _revoked = true;
   }
 
@@ -37,6 +47,14 @@ class ReaderSources {
   int generation = 0;
   bool closed = false;
   final _data = <Object, Uint8List>{};
+  final _frames = <Object, SourceFrame>{};
+  SourceFrame? frameOf(Object key) => _frames[key];
+  void Function()? onCapacity;
+  void _remove(Object key) {
+    _data.remove(key);
+    _frames.remove(key);
+  }
+
   Set<Object> visible = {};
   // ByteBuffer equality compares the backing storage, including typed views.
   final _pins = <ByteBuffer, int>{};
@@ -47,42 +65,68 @@ class ReaderSources {
   int get count => _buffers.length;
   int get bytes => _buffers.fold<int>(0, (n, b) => n + b.lengthInBytes);
   int get pinnedCount => _pins.length;
+  void Function(Object key)? onAvailable;
   SourceTicket get ticket => SourceTicket(this);
 
-  bool _admit(Uint8List value) {
+  // Read-only eligibility for retries. Probing a waiting page must not evict
+  // another visible input while the viewport is still being collected.
+  bool canPin(Uint8List value) {
+    final mandatory = {..._pins.keys, value.buffer};
+    return !closed &&
+        mandatory.length <= maxCount &&
+        mandatory.fold<int>(0, (n, b) => n + b.lengthInBytes) <= maxBytes;
+  }
+
+  bool _admit(Uint8List value, {bool protectVisible = false}) {
+    if (!canPin(value)) return false;
     final buffer = value.buffer;
-    if (closed || maxCount < 1 || buffer.lengthInBytes > maxBytes) return false;
-    final mandatory = {..._pins.keys, buffer};
-    if (mandatory.length > maxCount ||
-        mandatory.fold<int>(0, (n, b) => n + b.lengthInBytes) > maxBytes) {
-      return false;
-    }
     while (!_buffers.contains(buffer) &&
         (count >= maxCount || bytes + buffer.lengthInBytes > maxBytes)) {
       final candidates = _data.keys.where(
         (key) => !_pins.containsKey(_data[key]!.buffer),
       );
+      final protected = {
+        for (final key in visible)
+          if (_data[key] != null) _data[key]!.buffer,
+      };
       final victim =
-          candidates.where((key) => !visible.contains(key)).firstOrNull ??
-          candidates.firstOrNull;
+          candidates
+              .where((key) => !protected.contains(_data[key]!.buffer))
+              .firstOrNull ??
+          (protectVisible ? null : candidates.firstOrNull);
       if (victim == null) return false;
       final removed = _data[victim]!.buffer;
       _data.removeWhere((_, b) => b.buffer == removed);
+      _frames.removeWhere((k, _) => !_data.containsKey(k));
     }
     return true;
   }
 
-  bool put(Object key, Uint8List value) {
-    _data.remove(key);
-    if (!_admit(value)) return false;
+  bool put(
+    Object key,
+    Uint8List value, {
+    bool speculative = false,
+    SourceFrame? frame,
+  }) {
+    final previous = _data[key];
+    if (identical(previous, value) &&
+        (frame == null || identical(frame, _frames[key]))) {
+      return true;
+    }
+    _remove(key);
+    final protectVisible = speculative;
+    if (!_admit(value, protectVisible: protectVisible)) return false;
     // Aliases cost no extra buffer, but must not grow the key map forever.
     if (_data.length >= maxCount) {
       final victim =
           _data.keys.where((k) => !visible.contains(k)).firstOrNull ??
-          _data.keys.first;
-      _data.remove(victim);
+          (protectVisible ? null : _data.keys.first);
+      if (victim == null) return false;
+      _remove(victim);
     }
     _data[key] = value;
+    if (frame != null) _frames[key] = frame;
+    onAvailable?.call(key);
     return true;
   }
 
@@ -96,6 +140,7 @@ class ReaderSources {
     final refs = _pins[buffer]!;
     if (refs == 1) {
       _pins.remove(buffer);
+      onCapacity?.call();
     } else {
       _pins[buffer] = refs - 1;
     }
@@ -107,15 +152,22 @@ class ReaderSources {
     return value;
   }
 
-  void trim() => _data.removeWhere((key, _) => !visible.contains(key));
+  void trim() {
+    _data.removeWhere((key, _) => !visible.contains(key));
+    _frames.removeWhere((key, _) => !_data.containsKey(key));
+  }
+
   void clear() {
     generation++;
     _data.clear();
+    _frames.clear();
     visible = {};
   }
 
   void dispose() {
     closed = true;
+    onAvailable = null;
+    onCapacity = null;
     clear();
   }
 }
@@ -161,6 +213,14 @@ class ReaderTextures {
   final hidden = <Object>{};
   int get bytes => _data.values.fold<int>(0, (n, t) => n + t.size);
   bool _closed = false;
+  void Function()? onCapacity;
+  bool fits(String key, Dimensions size) =>
+      _data.containsKey(key) ||
+      _data.values
+                  .where((t) => !_reclaimable(t))
+                  .fold<int>(0, (n, t) => n + t.size) +
+              size.width * size.height * 4 <=
+          maxBytes;
 
   static Future<ui.Image> _decode(Uint8List bytes) async {
     final codec = await ui.instantiateImageCodec(bytes);
@@ -187,6 +247,7 @@ class ReaderTextures {
       hidden.remove(item.key);
       binding.evict();
     }
+    onCapacity?.call();
   }
 
   void release(Object owner) {
@@ -219,11 +280,14 @@ class ReaderTextures {
     Uint8List data,
     Dimensions size,
     Object owner,
-    void Function() evict,
-  ) async {
+    void Function() evict, {
+    bool protectVisible = false,
+  }) async {
     if (_closed) throw EnhancementIssue.canceled;
     final cost = size.width * size.height * 4;
-    if (cost > maxBytes) throw EnhancementIssue.texture;
+    if (cost > maxBytes || (protectVisible && !fits(key, size))) {
+      throw EnhancementIssue.texture;
+    }
     release(owner);
     if (!_data.containsKey(key)) {
       while (bytes + cost > maxBytes) {
@@ -270,6 +334,7 @@ class ReaderTextures {
 
   void dispose() {
     _closed = true;
+    onCapacity = null;
     for (final key in _data.keys.toList()) {
       _drop(key);
     }

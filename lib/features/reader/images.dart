@@ -516,6 +516,12 @@ class GalleryModeState extends State<_GalleryMode>
 
   GalleryPagePlan? _pagePlan;
   int _currentControllerIndex = 1;
+  Object? nextEnhancementSource(Iterable<EnhancementSlot> slots) {
+    final end = slots.fold<int>(0, (n, slot) => math.max(n, slot.page));
+    if (end < 1 || end >= (reader.images?.length ?? 0)) return null;
+    return _galleryImageProvider(end + 1, context).sourceIdentity;
+  }
+
   GalleryImagePart? get currentEnhancementPart {
     final index =
         controller.positions.length == 1 &&
@@ -1213,6 +1219,9 @@ class GalleryModeState extends State<_GalleryMode>
       child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
           if (notification.depth != 0) return false;
+          if (notification is ScrollUpdateNotification) {
+            reader.refreshEnhancementPages(moving: true);
+          }
           context.readerScaffold.gestureDetectorState?.trackReaderScroll(
             this,
             notification,
@@ -2045,6 +2054,23 @@ class ContinuousModeState extends State<_ContinuousMode>
   ScrollController? _scrollController;
 
   ScrollController get scrollController => _scrollController!;
+
+  Object? nextEnhancementSource(Iterable<EnhancementSlot> slots) {
+    var end = 0;
+    for (final slot in slots) {
+      final index = _waterfallIndexOfChapterPage(
+        slot.chapter ?? reader.chapter,
+        slot.page,
+      );
+      if (index == null) return null;
+      end = math.max(end, index);
+    }
+    if (end < 1 || end >= _flowImageCount) return null;
+    final ref = _imageRefAt(end + 1);
+    return ref == null
+        ? null
+        : _createImageProviderFromRef(ref, context).sourceIdentity;
+  }
 
   bool isActiveEnhancementPage(ComicImageState state) {
     final controller = _scrollController;
@@ -3095,7 +3121,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   }
 
   void onScroll() {
-    reader.refreshEnhancementPages();
+    reader.refreshEnhancementPages(moving: true);
     if (fingers == 0) return;
     if (prepareToPrevChapter) {
       jumpToNextChapter = false;

@@ -1,4 +1,5 @@
 import 'screen_awake.dart';
+import 'automatic_enhancement.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/image_enhancement/scheduler.dart';
 import 'package:venera_plus/foundation/image_enhancement/residency.dart';
@@ -205,6 +206,42 @@ class ReaderState extends State<Reader>
   bool _toolbarOpen = false;
   bool _foreground = true;
   final diagnostics = ReaderDiagnostics();
+  late final automaticEnhancement = AutomaticEnhancement(this);
+  bool _routeActive = true;
+  bool get automaticEnhancementActive =>
+      _configuration.enabled && _foreground && _routeActive && !isLoading;
+  final setupHint = FrameValue(false);
+  bool _setupOffered = false;
+
+  void offerEnhancementSetup(ComicImageState page) {
+    if (_setupOffered ||
+        !automaticEnhancementActive ||
+        !visibleEnhancements.containsValue(page)) {
+      return;
+    }
+    _setupOffered = true;
+    setupHint.value = true;
+  }
+
+  void toolsResolved(ComicImageState page) {
+    if (automaticEnhancementActive && visibleEnhancements.containsValue(page)) {
+      setupHint.value = false;
+    }
+  }
+
+  void _capacityChanged() {
+    if (automaticEnhancementActive &&
+        visibleEnhancements.values.any(
+          (page) =>
+              page.canRestoreTexture ||
+              (page.enhancementStatus.value.issue ==
+                      EnhancementIssue.sourceBudget &&
+                  page.canRetrySource),
+        )) {
+      refreshEnhancementPages();
+    }
+  }
+
   final enhancementSources = ReaderSources();
   final enhancementTextures = ReaderTextures();
   final enhancementPages = <ComicImageState>{};
@@ -232,6 +269,7 @@ class ReaderState extends State<Reader>
   }
 
   void detachEnhancementPage(ComicImageState page) {
+    automaticEnhancement.detached(page);
     enhancementPages.remove(page);
     enhancementTextures.visible.remove(page);
     if (visibleEnhancements.containsValue(page)) {
@@ -273,6 +311,7 @@ class ReaderState extends State<Reader>
     final old = _configuration;
     if (next == old) return;
     _configuration = next;
+    setupHint.value = false;
     invalidateEnhancements(
       configurationChanged:
           old.engine != next.engine ||
@@ -280,6 +319,7 @@ class ReaderState extends State<Reader>
           old.exe != next.exe,
     );
     if (!next.enabled) {
+      // Re-enabling can re-admit the weak input of the same live stream.
       enhancementSources.clear();
       enhancementTextures.visible = {};
     }
@@ -295,8 +335,7 @@ class ReaderState extends State<Reader>
   }
 
   bool eligibleForEnhancement(ComicImageState page) {
-    if (isLoading ||
-        !_configuration.enabled ||
+    if (!automaticEnhancementActive ||
         !page.activeForEnhancement ||
         !page.hasSettledBase ||
         page.slot == null) {
@@ -309,7 +348,10 @@ class ReaderState extends State<Reader>
     return page.slot!.chapter == chapter;
   }
 
-  void refreshEnhancementPages() {
+  bool _moving = false;
+  Object? _lastViewport;
+  void refreshEnhancementPages({bool moving = false}) {
+    if (moving && _configuration.enabled) _moving = true;
     if (_refreshScheduled || !mounted || !_configuration.enabled) return;
     _refreshScheduled = true;
     final binding = WidgetsBinding.instance;
@@ -353,15 +395,33 @@ class ReaderState extends State<Reader>
       enhancementTextures.visible = pages.toSet();
       enhancementTextures.trim();
       _publishEnhancements(next);
+      // Scroll metrics and PhotoView can publish identical values every
+      // frame (including during the chapter loading animation). Only changed
+      // geometry should restart the debounce.
+      final viewport = Object.hashAll([
+        for (final page in pages) (page.slot, page.viewportBounds),
+      ]);
+      automaticEnhancement.sync(moving: _moving && viewport != _lastViewport);
+      _lastViewport = viewport;
+      _moving = false;
     });
     binding.ensureVisualUpdate();
   }
 
   void invalidateEnhancements({bool configurationChanged = false}) {
+    automaticEnhancement.invalidate(
+      keepChoices:
+          (!_foreground || !_routeActive) &&
+          !isLoading &&
+          _configuration.enabled,
+    );
     _enhancements?.invalidate(resetFailures: configurationChanged);
     _publishEnhancements(const {});
     for (final page in enhancementPages.toList()) {
-      page.resetEnhancement();
+      page.resetEnhancement(
+        restoreZoom: !isLoading && _foreground && _routeActive,
+      );
+      if (!_configuration.enabled) page.disableEnhancement();
     }
   }
 
@@ -749,6 +809,9 @@ class ReaderState extends State<Reader>
   @override
   void initState() {
     _configuration = _readEnhancementConfiguration();
+    enhancementSources.onAvailable = automaticEnhancement.sourceReady;
+    enhancementSources.onCapacity = _capacityChanged;
+    enhancementTextures.onCapacity = _capacityChanged;
     appdata.settings.addListener(_configurationChanged);
     focusNode.addListener(_onReaderFocusChanged);
     mode = ReaderMode.fromKey(
@@ -883,9 +946,9 @@ class ReaderState extends State<Reader>
       unawaited(ExternalCliImageEnhancer.initialize());
     }
     final lifecycleState = WidgetsBinding.instance.lifecycleState;
-    _systemBars.setForeground(
-      lifecycleState == null || lifecycleState == AppLifecycleState.resumed,
-    );
+    _foreground =
+        lifecycleState == null || lifecycleState == AppLifecycleState.resumed;
+    _systemBars.setForeground(_foreground);
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -1038,6 +1101,17 @@ class ReaderState extends State<Reader>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final active = _isCurrentReaderRoute;
+    if (_routeActive != active) {
+      _routeActive = active;
+      if (_configuration.enabled && ExternalCliImageEnhancer.supported) {
+        if (active) {
+          refreshEnhancementPages();
+        } else {
+          invalidateEnhancements();
+        }
+      }
+    }
     unawaited(_systemBars.attach(ModalRoute.of(context)));
     _systemBars.imeVisibilityChanged(View.of(context).viewInsets.bottom > 0);
     if (!_isInitialized) {
@@ -1121,6 +1195,7 @@ class ReaderState extends State<Reader>
       "Detect available RAM: $availableRAM, set image cache size to $maxImageCacheSize",
     );
     PaintingBinding.instance.imageCache.maximumSizeBytes = maxImageCacheSize;
+    if (mounted) refreshEnhancementPages();
   }
 
   @override
@@ -1128,6 +1203,10 @@ class ReaderState extends State<Reader>
     stopKeyboardPaging();
     focusNode.removeListener(_onReaderFocusChanged);
     resetPageAnimation();
+    enhancementSources.onCapacity = null;
+    enhancementTextures.onCapacity = null;
+    setupHint.dispose();
+    automaticEnhancement.dispose();
     _enhancements?.invalidate();
     enhancementPageChanges.dispose();
     appdata.settings.removeListener(_configurationChanged);
@@ -1205,7 +1284,17 @@ class ReaderState extends State<Reader>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final wasForeground = _foreground;
     _foreground = state == AppLifecycleState.resumed;
+    if (wasForeground != _foreground &&
+        _configuration.enabled &&
+        ExternalCliImageEnhancer.supported) {
+      if (_foreground) {
+        refreshEnhancementPages();
+      } else {
+        invalidateEnhancements();
+      }
+    }
     if (!_foreground) stopKeyboardPaging();
     _systemBars.setForeground(_foreground);
     if (!_foreground) stopDiagnostics(ReaderDiagnosticStop.background);

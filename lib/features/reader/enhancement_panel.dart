@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/features/settings/enhancement.dart';
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'gallery_page_plan.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -12,7 +14,7 @@ String _reason(EnhancementIssue issue) => switch (issue) {
   EnhancementIssue.tooLarge => 'Output exceeds the image size limit'.tl,
   EnhancementIssue.unsupported => 'AI 2× requires Windows x64'.tl,
   EnhancementIssue.missingTool =>
-    'Choose a trusted executable in Reader settings'.tl,
+    'AI tools not configured. The original stays visible.'.tl,
   EnhancementIssue.missingModel => 'Missing 2× weights for this preset'.tl,
   EnhancementIssue.family =>
     'Select exactly one model family for this engine'.tl,
@@ -33,6 +35,74 @@ String _reason(EnhancementIssue issue) => switch (issue) {
   EnhancementIssue.unavailable => 'Source bytes were released'.tl,
   EnhancementIssue.canceled => 'Enhancement canceled'.tl,
 };
+
+String _status(ComicImageState page) {
+  final state = page.enhancementStatus.value;
+  final size = state.size;
+  if (state.busy) {
+    if (state.mode == EnhancementMode.crisp) return 'Enhancing page…'.tl;
+    return page.inferring.value
+        ? 'AI 2× · Running inference…'.tl
+        : 'AI 2× · Preparing…'.tl;
+  }
+  final reason = state.issue == null ? null : _reason(state.issue!);
+  if (size == null || state.mode == EnhancementMode.off) {
+    if (reason == null) return 'Original image'.tl;
+    final failed = switch (state.issue) {
+      EnhancementIssue.process ||
+      EnhancementIssue.timeout ||
+      EnhancementIssue.output ||
+      EnhancementIssue.reloadFailed => true,
+      _ => false,
+    };
+    final action = failed ? 'Failed'.tl : 'Skipped'.tl;
+    return '${'Original image'.tl} · $action · $reason';
+  }
+  final label = page.comparing
+      ? 'Slide to compare'.tl
+      : page.showingAi
+      ? 'AI 2× displayed'.tl
+      : 'Crisp'.tl;
+  final cost = state.cached ? 'Cached result'.tl : '${state.ms} ms';
+  final result = '$label · ${size.width} × ${size.height} · $cost';
+  return reason == null ? result : '$result · $reason';
+}
+
+/// A compact status opens the full controls. It only occupies toolbar space
+/// while the reader menu is open.
+class EnhancementSummary extends StatelessWidget {
+  const EnhancementSummary({super.key, required this.onOpen});
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final reader = context.reader;
+    return ListenableBuilder(
+      listenable: reader.enhancementPageChanges,
+      builder: (context, _) {
+        final page = reader.visibleEnhancements.values.firstOrNull;
+        if (page == null || !reader.eligibleForEnhancement(page)) {
+          return const SizedBox.shrink();
+        }
+        return ListenableBuilder(
+          listenable: Listenable.merge([
+            page.enhancementStatus,
+            page.inferring,
+          ]),
+          builder: (context, _) => FilledButton.tonalIcon(
+            onPressed: onOpen,
+            icon: const Icon(Icons.auto_fix_high_outlined, size: 18),
+            label: Text(
+              _status(page),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
 
 class EnhancementPanel extends StatefulWidget {
   const EnhancementPanel({super.key, required this.changes});
@@ -83,18 +153,21 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                   .firstOrNull ??
               ComicPreset.mangaLine;
           return ListenableBuilder(
-            listenable: page.enhancementStatus,
+            listenable: Listenable.merge([
+              page.enhancementStatus,
+              page.inferring,
+              page.comparison,
+            ]),
             builder: (context, _) {
               final status = page.enhancementStatus.value;
-              final size = status.size;
-              final cachedLabel = 'Cached result'.tl;
-              final label = status.issue != null
-                  ? _reason(status.issue!)
-                  : status.busy
-                  ? 'Enhancing page…'.tl
-                  : size == null
-                  ? 'Original image'.tl
-                  : '${size.width} × ${size.height} · ${status.cached ? cachedLabel : '${status.ms} ms'}';
+              final setup = const {
+                EnhancementIssue.missingTool,
+                EnhancementIssue.missingModel,
+                EnhancementIssue.family,
+                EnhancementIssue.preset,
+                EnhancementIssue.paused,
+                EnhancementIssue.process,
+              }.contains(status.issue);
               Widget choice(EnhancementMode mode, String label) => ChoiceChip(
                 selected: status.mode == mode,
                 showCheckmark: false,
@@ -103,7 +176,8 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                     setState(() => _selected = null);
                     return;
                   }
-                  page.enhance(mode, preset, reader.enhancements);
+                  _selected = selected.key;
+                  reader.automaticEnhancement.choose(page, mode);
                 },
                 label: Text(label),
               );
@@ -121,6 +195,7 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                             onPressed: () {
                               if (candidate.key != _selected &&
                                   valid(candidate)) {
+                                page.compareAt(null);
                                 setState(() => _selected = candidate.key);
                               }
                             },
@@ -149,6 +224,45 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                         choice(EnhancementMode.ai2x, 'AI 2×'.tl),
                     ],
                   ),
+                  Text(
+                    _status(page),
+                    style: Theme.of(context).textTheme.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                  if (page.showingAi) ...[
+                    TextButton.icon(
+                      icon: const Icon(Icons.compare),
+                      label: Text(
+                        page.comparing
+                            ? 'End comparison'.tl
+                            : 'Slide to compare'.tl,
+                      ),
+                      onPressed: () {
+                        if (valid(selected)) {
+                          _selected = selected.key;
+                          page.compareAt(page.comparing ? null : 0.5);
+                        }
+                      },
+                    ),
+                    if (page.comparing)
+                      Directionality(
+                        textDirection: TextDirection.ltr,
+                        child: Row(
+                          children: [
+                            Text('Original image'.tl),
+                            Expanded(
+                              child: Slider(
+                                value: page.comparison.value!,
+                                onChanged: (v) {
+                                  if (valid(selected)) page.compareAt(v);
+                                },
+                              ),
+                            ),
+                            Text('AI 2×'.tl),
+                          ],
+                        ),
+                      ),
+                  ],
                   if (status.issue == EnhancementIssue.unavailable ||
                       status.issue == EnhancementIssue.reloadFailed)
                     TextButton(
@@ -159,11 +273,32 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                       },
                       child: Text('Reload this page and enhance'.tl),
                     ),
-                  Text(
-                    label,
-                    style: Theme.of(context).textTheme.bodySmall,
-                    textAlign: TextAlign.center,
-                  ),
+                  if (ExternalCliImageEnhancer.supported) ...[
+                    if (setup) ...[
+                      const WaifuSetup(),
+                      TextButton(
+                        onPressed: context.readerScaffold.openSetting,
+                        child: Text('Configure AI tools'.tl),
+                      ),
+                    ],
+                    Text(
+                      'Original and Crisp apply only to this page.'.tl,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.power_settings_new),
+                      label: Text('Turn off automatic AI 2×'.tl),
+                      onPressed: () {
+                        appdata.settings.setActiveReaderSetting(
+                          reader.cid,
+                          reader.type.sourceKey,
+                          'srEnabled',
+                          false,
+                        );
+                        appdata.saveData();
+                      },
+                    ),
+                  ],
                 ],
               );
             },

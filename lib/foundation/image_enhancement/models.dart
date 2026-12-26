@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/network/app_dio.dart';
 
 import 'backend.dart';
@@ -148,7 +149,64 @@ class EnhancementModels {
         request.cancel('Model download aborted');
       }
       if (client == null) dio.close(force: true);
-      await staging.delete(recursive: true);
+      try {
+        await staging.delete(recursive: true);
+      } on FileSystemException catch (error, stack) {
+        Log.error('Enhancement staging cleanup', error, stack);
+      }
+    }
+  }
+
+  /// Only invoked by the explicit Windows setup action. Keep both the ZIP
+  /// and the unpublished tree private, including when another reader is open.
+  Future<File> installWaifu2x(CancelToken token) async {
+    if (!ExternalCliImageEnhancer.supported) throw EnhancementIssue.unsupported;
+    await root.create(recursive: true);
+    final staging = await root.createTemp('.waifu2x-');
+    final directory = staging.path;
+    final target = p.join(
+      root.path,
+      'waifu2x-20250915-${p.basename(directory).split('-').last}',
+    );
+    try {
+      final file = await EnhancementModels(staging).download(
+        Uri.https(
+          'github.com',
+          '/nihui/waifu2x-ncnn-vulkan/releases/download/20250915/${ModelArchive.windowsPackage}.zip',
+        ),
+        ModelArchive.windowsDigest,
+        token,
+        maxBytes: ModelArchive.windowsLength,
+      );
+      token.checkModelDownload();
+      final path = file.path;
+      final extracted = p.join(directory, 'verified');
+      await Isolate.run(() => _extractWindows(path, extracted));
+      token.checkModelDownload();
+      if (FileSystemEntity.typeSync(target, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw const FileSystemException('Install location exists');
+      }
+      Directory(extracted).renameSync(target);
+      return File(p.join(target, ModelArchive.program));
+    } finally {
+      try {
+        await staging.delete(recursive: true);
+      } on FileSystemException catch (error, stack) {
+        Log.error('Enhancement staging cleanup', error, stack);
+      }
+    }
+  }
+
+  static void _extractWindows(String path, String destination) {
+    final file = File(path);
+    if (file.lengthSync() != ModelArchive.windowsLength) {
+      throw const FormatException('Unexpected download size');
+    }
+    final archive = ModelArchive.windowsRelease(file.readAsBytesSync());
+    archive.extract(Directory(destination));
+    for (final preset in ComicPreset.values) {
+      checkWeights('waifu2x', p.join(destination, archive.family), preset);
     }
   }
 
@@ -272,7 +330,8 @@ class EnhancementModels {
             (f) => f.existsSync(),
             orElse: () => throw EnhancementIssue.missingTool,
           );
-    if (!p.isAbsolute(program.path) || !program.existsSync()) {
+    if (!ExternalCliImageEnhancer.validExecutablePath(program.path) ||
+        !program.existsSync()) {
       throw EnhancementIssue.missingTool;
     }
     final folder = models.isNotEmpty
@@ -289,25 +348,42 @@ class EnhancementModels {
       throw EnhancementIssue.missingModel;
     }
     checkWeights(engine, folder.path, preset);
-    final identity = sha256
+    final identity = _identity(program, folder);
+    final programPath = program.path;
+    final folderPath = folder.path;
+    return ExternalCliImageEnhancer(
+      engine: engine,
+      executable: program.path,
+      models: folder.path,
+      modelId: identity,
+      isCurrent: () => _matches(programPath, folderPath, identity),
+    );
+  }
+
+  static Future<bool> _matches(
+    String program,
+    String folder,
+    String identity,
+  ) => Isolate.run(
+    () => _identity(File(program), Directory(folder)) == identity,
+  );
+
+  static String _identity(File program, Directory folder) {
+    if (program.lengthSync() > modelPackageLimit) {
+      throw EnhancementIssue.missingTool;
+    }
+    return sha256
         .convert(
           utf8.encode(
             jsonEncode([
               program.path,
-              program.lengthSync(),
-              program.lastModifiedSync().microsecondsSinceEpoch,
+              sha256.convert(program.readAsBytesSync()).toString(),
               folder.path,
               _fingerprints(folder),
             ]),
           ),
         )
         .toString();
-    return ExternalCliImageEnhancer(
-      engine: engine,
-      executable: program.path,
-      models: folder.path,
-      modelId: identity,
-    );
   }
 }
 

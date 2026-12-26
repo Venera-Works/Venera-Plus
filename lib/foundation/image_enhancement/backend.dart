@@ -102,6 +102,7 @@ int checkWeights(String engine, String models, ComicPreset preset) {
 
 class EnhancementCancellation {
   void Function()? onHung;
+  void Function()? onInference;
   final _done = Completer<void>();
   bool get canceled => _done.isCompleted;
   Future<void> get signal => _done.future;
@@ -265,12 +266,15 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
     this.startProcess,
     this.temporaryRoot,
     this.deleteJob,
+    this.isCurrent,
   });
 
   static Future<void>? _draining;
   static bool get draining => _draining != null;
   static Future<void>? get pendingCleanup => _draining;
   static bool get supported => Abi.current() == Abi.windowsX64;
+  static bool validExecutablePath(String path) =>
+      p.isAbsolute(path) && path.toLowerCase().endsWith('.exe');
   static Directory get root => Directory(p.join(App.cachePath, 'sr_tmp'));
   static final Future<void> _initialized = _clean();
   static Future<void> initialize() => _initialized;
@@ -291,6 +295,11 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
   final String models;
   final Duration timeout;
   final Duration grace;
+  final Future<bool> Function()? isCurrent;
+  Future<void> verifyIdentity() async {
+    final verify = isCurrent;
+    if (verify != null && !await verify()) throw EnhancementIssue.missingModel;
+  }
 
   static Future<void> _consume(Stream<List<int>> stream) async {
     try {
@@ -338,9 +347,7 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
   ) async {
     if (draining) throw EnhancementIssue.hung;
     if (!supported && startProcess == null) throw EnhancementIssue.unsupported;
-    if (!p.isAbsolute(executable) ||
-        !executable.toLowerCase().endsWith('.exe') ||
-        !await File(executable).exists()) {
+    if (!validExecutablePath(executable) || !await File(executable).exists()) {
       throw EnhancementIssue.missingTool;
     }
     if (models.isNotEmpty &&
@@ -369,6 +376,8 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
         '$noise',
         if (models.isNotEmpty) ...['-m', models],
       ];
+      await verifyIdentity();
+      token.check();
       if (draining) throw EnhancementIssue.hung;
       final process =
           await (startProcess?.call(executable, args) ??
@@ -392,6 +401,7 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
 
       int? exit;
       try {
+        if (!token.canceled) token.onInference?.call();
         exit = await Future.any<int?>([
           process.exitCode,
           token.signal.then<int?>((_) => null),
