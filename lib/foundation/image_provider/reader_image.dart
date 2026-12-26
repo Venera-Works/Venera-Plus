@@ -1,5 +1,6 @@
 import 'dart:async' show Future;
 import 'dart:math' as math;
+import 'package:venera_plus/foundation/image_enhancement/residency.dart';
 import 'dart:ui' show TargetImageSize;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -114,6 +115,9 @@ class ReaderImageProvider
     this.eid,
     this.page, {
     this.chapter,
+    this.sourceTicket,
+    this.sourceVersion = 0,
+    this.settingSource,
     this.enableResize = false,
     this.target,
     this.maxDecodePixels = defaultMaxDecodePixels,
@@ -135,6 +139,9 @@ class ReaderImageProvider
       eid = base.eid,
       page = base.page,
       chapter = base.chapter,
+      sourceTicket = base.sourceTicket,
+      sourceVersion = base.sourceVersion,
+      settingSource = base.settingSource,
       enableResize = base.enableResize,
       target = base.target,
       maxDecodePixels = base.maxDecodePixels,
@@ -143,6 +150,72 @@ class ReaderImageProvider
   static final _diskCacheKeys = Expando<String>();
   static final _pendingCacheBytes = Expando<Uint8List>();
   static final _sourceSizes = Expando<Size>();
+  static final _processed = Expando<WeakReference<Uint8List>>();
+  final SourceTicket? sourceTicket;
+  final String? settingSource;
+  final int sourceVersion;
+  static int _nextVersion = 0;
+  Object get sourceIdentity => (
+    cid,
+    sourceKey,
+    eid,
+    chapter,
+    page,
+    imageKey,
+    target?.cacheIdentity,
+    sourceVersion,
+  );
+
+  /// A private memory namespace for an explicit reload. Never change the
+  /// original disk cache key or publish into the old page before success.
+  ReaderImageProvider forReload(SourceTicket ticket) => ReaderImageProvider(
+    imageKey,
+    sourceKey,
+    cid,
+    eid,
+    page,
+    chapter: chapter,
+    settingSource: settingSource,
+    target: target,
+    enableResize: enableResize,
+    maxDecodePixels: maxDecodePixels,
+    sourceVersion: ++_nextVersion,
+    sourceTicket: ticket,
+  );
+
+  static Uint8List? processedBytesOf(ImageStreamCompleter? stream) =>
+      stream == null ? null : _processed[stream]?.target;
+
+  @override
+  void onDecodedBytes(ImageStreamCompleter stream, Uint8List bytes) {
+    _processed[stream] = WeakReference(bytes);
+    if (_replay[this] != null) return;
+    final pool = sourceTicket?.pool;
+    if (pool != null &&
+        (sourceVersion != 0 ||
+            appdata.settings.getReaderSetting(
+                  cid,
+                  settingSource ?? sourceKey ?? 'local',
+                  'srEnabled',
+                ) ==
+                true)) {
+      pool.put(sourceIdentity, bytes);
+    }
+  }
+
+  // Only the short-lived provider copy carries a replay reference. The
+  // original key and the const provider are never changed, including at 1x.
+  static final _replay = Expando<WeakReference<Uint8List>>();
+  @visibleForTesting
+  static Uint8List Function(Uint8List)? debugProcessImage;
+  ReaderImageProvider reuseForZoom(Uint8List bytes) {
+    final copy = ReaderImageProvider._withDecodeSize(
+      _baseProvider ?? this,
+      _decodeSize,
+    );
+    _replay[copy] = WeakReference(bytes);
+    return copy;
+  }
 
   /// The encoded size after source and user processing, shared by cache hits.
   static Size? sourceSizeOf(ImageStreamCompleter? completer) =>
@@ -236,6 +309,12 @@ class ReaderImageProvider
       !ImageDownloader.isLocalComicImage(imageKey);
   @override
   Future<Uint8List> load(chunkEvents, checkStop) async {
+    final replay = _replay[this];
+    if (replay != null) {
+      final processed = replay.target;
+      if (processed == null) throw StateError('Source bytes expired');
+      return processed;
+    }
     if (imageKey.startsWith(missingDownloadPagePrefix)) {
       throw MissingDownloadPage(
         imageKey.startsWith(missingCloudOriginalPagePrefix)
@@ -314,6 +393,8 @@ class ReaderImageProvider
         if (!script.contains('function processImage')) {
           return imageBytes;
         }
+        final processor = debugProcessImage;
+        if (processor != null) return processor(imageBytes);
         var func = JsEngine().runCode('''
         (() => {
           $script
@@ -395,17 +476,19 @@ class ReaderImageProvider
   }
 
   @override
-  Future<void> evictDiskCache() =>
-      ImageDownloader.deleteComicImageCache(diskCacheKey);
+  Future<void> evictDiskCache() => _replay[this] == null
+      ? ImageDownloader.deleteComicImageCache(diskCacheKey)
+      : Future<void>.value();
 
   @override
   String get key {
     final base = target != null
         ? "$imageKey@$sourceKey@$cid@$eid@$enableResize@${target!.cacheIdentity}"
         : "$imageKey@$sourceKey@$cid@$eid@$enableResize";
+    final versioned = sourceVersion == 0 ? base : '$base@reload$sourceVersion';
     final budgetKey = maxDecodePixels == defaultMaxDecodePixels
-        ? base
-        : '$base@pixels$maxDecodePixels';
+        ? versioned
+        : '$versioned@pixels$maxDecodePixels';
     final size = _decodeSize;
     return size == null
         ? budgetKey

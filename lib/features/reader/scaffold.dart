@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'enhancement_panel.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:flutter/material.dart';
@@ -49,6 +50,7 @@ class ReaderScaffold extends StatefulWidget {
 class ReaderScaffoldState extends State<ReaderScaffold>
     with ReaderOrientationState {
   bool _isOpen = false;
+  bool _showEnhancement = false;
   final _topBarFocus = FocusNode(canRequestFocus: false);
   final _bottomBarFocus = FocusNode(canRequestFocus: false);
   final _imageSelectionPause = Object();
@@ -144,6 +146,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     }
     setState(() {
       _isOpen = !_isOpen;
+      if (!_isOpen) _showEnhancement = false;
     });
     context.reader.autoReading.pause('menu', _isOpen);
     _applySystemUiMode();
@@ -203,6 +206,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   @override
   Widget build(BuildContext context) {
     _isOnChapterCommentsPage = context.reader.isOnChapterCommentsPage;
+    if (_readerSetting('srEnabled') != true) _showEnhancement = false;
     final brightnessBarVisible = _isOpen && !_isOnChapterCommentsPage;
     final padding = MediaQuery.paddingOf(context);
     return Stack(
@@ -210,7 +214,13 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         Positioned.fill(
           child: AbsorbPointer(
             absorbing: context.reader.isPageAnimating,
-            child: widget.child,
+            child: NotificationListener<ScrollNotification>(
+              onNotification: (notification) {
+                context.reader.refreshEnhancementPages();
+                return false;
+              },
+              child: widget.child,
+            ),
           ),
         ),
         if (!_isOnChapterCommentsPage)
@@ -273,6 +283,28 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                             : const SizedBox.shrink(),
                       ),
                     ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (_isOpen &&
+            _showEnhancement &&
+            !_isOnChapterCommentsPage &&
+            _readerSetting('srEnabled') == true)
+          Positioned(
+            left: padding.left + 12,
+            right: padding.right + 12,
+            bottom: kBottomBarHeight + padding.bottom + 8,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 480,
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.4,
+                ),
+                child: SingleChildScrollView(
+                  child: EnhancementPanel(
+                    changes: context.reader.enhancementPageChanges,
                   ),
                 ),
               ),
@@ -639,6 +671,16 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   Widget buildBottom() {
     final padding = MediaQuery.paddingOf(context);
     final buttons = [
+      if (_readerSetting('srEnabled') == true)
+        IconButton(
+          tooltip: 'Compare page enhancements'.tl,
+          icon: const Icon(Icons.auto_fix_high_outlined),
+          isSelected: _showEnhancement,
+          onPressed: () {
+            context.reader.refreshEnhancementPages();
+            setState(() => _showEnhancement = !_showEnhancement);
+          },
+        ),
       if (App.isDesktop)
         IconButton(
           tooltip: 'Keyboard shortcuts'.tl,
@@ -1044,6 +1086,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         comicSource: context.reader.type.sourceKey,
         onChanged: (key) {
           final scopeChanged = key == 'comicSpecificSettings';
+          if (key.startsWith('sr') ||
+              scopeChanged ||
+              key == 'deviceSpecificSettings') {
+            _showEnhancement = false;
+            update();
+          }
           if (key == "readerMode" || scopeChanged) {
             context.reader.mode = ReaderMode.fromKey(
               appdata.settings.getReaderSetting(

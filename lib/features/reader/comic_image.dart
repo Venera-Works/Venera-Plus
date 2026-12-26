@@ -1,5 +1,10 @@
 import 'dart:async';
 import 'dart:ui' as ui;
+import 'dart:typed_data';
+import 'package:venera_plus/foundation/image_enhancement/residency.dart';
+import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'package:venera_plus/foundation/image_enhancement/scheduler.dart';
+import 'package:venera_plus/foundation/image_enhancement/models.dart';
 import 'reader_page.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
 
@@ -186,6 +191,13 @@ bool shouldNotifyImageSize({
   return lastReportedKey != currentKey || lastReportedSize != currentSize;
 }
 
+typedef EnhancementSlot = ({
+  int? chapter,
+  String eid,
+  int page,
+  GalleryImagePart part,
+});
+
 class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   ReaderDiagnosticSpan? _displaySpan;
   ImageStream? _imageStream;
@@ -205,6 +217,432 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   Size? _layoutSize;
   Size? _sourceSize;
   ImageProvider? _resolvedImage;
+
+  ReaderState? _reader;
+  bool _active = true;
+  bool get activeForEnhancement => mounted && _active;
+  bool get hasSettledBase => _layoutSize != null && readyForAutoReading;
+  EnhancementSlot? get slot {
+    if (!activeForEnhancement) return null;
+    final provider = widget.image;
+    if (provider is! ReaderImageProvider) return null;
+    return (
+      chapter: provider.chapter,
+      eid: provider.eid,
+      page: provider.page,
+      part: widget.wideImagePart ?? GalleryImagePart.full,
+    );
+  }
+
+  ReaderImageProvider? _reloadedBase;
+  ImageProvider get _baseImage => _reloadedBase ?? widget.image;
+
+  Object get sourceIdentity {
+    final provider = _baseImage;
+    return provider is ReaderImageProvider ? provider.sourceIdentity : provider;
+  }
+
+  final _fallbackSources = ReaderSources();
+  final _fallbackTextures = ReaderTextures();
+  ReaderSources get _sources {
+    final provider = widget.image;
+    return _reader?.enhancementSources ??
+        (provider is ReaderImageProvider
+            ? provider.sourceTicket?.pool
+            : null) ??
+        _fallbackSources;
+  }
+
+  ReaderTextures get _textures =>
+      _reader?.enhancementTextures ?? _fallbackTextures;
+  Uint8List? get _processed => _sources.read(sourceIdentity);
+  EnhancementMode retryMode = EnhancementMode.crisp;
+  ReaderImageProvider? _reloadProvider;
+  ImageStream? _reloadStream;
+  bool _sourceRejected = false;
+  EnhancementIssue get _missingSource => _sourceRejected
+      ? EnhancementIssue.sourceBudget
+      : EnhancementIssue.unavailable;
+
+  void _admitSource(ImageStreamCompleter? completer) {
+    final bytes = ReaderImageProvider.processedBytesOf(completer);
+    _sourceRejected = bytes != null && !_sources.put(sourceIdentity, bytes);
+  }
+
+  ImageStreamListener? _reloadListener;
+  bool _managedSource = false;
+  SourceLease? _restoreLease;
+
+  void _cancelReload() {
+    final pending = _reloadProvider;
+    _reloadProvider = null;
+    if (pending != null && !identical(pending, _reloadedBase)) {
+      pending.sourceTicket?.revoke(pending.sourceIdentity);
+      // The codec can still fail between cancellation and its first frame.
+      // This listener consumes just that error without keeping the load alive.
+      _reloadStream?.completer?.addEphemeralErrorListener((_, _) {});
+    }
+    final listener = _reloadListener;
+    final stream = _reloadStream;
+    _reloadListener = null;
+    _reloadStream = null;
+    if (listener != null) stream?.removeListener(listener);
+  }
+
+  void _releaseRestore() {
+    _restoreLease?.release();
+    _restoreLease = null;
+  }
+
+  (EnhancementMode, String, String, int, ComicPreset)? _retainedIdentity;
+  ui.Image? _enhanced;
+  EnhancementSubscription? _subscription;
+  int _requestId = 0;
+  final enhancementStatus =
+      FrameValue<
+        ({
+          EnhancementMode mode,
+          bool busy,
+          EnhancementIssue? issue,
+          int ms,
+          bool cached,
+          Dimensions? size,
+        })
+      >((
+        mode: EnhancementMode.off,
+        busy: false,
+        issue: null,
+        ms: 0,
+        cached: false,
+        size: null,
+      ));
+
+  bool get _showEnhanced =>
+      _enhanced != null &&
+      !enhancementStatus.value.busy &&
+      enhancementStatus.value.mode != EnhancementMode.off;
+
+  void _replaceEnhanced(ui.Image? next) {
+    final old = _enhanced;
+    _enhanced = next;
+    if (old != null) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => old.dispose());
+    }
+  }
+
+  void _cancelEnhancement() {
+    _requestId++;
+    _cancelReload();
+    _releaseRestore();
+    _subscription?.cancel();
+    _subscription = null;
+  }
+
+  void resetEnhancement({bool restoreZoom = true}) {
+    if (_enhanced == null &&
+        _restoreLease == null &&
+        _subscription == null &&
+        _reloadStream == null &&
+        !enhancementStatus.value.busy &&
+        enhancementStatus.value.mode == EnhancementMode.off &&
+        enhancementStatus.value.issue == null) {
+      return;
+    }
+    final restore =
+        restoreZoom &&
+        _baseImage is ReaderImageProvider &&
+        _showEnhanced &&
+        activeForEnhancement &&
+        hasSettledBase;
+    final source = _baseImage;
+    _cancelEnhancement();
+    _textures.release(this);
+    _replaceEnhanced(null);
+    _retainedIdentity = null;
+    enhancementStatus.value = (
+      mode: EnhancementMode.off,
+      busy: false,
+      issue: null,
+      ms: 0,
+      cached: false,
+      size: null,
+    );
+    if (!activeForEnhancement) return;
+    final revision = _requestId;
+    if (restore) {
+      final bytes = _processed;
+      if (bytes != null) _restoreLease = _sources.pin(bytes);
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (revision != _requestId) return;
+        if (!activeForEnhancement || source != _baseImage || !hasSettledBase) {
+          _releaseRestore();
+          return;
+        }
+        _scheduleDecodeUpgrade();
+      });
+      SchedulerBinding.instance.ensureVisualUpdate();
+    }
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (activeForEnhancement && revision == _requestId) setState(() {});
+      });
+    } else {
+      setState(() {});
+    }
+  }
+
+  Future<void> reloadAndEnhance(
+    ComicPreset preset,
+    ImageEnhancementScheduler scheduler, {
+    ImageEnhancerBackend? backend,
+  }) async {
+    final provider = widget.image;
+    if (provider is! ReaderImageProvider ||
+        enhancementStatus.value.busy ||
+        !activeForEnhancement) {
+      return;
+    }
+    if (!hasSettledBase) return;
+    final mode = retryMode;
+    resetEnhancement(restoreZoom: false);
+    _cancelEnhancement();
+    _managedSource = true;
+    final revision = _requestId;
+    final generation = scheduler.generation;
+    _cancelDecodeRequest();
+    enhancementStatus.value = (
+      mode: mode,
+      busy: true,
+      issue: null,
+      ms: 0,
+      cached: false,
+      size: null,
+    );
+    final next = _reloadProvider = provider.forReload(_sources.ticket);
+    final stream = next.resolve(createLocalImageConfiguration(context));
+    bool current() =>
+        activeForEnhancement &&
+        revision == _requestId &&
+        generation == scheduler.generation &&
+        identical(_reloadStream, stream);
+    final listener = ImageStreamListener(
+      (info, synchronous) {
+        if (!current()) {
+          info.dispose();
+          return;
+        }
+        // Commit the new version only once the replacement has a usable frame.
+        _reloadedBase = next;
+        _sourceSize =
+            ReaderImageProvider.sourceSizeOf(stream.completer) ??
+            Size(info.image.width.toDouble(), info.image.height.toDouble());
+        _recordImageSize(widget.image, _layoutSize!, _sourceSize!);
+        _decodeScale = 1;
+        _requestedDecodeScale = 1;
+        _admitSource(stream.completer);
+        _updateSourceStream(stream, image: next, keepImage: true);
+        _cancelReload();
+        info.dispose();
+        _reader?.refreshEnhancementPages();
+        scheduleMicrotask(() {
+          if (activeForEnhancement &&
+              revision == _requestId &&
+              generation == scheduler.generation) {
+            unawaited(enhance(mode, preset, scheduler, backend: backend));
+          }
+        });
+      },
+      onError: (Object error, StackTrace? stack) {
+        if (!current()) return;
+        _cancelReload();
+        enhancementStatus.value = (
+          mode: EnhancementMode.off,
+          busy: false,
+          issue: EnhancementIssue.reloadFailed,
+          ms: 0,
+          cached: false,
+          size: null,
+        );
+      },
+    );
+    _reloadStream = stream;
+    _reloadListener = listener;
+    stream.addListener(listener);
+  }
+
+  void compareOriginal() {
+    _cancelEnhancement();
+    if (_enhanced != null) {
+      _textures.hidden.add(this);
+    } else {
+      _textures.release(this);
+    }
+    setState(() {
+      enhancementStatus.value = (
+        mode: EnhancementMode.off,
+        busy: false,
+        issue: null,
+        ms: 0,
+        cached: false,
+        size: null,
+      );
+    });
+    _scheduleDecodeUpgrade();
+  }
+
+  /// Keep one decoded comparison per mounted page. A/B toggles only change
+  /// which handle is painted, never the provider, dimensions or controller.
+  Future<void> enhance(
+    EnhancementMode mode,
+    ComicPreset preset,
+    ImageEnhancementScheduler scheduler, {
+    ImageEnhancerBackend? backend,
+  }) async {
+    if (mode == EnhancementMode.off) {
+      compareOriginal();
+      return;
+    }
+    if (!activeForEnhancement ||
+        !readyForAutoReading ||
+        _reloadStream != null) {
+      return;
+    }
+    _cancelEnhancement();
+    retryMode = mode;
+    _managedSource = true;
+    if (_enhanced == null) _textures.release(this);
+    final id = _requestId;
+    final previous = enhancementStatus.value;
+    final wasEnhanced = _showEnhanced;
+    final clock = Stopwatch()..start();
+    final generation = scheduler.generation;
+    final epoch = scheduler.cache.writeEpoch;
+    bool current() =>
+        activeForEnhancement &&
+        id == _requestId &&
+        scheduler.generation == generation;
+    setState(() {
+      enhancementStatus.value = (
+        mode: mode,
+        busy: true,
+        issue: null,
+        ms: 0,
+        cached: false,
+        size: null,
+      );
+    });
+    try {
+      if (_baseImage is ReaderImageProvider &&
+          _processed == null &&
+          (_enhanced == null || _retainedIdentity?.$1 != mode)) {
+        throw _missingSource;
+      }
+      final ImageEnhancerBackend selected =
+          backend ??
+          (mode == EnhancementMode.crisp
+              ? const CrispImageEnhancer()
+              : await EnhancementModels.local.resolve(preset));
+      if (!current()) return;
+      final identity = (
+        mode,
+        selected.engine,
+        selected.modelId,
+        mode.scale,
+        preset,
+      );
+      if (_retainedIdentity == identity && _enhanced != null) {
+        _textures.hidden.remove(this);
+        _cancelDecodeRequest();
+        setState(() {
+          enhancementStatus.value = (
+            mode: mode,
+            busy: false,
+            issue: null,
+            ms: 0,
+            cached: true,
+            size: (width: _enhanced!.width, height: _enhanced!.height),
+          );
+        });
+        return;
+      }
+      final provider = _baseImage;
+      final bytes =
+          _processed ?? (provider is MemoryImage ? provider.bytes : null);
+      if (bytes == null) throw _missingSource;
+      if (!_sources.put(sourceIdentity, bytes)) {
+        throw EnhancementIssue.sourceBudget;
+      }
+      _textures.release(this);
+      _retainedIdentity = null;
+      _replaceEnhanced(null);
+      final sub = _subscription = scheduler.request(
+        bytes,
+        mode,
+        preset,
+        selected,
+        writeEpoch: epoch,
+        textureBudget: _textures.maxBytes,
+      );
+      final result = await sub.result;
+      if (!current()) return;
+      _subscription = null;
+      if (result.bytes == null) throw result.issue ?? EnhancementIssue.output;
+      final image = await _textures.acquire(
+        result.key!,
+        result.bytes!,
+        result.dimensions!,
+        this,
+        () {
+          if (activeForEnhancement) resetEnhancement();
+        },
+      );
+      if (!current()) {
+        image.dispose();
+        return;
+      }
+      _cancelDecodeRequest();
+      setState(() {
+        _replaceEnhanced(image);
+        _retainedIdentity = identity;
+        enhancementStatus.value = (
+          mode: mode,
+          busy: false,
+          issue: null,
+          ms: result.elapsedMs,
+          cached: result.cached,
+          size: result.dimensions,
+        );
+      });
+    } catch (error) {
+      if (!current()) return;
+      if (wasEnhanced && _enhanced != null && error == _missingSource) {
+        setState(() {
+          enhancementStatus.value = (
+            mode: previous.mode,
+            busy: false,
+            issue: _missingSource,
+            ms: previous.ms,
+            cached: previous.cached,
+            size: previous.size,
+          );
+        });
+        return;
+      }
+      _textures.release(this);
+      _replaceEnhanced(null);
+      setState(() {});
+      enhancementStatus.value = (
+        mode: EnhancementMode.off,
+        busy: false,
+        issue: error is EnhancementIssue ? error : EnhancementIssue.output,
+        ms: clock.elapsedMilliseconds,
+        cached: false,
+        size: null,
+      );
+      _scheduleDecodeUpgrade();
+    }
+  }
 
   void _notifyImageSizeIfNeeded() {
     final currentSize = _layoutSize;
@@ -231,17 +669,27 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   Object get autoReadingIdentity => _resolvedImage ?? widget.image;
 
-  bool get visibleInReader {
-    if (!mounted) return false;
+  bool get visibleInReader => visibleArea > 0;
+  double get visibleArea {
+    if (!activeForEnhancement) return 0;
     final box = context.findRenderObject();
-    if (box is! RenderBox || !box.hasSize) return false;
-    final bounds = MatrixUtils.transformRect(
-      box.getTransformTo(null),
-      Offset.zero & box.size,
-    );
-    final screen = Offset.zero & MediaQuery.sizeOf(context);
-    final visible = bounds.intersect(screen);
-    return visible.width > 1 && visible.height > 1;
+    if (box is! RenderBox || !box.attached || !box.hasSize) return 0;
+    Rect bounds(RenderBox b) =>
+        MatrixUtils.transformRect(b.getTransformTo(null), Offset.zero & b.size);
+    var visible = bounds(
+      box,
+    ).intersect(Offset.zero & MediaQuery.sizeOf(context));
+    final viewport = _reader?.context.findRenderObject();
+    if (viewport is RenderBox && viewport.attached && viewport.hasSize) {
+      visible = visible.intersect(bounds(viewport));
+    }
+    final scroll = Scrollable.maybeOf(context)?.context.findRenderObject();
+    if (scroll is RenderBox && scroll.attached && scroll.hasSize) {
+      visible = visible.intersect(bounds(scroll));
+    }
+    return visible.width > 1 && visible.height > 1
+        ? visible.width * visible.height
+        : 0;
   }
 
   static final _cache = <ImageProvider, ({Size layout, Size source})>{};
@@ -307,6 +755,8 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _onZoom(PhotoViewControllerValue value) {
+    _reader?.refreshEnhancementPages();
+    if (_showEnhanced || _reloadStream != null) return;
     final scale = _getDecodeScale(value);
     if (scale == _requestedDecodeScale) return;
     _requestedDecodeScale = scale;
@@ -314,14 +764,19 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _queueDecodeRequest() {
+    if (_showEnhanced || _reloadStream != null) return;
     _decodeTimer?.cancel();
     _decodeTimer = null;
-    final image = widget.image;
+    final image = _baseImage;
     final sourceSize = _sourceSize;
-    if (image is! ReaderImageProvider || sourceSize == null) return;
+    if (image is! ReaderImageProvider || sourceSize == null) {
+      _releaseRestore();
+      return;
+    }
     final desired = image.withDecodeScale(_requestedDecodeScale, sourceSize);
     if (desired == _resolvedImage) {
       _decodeScale = _requestedDecodeScale;
+      _releaseRestore();
       return;
     }
     if (desired == image) {
@@ -333,7 +788,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     _decodeTimer = Timer(_decodeDelay, () {
       _decodeTimer = null;
       if (mounted &&
-          widget.image == image &&
+          _baseImage == image &&
           widget.zoomController == controller) {
         _applyDecodeRequest();
       }
@@ -341,6 +796,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _applyDecodeRequest() {
+    if (_showEnhanced || _reloadStream != null) return;
     if (_pendingDecodeStream != null || _sourceSize == null) return;
     _decodeScale = _requestedDecodeScale;
     _resolveImage(keepImage: true);
@@ -365,11 +821,11 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     stream.removeListener(_pendingDecodeListener!);
     _pendingDecodeStream = null;
     _pendingDecodeListener = null;
-    final image = widget.image;
+    final image = _baseImage;
     final controller = widget.zoomController;
     Future.microtask(() {
       if (!mounted ||
-          widget.image != image ||
+          _baseImage != image ||
           widget.zoomController != controller ||
           _decodeTimer != null) {
         return;
@@ -395,15 +851,21 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _scheduleDecodeUpgrade() {
-    final image = widget.image;
+    final image = _baseImage;
     final controller = widget.zoomController;
     final stream = _imageStream;
-    if (image is! ReaderImageProvider || _sourceSize == null) return;
+    if (image is! ReaderImageProvider || _sourceSize == null) {
+      _releaseRestore();
+      return;
+    }
+    final revision = _requestId;
     Future.microtask(() {
+      if (revision != _requestId) return;
       if (!mounted ||
-          widget.image != image ||
+          _baseImage != image ||
           widget.zoomController != controller ||
           _imageStream != stream) {
+        _releaseRestore();
         return;
       }
       if (controller != null) {
@@ -421,12 +883,38 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _scrollAwareContext = DisposableBuildContext<State<ComicImage>>(this);
     _listenForZoom();
+    _reader = context.findAncestorStateOfType<ReaderState>();
+    _reader?.enhancementPages.add(this);
+    _reader?.refreshEnhancementPages();
     widget.onInit?.call(this);
+  }
+
+  @override
+  void deactivate() {
+    _active = false;
+    _reader?.detachEnhancementPage(this);
+    resetEnhancement();
+    super.deactivate();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _active = true;
+    _reader = context.findAncestorStateOfType<ReaderState>();
+    _reader?.enhancementPages.add(this);
+    _reader?.refreshEnhancementPages();
   }
 
   @override
   void dispose() {
     _displaySpan?.finish(success: false);
+    _cancelEnhancement();
+    _replaceEnhanced(null);
+    _textures.release(this);
+    _fallbackSources.dispose();
+    _fallbackTextures.dispose();
+    enhancementStatus.dispose();
     assert(_imageStream != null);
     WidgetsBinding.instance.removeObserver(this);
     _cancelDecodeRequest();
@@ -459,6 +947,24 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(ComicImage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final oldProvider = oldWidget.image;
+    final newProvider = widget.image;
+    final changedSource =
+        oldProvider is ReaderImageProvider &&
+        newProvider is ReaderImageProvider &&
+        oldProvider.sourceIdentity != newProvider.sourceIdentity;
+    if (widget.image != oldWidget.image || changedSource) {
+      _reloadedBase = null;
+      _managedSource = false;
+      _sourceRejected = false;
+      _releaseRestore();
+    }
+    if (widget.image != oldWidget.image ||
+        changedSource ||
+        widget.wideImagePart != oldWidget.wideImagePart) {
+      resetEnhancement(restoreZoom: false);
+      _reader?.refreshEnhancementPages();
+    }
     if (widget.image != oldWidget.image) {
       _cancelDecodeRequest();
       _decodeScale = 1.0;
@@ -520,15 +1026,53 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       widget.image.hashCode,
       ReaderDiagnosticStage.displayWait,
     );
-    var image = widget.image;
+    if (_reloadStream != null) return;
+    var image = _baseImage;
     final sourceSize = _sourceSize;
+    final restoring = _restoreLease != null;
     if (image is ReaderImageProvider && sourceSize != null) {
-      image = image.withDecodeScale(_decodeScale, sourceSize);
+      final scaled = image.withDecodeScale(_decodeScale, sourceSize);
+      final bytes = _processed ?? _restoreLease?.bytes;
+      if (bytes == null && _managedSource) {
+        if (scaled == _resolvedImage) return;
+        // Resolve the exact resident completer directly. A deferred provider
+        // could miss after eviction and accidentally run the source again.
+        final cache = PaintingBinding.instance.imageCache;
+        if (cache.statusForKey(scaled).tracked) {
+          final hit = cache.putIfAbsent(
+            scaled,
+            () => throw StateError('Lost cached frame'),
+          );
+          if (hit != null) {
+            final stream = ImageStream()..setCompleter(hit);
+            _updateSourceStream(stream, image: scaled, keepImage: true);
+            return;
+          }
+        }
+        if (!_showEnhanced &&
+            !enhancementStatus.value.busy &&
+            enhancementStatus.value.issue == null) {
+          enhancementStatus.value = (
+            mode: EnhancementMode.off,
+            busy: false,
+            issue: _missingSource,
+            ms: 0,
+            cached: false,
+            size: null,
+          );
+        }
+        return;
+      }
+      image = bytes == null ? scaled : scaled.reuseForZoom(bytes);
     }
-    final ScrollAwareImageProvider provider = ScrollAwareImageProvider<Object>(
-      context: _scrollAwareContext,
-      imageProvider: image,
-    );
+    // A settings reset can clear the pool in the same frame. Consume its
+    // pinned replay immediately, before scroll deferral can lose the bytes.
+    final ImageProvider provider = restoring
+        ? image
+        : ScrollAwareImageProvider<Object>(
+            context: _scrollAwareContext,
+            imageProvider: image,
+          );
     final configuration = createLocalImageConfiguration(
       context,
       size: widget.width != null && widget.height != null
@@ -547,9 +1091,14 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         }
       }, onError: (Object error, StackTrace stack) {});
     }
-    final newStream = diagnostics == null
-        ? provider.resolve(configuration)
-        : diagnostics.run(() => provider.resolve(configuration));
+    final ImageStream newStream;
+    try {
+      newStream = diagnostics == null
+          ? provider.resolve(configuration)
+          : diagnostics.run(() => provider.resolve(configuration));
+    } finally {
+      if (restoring) _releaseRestore();
+    }
     _updateSourceStream(newStream, image: image, keepImage: keepImage);
   }
 
@@ -574,6 +1123,10 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           if (!mounted || _imageStream != stream) return;
           _displaySpan?.finish(success: false);
           _cancelPendingProgress();
+          if (_managedSource && _imageInfo != null && _layoutSize != null) {
+            return;
+          }
+          if (_showEnhanced && _imageInfo != null) return;
           final wasLoading =
               autoReadingImageState == AutoReadingImageState.loading;
           setState(() {
@@ -597,6 +1150,14 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         _resolvedImage == widget.image && _layoutSize == null;
     _sourceSize ??= ReaderImageProvider.sourceSizeOf(_imageStream?.completer);
     if (isFirstBaseFrame) {
+      _reader?.refreshEnhancementPages();
+      if (_reader?.readerSetting('srEnabled') == true ||
+          (widget.image is ReaderImageProvider &&
+              (widget.image as ReaderImageProvider).sourceTicket != null &&
+              _reader == null)) {
+        _managedSource = true;
+        _admitSource(_imageStream?.completer);
+      }
       _layoutSize = Size(
         imageInfo.image.width.toDouble(),
         imageInfo.image.height.toDouble(),
@@ -683,7 +1244,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     _imageStream = newStream;
     _resolvedImage = image;
     _imageStreamListener = null;
-    if (image != widget.image && _pendingDecodeStream == null) {
+    if (image != _baseImage && _pendingDecodeStream == null) {
       _watchDecode(newStream, image);
     }
     if (_isListeningToStream) {
@@ -823,9 +1384,12 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         }
 
         if (_imageInfo != null) {
+          // Both wide-page painters derive source rects from these actual
+          // texture pixels. Only the destination uses the first-frame size.
+          final painted = _showEnhanced ? _enhanced! : _imageInfo!.image;
           final imageSize = Size(
-            _imageInfo!.image.width.toDouble(),
-            _imageInfo!.image.height.toDouble(),
+            painted.width.toDouble(),
+            painted.height.toDouble(),
           );
           final isWide = shouldSplitWideImage(cacheSize ?? imageSize);
           final hasSinglePart =
@@ -836,7 +1400,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           // build image
           Widget result = hasSinglePart
               ? _SinglePartWideImage(
-                  image: _imageInfo!.image,
+                  image: painted,
                   part: widget.wideImagePart!,
                   width: width,
                   height: height,
@@ -852,7 +1416,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
                 )
               : shouldSplit
               ? _SplitWideImage(
-                  image: _imageInfo!.image,
+                  image: painted,
                   width: width,
                   height: height,
                   color: widget.color,
@@ -871,7 +1435,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
                   // The image will be disposed by this state object when it is not needed
                   // anymore, such as when it is unmounted or when the image stream pushes
                   // a new image.
-                  image: _imageInfo?.image,
+                  image: painted,
                   debugImageLabel: _imageInfo?.debugLabel,
                   width: width,
                   height: height,

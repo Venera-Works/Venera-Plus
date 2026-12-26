@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:venera_plus/foundation/image_enhancement/cache.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -18,6 +19,22 @@ import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
 import 'setting_components.dart';
+
+Future<List<Object>> clearStorageCaches(
+  Future<void> Function() enhancement,
+  Future<void> Function() original,
+) async {
+  final errors = <Object>[];
+  for (final clear in [enhancement, original]) {
+    try {
+      await clear();
+    } catch (error, stack) {
+      Log.error('Clear cache', error, stack);
+      errors.add(error);
+    }
+  }
+  return errors;
+}
 
 class StorageSettings extends StatefulWidget {
   const StorageSettings({super.key});
@@ -440,6 +457,57 @@ class _StorageSettingsState extends State<StorageSettings> {
           title: Text('Cache Size'.tl),
           subtitle: Text(bytesToReadableString(CacheManager().currentSize)),
         ).toSliver(),
+        FutureBuilder<int>(
+          future: ImageEnhancementCache.shared.size(trim: true),
+          builder: (context, snapshot) => ListTile(
+            title: Text('Image enhancement cache'.tl),
+            subtitle: Text(
+              snapshot.hasData
+                  ? bytesToReadableString(snapshot.data!)
+                  : snapshot.hasError
+                  ? 'Unavailable'.tl
+                  : '…',
+            ),
+            trailing: TextButton(
+              onPressed: () async {
+                try {
+                  await ImageEnhancementCache.shared.clear();
+                  if (mounted) setState(() {});
+                } catch (error) {
+                  if (mounted) {
+                    context.showMessage(
+                      message: 'Failed to clear cache: @error'.tlParams({
+                        'error': error,
+                      }),
+                    );
+                  }
+                }
+              },
+              child: Text('Clear'.tl),
+            ),
+          ),
+        ).toSliver(),
+        CallbackSetting(
+          title: 'Image enhancement cache limit'.tl,
+          subtitle: "${appdata.settings['srCacheMiB']} MiB",
+          actionTitle: 'Set'.tl,
+          callback: () => showInputDialog(
+            context: context,
+            title: 'Image enhancement cache limit'.tl,
+            hintText: '1–16384 MiB',
+            inputValidator: RegExp(r'^\d+$'),
+            onConfirm: (value) {
+              final limit = int.tryParse(value);
+              if (limit == null || limit < 1 || limit > 16384) {
+                return '1–16384 MiB';
+              }
+              appdata.settings['srCacheMiB'] = limit;
+              appdata.saveData();
+              setState(() {});
+              return null;
+            },
+          ),
+        ).toSliver(),
         CallbackSetting(
           title: 'Clear Cache'.tl,
           actionTitle: 'Clear'.tl,
@@ -450,7 +518,13 @@ class _StorageSettingsState extends State<StorageSettings> {
             );
             Object? error;
             try {
-              await CacheManager().clear();
+              final failures = await clearStorageCaches(
+                ImageEnhancementCache.shared.clear,
+                () async {
+                  await CacheManager().clear();
+                },
+              );
+              if (failures.isNotEmpty) error = failures.join('\n');
             } catch (exception, stack) {
               Log.error('Clear cache', exception, stack);
               error = exception;

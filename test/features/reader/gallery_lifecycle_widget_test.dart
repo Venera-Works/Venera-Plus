@@ -12,6 +12,12 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/reader/auto_reading.dart';
+import 'package:venera_plus/features/reader/enhancement_panel.dart';
+import 'package:venera_plus/features/reader/gallery_page_plan.dart';
+import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'package:venera_plus/foundation/image_enhancement/cache.dart';
+import 'package:venera_plus/foundation/image_enhancement/scheduler.dart';
+import '../../widget_test_io.dart';
 import 'package:venera_plus/features/reader/comic_image.dart';
 import 'package:venera_plus/features/reader/images.dart';
 import 'package:venera_plus/features/reader/reader.dart';
@@ -142,6 +148,152 @@ void main() {
       );
       return reader;
     }
+
+    Future<void> openPanel(WidgetTester tester) async {
+      tester.state<_ScaffoldState>(find.byType(_Scaffold)).openOrClose();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Compare page enhancements'));
+      await tester.pumpAndSettle();
+      expect(find.byType(EnhancementPanel), findsOneWidget);
+    }
+
+    for (final direction in [
+      ReaderMode.galleryLeftToRight,
+      ReaderMode.galleryRightToLeft,
+    ]) {
+      testWidgets('half-page selection and viewport changes $direction', (
+        tester,
+      ) async {
+        appdata.settings['srEnabled'] = true;
+        appdata.settings['readerMode'] = direction.key;
+        appdata.settings['splitDualPage'] = true;
+        images[0] = images[4];
+        final reader = await openReader(tester);
+        await openPanel(tester);
+        final gallery = reader.imageViewController as GalleryModeState;
+        await _waitFor(
+          tester,
+          () => reader.visibleEnhancements.keys.any(
+            (slot) => slot.part != GalleryImagePart.full,
+          ),
+        );
+        final position = gallery.controller.position;
+        gallery.controller.jumpTo(position.viewportDimension * 1.45);
+        await tester.pump();
+        await tester.pump();
+        final halves = reader.visibleEnhancements.keys
+            .where((s) => s.page == 1)
+            .toList();
+        expect(
+          halves.map((s) => s.part),
+          containsAll([GalleryImagePart.left, GalleryImagePart.right]),
+        );
+        for (final half in halves) {
+          final label = find.text(enhancementPageLabel(half));
+          expect(label, findsOneWidget);
+          final panel = tester.getRect(find.byType(EnhancementPanel));
+          final button = tester.getRect(find.byKey(ValueKey(half)));
+          expect(button.left, greaterThanOrEqualTo(panel.left));
+          expect(button.right, lessThanOrEqualTo(panel.right));
+          expect(label.hitTestable(), findsOneWidget);
+          await tester.tap(label);
+          await tester.pump();
+          expect(tester.widget<Text>(label).style?.fontWeight, FontWeight.bold);
+          final other = halves.singleWhere((slot) => slot != half);
+          expect(
+            tester
+                .widget<Text>(find.text(enhancementPageLabel(other)))
+                .style
+                ?.fontWeight,
+            FontWeight.normal,
+          );
+        }
+        final zoom =
+            reader.visibleEnhancements.values.first.widget.zoomController!;
+        zoom.scale = 2;
+        zoom.position = const Offset(25, 0);
+        await tester.pump();
+        await tester.pump();
+        // Zoom may leave both halves visible. Check the resulting viewport,
+        // then request another refresh without changing any page.
+        final visible = {
+          for (final state in reader.enhancementPages)
+            if (reader.eligibleForEnhancement(state) && state.visibleInReader)
+              state.slot!,
+        };
+        expect(visible, isNotEmpty);
+        expect(reader.visibleEnhancements.keys, unorderedEquals(visible));
+        final revision = reader.enhancementPageChanges.value;
+        reader.refreshEnhancementPages();
+        await tester.pump();
+        expect(reader.enhancementPageChanges.value, revision);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets(
+      'open panel survives changed decode target and external settings invalidate late results',
+      (tester) async {
+        appdata.settings['srEnabled'] = true;
+        final reader = await openReader(tester);
+        await openPanel(tester);
+        await _waitFor(tester, () => reader.visibleEnhancements.isNotEmpty);
+        final scheduler = ImageEnhancementScheduler(
+          cache: ImageEnhancementCache(
+            directory.createTempSync('sr-'),
+            limitBytes: () => 1 << 20,
+          ),
+        );
+        for (final change in [
+          'resize',
+          'srPreset',
+          'srEngine',
+          'srRealcuganModels',
+          'srEnabled',
+        ]) {
+          await _waitFor(tester, () => reader.visibleEnhancements.isNotEmpty);
+          final state = reader.visibleEnhancements.values.first;
+          final backend = _DelayedEnhancer();
+          late Future<void> pending;
+          await runWidgetIo(tester, () async {
+            pending = state.enhance(
+              EnhancementMode.crisp,
+              ComicPreset.mangaLine,
+              scheduler,
+              backend: backend,
+            );
+            await backend.started.future;
+          });
+          try {
+            if (change == 'resize') {
+              tester.view.physicalSize = const Size(630, 550);
+              addTearDown(tester.view.resetPhysicalSize);
+            } else if (change == 'srEnabled') {
+              appdata.applySyncSetting(change, false);
+            } else if (change == 'srPreset') {
+              appdata.applySyncSetting(change, 'legacyScan');
+            } else {
+              appdata.settings[change] = change == 'srEngine'
+                  ? 'realcugan'
+                  : 'changed';
+            }
+            await tester.pump();
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+          } finally {
+            backend.release.complete();
+          }
+          await runWidgetIo(tester, () => pending);
+          await tester.pump();
+          if (state.mounted) {
+            expect(state.enhancementStatus.value.mode, EnhancementMode.off);
+          }
+        }
+        expect(find.byType(EnhancementPanel), findsNothing);
+        expect(reader.enhancementTextures.bytes, 0);
+        expect(reader.enhancementSources.bytes, 0);
+      },
+    );
 
     for (final mode in [
       ReaderMode.galleryLeftToRight,
@@ -758,6 +910,25 @@ class _ScaffoldState extends ReaderScaffoldState {
   void updatePage() {
     pageUpdates++;
     super.updatePage();
+  }
+}
+
+class _DelayedEnhancer implements ImageEnhancerBackend {
+  final started = Completer<void>();
+  final release = Completer<void>();
+  @override
+  String get engine => 'delayed';
+  @override
+  String get modelId => identityHashCode(this).toString();
+  @override
+  Future<Uint8List> enhance(
+    Uint8List source,
+    ComicPreset preset,
+    EnhancementCancellation token,
+  ) async {
+    started.complete();
+    await release.future;
+    return source;
   }
 }
 

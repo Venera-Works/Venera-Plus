@@ -13,6 +13,7 @@ import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/comic_image.dart';
 import 'package:venera_plus/features/reader/images.dart';
+import 'package:venera_plus/features/reader/enhancement_panel.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
 import 'package:venera_plus/features/reader/scaffold.dart';
@@ -20,6 +21,7 @@ import 'package:venera_plus/features/settings/reader.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/image_provider/reader_image.dart';
@@ -37,13 +39,15 @@ final _type = ComicType.fromKey(_sourceKey);
 List<String> _images(int chapter) =>
     List.generate(_pageCount, (i) => 'file://waterfall-$chapter-${i + 1}');
 
-Finder _image(int chapter, int page) => find.byWidgetPredicate(
-  (widget) =>
-      widget is ComicImage &&
-      widget.image is ReaderImageProvider &&
-      (widget.image as ReaderImageProvider).chapter == chapter &&
-      (widget.image as ReaderImageProvider).page == page,
-);
+Finder _image(int chapter, int page, {bool skipOffstage = true}) =>
+    find.byWidgetPredicate(
+      (widget) =>
+          widget is ComicImage &&
+          widget.image is ReaderImageProvider &&
+          (widget.image as ReaderImageProvider).chapter == chapter &&
+          (widget.image as ReaderImageProvider).page == page,
+      skipOffstage: skipOffstage,
+    );
 
 Future<void> _frames(WidgetTester tester) async {
   for (var i = 0; i < 8; i++) {
@@ -512,6 +516,176 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+
+    testWidgets(
+      'enhancement panel ignores detached lists across jumps, reload and bookmark',
+      (tester) async {
+        appdata.settings['srEnabled'] = true;
+        final reader = await openReader(tester);
+        final scaffold = tester.state<_ScaffoldState>(find.byType(_Scaffold));
+        scaffold.openOrClose();
+        await _frames(tester);
+        await tester.pump(const Duration(milliseconds: 220));
+        await tester.tap(find.byTooltip('Compare page enhancements'));
+        Future<void> frames() async {
+          for (var i = 0; i < 12; i++) {
+            await tester.pump(const Duration(milliseconds: 20));
+            expect(tester.takeException(), isNull);
+            expect(find.byType(EnhancementPanel), findsOneWidget);
+            if (reader.isLoading) expect(reader.visibleEnhancements, isEmpty);
+            for (final page in reader.visibleEnhancements.values) {
+              expect(page.activeForEnhancement, isTrue);
+              expect(page.mounted, isTrue);
+            }
+          }
+        }
+
+        await frames();
+        expect(
+          reader.visibleEnhancements.keys.any((s) => s.chapter == 2),
+          isTrue,
+        );
+        expect(reader.toChapter(3), isTrue);
+        await tester.pump();
+        expect(reader.visibleEnhancements, isEmpty);
+        source.complete('three', request: source.requests['three']!.length - 1);
+        await frames();
+        expect(reader.chapter, 3);
+        expect(
+          reader.visibleEnhancements.keys.any((s) => s.chapter == 2),
+          isFalse,
+        );
+        expect(reader.toChapter(2), isTrue);
+        await tester.pump();
+        source.complete('two', request: source.requests['two']!.length - 1);
+        await frames();
+        expect(reader.chapter, 2);
+        reader.reloadAt(chapter: 3, page: 1);
+        await frames();
+        expect(
+          reader.visibleEnhancements.keys.any((s) => s.chapter == 2),
+          isFalse,
+        );
+        expect(
+          reader.goToBookmark(
+            ImageFavorite(
+              1,
+              _images(1).first,
+              false,
+              'one',
+              reader.cid,
+              1,
+              reader.sourceKey,
+              'One',
+            ),
+          ),
+          isTrue,
+        );
+        await frames();
+        expect(reader.visibleEnhancements, isEmpty);
+        reader.reloadAt(chapter: 1, page: 1);
+        await frames();
+        expect(
+          reader.visibleEnhancements.keys.any((s) => s.chapter == 3),
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets(
+      'newly visible neighboring chapter refreshes slots without a page turn',
+      (tester) async {
+        appdata.settings['srEnabled'] = true;
+        final reader = await openReader(tester);
+        final flow = reader.imageViewController as ContinuousModeState;
+        final scaffold = tester.state<_ScaffoldState>(find.byType(_Scaffold));
+        scaffold.openOrClose();
+        // Chapter one deliberately stays pending until after the panel opens.
+        // Its indeterminate loading indicator never settles in the meantime.
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(source.requests['one']!.single.isCompleted, isFalse);
+        final compare = find.byTooltip('Compare page enhancements');
+        expect(compare.hitTestable(), findsOneWidget);
+        await tester.tap(compare);
+        await _frames(tester);
+        expect(reader.visibleEnhancements, isNotEmpty);
+        final revision = reader.enhancementPageChanges.value;
+        for (var i = 0; i < 4; i++) {
+          reader.refreshEnhancementPages();
+          await tester.pump(const Duration(milliseconds: 16));
+          expect(reader.enhancementPageChanges.value, revision);
+        }
+        final first = reader.visibleEnhancements.values.first;
+        await first.enhance(
+          EnhancementMode.crisp,
+          ComicPreset.mangaLine,
+          reader.enhancements,
+        );
+        expect(
+          first.enhancementStatus.value.issue,
+          EnhancementIssue.unavailable,
+        );
+        expect(find.byType(EnhancementPanel), findsOneWidget);
+        source.complete('one');
+        await _frames(tester);
+        expect(tester.takeException(), isNull);
+        expect(source.requests['one']!.single.isCompleted, isTrue);
+        flow.itemScrollController.jumpTo(index: _pageCount);
+        await _frames(tester);
+        final anchor = (reader.chapter, reader.page);
+        expect(anchor, (1, _pageCount));
+        // The next list item starts with a wrapping chapter divider. Measure
+        // the image itself, including it in the finder while still offscreen.
+        final neighbor = _image(2, 1, skipOffstage: false);
+        final state = tester.state<ComicImageState>(neighbor);
+        expect(state.hasSettledBase, isTrue);
+        expect(flow.isActiveEnhancementPage(state), isTrue);
+        final slot = state.slot!;
+        final viewport = tester.getRect(find.byType(ScrollablePositionedList));
+        final before = tester.getRect(neighbor);
+        expect(before.top, greaterThanOrEqualTo(viewport.bottom));
+        expect(reader.visibleEnhancements.containsKey(slot), isFalse);
+        const reveal = 32.0;
+        final delta = before.top - viewport.bottom + reveal;
+        expect(delta, lessThan(tester.getRect(_image(1, _pageCount)).height));
+        final old = reader.enhancementPageChanges.value;
+        flow.scrollController.jumpTo(flow.scrollController.offset + delta);
+        await _frames(tester);
+        final intersection = tester.getRect(neighbor).intersect(viewport);
+        expect(intersection.width, greaterThan(1));
+        expect(intersection.height, closeTo(reveal, 1));
+        expect((reader.chapter, reader.page), anchor);
+        expect(reader.visibleEnhancements[slot], same(state));
+        expect(reader.enhancementPageChanges.value, old + 1);
+        await _frames(tester);
+        expect(reader.enhancementPageChanges.value, old + 1);
+        expect(
+          reader.visibleEnhancements.values.every(flow.isActiveEnhancementPage),
+          isTrue,
+        );
+        final scrolling = flow.itemScrollController.scrollTo(
+          index: 2,
+          duration: const Duration(milliseconds: 200),
+        );
+        for (var i = 0; i < 30; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(
+            reader.visibleEnhancements.values
+                .where((s) => s.activeForEnhancement)
+                .every(flow.isActiveEnhancementPage),
+            isTrue,
+          );
+        }
+        await scrolling;
+        await _frames(tester);
+        expect(
+          reader.visibleEnhancements.values.every(flow.isActiveEnhancementPage),
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     testWidgets('主动跳章重置后丢弃旧前章及后章结果', (tester) async {
       final reader = await openReader(tester);

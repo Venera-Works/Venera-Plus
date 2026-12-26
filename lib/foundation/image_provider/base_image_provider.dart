@@ -94,7 +94,13 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
 
     completer = _BaseImageStreamCompleter(
       cacheKey: key,
-      codec: _loadBufferAsync(chunkEvents, decode, stopCompleter, evict),
+      codec: _loadBufferAsync(
+        chunkEvents,
+        decode,
+        stopCompleter,
+        evict,
+        (bytes) => onDecodedBytes(completer, bytes),
+      ),
       chunkEvents: chunkEvents,
       onAbandoned: () {
         stopLoading();
@@ -116,6 +122,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
     ImageDecoderCallback decode,
     Completer<void> stopCompleter,
     VoidCallback evict,
+    void Function(Uint8List) decoded,
   ) async {
     try {
       int retryTime = 1;
@@ -209,6 +216,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
           codec.dispose();
           checkStop();
         }
+        decoded(bytes);
         codecSpan?.finish(bytes: bytes.length);
         unawaited(
           cacheImageAfterDecoding().catchError((Object error, StackTrace _) {
@@ -253,6 +261,10 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
     StreamController<ImageChunkEvent> chunkEvents,
     void Function() checkStop,
   );
+
+  /// The exact input accepted by this stream's codec, including user scripts.
+  @protected
+  void onDecodedBytes(ImageStreamCompleter stream, Uint8List bytes) {}
 
   /// Persist completed image data only after the decoder accepts it.
   @protected

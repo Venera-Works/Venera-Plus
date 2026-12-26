@@ -241,7 +241,8 @@ class Appdata with Init {
       ...snapshot,
       'settings': <String, dynamic>{
         for (final entry in savedSettings.entries)
-          if (!disabled.contains(entry.key)) entry.key: entry.value,
+          if (!disabled.contains(entry.key))
+            entry.key: Settings.syncValue(entry.key, entry.value),
       },
     };
   }
@@ -484,7 +485,7 @@ class Appdata with Init {
           entry.key == appdataObsoleteSyncSetting) {
         continue;
       }
-      result[entry.key] = entry.value;
+      result[entry.key] = Settings.syncValue(entry.key, entry.value);
     }
     return result;
   }
@@ -509,6 +510,19 @@ class Appdata with Init {
   void applySyncSettingLeaf(List<String> path, dynamic value) {
     if (path.isEmpty) return;
     final rootKey = path.first;
+    if (Settings._scopes.contains(rootKey)) {
+      if (path.length == 1) {
+        validateSyncSetting(rootKey, value);
+      } else if (path.length == 2) {
+        Settings.syncValue(rootKey, {path[1]: value}, strict: true);
+      } else if (path[2] == 'enabled' ||
+          Settings._readerEnhancement.contains(path[2])) {
+        if (path.length != 3) {
+          throw const FormatException('Invalid reader setting path');
+        }
+        Settings._validateReaderField(path[2], value);
+      }
+    }
     if (!isSettingSyncAllowed(rootKey) ||
         rootKey == appdataObsoleteSyncSetting) {
       return;
@@ -595,8 +609,13 @@ class Appdata with Init {
       'searchHistoryDisplayMode',
       'aggregateSearchMode',
       'aggregateSources',
+      'srEnabled',
+      'srPreset',
+      'comicSpecificSettings',
+      'deviceSpecificSettings',
     ]) {
-      if (incoming.containsKey(key) && isSettingSyncAllowed(key)) {
+      if (incoming.containsKey(key) &&
+          (Settings._scopes.contains(key) || isSettingSyncAllowed(key))) {
         validateSyncSetting(key, incoming[key]);
       }
     }
@@ -842,8 +861,10 @@ class Appdata with Init {
                 entry.key as String,
                 entry.value,
               );
-        Settings.validateValue(entry.key as String, value);
-        normalizedSettings[entry.key as String] = value;
+        final key = entry.key as String;
+        final local = Settings.syncValue(key, value);
+        Settings.validateValue(key, local);
+        normalizedSettings[key] = local;
       }
     }
 
@@ -1047,6 +1068,17 @@ class Settings with ChangeNotifier {
     'autoReadingImageWaitSeconds': 10,
     'autoReadingKeepScreenOn': true,
     'showImagePixelDimensions': false,
+    'srEnabled': false,
+    'srPreset': 'mangaLine',
+    'srEngine': 'waifu2x',
+    'srWaifu2xExecutable': '',
+    'srWaifu2xModels': '',
+    'srRealcuganExecutable': '',
+    'srRealcuganModels': '',
+    // App reads appdata during construction, so defaults must not read App.
+    'srCacheMiB': Platform.isWindows || Platform.isMacOS || Platform.isLinux
+        ? 512
+        : 256,
     'showChapterDividers': true,
     'readerMode': 'waterfallTopToBottom', // values of [ReaderMode]
     'autoReaderMode': false,
@@ -1131,7 +1163,67 @@ class Settings with ChangeNotifier {
   static dynamic _normalizeDisplayPreference(String key, dynamic value) =>
       key == 'showChapterDividers' && value is! bool ? true : value;
 
+  static const _scopes = {'deviceSpecificSettings', 'comicSpecificSettings'};
+  static const _readerEnhancement = {'srEnabled', 'srPreset'};
+  static final _enhancementKey = RegExp(r'^sr[A-Z]');
+
+  static void _validateReaderField(String key, dynamic value) {
+    if (key == 'enabled' && value is! bool) {
+      throw const FormatException('Invalid reader scope switch');
+    }
+    if (_readerEnhancement.contains(key)) {
+      validateValue(key, value);
+    } else if (appdataDefaultDisabledSyncFields.contains(key) ||
+        _enhancementKey.hasMatch(key)) {
+      throw FormatException('Not a reader override: $key');
+    }
+  }
+
+  // Preserve unrelated legacy fields and never mutate a live override map
+  // when projecting a sync snapshot.
+  static dynamic syncValue(String key, dynamic value, {bool strict = false}) {
+    if (!_scopes.contains(key)) return value;
+    if (value is! Map) {
+      if (strict) throw FormatException('Invalid reader settings: $key');
+      return <String, dynamic>{};
+    }
+    final result = <String, dynamic>{};
+    for (final row in value.entries) {
+      final fields = row.value;
+      if (row.key is! String ||
+          fields is! Map ||
+          (fields.containsKey('enabled') && fields['enabled'] is! bool) ||
+          fields.keys.any((field) => field is! String)) {
+        if (strict) {
+          throw FormatException('Invalid reader settings row in $key');
+        }
+        continue;
+      }
+      final clean = <String, dynamic>{};
+      for (final entry in fields.entries) {
+        final field = entry.key as String;
+        if (appdataDefaultDisabledSyncFields.contains(field) ||
+            (_enhancementKey.hasMatch(field) &&
+                !_readerEnhancement.contains(field))) {
+          continue;
+        }
+        if (_readerEnhancement.contains(field)) {
+          try {
+            validateValue(field, entry.value);
+          } on FormatException {
+            if (strict) rethrow;
+            continue;
+          }
+        }
+        clean[field] = entry.value;
+      }
+      result[row.key as String] = clean;
+    }
+    return result;
+  }
+
   static void validateValue(String key, Object? value) {
+    if (_scopes.contains(key)) syncValue(key, value, strict: true);
     if (!_defaults.containsKey(key)) {
       jsonEncode(value);
       return;
@@ -1173,6 +1265,18 @@ class Settings with ChangeNotifier {
         value,
         comments: key == 'blockedCommentWordRules',
       );
+    }
+    if ((key == 'srEngine' &&
+            !const {'waifu2x', 'realcugan'}.contains(value)) ||
+        (key == 'srPreset' &&
+            !const {
+              'mangaLine',
+              'colorWebtoon',
+              'legacyScan',
+            }.contains(value)) ||
+        (key == 'srCacheMiB' &&
+            (value is! int || value < 1 || value > 16384))) {
+      throw FormatException('Invalid enhancement setting "$key"');
     }
     if (key == 'searchHistoryDisplayMode' &&
         value != 'keywords' &&
@@ -1219,6 +1323,8 @@ class Settings with ChangeNotifier {
   }
 
   void operator []=(String key, dynamic value) {
+    if (_readerEnhancement.contains(key)) validateValue(key, value);
+    if (_scopes.contains(key)) value = syncValue(key, value);
     _data[key] = key == 'initialPage'
         ? normalizeStartupPage(value)
         : _normalizeDisplayPreference(key, value);
@@ -1239,10 +1345,17 @@ class Settings with ChangeNotifier {
   }
 
   void replaceAll(Map<String, dynamic> values) {
+    final normalized = <String, dynamic>{
+      for (final entry in values.entries)
+        entry.key: syncValue(entry.key, entry.value),
+    };
+    for (final key in _readerEnhancement) {
+      if (normalized.containsKey(key)) validateValue(key, normalized[key]);
+    }
     _readDefaults.clear();
     _data
       ..clear()
-      ..addAll(values);
+      ..addAll(normalized);
     if (_data.containsKey('initialPage')) {
       _data['initialPage'] = normalizeStartupPage(_data['initialPage']);
     }
@@ -1275,8 +1388,8 @@ class Settings with ChangeNotifier {
     if (comicId == null || sourceKey == null) {
       return false;
     }
-    return this['comicSpecificSettings']["$comicId@$sourceKey"]?["enabled"] ==
-        true;
+    final row = this['comicSpecificSettings']["$comicId@$sourceKey"];
+    return row is Map && row['enabled'] == true;
   }
 
   dynamic getReaderSetting(String comicId, String sourceKey, String key) {
@@ -1366,6 +1479,7 @@ class Settings with ChangeNotifier {
     String key,
     dynamic value,
   ) {
+    _validateReaderField(key, value);
     if (isComicSpecificSettingsEnabled(comicId, sourceKey)) {
       setReaderSetting(comicId!, sourceKey!, key, value);
     } else if (isDeviceSpecificSettingsEnabled()) {
@@ -1381,14 +1495,16 @@ class Settings with ChangeNotifier {
     String key,
     dynamic value,
   ) {
+    _validateReaderField(key, value);
     final records =
         _data.putIfAbsent(
               'comicSpecificSettings',
               () => this['comicSpecificSettings'],
             )
             as Map<String, dynamic>;
-    records.putIfAbsent("$comicId@$sourceKey", () => <String, dynamic>{})[key] =
-        value;
+    final scope = "$comicId@$sourceKey";
+    if (records[scope] is! Map) records[scope] = <String, dynamic>{};
+    records[scope][key] = value;
     notifyListeners();
   }
 
@@ -1406,7 +1522,8 @@ class Settings with ChangeNotifier {
     if (deviceId.isEmpty) {
       return false;
     }
-    return this['deviceSpecificSettings'][deviceId]?["enabled"] == true;
+    final row = this['deviceSpecificSettings'][deviceId];
+    return row is Map && row['enabled'] == true;
   }
 
   dynamic getDeviceReaderSetting(String key) {
@@ -1421,6 +1538,7 @@ class Settings with ChangeNotifier {
   }
 
   void setDeviceReaderSetting(String key, dynamic value) {
+    _validateReaderField(key, value);
     var deviceId = _getOrCreateDeviceId();
     final records =
         _data.putIfAbsent(
@@ -1428,7 +1546,8 @@ class Settings with ChangeNotifier {
               () => this['deviceSpecificSettings'],
             )
             as Map<String, dynamic>;
-    records.putIfAbsent(deviceId, () => <String, dynamic>{})[key] = value;
+    if (records[deviceId] is! Map) records[deviceId] = <String, dynamic>{};
+    records[deviceId][key] = value;
     notifyListeners();
   }
 

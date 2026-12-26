@@ -1,0 +1,435 @@
+import 'dart:async';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:image/image.dart' as img;
+import 'package:path/path.dart' as p;
+import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/log.dart';
+
+enum EnhancementMode {
+  off,
+  crisp,
+  ai2x;
+
+  int get scale => this == ai2x ? 2 : 1;
+}
+
+enum ComicPreset {
+  mangaLine(-1),
+  colorWebtoon(0),
+  legacyScan(1);
+
+  const ComicPreset(this.noise);
+  final int noise;
+}
+
+enum EnhancementIssue {
+  invalid,
+  animated,
+  tooLarge,
+  unsupported,
+  missingTool,
+  missingModel,
+  family,
+  preset,
+  texture,
+  sourceBudget,
+  reloadFailed,
+  hung,
+  timeout,
+  process,
+  output,
+  paused,
+  unavailable,
+  canceled,
+}
+
+const modelFamilies = {
+  'waifu2x': [
+    'models-cunet',
+    'models-upconv_7_anime_style_art_rgb',
+    'models-upconv_7_photo',
+  ],
+  'realcugan': ['models-se', 'models-pro', 'models-nose'],
+};
+
+({String stem, int noise}) modelWeight(
+  String engine,
+  String family,
+  ComicPreset preset,
+) {
+  if (modelFamilies[engine]?.contains(family) != true) {
+    throw EnhancementIssue.family;
+  }
+  final noise = preset.noise;
+  if (engine == 'waifu2x') {
+    return (
+      stem: noise < 0 ? 'scale2.0x_model' : 'noise${noise}_scale2.0x_model',
+      noise: noise,
+    );
+  }
+  // nihui/realcugan-ncnn-vulkan 20220728 maps -1 to conservative, 0 to no-denoise.
+  if (family == 'models-nose') {
+    if (preset != ComicPreset.mangaLine) throw EnhancementIssue.preset;
+    return (stem: 'up2x-no-denoise', noise: 0);
+  }
+  if (family == 'models-pro' && noise == 1) throw EnhancementIssue.preset;
+  return (
+    stem: switch (noise) {
+      -1 => 'up2x-conservative',
+      0 => 'up2x-no-denoise',
+      _ => 'up2x-denoise1x',
+    },
+    noise: noise,
+  );
+}
+
+int checkWeights(String engine, String models, ComicPreset preset) {
+  final weight = modelWeight(engine, p.basename(models), preset);
+  for (final suffix in ['.param', '.bin']) {
+    final path = p.join(models, weight.stem + suffix);
+    if (FileSystemEntity.typeSync(path, followLinks: false) !=
+            FileSystemEntityType.file ||
+        File(path).lengthSync() == 0) {
+      throw EnhancementIssue.missingModel;
+    }
+  }
+  return weight.noise;
+}
+
+class EnhancementCancellation {
+  void Function()? onHung;
+  final _done = Completer<void>();
+  bool get canceled => _done.isCompleted;
+  Future<void> get signal => _done.future;
+  void cancel() {
+    if (!canceled) _done.complete();
+  }
+
+  void check() {
+    if (canceled) throw EnhancementIssue.canceled;
+  }
+}
+
+abstract interface class ImageEnhancerBackend {
+  String get engine;
+  String get modelId;
+  Future<Uint8List> enhance(
+    Uint8List source,
+    ComicPreset preset,
+    EnhancementCancellation token,
+  );
+}
+
+class EnhancementLimits {
+  const EnhancementLimits({required this.lowMemory, required this.desktop});
+  final bool lowMemory;
+  final bool desktop;
+  int get maxPixels => (lowMemory ? 8 : 16) << 20;
+
+  EnhancementIssue? check(int width, int height, int frames, int scale) {
+    if (frames > 1) return EnhancementIssue.animated;
+    if (width <= 0 || height <= 0) return EnhancementIssue.invalid;
+    final side = desktop ? 16384 : 8192;
+    if (width * scale > side ||
+        height * scale > side ||
+        width * height * scale * scale > maxPixels) {
+      return EnhancementIssue.tooLarge;
+    }
+    return null;
+  }
+}
+
+typedef Dimensions = ({int width, int height});
+
+img.Image _oriented(img.Image frame) =>
+    frame.exif.imageIfd.hasOrientation && frame.exif.imageIfd.orientation != 1
+    ? img.bakeOrientation(frame)
+    : frame;
+
+/// A header check precedes even the full source decode. Validate the encoded
+/// payload too, so a damaged file never reaches an external program.
+img.Image decodeStill(Uint8List bytes, EnhancementLimits limits, int scale) {
+  try {
+    img.Decoder.defaultMaxPixels = limits.maxPixels;
+    final decoder = img.findDecoderForData(bytes);
+    final info = decoder?.startDecode(bytes);
+    if (decoder == null || info == null) throw EnhancementIssue.invalid;
+    final issue = limits.check(info.width, info.height, info.numFrames, scale);
+    if (issue != null) throw issue;
+    final frame = decoder.decodeFrame(0);
+    if (frame == null) throw EnhancementIssue.invalid;
+    final decoded = _oriented(frame);
+    final actual = limits.check(
+      decoded.width,
+      decoded.height,
+      decoded.numFrames,
+      scale,
+    );
+    if (actual != null) throw actual;
+    return decoded;
+  } on EnhancementIssue {
+    rethrow;
+  } catch (_) {
+    throw EnhancementIssue.invalid;
+  }
+}
+
+Future<Dimensions> inspectSource(
+  Uint8List bytes,
+  EnhancementLimits limits,
+  int scale,
+) => Isolate.run(() {
+  final frame = decodeStill(bytes, limits, scale);
+  return (width: frame.width * scale, height: frame.height * scale);
+});
+
+class CrispImageEnhancer implements ImageEnhancerBackend {
+  const CrispImageEnhancer();
+  @override
+  String get engine => 'crisp';
+  @override
+  String get modelId => 'edge-1';
+
+  @override
+  Future<Uint8List> enhance(
+    Uint8List source,
+    ComicPreset preset,
+    EnhancementCancellation token,
+  ) async {
+    token.check();
+    final bytes = await Isolate.run(() => _sharpen(source));
+    token.check();
+    return bytes;
+  }
+
+  static Uint8List _sharpen(Uint8List source) {
+    final frame = _oriented(
+      img.decodeImage(source, frame: 0)!,
+    ).convert(format: img.Format.uint8, numChannels: 4);
+    final pixels = frame.toUint8List();
+    final result = Uint8List.fromList(pixels);
+    final stride = frame.width * 4;
+    // Gate the whole neighbourhood on its highest channel gradient. Keep
+    // alpha, line art, screen tones and transparent boundaries intact.
+    for (var y = 1; y < frame.height - 1; y++) {
+      pixel:
+      for (var x = 1; x < frame.width - 1; x++) {
+        final i = y * stride + x * 4;
+        for (var c = i; c < i + 4; c++) {
+          final v = pixels[c];
+          if ((v - pixels[c - 4]).abs() > 36 ||
+              (v - pixels[c + 4]).abs() > 36 ||
+              (v - pixels[c - stride]).abs() > 36 ||
+              (v - pixels[c + stride]).abs() > 36) {
+            continue pixel;
+          }
+        }
+        for (var c = i; c < i + 3; c++) {
+          final detail =
+              4 * pixels[c] -
+              pixels[c - 4] -
+              pixels[c + 4] -
+              pixels[c - stride] -
+              pixels[c + stride];
+          result[c] = (pixels[c] + (detail / 8).round().clamp(-6, 6)).clamp(
+            0,
+            255,
+          );
+        }
+      }
+    }
+    return img.encodePng(
+      img.Image.fromBytes(
+        width: frame.width,
+        height: frame.height,
+        bytes: result.buffer,
+        numChannels: 4,
+      ),
+      level: 2,
+    );
+  }
+}
+
+class ExternalCliImageEnhancer implements ImageEnhancerBackend {
+  ExternalCliImageEnhancer({
+    required this.engine,
+    required this.executable,
+    required this.models,
+    required this.modelId,
+    this.timeout = const Duration(seconds: 45),
+    this.grace = const Duration(seconds: 3),
+    this.startProcess,
+    this.temporaryRoot,
+    this.deleteJob,
+  });
+
+  static Future<void>? _draining;
+  static bool get draining => _draining != null;
+  static Future<void>? get pendingCleanup => _draining;
+  static bool get supported => Abi.current() == Abi.windowsX64;
+  static Directory get root => Directory(p.join(App.cachePath, 'sr_tmp'));
+  static final Future<void> _initialized = _clean();
+  static Future<void> initialize() => _initialized;
+
+  static Future<void> _clean() async {
+    try {
+      if (await root.exists()) await root.delete(recursive: true);
+    } on FileSystemException {
+      // Another application instance may still have a file open.
+    }
+  }
+
+  @override
+  final String engine;
+  @override
+  final String modelId;
+  final String executable;
+  final String models;
+  final Duration timeout;
+  final Duration grace;
+
+  static Future<void> _consume(Stream<List<int>> stream) async {
+    try {
+      // Always drain both pipes to avoid blocking the child. Retain no bytes.
+      await for (final _ in stream) {}
+    } catch (error, stack) {
+      Log.error('Enhancement pipe', error, stack);
+    }
+  }
+
+  final Future<void> Function(Directory)? deleteJob;
+  Future<void> _remove(Directory dir) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (await dir.exists()) {
+          if (deleteJob != null) {
+            await deleteJob!(dir);
+          } else {
+            await dir.delete(recursive: true);
+          }
+        }
+        return;
+      } catch (error, stack) {
+        if (attempt == 2) {
+          Log.error('Enhancement cleanup', error, stack);
+        } else {
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+        }
+      }
+    }
+  }
+
+  final Directory? temporaryRoot;
+  final Future<Process> Function(String, List<String>)? startProcess;
+
+  static Future<Uint8List> _png(Uint8List bytes) => Isolate.run(
+    () => img.encodePng(_oriented(img.decodeImage(bytes, frame: 0)!), level: 2),
+  );
+
+  @override
+  Future<Uint8List> enhance(
+    Uint8List source,
+    ComicPreset preset,
+    EnhancementCancellation token,
+  ) async {
+    if (draining) throw EnhancementIssue.hung;
+    if (!supported && startProcess == null) throw EnhancementIssue.unsupported;
+    if (!p.isAbsolute(executable) ||
+        !executable.toLowerCase().endsWith('.exe') ||
+        !await File(executable).exists()) {
+      throw EnhancementIssue.missingTool;
+    }
+    if (models.isNotEmpty &&
+        (!p.isAbsolute(models) || !await Directory(models).exists())) {
+      throw EnhancementIssue.missingModel;
+    }
+    final noise = checkWeights(engine, models, preset);
+    if (temporaryRoot == null) await initialize();
+    token.check();
+    final folder = await (temporaryRoot ?? root).create(recursive: true);
+    final job = await folder.createTemp('page-');
+    var deferred = false;
+    try {
+      final input = File(p.join(job.path, 'source.png'));
+      final output = File(p.join(job.path, 'output.png'));
+      await input.writeAsBytes(await _png(source));
+      token.check();
+      final args = [
+        '-i',
+        input.path,
+        '-o',
+        output.path,
+        '-s',
+        '2',
+        '-n',
+        '$noise',
+        if (models.isNotEmpty) ...['-m', models],
+      ];
+      if (draining) throw EnhancementIssue.hung;
+      final process =
+          await (startProcess?.call(executable, args) ??
+              Process.start(
+                executable,
+                args,
+                workingDirectory: p.dirname(executable),
+                runInShell: false,
+              ));
+      final pipes = Future.wait([
+        _consume(process.stdout),
+        _consume(process.stderr),
+      ]);
+      Future<void> finish() async {
+        try {
+          await pipes.timeout(const Duration(seconds: 1));
+        } on TimeoutException catch (error, stack) {
+          Log.error('Enhancement pipe', error, stack);
+        }
+      }
+
+      int? exit;
+      try {
+        exit = await Future.any<int?>([
+          process.exitCode,
+          token.signal.then<int?>((_) => null),
+        ]).timeout(timeout, onTimeout: () => throw EnhancementIssue.timeout);
+        token.check();
+        if (exit != 0 || !await output.exists()) throw EnhancementIssue.process;
+        if (await output.length() > (96 << 20)) throw EnhancementIssue.output;
+        return await output.readAsBytes();
+      } finally {
+        if (exit == null) {
+          try {
+            process.kill();
+          } catch (error, stack) {
+            Log.error('Enhancement stop', error, stack);
+          }
+          final ended = process.exitCode.then<void>((_) {});
+          try {
+            await ended.timeout(grace);
+          } on TimeoutException {
+            deferred = true;
+            _draining = ended.then(
+              (_) async {
+                await finish();
+                await _remove(job);
+                _draining = null;
+              },
+              onError: (Object error, StackTrace stack) {
+                // Without a confirmed exit it is unsafe to start another CLI.
+                Log.error('Enhancement exit', error, stack);
+              },
+            );
+            token.onHung?.call();
+          }
+        }
+        if (!deferred) await finish();
+      }
+    } finally {
+      if (!deferred) await _remove(job);
+    }
+  }
+}
