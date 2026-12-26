@@ -103,6 +103,7 @@ int checkWeights(String engine, String models, ComicPreset preset) {
 class EnhancementCancellation {
   void Function()? onHung;
   void Function()? onInference;
+  Uint8List? _preparedWaifuPng;
   final _done = Completer<void>();
   bool get canceled => _done.isCompleted;
   Future<void> get signal => _done.future;
@@ -179,13 +180,59 @@ img.Image decodeStill(Uint8List bytes, EnhancementLimits limits, int scale) {
   }
 }
 
-Future<Dimensions> inspectSource(
+bool isOpaqueFrame(img.Image frame) {
+  if (!frame.hasAlpha) return true;
+  // Pixel.a resolves palette indices and gray+alpha. Compare at native depth.
+  final full = frame.maxChannelValue;
+  for (final pixel in frame) {
+    if (pixel.a != full) return false;
+  }
+  return true;
+}
+
+Uint8List _waifuPng(img.Image frame, bool opaque) {
+  // An opaque RGBA PNG still selects the CLI's alpha path. Expand indexed
+  // and grayscale pixels too, without carrying a palette or tRNS into RGB.
+  if (frame.format == img.Format.uint2 &&
+      !frame.hasPalette &&
+      frame.numChannels == 1) {
+    // image 4.13.1 converts uint2 to uint8 with a factor of 75, not 255 / 3.
+    final rgb = img.Image(width: frame.width, height: frame.height);
+    for (final pixel in frame) {
+      final gray = pixel.r.toInt() * 85;
+      rgb.setPixelRgb(pixel.x, pixel.y, gray, gray, gray);
+    }
+    frame = rgb;
+  } else if (opaque && (frame.hasPalette || frame.numChannels != 3)) {
+    frame = frame.convert(
+      format: frame.format == img.Format.uint16 && !frame.hasPalette
+          ? img.Format.uint16
+          : img.Format.uint8,
+      numChannels: 3,
+    );
+  }
+  return img.encodePng(frame, level: 2);
+}
+
+Future<({Dimensions size, bool requireOpaque, Uint8List? png})> inspectSource(
   Uint8List bytes,
   EnhancementLimits limits,
-  int scale,
-) => Isolate.run(() {
+  int scale, {
+  required bool waifu,
+  required bool preparePng,
+  int? textureBudget,
+}) => Isolate.run(() {
   final frame = decodeStill(bytes, limits, scale);
-  return (width: frame.width * scale, height: frame.height * scale);
+  final size = (width: frame.width * scale, height: frame.height * scale);
+  if (textureBudget != null && size.width * size.height * 4 > textureBudget) {
+    throw EnhancementIssue.texture;
+  }
+  final opaque = waifu && isOpaqueFrame(frame);
+  return (
+    size: size,
+    requireOpaque: opaque,
+    png: preparePng ? _waifuPng(frame, opaque) : null,
+  );
 });
 
 class CrispImageEnhancer implements ImageEnhancerBackend {
@@ -335,9 +382,28 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
   final Directory? temporaryRoot;
   final Future<Process> Function(String, List<String>)? startProcess;
 
-  static Future<Uint8List> _png(Uint8List bytes) => Isolate.run(
-    () => img.encodePng(_oriented(img.decodeImage(bytes, frame: 0)!), level: 2),
-  );
+  static Future<Uint8List> _png(Uint8List bytes, bool waifu) => Isolate.run(() {
+    final frame = _oriented(img.decodeImage(bytes, frame: 0)!);
+    return waifu
+        ? _waifuPng(frame, isOpaqueFrame(frame))
+        : img.encodePng(frame, level: 2);
+  });
+
+  // The job owns the prepared input. Dispatch through enhance so overrides
+  // still receive the original source and decide whether to run a CLI.
+  Future<Uint8List> enhancePrepared(
+    Uint8List source,
+    ComicPreset preset,
+    EnhancementCancellation token,
+    Uint8List png,
+  ) {
+    token._preparedWaifuPng = png;
+    try {
+      return enhance(source, preset, token);
+    } finally {
+      token._preparedWaifuPng = null;
+    }
+  }
 
   @override
   Future<Uint8List> enhance(
@@ -345,6 +411,7 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
     ComicPreset preset,
     EnhancementCancellation token,
   ) async {
+    final preparedPng = engine == 'waifu2x' ? token._preparedWaifuPng : null;
     if (draining) throw EnhancementIssue.hung;
     if (!supported && startProcess == null) throw EnhancementIssue.unsupported;
     if (!validExecutablePath(executable) || !await File(executable).exists()) {
@@ -363,7 +430,9 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
     try {
       final input = File(p.join(job.path, 'source.png'));
       final output = File(p.join(job.path, 'output.png'));
-      await input.writeAsBytes(await _png(source));
+      await input.writeAsBytes(
+        preparedPng ?? await _png(source, engine == 'waifu2x'),
+      );
       token.check();
       final args = [
         '-i',

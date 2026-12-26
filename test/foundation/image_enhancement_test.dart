@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -808,6 +809,234 @@ void main() {
       expect(await cache.size(), 0);
     },
   );
+
+  group('waifu2x PNG pipeline', () {
+    late ExternalCliImageEnhancer cli;
+    late Uint8List output;
+    final inputs = <Uint8List>[];
+
+    setUp(() {
+      inputs.clear();
+      final exe = File(p.join(temp.path, 'tool.exe'))..createSync();
+      final models = Directory(p.join(temp.path, 'models-cunet'))..createSync();
+      for (final ext in ['bin', 'param']) {
+        File(p.join(models.path, 'scale2.0x_model.$ext')).writeAsBytesSync([1]);
+      }
+      output = _png(32, 48);
+      cli = ExternalCliImageEnhancer(
+        engine: 'waifu2x',
+        executable: exe.path,
+        models: models.path,
+        modelId: 'local',
+        temporaryRoot: Directory(p.join(temp.path, 'sr_tmp')),
+        startProcess: (_, args) async {
+          inputs.add(await File(args[args.indexOf('-i') + 1]).readAsBytes());
+          await File(args[args.indexOf('-o') + 1]).writeAsBytes(output);
+          return _Process()..exit.complete(0);
+        },
+      );
+    });
+
+    Future<EnhancementResult> request(
+      Uint8List bytes, {
+      bool background = false,
+    }) => scheduler
+        .request(
+          bytes,
+          EnhancementMode.ai2x,
+          ComicPreset.mangaLine,
+          cli,
+          manual: !background,
+          background: background,
+        )
+        .result;
+
+    img.Image rgba(int w, int h) {
+      final image = img.Image(width: w, height: h, numChannels: 4);
+      for (final pixel in image) {
+        pixel.setRgba(17 + pixel.x, 90 + pixel.y, 211, 255);
+      }
+      return image;
+    }
+
+    test('opaque RGBA reaches the CLI as RGB with unchanged colors', () async {
+      final page = rgba(16, 24);
+      final encoded = img.encodePng(page);
+      expect(encoded[25], 6);
+      expect((await request(encoded)).status, EnhancementStatus.ready);
+      final decoder = img.PngDecoder()..startDecode(inputs.single);
+      expect(decoder.info.colorType, 2);
+      expect(decoder.info.palette, isNull);
+      expect(decoder.info.transparency, isNull);
+      final rgb = decoder.decodeFrame(0)!;
+      expect((rgb.width, rgb.height), (page.width, page.height));
+      expect(rgb.numChannels, 3);
+      for (final pixel in rgb) {
+        final original = page.getPixel(pixel.x, pixel.y);
+        expect(
+          (pixel.r, pixel.g, pixel.b),
+          (original.r, original.g, original.b),
+        );
+      }
+    });
+
+    test('2-bit grayscale reaches the CLI at full RGB8 range', () async {
+      final gray = img.Image(
+        width: 4,
+        height: 1,
+        format: img.Format.uint2,
+        numChannels: 1,
+      );
+      for (var x = 0; x < 4; x++) {
+        gray.setPixelR(x, 0, x);
+      }
+      final encoded = img.encodePng(gray);
+      expect(encoded[24], 2);
+      expect(encoded[25], 0);
+      final decoder = img.PngDecoder()..startDecode(encoded);
+      expect(decoder.info.palette, isNull);
+      expect(decoder.info.transparency, isNull);
+      expect(decoder.decodeFrame(0)!.map((p) => p.r), [0, 1, 2, 3]);
+
+      output = _png(8, 2);
+      expect((await request(encoded)).status, EnhancementStatus.ready);
+      final input = inputs.single;
+      expect(input[24], 8);
+      expect(input[25], 2);
+      final rgb = img.decodePng(input)!;
+      expect((rgb.width, rgb.height, rgb.numChannels), (4, 1, 3));
+      const expected = [0, 85, 170, 255];
+      expect(rgb.map((p) => p.r), expected);
+      expect(rgb.map((p) => p.g), expected);
+      expect(rgb.map((p) => p.b), expected);
+    });
+
+    test(
+      'transparent and translucent pixels keep their alpha and colors',
+      () async {
+        final page = rgba(16, 24)
+          ..setPixelRgba(0, 0, 30, 40, 50, 0)
+          ..setPixelRgba(15, 23, 60, 70, 80, 127);
+        output = img.encodePng(img.copyResize(page, width: 32, height: 48));
+        final result = await request(img.encodePng(page));
+        expect(result.status, EnhancementStatus.ready);
+        expect(result.bytes, output);
+        final input = img.decodePng(inputs.single)!;
+        expect(input.numChannels, 4);
+        expect(input.getBytes(), page.getBytes());
+        final restored = await scheduler
+            .restore(
+              result.key!,
+              result.dimensions!,
+              1 << 20,
+              backend: cli,
+              requireOpaque: result.requireOpaque,
+            )
+            .result;
+        expect(restored.bytes, output);
+      },
+    );
+
+    test(
+      'right and bottom gaps are rejected before delivery and caching',
+      () async {
+        final damaged = rgba(32, 48);
+        for (final pixel in damaged) {
+          if ((pixel.x >= 24) != (pixel.y >= 40)) {
+            pixel.a = 0;
+          }
+        }
+        expect(damaged.getPixel(31, 47).a, 255);
+        output = img.encodePng(damaged);
+        final failed = await request(source);
+        expect(failed.status, EnhancementStatus.failed);
+        expect(failed.issue, EnhancementIssue.output);
+        expect(failed.bytes, isNull);
+        expect(await cache.size(), 0);
+        final corrupt = output;
+        output = img.encodePng(rgba(32, 48));
+        final valid = await request(source);
+        expect(valid.status, EnhancementStatus.ready);
+        expect(valid.bytes, output);
+        expect(await cache.read(valid.key!), output);
+        await cache.write(valid.key!, corrupt, cache.writeEpoch);
+        final restored = await scheduler
+            .restore(
+              valid.key!,
+              valid.dimensions!,
+              1 << 20,
+              backend: cli,
+              requireOpaque: valid.requireOpaque,
+            )
+            .result;
+        expect(restored.bytes, isNull);
+        final retried = await request(source);
+        expect(retried.cached, isFalse);
+        expect(retried.bytes, output);
+        expect(inputs, hasLength(3));
+      },
+    );
+
+    test(
+      'only waifu2x abandons v2, prefetch and foreground share v3',
+      () async {
+        String key(
+          ImageEnhancerBackend engine,
+          EnhancementMode mode,
+          int version,
+        ) {
+          final options = jsonEncode([
+            mode.name,
+            engine.engine,
+            engine.modelId,
+            mode.scale,
+            ComicPreset.mangaLine.name,
+            version,
+          ]);
+          return sha256
+              .convert(utf8.encode('${sha256.convert(source)}:$options'))
+              .toString();
+        }
+
+        const ai = EnhancementMode.ai2x;
+        final old = key(cli, ai, 2);
+        final previous = img.encodePng(rgba(32, 48));
+        await cache.write(old, previous, cache.writeEpoch);
+        final warm = await request(source, background: true);
+        expect(warm.key, key(cli, ai, 3));
+        expect(warm.cached, isFalse);
+        expect(warm.requireOpaque, isTrue);
+        expect(warm.bytes, output);
+        expect(await cache.read(old), previous);
+        final hit = await request(source);
+        expect(hit.key, warm.key);
+        expect(hit.cached, isTrue);
+        expect(hit.bytes, output);
+        expect(inputs, hasLength(1));
+
+        final cugan = ExternalCliImageEnhancer(
+          engine: 'realcugan',
+          modelId: 'local',
+          executable: '',
+          models: '',
+        );
+        for (final (engine, mode, bytes)
+            in <(ImageEnhancerBackend, EnhancementMode, Uint8List)>[
+              (cugan, ai, previous),
+              (const CrispImageEnhancer(), EnhancementMode.crisp, source),
+            ]) {
+          final existing = key(engine, mode, 2);
+          await cache.write(existing, bytes, cache.writeEpoch);
+          final result = await scheduler
+              .request(source, mode, ComicPreset.mangaLine, engine)
+              .result;
+          expect(result.key, existing);
+          expect(result.cached, isTrue);
+          expect(result.bytes, bytes);
+        }
+      },
+    );
+  });
 
   for (final timeout in [true, false]) {
     test(

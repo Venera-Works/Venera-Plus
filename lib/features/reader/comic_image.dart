@@ -739,6 +739,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           saved.size,
           _textures.maxBytes,
           backend: selected is ExternalCliImageEnhancer ? selected : null,
+          requireOpaque: saved.requireOpaque,
         );
       } else {
         sub = scheduler.request(
@@ -778,6 +779,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           identity: identity,
           key: result.key!,
           size: result.dimensions!,
+          requireOpaque: result.requireOpaque,
         );
       }
       final image = await _textures.acquire(

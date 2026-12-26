@@ -357,6 +357,7 @@ class AutomaticEnhancement {
             ),
             key: result.key!,
             size: result.dimensions!,
+            requireOpaque: result.requireOpaque,
           );
         }
         _prefetch = null;

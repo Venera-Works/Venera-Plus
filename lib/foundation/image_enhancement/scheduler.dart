@@ -24,6 +24,7 @@ class EnhancementResult {
     this.issue,
     this.elapsedMs = 0,
     this.cached = false,
+    this.requireOpaque = false,
   });
   final EnhancementStatus status;
   final String? key;
@@ -32,6 +33,7 @@ class EnhancementResult {
   final EnhancementIssue? issue;
   final int elapsedMs;
   final bool cached;
+  final bool requireOpaque;
   static const canceled = EnhancementResult(
     EnhancementStatus.canceled,
     issue: EnhancementIssue.canceled,
@@ -84,6 +86,7 @@ class _Job {
   Uint8List get source => lease!.bytes;
   final ImageEnhancerBackend? backend;
   Dimensions? restoreSize;
+  bool requireOpaque = false;
   final ComicPreset preset;
   final int scale;
   final int epoch;
@@ -228,7 +231,7 @@ class ImageEnhancementScheduler {
       backend.modelId,
       mode.scale,
       preset.name,
-      2,
+      backend.engine == 'waifu2x' ? 3 : 2,
     ]);
     final suffix =
         ':${budget.maxPixels}:${budget.desktop}:$epoch:$textureBudget';
@@ -349,11 +352,14 @@ class ImageEnhancementScheduler {
   static Future<bool> _valid(
     Uint8List bytes,
     Dimensions expected,
-    EnhancementLimits limits,
-  ) => Isolate.run(() {
+    EnhancementLimits limits, {
+    required bool requireOpaque,
+  }) => Isolate.run(() {
     try {
       final image = decodeStill(bytes, limits, 1);
-      return image.width == expected.width && image.height == expected.height;
+      return image.width == expected.width &&
+          image.height == expected.height &&
+          (!requireOpaque || isOpaqueFrame(image));
     } catch (_) {
       return false;
     }
@@ -366,6 +372,7 @@ class ImageEnhancementScheduler {
     Dimensions size,
     int textureBudget, {
     ExternalCliImageEnhancer? backend,
+    bool? requireOpaque,
   }) {
     final sub = EnhancementSubscription();
     final budget =
@@ -377,10 +384,12 @@ class ImageEnhancementScheduler {
               (100 << 20),
         );
     final epoch = cache.writeEpoch;
+    final opaque = requireOpaque ?? (backend?.engine == 'waifu2x');
     final identity = jsonEncode([
       backend?.engine,
       backend?.modelId,
       backend?.isCurrent != null,
+      opaque,
     ]);
     final id =
         'restore:$key:$size:$textureBudget:${budget.maxPixels}:$epoch:$identity';
@@ -388,6 +397,7 @@ class ImageEnhancementScheduler {
       final next =
           _Job(key, null, backend, ComicPreset.mangaLine, 1, epoch, budget)
             ..restoreSize = size
+            ..requireOpaque = opaque
             ..textureBudget = textureBudget
             ..priority = 1;
       final at = _queue.indexWhere((entry) => entry.$1.priority == 0);
@@ -425,7 +435,13 @@ class ImageEnhancementScheduler {
       if (stale()) return missing;
       final bytes = await cache.read(job.key);
       if (bytes == null || stale()) return missing;
-      if (!await _valid(bytes, size, job.limits) || stale()) return missing;
+      final valid = await _valid(
+        bytes,
+        size,
+        job.limits,
+        requireOpaque: job.requireOpaque,
+      );
+      if (!valid || stale()) return missing;
       // A queued hit can outlive the resolved files. Verify once per shared
       // restore after reading/validating the image and before publishing it.
       final backend = job.backend;
@@ -448,6 +464,7 @@ class ImageEnhancementScheduler {
         bytes: bytes,
         dimensions: size,
         cached: true,
+        requireOpaque: job.requireOpaque,
       );
     } catch (_) {
       return missing;
@@ -466,31 +483,55 @@ class ImageEnhancementScheduler {
     };
     var running = false;
     try {
-      final dimensions = await inspectSource(job.source, job.limits, job.scale);
-      token.check();
-      if (job.textureBudget != null &&
-          dimensions.width * dimensions.height * 4 > job.textureBudget!) {
-        throw EnhancementIssue.texture;
+      final waifu = backend.engine == 'waifu2x';
+      Future<Uint8List?> readCache() async {
+        try {
+          return await cache.read(job.key);
+        } on FileSystemException {
+          return null;
+        }
       }
+
+      // On a waifu2x miss, encode during source inspection so we only decode
+      // the page once. Hits still validate against the processed source.
+      Uint8List? cached = waifu ? await readCache() : null;
+      token.check();
+      final (size: dimensions, :requireOpaque, :png) = await inspectSource(
+        job.source,
+        job.limits,
+        job.scale,
+        waifu: waifu,
+        preparePng:
+            waifu &&
+            backend is ExternalCliImageEnhancer &&
+            cached == null &&
+            (_failures[identity] ?? 0) < 3,
+        textureBudget: job.textureBudget,
+      );
+      token.check();
       EnhancementResult success(Uint8List data, bool hit) => EnhancementResult(
         EnhancementStatus.ready,
         key: job.key,
         bytes: data,
         dimensions: dimensions,
         cached: hit,
+        requireOpaque: requireOpaque,
         elapsedMs: watch.elapsedMilliseconds,
       );
-      try {
-        final cached = await cache.read(job.key);
-        if (cached != null && await _valid(cached, dimensions, job.limits)) {
-          if (backend is ExternalCliImageEnhancer) {
-            await backend.verifyIdentity();
-          }
-          token.check();
-          return success(cached, true);
+      if (!waifu) cached = await readCache();
+      token.check();
+      if (cached != null &&
+          await _valid(
+            cached,
+            dimensions,
+            job.limits,
+            requireOpaque: requireOpaque,
+          )) {
+        if (backend is ExternalCliImageEnhancer) {
+          await backend.verifyIdentity();
         }
-      } on FileSystemException {
-        // Storage is optional; a cache failure does not trip the backend.
+        token.check();
+        return success(cached, true);
       }
       token.check();
       if (_hung.contains(backend.engine)) throw EnhancementIssue.hung;
@@ -505,7 +546,9 @@ class ImageEnhancementScheduler {
       token.check();
       final Uint8List output;
       try {
-        output = await backend.enhance(job.source, job.preset, token);
+        output = backend is ExternalCliImageEnhancer && png != null
+            ? await backend.enhancePrepared(job.source, job.preset, token, png)
+            : await backend.enhance(job.source, job.preset, token);
       } finally {
         job.inferring = false;
         token.onInference = null;
@@ -518,7 +561,12 @@ class ImageEnhancementScheduler {
         await backend.verifyIdentity();
       }
       token.check();
-      if (!await _valid(output, dimensions, job.limits)) {
+      if (!await _valid(
+        output,
+        dimensions,
+        job.limits,
+        requireOpaque: requireOpaque,
+      )) {
         throw EnhancementIssue.output;
       }
       token.check();

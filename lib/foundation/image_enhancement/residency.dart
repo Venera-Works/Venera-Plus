@@ -8,7 +8,12 @@ import 'package:flutter/scheduler.dart';
 import 'backend.dart';
 
 typedef AiIdentity = (EnhancementMode, String, String, int, ComicPreset);
-typedef CachedAi = ({AiIdentity identity, String key, Dimensions size});
+typedef CachedAi = ({
+  AiIdentity identity,
+  String key,
+  Dimensions size,
+  bool requireOpaque,
+});
 
 /// Metadata belongs to one processed stream, never a URL or a page number.
 /// It may survive source eviction without retaining the stream or its pixels.
