@@ -182,6 +182,7 @@ class ReaderImagesState extends State<ReaderImages> {
 
   void load() async {
     if (inProgress) return;
+    reader.invalidateEnhancements();
     inProgress = true;
     error = null;
     _epubToken?.cancel();
@@ -515,6 +516,15 @@ class GalleryModeState extends State<_GalleryMode>
 
   GalleryPagePlan? _pagePlan;
   int _currentControllerIndex = 1;
+  GalleryImagePart? get currentEnhancementPart {
+    final index =
+        controller.positions.length == 1 &&
+            controller.position.hasContentDimensions
+        ? controller.page?.round() ?? _currentControllerIndex
+        : _currentControllerIndex;
+    return _pagePlan?.maybeDisplayPageAt(index - 1)?.part;
+  }
+
   bool _isUserPaging = false;
   String? _userPagingCommandId;
   int? _attachedChapter;
@@ -1366,6 +1376,7 @@ class GalleryModeState extends State<_GalleryMode>
               _userPagingCommandId = commandId;
             }
             _currentControllerIndex = i;
+            reader.refreshEnhancementPages();
             _schedulePreload();
             var shouldRefresh = false;
             if (i == 0) {
@@ -2035,6 +2046,21 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   ScrollController get scrollController => _scrollController!;
 
+  bool isActiveEnhancementPage(ComicImageState state) {
+    final controller = _scrollController;
+    if (_isNavigatingWaterfallLocation ||
+        _isRestoringPrependedSegmentPosition ||
+        controller == null ||
+        controller.positions.length != 1 ||
+        !state.activeForEnhancement) {
+      return false;
+    }
+    return identical(
+      Scrollable.maybeOf(state.context),
+      controller.position.context,
+    );
+  }
+
   double? _viewportTurnTarget;
   Future<void>? _viewportTurnAnimation;
 
@@ -2508,6 +2534,7 @@ class ContinuousModeState extends State<_ContinuousMode>
         SchedulerBinding.instance.addPostFrameCallback((_) {
           if (!_isCurrentWaterfallRequest(generation)) return;
           _isRestoringPrependedSegmentPosition = false;
+          reader.refreshEnhancementPages();
           _checkResumeImages();
         });
       });
@@ -2671,6 +2698,7 @@ class ContinuousModeState extends State<_ContinuousMode>
           }
         }
         _isNavigatingWaterfallLocation = false;
+        reader.refreshEnhancementPages();
       });
     });
   }
@@ -2722,6 +2750,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   }
 
   void onPositionChanged() {
+    reader.refreshEnhancementPages();
     _promoteVisibleImages();
     final positions = itemPositionsListener.itemPositions.value;
     if (positions.isEmpty ||
@@ -3066,6 +3095,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   }
 
   void onScroll() {
+    reader.refreshEnhancementPages();
     if (fingers == 0) return;
     if (prepareToPrevChapter) {
       jumpToNextChapter = false;
@@ -3170,6 +3200,7 @@ class ContinuousModeState extends State<_ContinuousMode>
           _scrollController!.removeListener(onScroll);
         }
         _scrollController = scrollController;
+        reader.refreshEnhancementPages();
         _scrollController!.addListener(onScroll);
       },
       itemCount: _flowItemCount,
@@ -3512,6 +3543,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   bool toChapter(int chapter, {bool toLastPage = false}) {
     _releaseResumePosition();
     if (!crossChapter) return false;
+    reader.invalidateEnhancements();
     _navigateToWaterfallChapter(chapter, toLastPage: toLastPage);
     return true;
   }
@@ -4215,6 +4247,8 @@ ReaderImageProvider _createImageProviderFromKey(
     reader.eid,
     page,
     chapter: reader.chapter,
+    settingSource: reader.type.sourceKey,
+    sourceTicket: reader.enhancementSources.ticket,
     enableResize: true,
     target: target ?? calculateReaderImageTargetFromContext(context, page),
   );
@@ -4233,6 +4267,8 @@ ReaderImageProvider _createImageProviderFromRef(
     imageRef.eid,
     imageRef.page,
     chapter: imageRef.chapter,
+    settingSource: reader.type.sourceKey,
+    sourceTicket: reader.enhancementSources.ticket,
     enableResize: true,
     target: target,
   );

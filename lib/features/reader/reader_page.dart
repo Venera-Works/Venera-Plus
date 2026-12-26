@@ -1,4 +1,9 @@
 import 'screen_awake.dart';
+import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'package:venera_plus/foundation/image_enhancement/scheduler.dart';
+import 'package:venera_plus/foundation/image_enhancement/residency.dart';
+import 'package:venera_plus/foundation/image_enhancement/models.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'system_bars.dart';
 import 'diagnostics_dialog.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
@@ -200,6 +205,172 @@ class ReaderState extends State<Reader>
   bool _toolbarOpen = false;
   bool _foreground = true;
   final diagnostics = ReaderDiagnostics();
+  final enhancementSources = ReaderSources();
+  final enhancementTextures = ReaderTextures();
+  final enhancementPages = <ComicImageState>{};
+  final enhancementPageChanges = FrameValue(0);
+  final visibleEnhancements = <EnhancementSlot, ComicImageState>{};
+
+  // Order determines the default selection. A replacement State for the same
+  // slot also needs a new status listener, even if its label did not change.
+  void _publishEnhancements(Map<EnhancementSlot, ComicImageState> next) {
+    if (visibleEnhancements.length == next.length) {
+      final old = visibleEnhancements.entries.iterator;
+      if (next.entries.every(
+        (entry) =>
+            old.moveNext() &&
+            old.current.key == entry.key &&
+            identical(old.current.value, entry.value),
+      )) {
+        return;
+      }
+    }
+    visibleEnhancements
+      ..clear()
+      ..addAll(next);
+    enhancementPageChanges.value++;
+  }
+
+  void detachEnhancementPage(ComicImageState page) {
+    enhancementPages.remove(page);
+    enhancementTextures.visible.remove(page);
+    if (visibleEnhancements.containsValue(page)) {
+      _publishEnhancements({
+        for (final entry in visibleEnhancements.entries)
+          if (!identical(entry.value, page)) entry.key: entry.value,
+      });
+    }
+    refreshEnhancementPages();
+  }
+
+  bool _refreshScheduled = false;
+  ImageEnhancementScheduler? _enhancements;
+  ImageEnhancementScheduler get enhancements =>
+      _enhancements ??= ImageEnhancementScheduler(sources: enhancementSources);
+  late ({
+    bool enabled,
+    Object? preset,
+    String engine,
+    String exe,
+    String models,
+  })
+  _configuration;
+
+  ({bool enabled, Object? preset, String engine, String exe, String models})
+  _readEnhancementConfiguration() {
+    final engine = appdata.settings['srEngine'] as String;
+    return (
+      enabled: readerSetting('srEnabled') == true,
+      preset: readerSetting('srPreset'),
+      engine: engine,
+      exe: appdata.settings[EnhancementModels.executableKey(engine)] as String,
+      models: appdata.settings[EnhancementModels.modelsKey(engine)] as String,
+    );
+  }
+
+  void _configurationChanged() {
+    final next = _readEnhancementConfiguration();
+    final old = _configuration;
+    if (next == old) return;
+    _configuration = next;
+    invalidateEnhancements(
+      configurationChanged:
+          old.engine != next.engine ||
+          old.models != next.models ||
+          old.exe != next.exe,
+    );
+    if (!next.enabled) {
+      enhancementSources.clear();
+      enhancementTextures.visible = {};
+    }
+    refreshEnhancementPages();
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) update();
+      });
+    } else if (mounted) {
+      update();
+    }
+  }
+
+  bool eligibleForEnhancement(ComicImageState page) {
+    if (isLoading ||
+        !_configuration.enabled ||
+        !page.activeForEnhancement ||
+        !page.hasSettledBase ||
+        page.slot == null) {
+      return false;
+    }
+    final controller = imageViewController;
+    if (controller is ContinuousModeState) {
+      return controller.mounted && controller.isActiveEnhancementPage(page);
+    }
+    return page.slot!.chapter == chapter;
+  }
+
+  void refreshEnhancementPages() {
+    if (_refreshScheduled || !mounted || !_configuration.enabled) return;
+    _refreshScheduled = true;
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
+      _refreshScheduled = false;
+      if (!mounted) return;
+      final areas = <ComicImageState, double>{};
+      for (final page in enhancementPages) {
+        if (!eligibleForEnhancement(page)) continue;
+        final area = page.visibleArea;
+        if (area > 0) areas[page] = area;
+      }
+      final pages = areas.keys.toList();
+      final controller = imageViewController;
+      final part =
+          pages.isNotEmpty &&
+              controller is GalleryModeState &&
+              controller.mounted
+          ? controller.currentEnhancementPart
+          : null;
+      final current = pages.isEmpty
+          ? null
+          : sourceImagePageForCurrentReaderPage();
+      int rank(ComicImageState state) {
+        final slot = state.slot!;
+        if (slot.chapter != chapter || slot.page != current) return 0;
+        return slot.part == part ? 2 : 1;
+      }
+
+      pages.sort((a, b) {
+        final priority = rank(b).compareTo(rank(a));
+        return priority != 0 ? priority : areas[b]!.compareTo(areas[a]!);
+      });
+      final next = <EnhancementSlot, ComicImageState>{};
+      for (final page in pages) {
+        next.putIfAbsent(page.slot!, () => page);
+      }
+      enhancementSources.visible = {
+        for (final page in pages) page.sourceIdentity,
+      };
+      enhancementTextures.visible = pages.toSet();
+      enhancementTextures.trim();
+      _publishEnhancements(next);
+    });
+    binding.ensureVisualUpdate();
+  }
+
+  void invalidateEnhancements({bool configurationChanged = false}) {
+    _enhancements?.invalidate(resetFailures: configurationChanged);
+    _publishEnhancements(const {});
+    for (final page in enhancementPages.toList()) {
+      page.resetEnhancement();
+    }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    enhancementSources.trim();
+    enhancementTextures.trim(pressure: true);
+  }
+
   int _diagnosticGeneration = 0;
 
   void stopDiagnostics(ReaderDiagnosticStop reason) {
@@ -577,6 +748,8 @@ class ReaderState extends State<Reader>
 
   @override
   void initState() {
+    _configuration = _readEnhancementConfiguration();
+    appdata.settings.addListener(_configurationChanged);
     focusNode.addListener(_onReaderFocusChanged);
     mode = ReaderMode.fromKey(
       appdata.settings.getReaderSetting(cid, type.sourceKey, 'readerMode'),
@@ -706,6 +879,9 @@ class ReaderState extends State<Reader>
     }
 
     super.initState();
+    if (ExternalCliImageEnhancer.supported && App.isInitialized) {
+      unawaited(ExternalCliImageEnhancer.initialize());
+    }
     final lifecycleState = WidgetsBinding.instance.lifecycleState;
     _systemBars.setForeground(
       lifecycleState == null || lifecycleState == AppLifecycleState.resumed,
@@ -952,6 +1128,11 @@ class ReaderState extends State<Reader>
     stopKeyboardPaging();
     focusNode.removeListener(_onReaderFocusChanged);
     resetPageAnimation();
+    _enhancements?.invalidate();
+    enhancementPageChanges.dispose();
+    appdata.settings.removeListener(_configurationChanged);
+    enhancementSources.dispose();
+    enhancementTextures.dispose();
     diagnostics.dispose();
     _catalogToken.cancel();
     chapterChanges.dispose();
@@ -984,10 +1165,12 @@ class ReaderState extends State<Reader>
   @override
   void onReaderContentLoading({bool keepImageViewController = false}) {
     if (!mounted) return;
+    isLoading = true;
+    invalidateEnhancements();
+    if (!keepImageViewController) enhancementSources.clear();
     super.onReaderContentLoading(
       keepImageViewController: keepImageViewController,
     );
-    isLoading = true;
     _readerContentReady = false;
     flushRemoteProgress();
     unawaited(_readingSession.pause());
@@ -996,6 +1179,7 @@ class ReaderState extends State<Reader>
   void onReaderContentReady() {
     if (!mounted) return;
     isLoading = false;
+    refreshEnhancementPages();
     _readerContentReady = images?.isNotEmpty ?? false;
     if (_readerContentReady) continueLocalEpubCatalog();
     if (_readerContentReady &&
@@ -1015,6 +1199,7 @@ class ReaderState extends State<Reader>
 
   @override
   void didChangeMetrics() {
+    refreshEnhancementPages();
     _systemBars.imeVisibilityChanged(View.of(context).viewInsets.bottom > 0);
   }
 

@@ -2,7 +2,27 @@
 
 本文档记录桌面端图片增强和超分功能的预研判断。它是实验设计和任务跟踪文档，不代表功能已经确定会进入正式版本。
 
-**状态（2026-11-15）：仍处于预研阶段。** 当前应用未接入本文设想的外部 AI 增强器、模型或增强队列。现有图片处理脚本、缩放和双页拆分属于阅读能力，不等于 AI 超分。以下方案和里程碑保留为候选设计，尚未作为已完成功能验收。
+**状态（阶段 0）** 单页对照原型默认关闭，实际画质和性能仍待评估。本文后半部分保留早期预研方案。
+
+## 使用单页对照原型
+
+1. 在阅读设置中开启「单页手动增强」。可按全局、设备或漫画设置开关和体裁预设。所有平台可试用清晰增强，AI 2× 仅在 Windows x64 开放。
+2. 若使用 AI，选择 waifu2x 或 Real-CUGAN，并指定可信的本机可执行文件。留空时，程序依次在应用数据目录的 `sr_models/<引擎名>/` 和 `sr_models/` 下查找 `waifu2x-ncnn-vulkan.exe` 或 `realcugan-ncnn-vulkan.exe`。引擎名使用小写 `waifu2x` 或 `realcugan`。工具的 DLL 请保留在原有位置。
+3. 选择与引擎匹配的模型族目录。自动查找会依次检查工具旁和上述目录。离线 ZIP 只能包含一个模型族的同名配对 `.bin` 和 `.param`，允许外层包装目录。请独立核实 SHA-256。压缩前后均不得超过 256 MiB，含目录最多 256 项，仅支持常规 ZIP 的存储或 Deflate 压缩。导入后使用 `sr_models/<摘要>/<模型族>/`，没有内置下载清单。
+
+   | 引擎和模型族 | 黑白线稿 | 彩漫 | 低清扫图 |
+   | --- | --- | --- | --- |
+   | [waifu2x](https://github.com/nihui/waifu2x-ncnn-vulkan/blob/master/src/main.cpp) 的 `models-cunet`、`models-upconv_7_anime_style_art_rgb`、`models-upconv_7_photo` | -1 · scale2.0x_model | 0 · noise0_scale2.0x_model | 1 · noise1_scale2.0x_model |
+   | [Real-CUGAN](https://github.com/nihui/realcugan-ncnn-vulkan/blob/20220728/src/main.cpp) 的 `models-se` | -1 · up2x-conservative | 0 · up2x-no-denoise | 1 · up2x-denoise1x |
+   | `models-pro` | -1 · up2x-conservative | 0 · up2x-no-denoise | 不支持 |
+   | `models-nose` | 0 · up2x-no-denoise | 不支持 | 不支持 |
+
+   表中数字为传给工具的 `-n`。启动前检查当前预设所需的文件对。工具和目录配置仅保存在本设备。
+
+4. 在阅读器底栏打开「页面超分与效果对照」，多页可见时先选页，再切换原图、清晰增强和 AI 2×。保持缩放和位置不变，对照网点、排线、彩色渐变、小字和老旧扫图。原图沿用阅读器的缩放重解码。若原图字节已经释放，请主动点击「重新加载本页并增强」，该操作会重新获取本页并执行图片脚本。
+5. 增强结果保存在缓存目录的 `sr_cache/`，可从存储设置单独清理。清理不会删除导入的模型。连续失败三次会暂停该引擎，切换工具或模型、重开阅读器可恢复。原图源数据按底层缓冲区去重，每会话最多 6 项、24 MiB。摘要计算、排队和执行中的源数据都占用同一额度，任务结束或取消时解除锁定。额度不足时先回收未锁定的离屏数据，仍不足则跳过新请求。增强纹理总量不超过 Flutter 图像缓存上限的四分之一。
+
+本阶段只处理手动选中的静态页。输出上限为 16 Mi 像素，低内存档为 8 Mi 像素。单边上限为桌面 16384 像素、移动端 8192 像素。跳过或失败时保留原图。原图保存和分享不受影响。
 
 当前阅读功能见[自动阅读与阅读信息](../user/automatic_reading.zh.md)和[条漫左右边距](../user/reader_width.zh.md)，扩展图片处理接口见 [JavaScript API](../api/js.zh.md#图片处理与排版约束)。
 

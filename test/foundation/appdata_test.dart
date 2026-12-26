@@ -25,6 +25,215 @@ void main() {
     }
   });
 
+  test(
+    'enhancement snapshot validation precedes replacement, scopes never export device paths',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('sr-snapshot-');
+      final settings = appdata.settings;
+      final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
+      final previousSearch = appdata.fullSearchHistory;
+      final previousEntries = List.of(appdata.searchHistoryEntries);
+      addTearDown(() async {
+        settings.replaceAll(previous);
+        appdata.setFullSearchHistory(previousSearch);
+        appdata.searchHistoryEntries
+          ..clear()
+          ..addAll(previousEntries);
+        App.dataPath = fallbackDataDir.path;
+        await directory.delete(recursive: true);
+      });
+      App.dataPath = directory.path;
+      const scope = 'comicSpecificSettings';
+      const book = 'book@local';
+      const local = [
+        'srEngine',
+        'srWaifu2xExecutable',
+        'srWaifu2xModels',
+        'srRealcuganExecutable',
+        'srRealcuganModels',
+        'srCacheMiB',
+      ];
+      settings.replaceAll({
+        'srEnabled': true,
+        'srPreset': 'legacyScan',
+        'cacheSize': 777,
+      });
+      await appdata.saveData(false);
+      final file = File(p.join(directory.path, 'appdata.json'));
+      final before = await file.readAsString();
+      for (final invalid in <String, dynamic>{
+        'srEnabled': 1,
+        'srPreset': 'invalid',
+      }.entries) {
+        expect(
+          () => settings.setReaderSetting(
+            'book',
+            'local',
+            invalid.key,
+            invalid.value,
+          ),
+          throwsFormatException,
+        );
+        expect(
+          () => settings.setDeviceReaderSetting(invalid.key, invalid.value),
+          throwsFormatException,
+        );
+        expect(
+          () => settings.setActiveReaderSetting(
+            'book',
+            'local',
+            invalid.key,
+            invalid.value,
+          ),
+          throwsFormatException,
+        );
+        expect(
+          () => appdata.applySyncSettingLeaf([
+            scope,
+            book,
+            invalid.key,
+          ], invalid.value),
+          throwsFormatException,
+        );
+        for (final incoming in <Map<String, dynamic>>[
+          {invalid.key: invalid.value},
+          {
+            scope: {
+              book: {invalid.key: invalid.value},
+            },
+          },
+        ]) {
+          expect(
+            () => appdata.validateSnapshotSettings(incoming),
+            throwsFormatException,
+          );
+          await expectLater(
+            appdata.syncData({
+              'settings': {'cacheSize': 222, ...incoming},
+            }),
+            throwsFormatException,
+          );
+          expect(settings['cacheSize'], 777);
+          expect(await file.readAsString(), before);
+        }
+      }
+      await appdata.loadDataForTesting(directory.path);
+      expect(settings['srPreset'], 'legacyScan');
+      expect(settings['srEnabled'], isTrue);
+      for (final field in local) {
+        expect(
+          () => settings.setReaderSetting('book', 'local', field, 'device'),
+          throwsFormatException,
+        );
+        expect(
+          () => settings.setDeviceReaderSetting(field, 'device'),
+          throwsFormatException,
+        );
+        appdata.applySyncSettingLeaf([scope, book, field], 'device');
+        expect(settings[scope][book], isNot(contains(field)));
+      }
+      await appdata.syncData({
+        'settings': <String, dynamic>{
+          scope: {
+            book: {
+              'enabled': true,
+              'srPreset': 'colorWebtoon',
+              'readerMode': 'galleryLeftToRight',
+              for (final field in local) field: 'device',
+            },
+          },
+        },
+      });
+      final row = settings[scope][book] as Map;
+      for (final field in local) {
+        expect(row.containsKey(field), isFalse);
+        row[field] = 'injected';
+      }
+      await appdata.saveData(false);
+      final projected = jsonDecode(
+        await File(p.join(directory.path, 'syncdata.json')).readAsString(),
+      )['settings'];
+      for (final map in [projected, appdata.exportSyncSettings()]) {
+        expect(map[scope][book]['srPreset'], 'colorWebtoon');
+        expect(map[scope][book]['readerMode'], 'galleryLeftToRight');
+        for (final field in local) {
+          expect(map[scope][book].containsKey(field), isFalse);
+        }
+      }
+      await appdata.loadDataForTesting(directory.path);
+      expect(
+        settings.getReaderSetting('book', 'local', 'srPreset'),
+        'colorWebtoon',
+      );
+      expect(settings[scope][book].containsKey('srEngine'), isFalse);
+    },
+  );
+
+  test(
+    'bad override rows are rejected on sync but cleaned selectively on local restart',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('reader-scopes-');
+      final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
+      final search = appdata.fullSearchHistory;
+      final entries = List.of(appdata.searchHistoryEntries);
+      addTearDown(() async {
+        appdata.settings.replaceAll(previous);
+        appdata.setFullSearchHistory(search);
+        appdata.searchHistoryEntries
+          ..clear()
+          ..addAll(entries);
+        await dir.delete(recursive: true);
+      });
+      final values = <String, dynamic>{'deviceId': 'bad', 'srEnabled': false};
+      for (final scope in ['comicSpecificSettings', 'deviceSpecificSettings']) {
+        for (final bad in <Object>[
+          'text',
+          [],
+          {'enabled': 'false'},
+        ]) {
+          expect(
+            () => appdata.validateSnapshotSettings({
+              scope: {'bad': bad},
+            }),
+            throwsFormatException,
+          );
+          expect(
+            () => appdata.applySyncSettingLeaf([scope, 'bad'], bad),
+            throwsFormatException,
+          );
+          expect(
+            () => appdata.applySyncSettingLeaf([scope, 'bad', 'enabled'], 1),
+            throwsFormatException,
+          );
+        }
+        values[scope] = {
+          'bad': 'text',
+          'bad@local': [],
+          'wrong': {'enabled': 3},
+          'valid@local': {'enabled': true, 'srEnabled': true},
+        };
+      }
+      await File(
+        p.join(dir.path, 'appdata.json'),
+      ).writeAsString(jsonEncode({'settings': values}));
+      await appdata.loadDataForTesting(dir.path);
+      final s = appdata.settings;
+      for (final scope in ['comicSpecificSettings', 'deviceSpecificSettings']) {
+        expect((s[scope] as Map).keys, ['valid@local']);
+      }
+      expect(s.isDeviceSpecificSettingsEnabled(), isFalse);
+      expect(s.getReaderSetting('bad', 'local', 'srEnabled'), isFalse);
+      expect(s.getReaderSetting('valid', 'local', 'srEnabled'), isTrue);
+      s['comicSpecificSettings']['bad@local'] = 'legacy';
+      s['deviceSpecificSettings']['bad'] = [];
+      expect(s.getReaderSetting('bad', 'local', 'srEnabled'), isFalse);
+      s.setEnabledDeviceSpecificSettings(true);
+      s.setEnabledComicSpecificSettings('bad', 'local', true);
+      expect(s.isDeviceSpecificSettingsEnabled(), isTrue);
+      expect(s.isComicSpecificSettingsEnabled('bad', 'local'), isTrue);
+    },
+  );
+
   test('章节交界提示偏好兼容旧备份并清洗无效值', () async {
     final directory = Directory.systemTemp.createTempSync('venera-display-');
     final previousSettings = Map<String, dynamic>.from(

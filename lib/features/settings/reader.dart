@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'enhancement.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/code.dart';
@@ -615,6 +617,54 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSettings: useDeviceSpecificSettings,
           ),
         ),
+        SettingPartTitle(
+          title: 'Compare page enhancements'.tl,
+          icon: Icons.auto_fix_high_outlined,
+        ),
+        SwitchListTile(
+          title: Text('Enable manual page enhancement'.tl),
+          subtitle: Text(
+            ExternalCliImageEnhancer.supported
+                ? 'Use the reader toolbar to compare the original, Crisp and AI 2×.'
+                      .tl
+                : 'Crisp is available. AI 2× requires Windows x64.'.tl,
+          ),
+          value: settingValue('srEnabled') == true,
+          onChanged: (value) {
+            appdata.settings.setActiveReaderSetting(
+              comicId,
+              sourceKey,
+              'srEnabled',
+              value,
+            );
+            appdata.saveData();
+            setState(() {});
+            widget.onChanged?.call('srEnabled');
+          },
+        ).toSliver(),
+        if (settingValue('srEnabled') == true &&
+            ExternalCliImageEnhancer.supported) ...[
+          SelectSetting(
+            title: 'Comic preset'.tl,
+            settingKey: 'srPreset',
+            optionTranslation: {
+              'mangaLine': 'Line art and screen tones'.tl,
+              'colorWebtoon': 'Color webtoons'.tl,
+              'legacyScan': 'Low-resolution scans'.tl,
+            },
+            comicId: isEnabledSpecificSettings ? comicId : null,
+            comicSource: isEnabledSpecificSettings ? sourceKey : null,
+            useDeviceSettings: useDeviceSpecificSettings,
+            onChanged: () {
+              setState(() {});
+              widget.onChanged?.call('srPreset');
+            },
+          ).toSliver(),
+          EnhancementToolSettings(
+            changed: widget.onChanged,
+            preset: ComicPreset.values.byName(settingValue('srPreset')),
+          ).toSliver(),
+        ],
         SettingPartTitle(title: 'Image'.tl, icon: Icons.image_outlined),
         SliderSetting(
           title: "Number of images preloaded".tl,
