@@ -114,9 +114,15 @@ class _IdleGallery extends Fake implements GalleryModeState {
   @override
   bool get mounted => true;
   @override
-  Object nextEnhancementSource(Iterable<EnhancementSlot> slots) {
+  Object nextEnhancementSource(Iterable<EnhancementSlot> slots) => target;
+
+  @override
+  Iterable<Object> nextEnhancementSources(
+    Iterable<EnhancementSlot> slots,
+    int count,
+  ) {
     observations.add(slots.toList());
-    return target;
+    return [target, 'later'].take(count);
   }
 
   @override
@@ -141,7 +147,11 @@ class _IdleReader extends Fake implements ReaderState {
   @override
   bool eligibleForEnhancement(ComicImageState page) => true;
   @override
-  String readerSetting(String key) => ComicPreset.mangaLine.name;
+  Object readerSetting(String key) => switch (key) {
+    'srPreset' => ComicPreset.mangaLine.name,
+    'preloadImageCount' => 1,
+    _ => throw ArgumentError.value(key, 'key'),
+  };
   @override
   String toString({Object? minLevel}) => 'idle reader';
 }
@@ -371,11 +381,10 @@ void main() {
         expect(pool.put('next', source), isTrue);
         await tester.pump(const Duration(milliseconds: 399));
         expect(reader.gallery.lookups, 1);
-        expect(reader.gallery.observations.single, [_current]);
         expect(pool.pinnedCount, 0);
         await tester.pump(const Duration(milliseconds: 1));
-        expect(reader.gallery.lookups, 2);
-        expect(reader.gallery.observations.last, [_current]);
+        expect(reader.gallery.lookups, 1);
+        expect(pool.pinnedCount, 1);
         late EnhancementCancellation token;
         await runWidgetIo(tester, () async {
           token = await backend.started.future;
