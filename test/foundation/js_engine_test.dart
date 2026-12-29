@@ -101,6 +101,37 @@ void main() {
     skip: _qjsAvailable() ? false : 'flutter_qjs native library is unavailable',
   );
 
+  test(
+    'QuickJS HtmlNode.toElement 可读取链接，文本和注释节点返回 null',
+    () async {
+      JsEngine.cacheJsInit(await File('assets/init.js').readAsBytes());
+      addTearDown(() => JsEngine().dispose());
+      await JsEngine().init();
+      final result = await JsEngine().runCode(r'''
+        (() => {
+          const doc = new HtmlDocument('<p>Text<a href="/book">Book</a><!--note--></p>');
+          try {
+            const [text, link, comment] = doc.querySelector('p').nodes;
+            const element = link.toElement();
+            return {
+              href: element?.attributes.href,
+              label: element?.text,
+              textIsNull: text.toElement() === null,
+              commentIsNull: comment.toElement() === null
+            };
+          } finally {
+            doc.dispose();
+          }
+        })()
+      ''');
+      expect(result['href'], '/book');
+      expect(result['label'], 'Book');
+      expect(result['textIsNull'], isTrue);
+      expect(result['commentIsNull'], isTrue);
+    },
+    skip: _qjsAvailable() ? false : 'flutter_qjs native library is unavailable',
+  );
+
   test('read-only source retry recognizes malformed JSON responses', () {
     expect(
       JsEngine.debugIsRetryableReadError(

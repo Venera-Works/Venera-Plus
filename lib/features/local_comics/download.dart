@@ -1246,7 +1246,8 @@ class ImagesDownloadTask extends DownloadTask with _TransferSpeedMixin {
         return true;
       }
       if (!published) {
-        manager.publishIncompleteTask(this);
+        await manager.publishDownloadedTask(this);
+        if (!_isCurrentRun(generation)) return true;
         published = true;
       }
       _publishOnly = false;

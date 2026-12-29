@@ -77,6 +77,8 @@ If you kept your local download directory across a reinstall or migration but lo
 2. Open **Library → Local Comics → Import → Restore local downloads**.
 3. VeneraPlus scans the directory and registers entries without copying files or modifying favorites (existing titles, folders occupied by active/paused download tasks, and partially cleaned canceled downloads are skipped automatically).
 
+When you download a multi-chapter comic as images, VeneraPlus saves `venera_chapters.json` in the comic's root folder. Copy this file along with the chapter folders to preserve chapter titles, groups and order. If the index is missing or unreadable, VeneraPlus uses folder names. The index only matches chapters present on disk and cannot restore deleted images.
+
 > [!TIP]
 > Changing **Storage path** in **Settings → Storage** pauses active downloads, copies your library to the new location, updates database references, and cleans up the old folder last. If interrupted, the migration resumes on the next launch.
 >
