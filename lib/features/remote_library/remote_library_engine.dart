@@ -20,6 +20,7 @@ import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/remote_library/remote_library_repository.dart';
 import 'package:venera_plus/features/search/library_search_query.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/file_system.dart'
     show validateFileNameComponent;
@@ -40,6 +41,7 @@ part 'remote_library_models.dart';
 part 'remote_library_scanner.dart';
 part 'remote_library_metadata.dart';
 part 'remote_library_source.dart';
+part 'remote_archive_transfer.dart';
 part 'remote_original_download.dart';
 part 'remote_epub_session.dart';
 
@@ -60,11 +62,14 @@ class _RemoteLibraryEngineState {
   final snapshotInFlight = <String, Future<_RemoteComicSnapshot>>{};
   final snapshotContexts = <String, RemoteReadContext>{};
   final archiveReaders = <String, RemoteRangeReader>{};
+  final reading = <String, _ArchiveReading>{};
+  final closingTransfers = <Future<void>>{};
   final archiveTokens = <CancelToken>{};
   final epubSessions = Expando<_EpubSession>();
   final epubReaders = Expando<RemoteRangeReader>();
   final changedEpubs = <String>{};
   final originalReaders = Expando<RemoteRangeReader>();
+  final originalBlocks = Expando<_ArchiveBlocks>();
   final missingCovers = <String, DateTime>{};
   final workVolumeLoads =
       <
@@ -138,6 +143,9 @@ class RemoteLibraryEngine {
   Timer? _directoryCacheTimer;
   Timer? _autoRefreshTimer;
   Dio? _imageDio;
+  Dio get _storageDio => _imageDio ??=
+      RemoteLibrarySource.archiveDioFactory?.call() ??
+      AppDio.forRemoteStorage();
   RemoteLibrarySort? _sort;
   RemoteReadScheduler? _cooldownScheduler;
   StreamSubscription<DateTime?>? _cooldownSubscription;
@@ -159,6 +167,25 @@ class RemoteLibraryEngine {
   List<RemoteLibraryMetadataPendingStatus> get metadataPendingStatuses =>
       _metadata.metadataPendingStatuses;
   Map<String, String> get failedRoots => Map.unmodifiable(_state.failedRoots);
+
+  /// 大段预读只和实际打开的阅读器同寿命，封面、目录检查不启动正文传输。
+  VoidCallback beginArchiveReading(String comicId) {
+    _ensureActive();
+    final reading = _state.reading.putIfAbsent(comicId, _ArchiveReading.new);
+    reading.users++;
+    return () {
+      if (--reading.users == 0 && identical(_state.reading[comicId], reading)) {
+        _state.reading.remove(comicId);
+        _stopReading(reading);
+      }
+    };
+  }
+
+  void _stopReading(_ArchiveReading reading) {
+    final done = reading.close();
+    _state.closingTransfers.add(done);
+    unawaited(done.whenComplete(() => _state.closingTransfers.remove(done)));
+  }
 
   Future<RemoteOriginalDownloadPlan> loadOriginalDownloadPlan(
     String comicId, {
@@ -663,6 +690,10 @@ class RemoteLibraryEngine {
   }
 
   void _clearMemoryCaches() {
+    for (final reading in _state.reading.values) {
+      _stopReading(reading);
+    }
+    _state.reading.clear();
     for (final token in _state.archiveTokens.toList()) {
       token.cancel('Remote Library closed');
     }
@@ -828,6 +859,7 @@ class RemoteLibraryEngine {
     await closingMetadata;
     await Future.wait([
       ?closingCooldown,
+      ..._state.closingTransfers,
       if (scanning != null) scanning.then<void>((_) {}),
       ..._state.statusLoads,
       ..._state.snapshotQueries,
@@ -2133,7 +2165,6 @@ class RemoteLibraryEngine {
     String? cacheKey,
     String? expectedETag,
     int? expectedModifiedAt,
-    bool originalDownload = false,
     bool refreshOnFirstLink = false,
   }) {
     final store = config.remoteStore;
@@ -2148,10 +2179,7 @@ class RemoteLibraryEngine {
           ? store.link(path, refresh: refreshOnFirstLink)
           : RemoteLink(url: config.fileUrl(path), headers: config.authHeaders),
       refreshLink: store == null ? null : () => store.link(path, refresh: true),
-      dio: originalDownload
-          ? (_imageDio ??=
-                RemoteLibrarySource.archiveDioFactory?.call() ?? AppDio())
-          : RemoteLibrarySource.archiveDioFactory?.call(),
+      dio: _storageDio,
     );
   }
 
@@ -2803,6 +2831,16 @@ class RemoteLibraryEngine {
     state.archiveTokens.add(token);
     try {
       final reader = _archiveReader(config, archive);
+      final priority = RemoteReadContext.current.priority;
+      final reading =
+          priority == RemoteReadPriority.foreground ||
+              priority == RemoteReadPriority.preload
+          ? state.reading[comicId]?.file(this, config, archive, reader)
+          : null;
+      // 非阅读器的独立渲染和封面只按需取原范围，不占用连续传输队列。
+      Future<Uint8List> read(int offset, int length) => reading == null
+          ? reader.read(offset, length, cancelToken: token)
+          : reading.read(offset, length, token);
       if (archive.isPdf) {
         final match = RegExp(
           r'^pdf:([1-9][0-9]*)$',
@@ -2813,8 +2851,7 @@ class RemoteLibraryEngine {
         }
         return await RemotePdfReader.renderPage(
           size: archive.size,
-          read: (offset, length) =>
-              reader.read(offset, length, cancelToken: token),
+          read: read,
           sourceName: 'remote-pdf:${archive.version}',
           pageNumber: page,
           expectedPageCount: archive.pdfPageCount,
@@ -2829,7 +2866,8 @@ class RemoteLibraryEngine {
       }
       return await archive.index!.readEntry(
         entry,
-        (offset, length) => reader.read(offset, length, cancelToken: token),
+        read,
+        prefetch: reading == null,
       );
     } on RemoteStorageException catch (error) {
       if (error.code == 'remote_file_changed' &&
@@ -3121,8 +3159,7 @@ class RemoteLibraryEngine {
     try {
       return await scheduler.run(() async {
         _ensureActive();
-        final dio = _imageDio ??=
-            RemoteLibrarySource.archiveDioFactory?.call() ?? AppDio();
+        final dio = _storageDio;
         var refreshed = false;
         while (true) {
           try {

@@ -575,8 +575,13 @@ class ReaderState extends State<Reader>
       !isLoading &&
       _isCurrentReaderRoute;
 
+  VoidCallback? _endArchiveReading;
+
   @override
   void initState() {
+    _endArchiveReading = RemoteLibraryEngines.forSearch(
+      sourceKey,
+    )?.beginArchiveReading(cid);
     focusNode.addListener(_onReaderFocusChanged);
     mode = ReaderMode.fromKey(
       appdata.settings.getReaderSetting(cid, type.sourceKey, 'readerMode'),
@@ -949,6 +954,7 @@ class ReaderState extends State<Reader>
 
   @override
   void dispose() {
+    _endArchiveReading?.call();
     stopKeyboardPaging();
     focusNode.removeListener(_onReaderFocusChanged);
     resetPageAnimation();

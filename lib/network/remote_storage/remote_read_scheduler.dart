@@ -141,6 +141,7 @@ class RemoteReadScheduler {
     Future<T> Function() action, {
     CancelToken? cancelToken,
     RemoteReadContext? context,
+    bool waitForActiveOnCancel = false,
   }) {
     if (cancelToken?.isCancelled == true) {
       return Future<T>.error(cancelToken!.cancelError!);
@@ -158,8 +159,10 @@ class RemoteReadScheduler {
     cancelToken?.whenCancel.then((error) {
       final current = reference.target;
       if (current == null || current.result.isCompleted) return;
-      current.cancel(error);
-      if (_queue.remove(current)) _schedulePump();
+      final queued = _queue.remove(current);
+      // 流式写入必须等已开始的回调退出，调用方才能安全关闭文件。
+      if (queued || !waitForActiveOnCancel) current.cancel(error);
+      if (queued) _schedulePump();
     });
     _schedulePump();
     return request.result.future;
