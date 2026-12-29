@@ -52,6 +52,32 @@ extension ReaderContext on BuildContext {
       findAncestorStateOfType<ReaderScaffoldState>()!;
 }
 
+class ReaderEntryLoading extends StatelessWidget {
+  const ReaderEntryLoading({
+    super.key,
+    this.child = const Center(child: CircularProgressIndicator()),
+  });
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          child,
+          const PositionedDirectional(
+            top: 4,
+            start: 8,
+            child: SafeArea(child: BackButton()),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class ReaderStatusFrame extends StatelessWidget {
   const ReaderStatusFrame({super.key, required this.child});
 
@@ -1072,9 +1098,7 @@ class ReaderState extends State<Reader>
       );
     }
     if (!_readingProgressResolutionComplete) {
-      return const ReaderStatusFrame(
-        child: Center(child: CircularProgressIndicator()),
-      );
+      return const ReaderEntryLoading();
     }
     if (_showProgressConflict) {
       return ReaderStatusFrame(
