@@ -31,11 +31,22 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/image_provider/reader_image.dart';
+
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/network/images.dart';
 import 'package:venera_plus/network/remote_storage/remote_read_scheduler.dart';
+
+int _readerPreloadImageCount(dynamic value) {
+  final count = switch (value) {
+    int number => number,
+    num number => number.toInt(),
+    String text => int.tryParse(text.trim()) ?? 0,
+    _ => 0,
+  };
+  return count < 0 ? 0 : count;
+}
 
 class ReaderImages extends StatefulWidget {
   const ReaderImages({super.key});
@@ -479,7 +490,8 @@ class GalleryModeState extends State<_GalleryMode>
         AutoReadingImageViewport {
   late PageController controller;
 
-  int get preCacheCount => reader.readerSetting('preloadImageCount');
+  int get preCacheCount =>
+      _readerPreloadImageCount(reader.readerSetting('preloadImageCount'));
 
   final _pool = GalleryPhotoViewControllerPool();
   final _preloader = ReaderImagePreloader();
@@ -520,6 +532,20 @@ class GalleryModeState extends State<_GalleryMode>
     final end = slots.fold<int>(0, (n, slot) => math.max(n, slot.page));
     if (end < 1 || end >= (reader.images?.length ?? 0)) return null;
     return _galleryImageProvider(end + 1, context).sourceIdentity;
+  }
+
+  Iterable<Object> nextEnhancementSources(
+    Iterable<EnhancementSlot> slots,
+    int count,
+  ) sync* {
+    final end = slots.fold<int>(0, (n, slot) => math.max(n, slot.page));
+    final total = reader.images?.length ?? 0;
+    for (var offset = 1; offset <= count; offset++) {
+      final page = end + offset;
+      if (page > 0 && page <= total) {
+        yield _galleryImageProvider(page, context).sourceIdentity;
+      }
+    }
   }
 
   GalleryImagePart? get currentEnhancementPart {
@@ -2072,6 +2098,26 @@ class ContinuousModeState extends State<_ContinuousMode>
         : _createImageProviderFromRef(ref, context).sourceIdentity;
   }
 
+  Iterable<Object> nextEnhancementSources(
+    Iterable<EnhancementSlot> slots,
+    int count,
+  ) sync* {
+    var end = 0;
+    for (final slot in slots) {
+      final index = _waterfallIndexOfChapterPage(
+        slot.chapter ?? reader.chapter,
+        slot.page,
+      );
+      if (index == null) return;
+      end = math.max(end, index);
+    }
+    for (var offset = 1; offset <= count; offset++) {
+      final ref = _imageRefAt(end + offset);
+      if (ref == null) return;
+      yield _createImageProviderFromRef(ref, context).sourceIdentity;
+    }
+  }
+
   bool isActiveEnhancementPage(ComicImageState state) {
     final controller = _scrollController;
     if (_isNavigatingWaterfallLocation ||
@@ -2114,7 +2160,8 @@ class ContinuousModeState extends State<_ContinuousMode>
   String? _nextSegmentError;
   String? _prevSegmentError;
 
-  int get preCacheCount => reader.readerSetting('preloadImageCount');
+  int get preCacheCount =>
+      _readerPreloadImageCount(reader.readerSetting('preloadImageCount'));
 
   var imageStates = <State<ComicImage>>{};
 

@@ -9,6 +9,16 @@ import 'comic_image.dart';
 import 'images.dart';
 import 'reader_page.dart';
 
+int _preloadImageCount(dynamic value) {
+  final count = switch (value) {
+    int number => number,
+    num number => number.toInt(),
+    String text => int.tryParse(text.trim()) ?? 0,
+    _ => 0,
+  };
+  return count < 0 ? 0 : count;
+}
+
 /// Only settled, visible slots participate. The normal reader owns every fetch.
 class AutomaticEnhancement {
   AutomaticEnhancement(this.reader);
@@ -21,7 +31,9 @@ class AutomaticEnhancement {
   Timer? _handoffExpiry;
   EnhancementSubscription? _prefetch;
   Object? _next;
-  Object? _attempted;
+  final _backgroundTargets = <Object>[];
+  final _attemptedBackground = <Object>{};
+  int? _backgroundPreloadCount;
   int _revision = 0;
   bool _disposed = false;
 
@@ -145,7 +157,9 @@ class AutomaticEnhancement {
     _idle = null;
     _prefetch?.cancel();
     _prefetch = null;
-    _attempted = _next = null;
+    _next = null;
+    _backgroundTargets.clear();
+    _attemptedBackground.clear();
   }
 
   void detached(ComicImageState page) {
@@ -273,7 +287,10 @@ class AutomaticEnhancement {
   }
 
   void sourceReady(Object key) {
-    if (key == _next) _scheduleIdle();
+    if (key == _next || _backgroundTargets.contains(key)) {
+      _attemptedBackground.remove(key);
+      _scheduleIdle();
+    }
     if (!enabled) return;
     for (final page in _seen.keys) {
       if (page.sourceIdentity == key &&
@@ -317,14 +334,47 @@ class AutomaticEnhancement {
 
   Future<void> _warmNext() async {
     final revision = _revision;
-    final key = _target();
+    final count = _preloadImageCount(reader.readerSetting('preloadImageCount'));
+    if (_backgroundPreloadCount != count) {
+      _backgroundPreloadCount = count;
+      _cancelPrefetch();
+      if (count <= 0) return;
+    }
+    if (count <= 0) return;
+    if (_backgroundTargets.isEmpty) {
+      final slots = reader.visibleEnhancements.keys;
+      final view = reader.imageViewController;
+      try {
+        final candidates = switch (view) {
+          GalleryModeState gallery when gallery.mounted =>
+            (gallery as dynamic).nextEnhancementSources(slots, count)
+                as Iterable<Object>,
+          ContinuousModeState flow when flow.mounted =>
+            (flow as dynamic).nextEnhancementSources(slots, count)
+                as Iterable<Object>,
+          _ => const <Object>[],
+        };
+        _backgroundTargets.addAll(candidates);
+      } on Object {
+        // Older or test-only view controllers expose only the single-target
+        // contract. They remain on the original idle behavior.
+        final fallback = _target();
+        if (fallback != null) _backgroundTargets.add(fallback);
+      }
+    }
+    Object? key;
+    for (final candidate in _backgroundTargets) {
+      if (!_attemptedBackground.contains(candidate) &&
+          reader.enhancementSources.read(candidate) != null) {
+        key = candidate;
+        break;
+      }
+    }
     _next = key;
-    if (key == null ||
-        _attempted == key ||
-        reader.enhancementSources.read(key) == null) {
+    if (key == null) {
       return;
     }
-    _attempted = key;
+    _attemptedBackground.add(key);
     try {
       final backend = await resolve();
       if (revision != _revision || !_idleAllowed || _next != key) return;
@@ -361,6 +411,7 @@ class AutomaticEnhancement {
           );
         }
         _prefetch = null;
+        _backgroundTargets.remove(key);
         _scheduleIdle();
       }
     } catch (_) {

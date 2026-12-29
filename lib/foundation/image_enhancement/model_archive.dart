@@ -13,13 +13,17 @@ const modelPackageLimit = 256 << 20;
 // Read the raw central records before any decoder can collapse duplicate
 // filenames or inflate data (including the bodies of symbolic links).
 class ModelArchive {
-  ModelArchive(Uint8List bytes, String engine) : this._(bytes, engine, false);
+  ModelArchive(Uint8List bytes, String engine)
+    : this._(bytes, engine, false, officialRoot: '');
 
   // Only the pinned upstream release can enter the executable extraction path.
   static const windowsPackage = 'waifu2x-ncnn-vulkan-20250915-windows';
   static const windowsLength = 35497352;
   static const windowsDigest =
       '7425be94b94e4c8f37a1e433ac0e0100c43790e2c37418f4b65d8235adfbdc87';
+  static const realcuganPackage = 'realcugan-ncnn-vulkan-20220728-windows';
+  static const realcuganDigest =
+      'c6e08d46c11704b1e3a1ada9ddd591cb5005f52f132136c8633ba25def400e01';
   static const program = 'waifu2x-ncnn-vulkan.exe';
   static const _cunet = 'models-cunet';
 
@@ -28,19 +32,40 @@ class ModelArchive {
         sha256.convert(bytes).toString() != windowsDigest) {
       throw const FormatException('Invalid waifu2x release');
     }
-    return ModelArchive._(bytes, 'waifu2x', true);
+    return ModelArchive._(bytes, 'waifu2x', true, officialRoot: windowsPackage);
   }
 
-  ModelArchive._(this.bytes, String engine, bool official)
-    : data = ByteData.sublistView(bytes) {
+  factory ModelArchive.realcuganWindowsRelease(Uint8List bytes) {
+    if (sha256.convert(bytes).toString() != realcuganDigest) {
+      throw const FormatException('Invalid Real-CUGAN release');
+    }
+    return ModelArchive._(
+      bytes,
+      'realcugan',
+      true,
+      officialRoot: realcuganPackage,
+    );
+  }
+
+  ModelArchive._(
+    this.bytes,
+    String engine,
+    bool official, {
+    required String officialRoot,
+  }) : data = ByteData.sublistView(bytes) {
     final requiredFiles = <String>{
-      if (official) ...[
+      if (official && engine == 'waifu2x') ...[
         program,
         'vcomp140.dll',
         'LICENSE',
         for (final preset in ComicPreset.values)
           for (final extension in ['param', 'bin'])
             '$_cunet/${modelWeight(engine, _cunet, preset).stem}.$extension',
+      ],
+      if (official && engine == 'realcugan') ...[
+        'realcugan-ncnn-vulkan.exe',
+        for (final family in ['models-se', 'models-pro', 'models-nose'])
+          for (final stem in _realStems(family)) family + '/' + stem,
       ],
     };
     if (!modelFamilies.containsKey(engine)) throw EnhancementIssue.family;
@@ -124,7 +149,7 @@ class ModelArchive {
         _invalid();
       }
       if (official) {
-        if (parts.first != windowsPackage) _invalid();
+        if (parts.first != officialRoot) _invalid();
         final relative = parts.skip(1).join('/');
         if (!dir && requiredFiles.remove(relative)) {
           if (length == 0) _invalid();
@@ -196,6 +221,20 @@ class ModelArchive {
   int _u32(int offset) => data.getUint32(offset, Endian.little);
   Never _invalid() =>
       throw const FormatException('Invalid or oversized model ZIP');
+
+  static Set<String> _realStems(String family) {
+    final presets = switch (family) {
+      'models-se' => ComicPreset.values,
+      'models-pro' => [ComicPreset.mangaLine, ComicPreset.colorWebtoon],
+      'models-nose' => [ComicPreset.mangaLine],
+      _ => const <ComicPreset>[],
+    };
+    return {
+      for (final preset in presets)
+        for (final extension in ['param', 'bin'])
+          modelWeight('realcugan', family, preset).stem + '.' + extension,
+    };
+  }
 
   void extract(Directory folder) {
     folder.createSync();

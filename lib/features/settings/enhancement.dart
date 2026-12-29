@@ -26,18 +26,21 @@ class WaifuSetup extends StatelessWidget {
   }) : _completion = completion;
   final Future<File> Function(CancelToken)? _completion;
   static final _active = ValueNotifier<CancelToken?>(null);
-  static const _key = 'srWaifu2xExecutable';
-  static bool get _available =>
-      appdata.settings['srEngine'] == 'waifu2x' &&
-      appdata.settings[_key] == '' &&
-      appdata.settings['srWaifu2xModels'] == '';
+  static String get _engine => appdata.settings['srEngine'] as String;
+  static String get _key => EnhancementModels.executableKey(_engine);
+  static bool get _available {
+    final engine = _engine;
+    return modelFamilies.containsKey(engine) &&
+        appdata.settings[_key] == '' &&
+        appdata.settings[EnhancementModels.modelsKey(engine)] == '';
+  }
 
-  static bool? _committed(String path) {
+  static bool? _committed(String path, String engine) {
     try {
       final primary = File(p.join(App.dataPath, 'appdata.json'));
       if (!primary.existsSync()) return false;
       final data = jsonDecode(primary.readAsStringSync());
-      return data['settings'][_key] == path;
+      return data['settings'][EnhancementModels.executableKey(engine)] == path;
     } catch (_) {
       // An unreadable primary is not evidence that the install is unreferenced.
       return null;
@@ -62,13 +65,14 @@ class WaifuSetup extends StatelessWidget {
     return false;
   }
 
-  static void _discardUnselected(File exe, int generation) {
+  static void _discardUnselected(File exe, int generation, String engine) {
     final parent = exe.parent;
     final root = EnhancementModels.local.root;
-    if (p.basename(exe.path) != 'waifu2x-ncnn-vulkan.exe' ||
+    final programName = '$engine-ncnn-vulkan.exe';
+    if (p.basename(exe.path) != programName ||
         !p.equals(parent.parent.path, root.path) ||
         !RegExp(
-          r'^waifu2x-20250915-[a-zA-Z0-9_]+$',
+          '^' + RegExp.escape(engine) + r'-[0-9]+-[a-zA-Z0-9_]+$',
         ).hasMatch(p.basename(parent.path)) ||
         generation != appdata.dataWriteGeneration ||
         _referencesDirectory(parent, appdata.settings)) {
@@ -101,6 +105,7 @@ class WaifuSetup extends StatelessWidget {
 
   Future<void> _install(BuildContext context) async {
     if (!_available || _active.value != null) return;
+    final engine = _engine;
     final token = CancelToken();
     _active.value = token;
     void guardSelection() {
@@ -112,12 +117,14 @@ class WaifuSetup extends StatelessWidget {
     final startedAt = appdata.dataWriteGeneration;
     int? beforeActivation;
     try {
-      final exe = await (_completion ?? EnhancementModels.local.installWaifu2x)(
-        token,
-      );
+      final exe =
+          await (_completion ??
+              (engine == 'realcugan'
+                  ? EnhancementModels.local.installRealcugan
+                  : EnhancementModels.local.installWaifu2x))(token);
       published = exe;
       if (!_available || token.isCancelled) {
-        if (_completion == null) _discardUnselected(exe, startedAt);
+        if (_completion == null) _discardUnselected(exe, startedAt, engine);
         return;
       }
       appdata.settings.removeListener(guardSelection);
@@ -128,7 +135,7 @@ class WaifuSetup extends StatelessWidget {
       await appdata.saveData(false);
     } catch (error, stack) {
       if (published != null) {
-        if (_committed(published.path) == true) {
+        if (_committed(published.path, engine) == true) {
           // saveData writes primary and projection independently. A failed
           // projection cannot roll back a durable device-local activation.
           Log.error('waifu2x settings projection', error, stack);
@@ -144,21 +151,22 @@ class WaifuSetup extends StatelessWidget {
           final correction = appdata.dataWriteGeneration + 1;
           try {
             await appdata.saveData(false);
-            if (_committed(published.path) == false && _completion == null) {
-              _discardUnselected(published, correction);
+            if (_committed(published.path, engine) == false &&
+                _completion == null) {
+              _discardUnselected(published, correction, engine);
             }
           } catch (repairError, repairStack) {
             Log.error('waifu2x rollback save', repairError, repairStack);
           }
         } else if (_completion == null && expected != null) {
-          _discardUnselected(published, expected);
+          _discardUnselected(published, expected, engine);
         }
       }
       if (!token.isCancelled && context.mounted) {
         context.showMessage(
           message: error is FormatException
               ? 'Package verification failed. Please retry.'.tl
-              : 'Could not set up waifu2x. Check your connection and storage, then retry.'
+              : 'Could not set up the selected AI tool. Check your connection and storage, then retry.'
                     .tl,
         );
       }
@@ -180,7 +188,9 @@ class WaifuSetup extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            'Official GitHub ZIP · 35.5 MB · waifu2x 20250915 + CUNet. Runs locally when enabled.'
+            (_engine == 'realcugan'
+                    ? 'Official GitHub ZIP · Real-CUGAN 20220728 with SE, Pro and Nose models. Runs locally when enabled.'
+                    : 'Official GitHub ZIP · 35.5 MB · waifu2x 20250915 + CUNet. Runs locally when enabled.')
                 .tl,
             textAlign: TextAlign.center,
             style: Theme.of(context).textTheme.bodySmall,
@@ -191,7 +201,9 @@ class WaifuSetup extends StatelessWidget {
             ),
             label: Text(
               active == null
-                  ? 'Download and set up waifu2x'.tl
+                  ? (_engine == 'realcugan'
+                        ? 'Download and set up Real-CUGAN'.tl
+                        : 'Download and set up waifu2x'.tl)
                   : 'Cancel download'.tl,
             ),
             onPressed: active == null

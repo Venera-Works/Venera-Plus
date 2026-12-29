@@ -396,10 +396,10 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
     ComicPreset preset,
     EnhancementCancellation token,
     Uint8List png,
-  ) {
+  ) async {
     token._preparedWaifuPng = png;
     try {
-      return enhance(source, preset, token);
+      return await enhance(source, preset, token);
     } finally {
       token._preparedWaifuPng = null;
     }

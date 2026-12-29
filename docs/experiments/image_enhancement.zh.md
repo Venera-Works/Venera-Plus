@@ -9,7 +9,7 @@
 1. 在阅读设置中打开「自动 AI 2× 超分」。沿用单漫、设备、全局的设置优先级，未开启过的用户默认关闭。Windows x64 上原有开启单页增强的用户也会自动处理可见页。其他平台仍可手动试用清晰增强。
 2. 选择本机工具。缺少工具时继续显示原图，不会自动下载或改用锐化。
 
-   - 在 Windows x64 选择 waifu2x，工具和模型路径均留空时，可在设置或阅读器底栏的对照面板点击「下载并配置 waifu2x」。从 [官方发布页](https://github.com/nihui/waifu2x-ncnn-vulkan/releases/tag/20250915) 下载 Windows ZIP（35,497,352 字节），可取消，失败可重试。仅在大小和 SHA-256 `7425be94b94e4c8f37a1e433ac0e0100c43790e2c37418f4b65d8235adfbdc87` 匹配后，按[上游打包脚本](https://github.com/nihui/waifu2x-ncnn-vulkan/blob/20250915/.github/workflows/release.yml)的目录结构提取程序、`vcomp140.dll`、许可证及 CUNet 三档 2× 权重。程序保存在应用数据目录 `sr_models/` 的独立子目录，启用后在本机执行。配置完成自动接续阅读，不上传漫画。
+   - 在 Windows x64 选择 waifu2x 或 Real-CUGAN，工具和模型路径均留空时，可在设置或阅读器底栏的对照面板点击对应的下载按钮。waifu2x 使用 20250915 Windows ZIP（35,497,352 字节），SHA-256 为 7425be94b94e4c8f37a1e433ac0e0100c43790e2c37418f4b65d8235adfbdc87。Real-CUGAN 使用上游 20220728 Windows ZIP，SHA-256 为 c6e08d46c11704b1e3a1ada9ddd591cb5005f52f132136c8633ba25def400e01，包内包含 models-se、models-pro 和 models-nose。两者均可取消，失败可重试，摘要校验通过后才按官方目录结构提取。程序和模型保存在应用数据目录 sr_models/ 的独立子目录，启用后在本机执行。配置完成自动接续阅读，不上传漫画。
    - 也可指定可信的 waifu2x 或 Real-CUGAN 可执行文件。留空时依次在 `sr_models/<引擎名>/` 和 `sr_models/` 查找 `waifu2x-ncnn-vulkan.exe` 或 `realcugan-ncnn-vulkan.exe`。引擎名使用小写 `waifu2x` 或 `realcugan`，请保留工具旁的 DLL。手选路径不会被自动安装覆盖。
 
 3. 选择与引擎匹配的模型族目录。自动查找会依次检查工具旁和上述目录。离线 ZIP 只能包含一个模型族的同名配对 `.bin` 和 `.param`，允许外层包装目录。请独立核实 SHA-256。压缩前后均不得超过 256 MiB，含目录最多 256 项，仅支持常规 ZIP 的存储或 Deflate 压缩。导入后使用 `sr_models/<摘要>/<模型族>/`，该入口不能安装程序。

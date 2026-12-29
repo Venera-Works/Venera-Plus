@@ -198,6 +198,64 @@ class EnhancementModels {
     }
   }
 
+  Future<File> installRealcugan(CancelToken token) async {
+    if (!ExternalCliImageEnhancer.supported) {
+      throw EnhancementIssue.unsupported;
+    }
+    await root.create(recursive: true);
+    final staging = await root.createTemp('.realcugan-');
+    final directory = staging.path;
+    final target = p.join(
+      root.path,
+      'realcugan-20220728-' + p.basename(directory).split('-').last,
+    );
+    try {
+      final file = await EnhancementModels(staging).download(
+        Uri.https(
+          'github.com',
+          '/nihui/realcugan-ncnn-vulkan/releases/download/20220728/' +
+              ModelArchive.realcuganPackage +
+              '.zip',
+        ),
+        ModelArchive.realcuganDigest,
+        token,
+      );
+      token.checkModelDownload();
+      final extracted = p.join(directory, 'verified');
+      await Isolate.run(() => _extractRealcugan(file.path, extracted));
+      token.checkModelDownload();
+      if (FileSystemEntity.typeSync(target, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw const FileSystemException('Install location exists');
+      }
+      Directory(extracted).renameSync(target);
+      return File(p.join(target, 'realcugan-ncnn-vulkan.exe'));
+    } finally {
+      try {
+        await staging.delete(recursive: true);
+      } on FileSystemException catch (error, stack) {
+        Log.error('Enhancement staging cleanup', error, stack);
+      }
+    }
+  }
+
+  static void _extractRealcugan(String path, String destination) {
+    final archive = ModelArchive.realcuganWindowsRelease(
+      File(path).readAsBytesSync(),
+    );
+    archive.extract(Directory(destination));
+    for (final family in ['models-se', 'models-pro', 'models-nose']) {
+      final presets = switch (family) {
+        'models-se' => ComicPreset.values,
+        'models-pro' => [ComicPreset.mangaLine, ComicPreset.colorWebtoon],
+        _ => [ComicPreset.mangaLine],
+      };
+      for (final preset in presets) {
+        checkWeights('realcugan', p.join(destination, family), preset);
+      }
+    }
+  }
+
   static void _extractWindows(String path, String destination) {
     final file = File(path);
     if (file.lengthSync() != ModelArchive.windowsLength) {
