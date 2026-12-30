@@ -106,6 +106,7 @@ class _SyncSettingsState extends State<SyncSettings> {
         await importPicaData(copy);
       } else {
         await importAppData(copy);
+        _sync.onDataChanged();
       }
       message = 'Import complete'.tl;
     } catch (error, stack) {

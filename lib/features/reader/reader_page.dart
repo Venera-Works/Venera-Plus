@@ -1001,6 +1001,7 @@ class ReaderState extends State<Reader>
       () async {
         await _readingSession.dispose();
         await HistoryManager().flushReadingProgress(id: cid, type: type);
+        await ReadingSessionTracker.onReaderClosed?.call();
       }().catchError((Object error, StackTrace stackTrace) {
         Log.error('Reader', 'Failed to finish reading: $error', stackTrace);
       }),

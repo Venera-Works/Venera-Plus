@@ -304,6 +304,7 @@ void configureHistoryReadingProgressCatalogResolver(
 
 VoidCallback? _historyDataChangedHandler;
 VoidCallback? _historyDataPendingHandler;
+VoidCallback? _pendingHistoryCommitHandler;
 
 /// Covers durable history, reading-time and image-favorite changes in history.db.
 void configureHistoryDataChangedHandler(VoidCallback? handler) {
@@ -312,14 +313,18 @@ void configureHistoryDataChangedHandler(VoidCallback? handler) {
 
 /// Notifies synchronization that a local history edit exists before its
 /// delayed database write completes.
-void configureHistoryDataPendingHandler(VoidCallback? handler) {
+void configureHistoryDataPendingHandler(
+  VoidCallback? handler, {
+  VoidCallback? committedHandler,
+}) {
   _historyDataPendingHandler = handler;
+  _pendingHistoryCommitHandler = committedHandler ?? handler;
 }
 
 // The same sync listener can subscribe to both stages. A database flush
 // must not count a page turn a second time during snapshot export.
 void _notifyReadingWriteCommitted() {
-  if (_historyDataChangedHandler != _historyDataPendingHandler) {
+  if (_historyDataChangedHandler != _pendingHistoryCommitHandler) {
     notifyHistoryDataChanged();
   }
 }

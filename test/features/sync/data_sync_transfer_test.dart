@@ -441,7 +441,9 @@ void main() {
     () async {
       bindWebDav();
       final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
-      rpc.files.add('/sync/$day-1.venera');
+      for (var version = 1; version <= 10; version++) {
+        rpc.files.add('/sync/$day-$version.venera');
+      }
       final result = await DataSync().uploadData();
       expect(result.success, isTrue, reason: result.errorMessage);
       expect(rpc.createConditions, ['*']);
@@ -549,7 +551,7 @@ void main() {
     () async {
       useConditionalWebDav();
       for (var day = 1; day <= 12; day++) {
-        rpc.files.add('/sync/$day-1.venera');
+        rpc.files.add('/sync/$day-$day.venera');
       }
 
       final result = await DataSync().uploadData();
@@ -560,44 +562,34 @@ void main() {
         rpc.deleted,
         containsAll([
           '/sync/1-1.venera',
-          '/sync/2-1.venera',
-          '/sync/3-1.venera',
+          '/sync/2-2.venera',
+          '/sync/3-3.venera',
         ]),
       );
     },
   );
 
-  test(
-    'WebDAV upload removes prior same-day snapshots before count cleanup',
-    () async {
-      useConditionalWebDav();
-      final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
-      // The next upload must have a distinct name so the retention code can
-      // protect it while removing all older snapshots from the same day.
-      appdata.settings['dataVersion'] = 3;
-      rpc.files.addAll([
-        '/sync/$day-1.venera',
-        '/sync/$day-2.venera',
-        '/sync/$day-3.venera',
-        for (var oldDay = 1; oldDay <= 9; oldDay++) '/sync/$oldDay-1.venera',
-      ]);
+  test('清理按版本保留最近十份，同日快照与更早的同版分支不被误删', () async {
+    useConditionalWebDav();
+    final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
+    rpc.files.addAll([
+      '/sync/1-1.venera',
+      '/sync/2-1-peer.venera',
+      for (var version = 2; version <= 12; version++)
+        '/sync/$day-$version.venera',
+    ]);
 
-      final result = await DataSync().uploadData();
+    final result = await DataSync().uploadData();
 
-      expect(result.success, isTrue);
-      expect(rpc.snapshotPaths, hasLength(10));
-      expect(rpc.uploaded.single, startsWith('/sync/$day-4-'));
-      expect(rpc.snapshotPaths, contains(rpc.uploaded.single));
-      expect(
-        rpc.deleted,
-        containsAll([
-          '/sync/$day-1.venera',
-          '/sync/$day-2.venera',
-          '/sync/$day-3.venera',
-        ]),
-      );
-    },
-  );
+    expect(result.success, isTrue);
+    expect(rpc.snapshotPaths, hasLength(12));
+    expect(rpc.uploaded.single, startsWith('/sync/$day-13-'));
+    expect(rpc.snapshotPaths, contains(rpc.uploaded.single));
+    expect(
+      rpc.deleted,
+      unorderedEquals(['/sync/$day-2.venera', '/sync/$day-3.venera']),
+    );
+  });
 
   test('failed cloud upload preserves every existing snapshot', () async {
     rpc.files.addAll(['/sync/1-1.venera', '/sync/2-1.venera']);
@@ -623,13 +615,16 @@ void main() {
     var now = DateTime(2026, 11, 17, 12);
     DataSync.debugNow = () => now;
     final sync = DataSync();
+    for (var version = 1; version <= 9; version++) {
+      rpc.files.add('/sync/1-$version.venera');
+    }
     expect((await sync.uploadData()).success, isTrue);
     expect((await sync.uploadData()).success, isTrue);
-    expect(rpc.snapshotPaths, hasLength(2));
+    expect(rpc.snapshotPaths, hasLength(11));
     expect(rpc.deleted, isEmpty);
     now = now.add(const Duration(minutes: 15));
     expect((await sync.uploadData()).success, isTrue);
-    expect(rpc.snapshotPaths, hasLength(1));
+    expect(rpc.snapshotPaths, hasLength(10));
     expect(rpc.deleted, hasLength(2));
     expect(rpc.listed, List.filled(6, '/sync/'));
   });
@@ -639,15 +634,19 @@ void main() {
     final now = DateTime(2026, 11, 17, 12);
     DataSync.debugNow = () => now;
     final sync = DataSync();
-    expect((await sync.uploadData()).success, isTrue);
     final day = now.millisecondsSinceEpoch ~/ 86400000;
     rpc.files.addAll([
-      for (var version = 2; version <= 19; version++)
+      for (var version = 1; version <= 9; version++)
         '/sync/$day-$version.venera',
     ]);
+    for (var version = 10; version <= 19; version++) {
+      expect((await sync.uploadData()).success, isTrue);
+    }
+    expect(rpc.snapshotPaths, hasLength(19));
+    expect(rpc.deleted, isEmpty);
     expect((await sync.uploadData()).success, isTrue);
-    expect(rpc.snapshotPaths, hasLength(1));
-    expect(rpc.deleted, hasLength(19));
+    expect(rpc.snapshotPaths, hasLength(10));
+    expect(rpc.deleted, hasLength(10));
   });
 
   test('cloud download selects version ten after version nine', () async {
@@ -1554,6 +1553,9 @@ void main() {
             final day = now.millisecondsSinceEpoch ~/ 86400000;
             final old = '/sync/$day-1.venera';
             rpc.files.add(old);
+            for (var version = 2; version <= 10; version++) {
+              rpc.files.add('/sync/$day-$version.venera');
+            }
             expect((await sync.uploadData()).success, isTrue);
             final common = rpc.uploaded.single;
             final before = appdata.implicitData['webdavLastBackup'];
@@ -1569,7 +1571,7 @@ void main() {
             final baseline = appdata.implicitData['webdavLastBackup'];
             expect(baseline['name'], latest.split('/').last);
             expect(baseline['target'], before['target']);
-            expect(appdata.settings['dataVersion'], 3);
+            expect(appdata.settings['dataVersion'], 12);
             expect(sync.hasPendingChanges, isFalse);
             expect(sync.pauseReason, isNull);
             expect(sync.lastError, isNull);
@@ -1577,7 +1579,7 @@ void main() {
             expect(rpc.files, containsAll([old, common, latest]));
             expect(
               rpc.deleteAttempts,
-              reason == 'failed' ? [old, old] : isEmpty,
+              reason == 'failed' ? [old, '/sync/$day-2.venera'] : isEmpty,
             );
             final checks = rpc.listed.length;
             expect((await sync.downloadData(force: false)).success, isTrue);
@@ -1598,7 +1600,9 @@ void main() {
             'baseline is durable before DELETE and edits during cleanup remain pending',
             () async {
               final day = DateTime.now().millisecondsSinceEpoch ~/ 86400000;
-              rpc.files.add('/sync/$day-1.venera');
+              for (var version = 1; version <= 10; version++) {
+                rpc.files.add('/sync/$day-$version.venera');
+              }
               sync.onDataChanged();
               Map? committed;
               rpc.onDelete = () {
@@ -1728,6 +1732,22 @@ void main() {
             expect(sync.pauseReason, isNull);
           },
         );
+
+        test('临时空列表会重新确认，找回共同快照后不暂停或覆盖本地', () async {
+          rpc.files.add('/sync/1-7.venera');
+          rpc.downloadContent = jsonEncode({
+            'dataVersion': 7,
+            'cacheSize': 512,
+          });
+          expect((await sync.downloadData()).success, isTrue);
+          final count = rpc.listed.length;
+          rpc.emptyNextList = true;
+          expect((await sync.downloadData(force: false)).success, isTrue);
+          expect(rpc.listed.length, count + 2);
+          expect(sync.pauseReason, isNull);
+          expect(rpc.downloaded, hasLength(1));
+          expect(rpc.uploaded, isEmpty);
+        });
 
         for (final missing in ['empty', 'replaced', 'newer', 'fork']) {
           test('automatic checks pause for a $missing baseline', () async {
@@ -2159,6 +2179,7 @@ class _SyncRpc implements OpenListRpcClient {
     'disabled': false,
   };
   final listed = <String>[];
+  bool emptyNextList = false;
   final requestedPaths = <String>[];
   final files = <String>{};
   final contents = <String, String>{};
@@ -2241,6 +2262,12 @@ class _SyncRpc implements OpenListRpcClient {
       case 'list':
         final directory = request['path'] as String;
         listed.add(directory);
+        if (emptyNextList) {
+          emptyNextList = false;
+          return {
+            'data': {'entries': <Object>[]},
+          };
+        }
         return {
           'data': {
             'entries': [
@@ -2350,7 +2377,9 @@ class _SyncDavAdapter implements HttpClientAdapter {
     switch (options.method) {
       case 'PROPFIND':
         rpc.listed.add(logicalPath);
-        final entries = rpc.files.map((file) {
+        final files = rpc.emptyNextList ? const <String>{} : rpc.files;
+        rpc.emptyNextList = false;
+        final entries = files.map((file) {
           final name = file.substring(file.lastIndexOf('/') + 1);
           final eTag = rpc.eTag == null
               ? ''

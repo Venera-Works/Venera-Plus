@@ -253,7 +253,7 @@ void main() {
     },
   );
 
-  scheduleTest('手动模式立即上传，实时模式合并三秒内的修改', (clock, calls) async {
+  scheduleTest('手动模式立即上传，实时模式合并五秒内的修改', (clock, calls) async {
     appdata.implicitData['webdavSyncMode'] = 'manual';
     final sync = DataSync()..onDataChanged();
     sync.checkForAutomaticSync();
@@ -264,7 +264,7 @@ void main() {
     expect(calls.uploads, 1);
     appdata.implicitData['webdavSyncMode'] = 'realtime';
     sync.onDataChanged();
-    await clock.elapse(const Duration(seconds: 2));
+    await clock.elapse(const Duration(seconds: 4));
     expect(calls.uploads, 1);
     await clock.elapse(const Duration(seconds: 1));
     expect(calls.uploads, 2);
@@ -376,7 +376,7 @@ void main() {
       uploadCompleter.complete(const Res(true));
       final result = await configureFuture;
       expect(result.success, isTrue);
-      await clock.elapse(const Duration(seconds: 3));
+      await clock.elapse(const Duration(seconds: 5));
       expect(calls.uploads, 2);
       expect(sync.hasPendingChanges, isFalse);
     },
@@ -414,11 +414,102 @@ void main() {
       uploadCompleter.complete(const Res.error('network failure'));
       final result = await configureFuture;
       expect(result.error, isTrue);
-      await clock.elapse(const Duration(seconds: 3));
+      await clock.elapse(const Duration(seconds: 5));
       expect(calls.uploads, 2);
       expect(sync.hasPendingChanges, isFalse);
     },
   );
+
+  scheduleTest('阅读空闲三十秒后上传，下一次阅读上传距离上次至少两分钟', (clock, calls) async {
+    appdata.implicitData['webdavSyncMode'] = 'realtime';
+    final sync = DataSync();
+    await clock.elapse();
+    sync.onReadingChanged();
+    expect(sync.hasPendingChanges, isTrue);
+    await clock.elapse(const Duration(seconds: 29));
+    expect(calls.uploads, 0);
+    await clock.elapse(const Duration(seconds: 1));
+    expect(calls.uploads, 1);
+    sync.onReadingChanged();
+    await clock.elapse(const Duration(seconds: 119));
+    expect(calls.uploads, 1);
+    await clock.elapse(const Duration(seconds: 1));
+    expect(calls.uploads, 2);
+    expect(sync.hasPendingChanges, isFalse);
+  });
+
+  scheduleTest('每四秒翻页持续四分钟，只在每两分钟结束时合并上传', (clock, calls) async {
+    appdata.implicitData['webdavSyncMode'] = 'realtime';
+    final sync = DataSync();
+    await clock.elapse();
+    for (var i = 1; i <= 60; i++) {
+      sync.onReadingChanged();
+      await clock.elapse(const Duration(seconds: 4));
+      expect(calls.uploads, i ~/ 30, reason: '第 $i 次翻页');
+    }
+    expect(sync.hasPendingChanges, isFalse);
+  });
+
+  scheduleTest('翻页不推迟收藏上传，退出和后台重复触发只提交一次最新进度', (clock, calls) async {
+    appdata.implicitData['webdavSyncMode'] = 'realtime';
+    final sync = DataSync();
+    await clock.elapse();
+    sync.onReadingChanged();
+    await clock.elapse(const Duration(seconds: 10));
+    sync.onDataChanged();
+    await clock.elapse(const Duration(seconds: 4));
+    sync.onReadingChanged();
+    expect(calls.uploads, 0);
+    await clock.elapse(const Duration(seconds: 1));
+    expect(calls.uploads, 1);
+    sync.onReadingChanged();
+    await Future.wait([sync.flushRealtimeUpload(), sync.flushRealtimeUpload()]);
+    await clock.elapse(const Duration(minutes: 3));
+    expect(calls.uploads, 2);
+    expect(sync.hasPendingChanges, isFalse);
+  });
+
+  scheduleTest('退出或切后台不绕过手动、定时模式和自动暂停', (clock, calls) async {
+    final sync = DataSync();
+    await clock.elapse();
+    for (final mode in ['manual', 'scheduled', 'realtime']) {
+      appdata.implicitData['webdavSyncMode'] = mode;
+      if (mode == 'realtime') {
+        appdata.implicitData['webdavAuthorizationPaused'] = true;
+      }
+      sync.onReadingChanged();
+      await sync.flushRealtimeUpload();
+      expect(calls.uploads, 0);
+      expect(sync.hasPendingChanges, isTrue);
+    }
+  });
+
+  scheduleTest('关闭窗口时等待在途上传，并只补传一次最后的阅读修改', (clock, calls) async {
+    appdata.implicitData['webdavSyncMode'] = 'realtime';
+    final sync = DataSync();
+    await clock.elapse();
+    final first = Completer<Res<bool>>();
+    final last = Completer<Res<bool>>();
+    DataSync.debugUploadOverride = () =>
+        ++calls.uploads == 1 ? first.future : last.future;
+    sync.onReadingChanged();
+    await clock.elapse(const Duration(seconds: 30));
+    expect(calls.uploads, 1);
+    sync.onReadingChanged();
+    sync.onReadingChanged();
+    var exited = false;
+    final closing = sync.waitForUploadBeforeExit().then((_) => exited = true);
+    first.complete(const Res(true));
+    await clock.elapse();
+    expect(calls.uploads, 2);
+    expect(exited, isFalse);
+    last.complete(const Res(true));
+    await closing;
+    await clock.elapse(const Duration(minutes: 3));
+    expect(exited, isTrue);
+    expect(calls.uploads, 2);
+    expect(sync.hasPendingChanges, isFalse);
+  });
 
   scheduleTest('持续修改最多等待三十秒再上传', (clock, calls) async {
     appdata.implicitData['webdavSyncMode'] = 'realtime';
@@ -464,7 +555,7 @@ void main() {
     await upload;
     expect(calls.uploads, 1);
     expect(sync.hasPendingChanges, isTrue);
-    await clock.elapse(const Duration(seconds: 3));
+    await clock.elapse(const Duration(seconds: 5));
     expect(calls.uploads, 2);
     expect(sync.hasPendingChanges, isFalse);
   });
@@ -485,7 +576,7 @@ void main() {
     await upload;
     calls.install();
     sync.onDataChanged();
-    await clock.elapse(const Duration(seconds: 2));
+    await clock.elapse(const Duration(seconds: 4));
     expect(calls.uploads, 1);
     expect(sync.hasPendingChanges, isTrue);
     await clock.elapse(const Duration(seconds: 1));

@@ -62,8 +62,10 @@ class DataSyncStatusSnapshot {
 class DataSync with ChangeNotifier {
   static const _remoteDirectory = '/VeneraPlus/';
   static const _remoteLocationSetting = 'syncRemoteLocation';
-  static const _realtimeDelay = Duration(seconds: 3);
+  static const _realtimeDelay = Duration(seconds: 5);
   static const _realtimeMaxWait = Duration(seconds: 30);
+  static const _readingDelay = Duration(seconds: 30);
+  static const _readingInterval = Duration(minutes: 2);
   static const _cleanupInterval = Duration(minutes: 15);
   static const _cleanupSnapshotLimit = 20;
 
@@ -75,9 +77,12 @@ class DataSync with ChangeNotifier {
       ..readLatestAuthorization = _readAuthorization
       ..onAuthorizationChanged = _authorizationChanged;
     appdata.registerSyncDataRequestHandler(({domains}) => onDataChanged());
-    configureHistoryDataPendingHandler(onDataChanged);
+    configureHistoryDataPendingHandler(
+      onReadingChanged,
+      committedHandler: onDataChanged,
+    );
     LocalFavoritesManager().addListener(onDataChanged);
-    ComicSourceManager().addListener(onDataChanged);
+    ComicSourceManager().syncChanges.addListener(onDataChanged);
     checkForAutomaticSync(startup: true);
     if (App.isDesktop && !debugDisableWindowCloseHandler) {
       Future.delayed(const Duration(seconds: 1), () {
@@ -296,7 +301,11 @@ class DataSync with ChangeNotifier {
     _markPending();
   }
 
-  void onDataChanged() {
+  void onDataChanged() => _markLocalChange(reading: false);
+
+  void onReadingChanged() => _markLocalChange(reading: true);
+
+  void _markLocalChange({required bool reading}) {
     // Import notifications describe the downloaded snapshot, not local edits.
     if (_disposed ||
         _applyingSnapshot ||
@@ -311,44 +320,88 @@ class DataSync with ChangeNotifier {
     }
     _changeGeneration++;
     _authFollowUp = false;
-    _markPending();
+    _markPending(reading: reading);
   }
 
-  void _markPending() {
+  void _markPending({bool reading = false}) {
     if (!hasPendingChanges) {
       appdata.implicitData['webdavSyncPending'] = true;
       appdata.writeImplicitData();
     }
-    if (isEnabled && mode == DataSyncMode.realtime && !_configuring) {
-      _scheduleRealtimeUpload();
+    if (!_configuring && !_canUploadRealtime) return;
+    final now = _now;
+    if (reading) {
+      _readingChanges = (first: _readingChanges?.first ?? now, last: now);
+    } else {
+      _otherChanges = (first: _otherChanges?.first ?? now, last: now);
     }
+    _scheduleRealtimeUpload();
   }
 
+  bool get _canUploadRealtime =>
+      !_disposed &&
+      !_configuring &&
+      mode == DataSyncMode.realtime &&
+      hasConfiguration &&
+      !_automaticPaused;
+
   void _scheduleRealtimeUpload() {
-    if (_disposed ||
-        _configuring ||
-        _automaticPaused ||
-        !isEnabled ||
-        mode != DataSyncMode.realtime) {
-      return;
+    if (!_canUploadRealtime || _activeTask != null) return;
+    final now = _now;
+    Duration remaining(DateTime time, Duration delay) {
+      final elapsed = now.difference(time);
+      return delay - (elapsed.isNegative ? Duration.zero : elapsed);
     }
-    _firstRealtimeChange ??= _now;
-    if (_activeTask != null) return;
-    final elapsed = _now.difference(_firstRealtimeChange!);
-    final remaining =
-        _realtimeMaxWait - (elapsed.isNegative ? Duration.zero : elapsed);
-    final delay = remaining < _realtimeDelay ? remaining : _realtimeDelay;
+
+    Duration earlier(Duration a, Duration b) => a < b ? a : b;
+
+    // 两类修改分别计时，翻页不能重置收藏、设置等普通修改的截止时间。
+    Duration? delay;
+    if (_readingChanges case final reading?) {
+      delay = earlier(
+        remaining(reading.last, _readingDelay),
+        remaining(reading.first, _readingInterval),
+      );
+      if (_lastReadingUpload case final last?) {
+        final cooldown = remaining(last, _readingInterval);
+        if (cooldown > delay) delay = cooldown;
+      }
+    }
+    if (_otherChanges case final other?) {
+      final ordinaryDelay = earlier(
+        remaining(other.last, _realtimeDelay),
+        remaining(other.first, _realtimeMaxWait),
+      );
+      delay = delay == null ? ordinaryDelay : earlier(delay, ordinaryDelay);
+    }
+    delay ??= _realtimeDelay;
+    if (isAppDataImporting && delay < _realtimeDelay) delay = _realtimeDelay;
     _realtimeTimer?.cancel();
     _realtimeTimer = Timer(delay.isNegative ? Duration.zero : delay, () {
       _realtimeTimer = null;
-      unawaited(_uploadAutomatically());
+      unawaited(flushRealtimeUpload());
     });
+  }
+
+  /// 阅读结束或应用进入后台时，合并当前待传修改，保留自动同步的冲突保护。
+  Future<void> flushRealtimeUpload() async {
+    if (!_canUploadRealtime || !hasPendingChanges) return;
+    if (_isDownloading) {
+      await _waitForTask(_DataSyncTask.download);
+      if (!_canUploadRealtime || !hasPendingChanges) return;
+    }
+    if (isAppDataImporting) {
+      _scheduleRealtimeUpload();
+      return;
+    }
+    await _uploadAutomatically();
   }
 
   void _cancelRealtimeUpload() {
     _realtimeTimer?.cancel();
     _realtimeTimer = null;
-    _firstRealtimeChange = null;
+    _readingChanges = null;
+    _otherChanges = null;
   }
 
   static DataSyncMode get mode {
@@ -388,7 +441,9 @@ class DataSync with ChangeNotifier {
   Timer? _scheduleTimer;
   Timer? _realtimeTimer;
   Future<void>? _automaticSyncCheck;
-  DateTime? _firstRealtimeChange;
+  ({DateTime first, DateTime last})? _readingChanges;
+  ({DateTime first, DateTime last})? _otherChanges;
+  DateTime? _lastReadingUpload;
   bool _disposed = false;
   bool _configuring = false;
   int _changeGeneration = 0;
@@ -441,6 +496,8 @@ class DataSync with ChangeNotifier {
     _scheduleTimer?.cancel();
     _scheduleTimer = null;
     if (mode == DataSyncMode.realtime) {
+      // 等待本地保存期间产生的新编辑已有各自的实时上传期限。
+      if (_realtimeTimer != null) return;
       if (!startup &&
           _lastRealtimeCheck != null &&
           _now.difference(_lastRealtimeCheck!) < const Duration(minutes: 10)) {
@@ -490,6 +547,7 @@ class DataSync with ChangeNotifier {
     _configuring = true;
     _scheduleTimer?.cancel();
     _cancelRealtimeUpload();
+    _lastReadingUpload = null;
     final epoch = ++_taskEpoch;
     final oldLocation = _remoteLocation;
     if (remoteLocation?.normalized().toJson().toString() !=
@@ -662,10 +720,12 @@ class DataSync with ChangeNotifier {
     }
   }
 
-  bool _windowCloseDialogOpen = false;
+  Completer<void>? _forceShutdown;
 
   bool _handleWindowClose() {
-    if (_isUploading || _windowCloseDialogOpen || _realtimeTimer != null) {
+    if (_isUploading ||
+        _forceShutdown != null ||
+        (_canUploadRealtime && hasPendingChanges)) {
       _showWindowCloseDialog();
       return false;
     }
@@ -673,9 +733,8 @@ class DataSync with ChangeNotifier {
   }
 
   void _showWindowCloseDialog() async {
-    if (_windowCloseDialogOpen) return;
-    _windowCloseDialogOpen = true;
-    final shutDown = Completer<void>();
+    if (_forceShutdown != null) return;
+    final shutDown = _forceShutdown = Completer<void>();
     final dialog = showLoadingDialog(
       App.rootContext,
       cancelButtonText: "Shut Down".tl,
@@ -686,7 +745,10 @@ class DataSync with ChangeNotifier {
       message: "Uploading data...".tl,
     );
     try {
-      await Future.any([_waitForUploadBeforeClose(), shutDown.future]);
+      // 实时模式由退出准备流程先结束阅读会话，再等待含最终时长的快照。
+      if (!_canUploadRealtime) {
+        await Future.any([_waitForTask(_DataSyncTask.upload), shutDown.future]);
+      }
       await exitApp();
     } catch (error, stackTrace) {
       Log.error(
@@ -697,26 +759,27 @@ class DataSync with ChangeNotifier {
       showToast(context: App.rootContext, message: 'Saved Failed'.tl);
     } finally {
       dialog.close();
-      _windowCloseDialogOpen = false;
+      _forceShutdown = null;
     }
+  }
+
+  Future<void> waitForUploadBeforeExit() async {
+    final force = _forceShutdown;
+    if (force?.isCompleted == true) return;
+    await Future.any([
+      _waitForUploadBeforeClose(),
+      if (force != null) force.future,
+    ]);
   }
 
   Future<void> _waitForUploadBeforeClose() async {
     do {
-      if (isEnabled &&
-          mode == DataSyncMode.realtime &&
-          hasPendingChanges &&
-          !_automaticPaused &&
-          !_isDownloading) {
-        await _uploadAutomatically();
-      }
+      await flushRealtimeUpload();
       await _waitForTask(_DataSyncTask.upload);
-    } while (isEnabled &&
-        mode == DataSyncMode.realtime &&
+    } while (_canUploadRealtime &&
         hasPendingChanges &&
-        !_isDownloading &&
+        !isAppDataImporting &&
         !_authFollowUp &&
-        !_automaticPaused &&
         _lastError == null);
   }
 
@@ -827,7 +890,7 @@ class DataSync with ChangeNotifier {
     appdata.registerSyncDataRequestHandler(null);
     configureHistoryDataPendingHandler(null);
     LocalFavoritesManager().removeListener(onDataChanged);
-    ComicSourceManager().removeListener(onDataChanged);
+    ComicSourceManager().syncChanges.removeListener(onDataChanged);
     unawaited(_activeStore?.cancelAll() ?? Future.value());
     super.dispose();
   }
@@ -869,7 +932,6 @@ class DataSync with ChangeNotifier {
     if (automatic && _automaticPaused) return const Res(true);
     Future<Res<bool>> run() =>
         _transferSnapshot(_DataSyncTask.upload, automatic: automatic);
-    _cancelRealtimeUpload();
     if (_activeTaskType == _DataSyncTask.download) {
       return const Res(true);
     }
@@ -918,7 +980,7 @@ class DataSync with ChangeNotifier {
         _pendingTask = null;
         _pendingTaskType = null;
         if (epoch != _taskEpoch ||
-            automatic && (_automaticPaused || !hasPendingChanges)) {
+            automatic && (!_canUploadRealtime || !hasPendingChanges)) {
           return Future<Res<bool>>.value(const Res(true));
         }
         return _startTask(task, run);
@@ -927,7 +989,7 @@ class DataSync with ChangeNotifier {
         _pendingTask = null;
         _pendingTaskType = null;
         if (epoch != _taskEpoch ||
-            automatic && (_automaticPaused || !hasPendingChanges)) {
+            automatic && (!_canUploadRealtime || !hasPendingChanges)) {
           return Future<Res<bool>>.value(const Res(true));
         }
         return _startTask(task, run);
@@ -970,6 +1032,10 @@ class DataSync with ChangeNotifier {
     _DataSyncTask task,
     Future<Res<bool>> Function() run,
   ) async {
+    if (task == _DataSyncTask.upload) {
+      if (_readingChanges != null) _lastReadingUpload = _now;
+      _cancelRealtimeUpload();
+    }
     _activeTaskType = task;
     _isUploading = task == _DataSyncTask.upload;
     _isDownloading = task == _DataSyncTask.download;
@@ -1031,10 +1097,14 @@ class DataSync with ChangeNotifier {
     return task == _DataSyncTask.upload ? 'Upload Data' : 'Data Sync';
   }
 
-  Future<File> _exportSnapshot() {
+  Future<File> _exportSnapshot(
+    String name,
+    List<Map<String, String>> ancestors,
+  ) {
     return debugSnapshotProducer?.call() ??
         exportSyncSnapshot(
           configuring: _configuring,
+          lineage: {'schema': 1, 'name': name, 'ancestors': ancestors},
           authorizationCaptured: () {
             _includedAuthorization = _authorizationGeneration;
           },
@@ -1081,15 +1151,28 @@ class DataSync with ChangeNotifier {
       }
       _activeStore = store;
       final uploading = task == _DataSyncTask.upload;
-      List<RemoteEntry> files;
-      try {
-        files = await store.list(directory, refresh: true);
-      } on RemoteStorageException catch (error) {
-        if (!error.isNotFound) rethrow;
-        if (automatic && _baseline(target) != null) {
-          if (!_isTaskCurrent(epoch) || _target != target) {
-            return const Res(true);
-          }
+      final baseline = _baseline(target);
+      Future<List<RemoteEntry>?> listSnapshots(RemoteFileStore source) async {
+        try {
+          return await source.list(directory, refresh: true);
+        } on RemoteStorageException catch (error) {
+          if (!error.isNotFound) rethrow;
+          return null;
+        }
+      }
+
+      var files = await listSnapshots(store);
+      if (automatic &&
+          baseline != null &&
+          (files == null ||
+              !files.any((file) => file.name == baseline['name']))) {
+        // 部分网盘在短时间内可能返回旧目录、空列表或暂时的 404。
+        if (!_isTaskCurrent(epoch) || _target != target) return const Res(true);
+        files = await listSnapshots(store);
+      }
+      if (!_isTaskCurrent(epoch) || _target != target) return const Res(true);
+      if (files == null) {
+        if (automatic && baseline != null) {
           return await _pause(target, _missing);
         }
         if (!uploading) {
@@ -1107,11 +1190,48 @@ class DataSync with ChangeNotifier {
         return const Res(true);
       }
       final latest = _latestSnapshot(files);
+      Map? parent;
       if (automatic) {
         final conflict = _conflict(files, target, latest);
-        if (conflict != null) return await _pause(target, conflict);
-        final baseline = _baseline(target);
-        if (baseline != null) {
+        if (conflict == _missing &&
+            !uploading &&
+            !hasPendingChanges &&
+            baseline != null &&
+            latest != null &&
+            !files.any((file) => file.name == baseline['name']) &&
+            _canRecoverBaseline(baseline, files, latest)) {
+          return await _downloadFromStore(
+            store,
+            directory,
+            target,
+            epoch,
+            files,
+            latest,
+            requiredAncestor: baseline,
+          );
+        }
+        if (conflict == _diverged &&
+            uploading &&
+            !_authorizationOnly &&
+            baseline != null &&
+            latest != null &&
+            _canRecoverBaseline(baseline, files, latest)) {
+          parent = await _mergeRemotePreferences(
+            store,
+            directory,
+            target,
+            epoch,
+            files,
+            baseline,
+            latest,
+          );
+          if (!_isTaskCurrent(epoch) || _target != target) {
+            return const Res(true);
+          }
+          if (parent == null) return await _pause(target, _diverged);
+        } else if (conflict != null) {
+          return await _pause(target, conflict);
+        } else if (baseline != null) {
           final common = files.singleWhere(
             (file) => !file.isDirectory && file.name == baseline['name'],
           );
@@ -1125,6 +1245,10 @@ class DataSync with ChangeNotifier {
             return const Res(true);
           }
           if (!matches) return await _pause(target, _missing);
+          if (common.name == latest?.name &&
+              _heads(files, common).length == 1) {
+            parent = _baseline(target);
+          }
         }
         // A check that started clean must not turn into a restore after an edit.
         if (uploading
@@ -1132,6 +1256,19 @@ class DataSync with ChangeNotifier {
             : (latest == null || _baseline(target)?['name'] == latest.name)) {
           return const Res(true);
         }
+      } else if (uploading &&
+          !_configuring &&
+          !_automaticPaused &&
+          baseline != null &&
+          baseline['digest'] is String &&
+          latest != null &&
+          latest.name == baseline['name'] &&
+          _heads(files, latest).length == 1) {
+        // 手动覆盖可以独立成链，只有确认同一目标的唯一最新快照后才能延续。
+        if (await _matchesBaseline(store, directory, baseline, latest)) {
+          parent = baseline;
+        }
+        if (!_isTaskCurrent(epoch) || _target != target) return const Res(true);
       }
       if (uploading) {
         return await _uploadToStore(
@@ -1141,6 +1278,7 @@ class DataSync with ChangeNotifier {
           epoch,
           files,
           automatic: automatic,
+          parent: parent,
         );
       }
       if (latest == null) return const Res.error('No data file found');
@@ -1185,6 +1323,7 @@ class DataSync with ChangeNotifier {
     int epoch,
     List<RemoteEntry> files, {
     required bool automatic,
+    required Map? parent,
   }) async {
     File? data;
     final previousVersion = appdata.settings['dataVersion'] as int;
@@ -1192,6 +1331,8 @@ class DataSync with ChangeNotifier {
         .where((file) => !file.isDirectory)
         .map((file) => file.name);
     final uploadingVersion = _nextSnapshotVersion(previousVersion, names);
+    final filename = _snapshotName(uploadingVersion);
+    final ancestors = _extendLineage(parent, uploadingVersion);
     var committed = false;
     final stopwatch = Stopwatch()..start();
     try {
@@ -1199,7 +1340,7 @@ class DataSync with ChangeNotifier {
       await appdata.saveData(false);
       stopwatch.reset();
       _includedAuthorization = _authorizationGeneration;
-      data = await _exportSnapshot();
+      data = await _exportSnapshot(filename, ancestors);
       final length = await data.length();
       Log.info(
         'Upload Data',
@@ -1208,7 +1349,6 @@ class DataSync with ChangeNotifier {
       if (!_isTaskCurrent(epoch) || _target != target) {
         return const Res(true);
       }
-      final filename = _snapshotName(uploadingVersion);
       final path = '${normalizeRemoteDirectory(directory)}$filename';
       final digest = await sha256.bind(data.openRead()).first;
       if (!_isTaskCurrent(epoch) || _target != target) {
@@ -1241,7 +1381,9 @@ class DataSync with ChangeNotifier {
       if (!_isTaskCurrent(epoch) || _target != target) {
         return const Res(true);
       }
-      final resolving = _automaticPaused;
+      final resolving =
+          _automaticPaused ||
+          (!automatic && _baseline(target) != null && parent == null);
       final preserve = automatic
           ? (_baseline(target)?['name'] as String?)
           : null;
@@ -1284,6 +1426,7 @@ class DataSync with ChangeNotifier {
           uploaded,
           digest: readBack.$2,
           size: readBack.$1,
+          ancestors: ancestors,
         );
         committed = true;
       } catch (error, stack) {
@@ -1396,6 +1539,193 @@ class DataSync with ChangeNotifier {
   static Map? _baseline(String target) {
     final last = appdata.implicitData['webdavLastBackup'];
     return last is Map && last['target'] == target ? last : null;
+  }
+
+  static const _ancestorLimit = 128;
+  static final _snapshotDigest = RegExp(r'^[0-9a-f]{64}$');
+
+  // 只接受完整且版本严格递减的链，避免截断到看似可用的某条记录。
+  static List<Map<String, String>> _validatedAncestors(
+    Object? value,
+    int version,
+  ) {
+    if (value is! List || value.length > _ancestorLimit) return const [];
+    final ancestors = <Map<String, String>>[];
+    for (final entry in value) {
+      if (entry is! Map) return const [];
+      final name = entry['name'];
+      final digest = entry['digest'];
+      if (name is! String ||
+          name.length > 512 ||
+          digest is! String ||
+          !_snapshotDigest.hasMatch(digest)) {
+        return const [];
+      }
+      final previous = _snapshotVersion(name)?.$2;
+      if (previous == null || previous >= version) return const [];
+      ancestors.add({'name': name, 'digest': digest});
+      version = previous;
+    }
+    return ancestors;
+  }
+
+  static List<Map<String, String>> _extendLineage(Map? parent, int version) {
+    if (parent == null) return const [];
+    final history = parent['ancestors'];
+    return _validatedAncestors([
+      {'name': parent['name'], 'digest': parent['digest']},
+      if (history is List) ...history.take(_ancestorLimit - 1),
+    ], version);
+  }
+
+  static bool _canRecoverBaseline(
+    Map baseline,
+    List<RemoteEntry> files,
+    RemoteEntry latest,
+  ) {
+    final name = baseline['name'];
+    final digest = baseline['digest'];
+    if (!_hasUniqueSnapshotName(latest.name) ||
+        name is! String ||
+        digest is! String ||
+        !_snapshotDigest.hasMatch(digest)) {
+      return false;
+    }
+    final version = _snapshotVersion(name)?.$2;
+    if (version == null ||
+        appdata.settings['dataVersion'] != version ||
+        _snapshotVersion(latest.name)!.$2 <= version) {
+      return false;
+    }
+    // 基线同版的其他文件或其后任何可见分叉均需手动确认。
+    final seen = <int>{version};
+    for (final file in files) {
+      if (file.isDirectory || file.name == name) continue;
+      final remote = _snapshotVersion(file.name)?.$2;
+      if (remote != null && remote >= version && !seen.add(remote)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static List<Map<String, String>> _snapshotAncestors(
+    Object? manifest,
+    String name,
+    int? version,
+  ) {
+    if (manifest is! Map ||
+        manifest['schema'] != 1 ||
+        manifest['name'] != name ||
+        version == null ||
+        version != _snapshotVersion(name)?.$2) {
+      return const [];
+    }
+    return _validatedAncestors(manifest['ancestors'], version);
+  }
+
+  static bool _inheritsBaseline(
+    List<Map<String, String>> ancestors,
+    Map baseline,
+    List<RemoteEntry> files,
+    RemoteEntry latest,
+  ) {
+    final index = ancestors.indexWhere(
+      (entry) =>
+          entry['name'] == baseline['name'] &&
+          entry['digest'] == baseline['digest'],
+    );
+    if (index < 0) return false;
+    // 排除共同版本之后仍可见、但未被当前快照继承的其他分支。
+    final baseVersion = _snapshotVersion(ancestors[index]['name']!)!.$2;
+    final inherited = ancestors
+        .take(index)
+        .map((entry) => entry['name'])
+        .toSet();
+    for (final other in files) {
+      if (other.isDirectory || other.name == latest.name) continue;
+      final version = _snapshotVersion(other.name)?.$2;
+      if (version != null &&
+          version > baseVersion &&
+          !inherited.contains(other.name)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 仅在两端都有修改时读取共同快照。云端只改了独立偏好时保留本机其他数据，
+  /// 将未冲突的字段并入本次上传。无法证明安全时仍由用户选择同步方向。
+  Future<Map?> _mergeRemotePreferences(
+    RemoteFileStore store,
+    String directory,
+    String target,
+    int epoch,
+    List<RemoteEntry> files,
+    Map baseline,
+    RemoteEntry latest,
+  ) async {
+    final baseName = baseline['name'] as String;
+    final baseVersion = _snapshotVersion(baseName)!.$2;
+    final newVersion = _snapshotVersion(latest.name)!.$2;
+    bool current() =>
+        _isTaskCurrent(epoch) &&
+        _target == target &&
+        identical(_baseline(target), baseline) &&
+        hasPendingChanges &&
+        appdata.settings['dataVersion'] == baseVersion &&
+        _activeGeneration == _changeGeneration &&
+        _includedAuthorization == _authorizationGeneration;
+    if (!current()) return null;
+    final path = normalizeRemoteDirectory(directory);
+    final id = const Uuid().v4();
+    final base = File(FilePath.join(App.cachePath, 'base-$id.venera'));
+    final peer = File(FilePath.join(App.cachePath, 'peer-$id.venera'));
+    try {
+      await store.download('$path$baseName', base.path);
+      if (!current() ||
+          (await sha256.bind(base.openRead()).first).toString() !=
+              baseline['digest']) {
+        return null;
+      }
+      await store.download('$path${latest.name}', peer.path);
+      if (!current() ||
+          ((latest.size ?? 0) > 0 && await peer.length() != latest.size)) {
+        return null;
+      }
+      final result = await readSnapshotPreferenceChanges(
+        base.path,
+        peer.path,
+        baseVersion,
+        newVersion,
+      );
+      if (result == null) return null;
+      final ancestors = _snapshotAncestors(
+        result.lineage,
+        latest.name,
+        newVersion,
+      );
+      if (!_inheritsBaseline(ancestors, baseline, files, latest)) return null;
+      final digest = (await sha256.bind(peer.openRead()).first).toString();
+      final after = await store.list(directory, refresh: true);
+      if (!_sameSnapshots(files, after) ||
+          !await drainSnapshotWrites() ||
+          !current()) {
+        return null;
+      }
+      final local = appdata.exportSyncSettings();
+      for (final entry in result.changes.entries) {
+        final value = local[entry.key];
+        if (value != entry.value.$1 && value != entry.value.$2) return null;
+      }
+      for (final entry in result.changes.entries) {
+        appdata.applySyncSetting(entry.key, entry.value.$2);
+      }
+      return {'name': latest.name, 'digest': digest, 'ancestors': ancestors};
+    } finally {
+      await base.deleteIgnoreError();
+      await peer.deleteIgnoreError();
+    }
   }
 
   static String _identity(RemoteEntry file) => _snapshotIdentity(
@@ -1531,8 +1861,9 @@ class DataSync with ChangeNotifier {
     String target,
     int epoch,
     List<RemoteEntry> files,
-    RemoteEntry file,
-  ) async {
+    RemoteEntry file, {
+    Map? requiredAncestor,
+  }) async {
     final localFile = File(
       FilePath.join(App.cachePath, 'restore-${const Uuid().v4()}.venera'),
     );
@@ -1556,21 +1887,44 @@ class DataSync with ChangeNotifier {
       // Check once after the transfer and again after extraction and account
       // preflight, immediately before closing or changing local data.
       bool current() => _isTaskCurrent(epoch) && _target == target;
+      bool unchanged() =>
+          _activeGeneration == _changeGeneration &&
+          (requiredAncestor == null ||
+              (!hasPendingChanges &&
+                  _includedAuthorization == _authorizationGeneration &&
+                  appdata.settings['dataVersion'] ==
+                      _snapshotVersion(requiredAncestor['name'])!.$2 &&
+                  identical(_baseline(target), requiredAncestor)));
       final saved = await drainSnapshotWrites();
       if (!current()) return const Res(true);
-      if (_activeGeneration != _changeGeneration || !saved) {
+      if (!unchanged() || !saved) {
         return await _pause(target, _edited, pending: true);
       }
+      List<Map<String, String>> ancestors = const [];
+      var lineageVerified = requiredAncestor == null;
       try {
         await importAppData(
           localFile,
           checkVersion: true,
           allowSameOrOlderVersion: true,
-          canApply: () => current() && _activeGeneration == _changeGeneration,
+          canApply: () => current() && unchanged(),
+          onSnapshotLineage: (manifest, version) {
+            ancestors = _snapshotAncestors(manifest, file.name, version);
+            if (requiredAncestor == null) return;
+            if (!_inheritsBaseline(ancestors, requiredAncestor, files, file)) {
+              throw const SnapshotApplyCancelled();
+            }
+            lineageVerified = true;
+          },
         );
       } on SnapshotApplyCancelled {
         if (!current()) return const Res(true);
+        if (!lineageVerified) return await _pause(target, _missing);
         return await _pause(target, _edited, pending: true);
+      } catch (_) {
+        if (lineageVerified) rethrow;
+        if (!current()) return const Res(true);
+        return await _pause(target, _missing);
       }
       if (!current()) return const Res(true);
       _applyingSnapshot = true;
@@ -1587,6 +1941,7 @@ class DataSync with ChangeNotifier {
         heads: heads,
         digest: digest,
         size: size,
+        ancestors: ancestors,
       );
       return const Res(true);
     } finally {
@@ -1650,25 +2005,17 @@ class DataSync with ChangeNotifier {
     Iterable<String> names,
     String uploaded,
   ) {
-    final current = _snapshotVersion(uploaded)!;
-    final snapshots =
-        names.where((name) => _snapshotVersion(name) != null).toSet()
-          ..add(uploaded);
-    final obsolete = snapshots.where((name) {
-      final version = _snapshotVersion(name)!;
-      return version.$1 == current.$1 && version.$2 < current.$2;
-    }).toList();
-    final remaining =
-        snapshots.where((name) => !obsolete.contains(name)).toList()
-          ..sort(_compareSnapshotNames);
-    // Concurrent writers can share a counter. Keep all such snapshots, even
-    // when that temporarily exceeds the normal ten-backup retention limit.
-    final older = remaining.where(
-      (name) => _snapshotVersion(name)!.$2 < current.$2,
-    );
-    final excess = remaining.length - 10;
-    if (excess > 0) obsolete.addAll(older.take(excess));
-    return obsolete;
+    // 不按日期合并。同一版本出现多份时无法判断分支归属，整组保留。
+    final byVersion = <int, List<String>>{};
+    for (final name in names.followedBy([uploaded])) {
+      final version = _snapshotVersion(name)?.$2;
+      if (version != null) (byVersion[version] ??= []).add(name);
+    }
+    final versions = byVersion.keys.toList()..sort((a, b) => b.compareTo(a));
+    return [
+      for (final version in versions.skip(10))
+        if (byVersion[version]!.length == 1) byVersion[version]!.single,
+    ];
   }
 
   static bool _hasUniqueSnapshotName(String name) =>
@@ -1782,6 +2129,7 @@ class DataSync with ChangeNotifier {
     List<String>? heads,
     required String digest,
     required int size,
+    required List<Map<String, String>> ancestors,
   }) async {
     final implicit = appdata.implicitData;
     final oldTime = appdata.settings['lastSyncTime'];
@@ -1807,6 +2155,7 @@ class DataSync with ChangeNotifier {
         'identity': _identity(file),
         if (heads != null && heads.length > 1) 'heads': heads,
         'digest': digest,
+        if (ancestors.isNotEmpty) 'ancestors': ancestors,
         'size': size,
         'eTag': ?_strongTag(file),
       };

@@ -132,6 +132,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       final release = await _windowHotkey?.hold();
       try {
         await prepareReadingDataForExit();
+        await DataSync.instance?.waitForUploadBeforeExit();
       } finally {
         release?.call();
       }
@@ -176,6 +177,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       checkRemoteComicLibrariesForAutomaticSync();
       _scheduleStartupUpdate();
     }
+    if (state == AppLifecycleState.paused ||
+        (App.isDesktop && state == AppLifecycleState.hidden)) {
+      unawaited(_syncOnBackground());
+    }
     if (!App.isMobile || !appdata.settings['authorizationRequired']) {
       return;
     }
@@ -208,6 +213,21 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       unawaited(App.rootContext.to<void>(() => _authPage(generation)));
     }
     super.didChangeAppLifecycleState(state);
+  }
+
+  Future<void> _syncOnBackground() async {
+    final sync = DataSync.instance;
+    if (sync == null ||
+        DataSync.mode != DataSyncMode.realtime ||
+        !sync.isEnabled) {
+      return;
+    }
+    try {
+      await ReadingSessionTracker.pauseAll();
+      if (await drainSnapshotWrites()) await sync.flushRealtimeUpload();
+    } catch (error, stack) {
+      Log.error('Data Sync', '进入后台时保存阅读数据失败：$error', stack);
+    }
   }
 
   @override

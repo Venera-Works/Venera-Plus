@@ -1642,17 +1642,16 @@ void main() {
 
           now = now.add(const Duration(minutes: 15));
           expect((await sync.uploadData()).success, isTrue);
-          expect(server.snapshotNames, hasLength(1));
-          expect(server.snapshotNames, isNot(contains(firstName)));
-          server.files.remove(server.snapshotNames.single);
-          for (var day = 0; day < 10; day++) {
-            server.files['$day-1.venera'] = Uint8List(1);
+          expect(server.snapshotNames, hasLength(3));
+          expect(server.snapshotNames, contains(firstName));
+          for (var version = 4; version <= 10; version++) {
+            expect((await sync.uploadData()).success, isTrue);
           }
           server.files['keep.txt'] = Uint8List(1);
           now = now.add(const Duration(minutes: 15));
           expect((await sync.uploadData()).success, isTrue);
           expect(server.snapshotNames, hasLength(10));
-          expect(server.files.containsKey('0-1.venera'), isFalse);
+          expect(server.files.containsKey(firstName), isFalse);
           expect(server.files.containsKey('keep.txt'), isTrue);
           expect(server.rootFiles.containsKey('$day-0.venera'), isTrue);
           expect(server.rootFiles.containsKey('999999-999.venera'), isTrue);
@@ -1679,6 +1678,141 @@ void main() {
         configureHistoryDataChangedHandler(DataSync().onDataChanged);
         addTearDown(() => configureHistoryDataChangedHandler(null));
         return server;
+      }
+
+      test('换设备时旧快照已轮转，可信继承链允许恢复，刷新漫画源不会反向上传', () async {
+        final server = await readingSyncServer();
+        final sync = DataSync();
+        var now = DateTime(2026, 11, 17, 12);
+        DataSync.debugNow = () => now;
+        appdata.settings['cacheSize'] = 512;
+        expect((await sync.uploadData()).success, isTrue);
+        final first = appdata.implicitData['webdavLastBackup'] as Map;
+        appdata.implicitData['webdavSyncMode'] = 'realtime';
+        for (var version = 2; version <= 11; version++) {
+          now = now.add(const Duration(minutes: 16));
+          appdata.settings['cacheSize'] = 512 + version;
+          sync.onDataChanged();
+          await sync.flushRealtimeUpload();
+          expect(sync.lastError, isNull);
+          if (version == 6) {
+            // 换到另一台设备下载后继续上传，也必须继承更早的记录。
+            appdata.implicitData.remove('webdavLastBackup');
+            expect((await sync.downloadData()).success, isTrue);
+            expect(sync.hasPendingChanges, isFalse);
+          }
+        }
+        expect(server.snapshotNames, hasLength(10));
+        expect(server.files.containsKey(first['name']), isFalse);
+
+        // 模拟另一端停留在首份快照，未产生任何本机编辑。
+        appdata.implicitData['webdavLastBackup'] = first;
+        appdata.settings['dataVersion'] = 1;
+        appdata.settings['cacheSize'] = 512;
+        await appdata.saveData(false);
+        registerAppDataSettingsChangedHandler(
+          ComicSourceManager().refreshRuntimeSources,
+        );
+        server.requests.clear();
+        final result = await sync.downloadData(force: false);
+        expect(result.success, isTrue, reason: result.errorMessage);
+        expect(appdata.settings['cacheSize'], 523);
+        expect(appdata.settings['dataVersion'], 11);
+        expect(sync.hasPendingChanges, isFalse);
+        expect(sync.pauseReason, isNull);
+        await sync.flushRealtimeUpload();
+        expect(server.requests.where((r) => r.startsWith('PUT ')), isEmpty);
+      });
+
+      for (final conflict in ['无', '同一偏好', '云端历史']) {
+        test('两端同时修改时只合并能证明安全的独立偏好，冲突类型为$conflict', () async {
+          final server = await readingSyncServer();
+          final sync = DataSync();
+          appdata.settings['cacheSize'] = 512;
+          appdata.settings['theme_mode'] = 'system';
+          expect((await sync.uploadData()).success, isTrue);
+          final first = appdata.implicitData['webdavLastBackup'] as Map;
+          appdata.settings['cacheSize'] = 1024;
+          if (conflict == '云端历史') _addHistory('remote', 'Remote');
+          expect((await sync.uploadData()).success, isTrue);
+          final second = appdata.implicitData['webdavLastBackup'] as Map;
+
+          appdata.implicitData['webdavLastBackup'] = first;
+          appdata.settings['dataVersion'] = 1;
+          appdata.settings['cacheSize'] = conflict == '同一偏好' ? 2048 : 512;
+          appdata.settings['theme_mode'] = 'dark';
+          _addHistory('local', 'Local');
+          await appdata.saveData();
+          expect(sync.hasPendingChanges, isTrue);
+          server.requests.clear();
+          final result = await sync.downloadData(force: false);
+          final writes = server.requests.where((r) => r.startsWith('PUT '));
+          expect(_historyTitle('local'), 'Local');
+          expect(appdata.settings['theme_mode'], 'dark');
+          if (conflict == '无') {
+            expect(result.success, isTrue, reason: result.errorMessage);
+            expect(writes, hasLength(1));
+            expect(appdata.settings['cacheSize'], 1024);
+            expect(appdata.settings['dataVersion'], 3);
+            expect(sync.hasPendingChanges, isFalse);
+            final backup = appdata.implicitData['webdavLastBackup'];
+            expect(backup['ancestors'].first['digest'], second['digest']);
+            final extracted = await _extractServerSnapshot(
+              server,
+              backup['name'],
+              root,
+            );
+            final merged = jsonDecode(
+              await File(p.join(extracted.path, 'appdata.json')).readAsString(),
+            );
+            expect(merged['settings']['cacheSize'], 1024);
+            expect(merged['settings']['theme_mode'], 'dark');
+          } else {
+            expect(result.error, isTrue);
+            expect(sync.pauseReason, isNotNull);
+            expect(writes, isEmpty);
+            expect(
+              appdata.settings['cacheSize'],
+              conflict == '同一偏好' ? 2048 : 512,
+            );
+            expect(appdata.implicitData['webdavLastBackup'], first);
+            expect(sync.hasPendingChanges, isTrue);
+          }
+        });
+      }
+
+      for (final problem in ['摘要不符', '本机有修改', '存在同版本分支', '手动覆盖未继承']) {
+        test('基线缺失且$problem时保留本机数据并暂停', () async {
+          final server = await readingSyncServer();
+          final sync = DataSync();
+          appdata.settings['cacheSize'] = 512;
+          expect((await sync.uploadData()).success, isTrue);
+          final first = appdata.implicitData['webdavLastBackup'] as Map;
+          if (problem == '手动覆盖未继承') {
+            appdata.implicitData.remove('webdavLastBackup');
+          }
+          appdata.settings['cacheSize'] = 1024;
+          expect((await sync.uploadData()).success, isTrue);
+          server.files.remove(first['name']);
+          if (problem == '存在同版本分支') {
+            server.files['2-2-peer.venera'] = server.files.values.single;
+          }
+          appdata.implicitData['webdavLastBackup'] = {
+            ...first,
+            if (problem == '摘要不符') 'digest': '0' * 64,
+          };
+          appdata.settings['dataVersion'] = 1;
+          appdata.settings['cacheSize'] = 512;
+          await appdata.saveData(false);
+          if (problem == '本机有修改') sync.onDataChanged();
+          server.requests.clear();
+          expect((await sync.downloadData(force: false)).error, isTrue);
+          expect(appdata.settings['cacheSize'], 512);
+          expect(appdata.settings['dataVersion'], 1);
+          expect(sync.pauseReason, isNotNull);
+          expect(sync.hasPendingChanges, problem == '本机有修改');
+          expect(server.requests.where((r) => r.startsWith('PUT ')), isEmpty);
+        });
       }
 
       for (final edit in ['page', 'duration', 'favorite']) {

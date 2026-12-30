@@ -11,6 +11,7 @@ import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/foundation/sync_records.dart';
 import 'package:venera_plus/network/cookie_jar.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
@@ -61,19 +62,129 @@ Future<File> exportAppData([bool sync = true]) => _exportAppData(sync);
 Future<File> exportAppDataForInitialUpload() =>
     _exportAppData(true, useDraftExclusions: true);
 
+const _lineageFileName = 'snapshot-lineage.json';
+
+/// 只合并互相独立的偏好。两份快照的数据库、脚本、账号、搜索记录等必须完全一致。
+Future<({Object? lineage, Map<String, (Object, Object)> changes})?>
+readSnapshotPreferenceChanges(
+  String basePath,
+  String latestPath,
+  int baseVersion,
+  int latestVersion,
+) => Isolate.run(() {
+  ZipFile? base;
+  ZipFile? latest;
+  try {
+    base = ZipFile.openRead(basePath);
+    latest = ZipFile.openRead(latestPath);
+    Map<String, ZipEntry>? entries(ZipFile zip) {
+      final result = <String, ZipEntry>{};
+      // 大快照交给用户选择方向，避免自动合并占用过多内存。
+      var remaining = 32 * 1024 * 1024;
+      for (final entry in zip.getAllEntries()) {
+        remaining -= entry.size;
+        if (entry.isDir ||
+            entry.size < 0 ||
+            remaining < 0 ||
+            result.containsKey(entry.name)) {
+          return null;
+        }
+        result[entry.name] = entry;
+      }
+      return result;
+    }
+
+    final before = entries(base);
+    final after = entries(latest);
+    if (before == null || after == null) return null;
+    before.remove(_lineageFileName);
+    final manifest = after.remove(_lineageFileName);
+    final oldData = before.remove('appdata.json');
+    final newData = after.remove('appdata.json');
+    if (manifest == null ||
+        manifest.size == 0 ||
+        manifest.size > 128 * 1024 ||
+        oldData == null ||
+        oldData.size == 0 ||
+        newData == null ||
+        newData.size == 0 ||
+        before.length != after.length ||
+        !before.keys.toSet().containsAll([
+          'history.db',
+          'local_favorite.db',
+          'cookie.db',
+        ])) {
+      return null;
+    }
+    final original = jsonDecode(utf8.decode(oldData.read()));
+    final incoming = jsonDecode(utf8.decode(newData.read()));
+    if (original is! Map || incoming is! Map) return null;
+    final left = original['settings'];
+    final right = incoming['settings'];
+    if (left is! Map ||
+        right is! Map ||
+        left.remove('dataVersion') != baseVersion ||
+        right.remove('dataVersion') != latestVersion) {
+      return null;
+    }
+    final changes = <String, (Object, Object)>{};
+    for (final key in const [
+      'theme_mode',
+      'color',
+      'language',
+      'cacheSize',
+      'showFavoriteStatusOnTile',
+      'showHistoryStatusOnTile',
+      'showDetailedReadingProgress',
+      'showUpdateStatusOnTile',
+    ]) {
+      if (left[key] == right[key]) continue;
+      final previous = left.remove(key);
+      final next = right.remove(key);
+      if (previous == null || next == null) return null;
+      Settings.validateValue(key, previous);
+      Settings.validateValue(key, next);
+      changes[key] = (previous, next);
+    }
+    if (!syncValuesEqual(original, incoming)) return null;
+    for (final entry in before.values) {
+      final other = after[entry.name];
+      if (other == null ||
+          other.size != entry.size ||
+          (entry.size > 0 && !listEquals(entry.read(), other.read()))) {
+        return null;
+      }
+    }
+    return (
+      lineage: jsonDecode(utf8.decode(manifest.read())) as Object?,
+      changes: changes,
+    );
+  } on ZipException {
+    return null;
+  } on FormatException {
+    return null;
+  } finally {
+    latest?.close();
+    base?.close();
+  }
+});
+
 Future<File> exportSyncSnapshot({
   required bool configuring,
   required VoidCallback authorizationCaptured,
+  Map<String, Object>? lineage,
 }) => _exportAppData(
   true,
   useDraftExclusions: configuring,
   authorizationCaptured: authorizationCaptured,
+  lineage: lineage,
 );
 
 Future<File> _exportAppData(
   bool sync, {
   bool useDraftExclusions = false,
   VoidCallback? authorizationCaptured,
+  Map<String, Object>? lineage,
 }) async {
   final includeAccounts = !sync || syncStorageAccountsEnabled;
   if (includeAccounts) {
@@ -139,6 +250,12 @@ Future<File> _exportAppData(
       zipFile.addFileFromBytes("appdata.json", utf8.encode(settingsEntry));
     }
     zipFile.addFile("cookie.db", cookies);
+    if (lineage != null) {
+      zipFile.addFileFromBytes(
+        _lineageFileName,
+        utf8.encode(jsonEncode(lineage)),
+      );
+    }
     for (final file in files) {
       if (metadata != null && file.name == SourceFileMetadata.sidecarFileName) {
         continue;
@@ -248,11 +365,25 @@ Future<void> Function()? debugAfterHistoryClosed;
 Future<void> _extractAppArchive(String archive, String destination) =>
     Isolate.run(() => ZipFile.openAndExtract(archive, destination));
 
+// 旧备份不含清单。清单损坏时仍允许手动恢复，但不能据此确认继承关系。
+Object? _readSnapshotLineage(Directory cacheDir) {
+  final file = cacheDir.joinFile(_lineageFileName);
+  try {
+    if (!file.existsSync() || file.lengthSync() > 128 * 1024) return null;
+    return jsonDecode(utf8.decode(file.readAsBytesSync()));
+  } on FormatException {
+    return null;
+  } on FileSystemException {
+    return null;
+  }
+}
+
 Future<void> importAppData(
   File file, {
   bool checkVersion = false,
   bool allowSameOrOlderVersion = false,
   bool Function()? canApply,
+  void Function(Object? manifest, int? version)? onSnapshotLineage,
 }) async {
   var cacheDirPath = FilePath.join(App.cachePath, 'temp_data');
   var cacheDir = Directory(cacheDirPath);
@@ -280,6 +411,7 @@ Future<void> importAppData(
           allowSameOrOlderVersion,
           reload,
           canApply,
+          onSnapshotLineage,
         ),
         zoneValues: {_importZoneKey: true},
       );
@@ -303,6 +435,7 @@ Future<bool> _applyExtractedData(
   bool allowSameOrOlderVersion,
   ReloadImportedSources? reloadSources,
   bool Function()? canApply,
+  void Function(Object? manifest, int? version)? onSnapshotLineage,
 ) async {
   final backupDir = Directory(
     FilePath.join(
@@ -327,6 +460,19 @@ Future<bool> _applyExtractedData(
     Map<String, dynamic>? importedAppdata;
     if (appdataFile.existsSync()) {
       importedAppdata = _decodeImportAppdata(await appdataFile.readAsString());
+    }
+    if (onSnapshotLineage != null) {
+      final settings = importedAppdata?['settings'];
+      final version = settings is Map ? settings['dataVersion'] : null;
+      // 旧版与部分备份仍可手动导入，只有完整快照可作为跨设备继承依据。
+      final complete =
+          historyFile.existsSync() &&
+          localFavoriteFile.existsSync() &&
+          cookieFile.existsSync();
+      onSnapshotLineage(
+        complete ? _readSnapshotLineage(cacheDir) : null,
+        version is int ? version : null,
+      );
     }
     if (checkVersion && !allowSameOrOlderVersion && importedAppdata != null) {
       var importedSettings = importedAppdata["settings"];
