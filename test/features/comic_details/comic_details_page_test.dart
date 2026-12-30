@@ -481,11 +481,27 @@ void main() {
     skip: !isSqliteAvailable(),
   );
 
-  for (final entry in ['details', 'reader', 'direct-reader']) {
+  for (final (entry, choice) in const [
+    ('details', null),
+    ('reader', null),
+    ('direct-reader', null),
+    ('details', 'transfer'),
+    ('reader', 'transfer'),
+    ('details', 'original'),
+    ('reader', 'target'),
+    ('details', 'cancel'),
+    ('reader', 'back'),
+  ]) {
     final fromReader = entry != 'details';
     final directReader = entry == 'direct-reader';
+    final matching = choice != null;
+    final conflict = matching && choice != 'transfer';
+    final originalPage = matching ? 2 : 3;
+    final autoContinue = fromReader && (matching || directReader);
     testWidgets(
-      'source preview and confirmation replace the active page (entry=$entry)',
+      matching
+          ? '换源按同名章节续读（入口 $entry，选择 $choice）'
+          : 'source preview and confirmation replace the active page (entry=$entry)',
       (tester) async {
         final fixture = await _createFixture(tester, grouped: false);
         final targetKey = '${fixture.sourceKey}_replacement';
@@ -494,7 +510,13 @@ void main() {
           'cover': fixture.imageUrls.last,
           'description': 'Alternate description',
           'tags': <String, dynamic>{},
-          'chapters': {'different-chapter': 'Different chapter'},
+          'chapters': matching
+              ? {
+                  'intro': 'Intro',
+                  'alt-1': 'Chapter One',
+                  'alt-2': 'Chapter Two',
+                }
+              : {'different-chapter': 'Different chapter'},
           'sourceKey': targetKey,
           'comicId': 'replacement',
         });
@@ -530,14 +552,48 @@ void main() {
         appdata.settings['bangumiBindings'] = <String, dynamic>{};
         appdata.settings['searchSources'] = [targetKey];
         final favorites = LocalFavoritesManager() as _TestFavorites;
-        if (fromReader) {
-          fixture.histories.addHistory(fixture.makeHistory(ep: 2, page: 3));
+        if (matching || fromReader) {
+          final original = fixture.makeHistory(ep: 2, page: originalPage);
+          if (matching) original.readEpisode.addAll({'1', '2'});
+          fixture.histories.addHistory(original);
         }
-        if (directReader) {
+        if (conflict) {
+          fixture.histories.addHistory(
+            History.fromModel(
+              model: target,
+              ep: 3,
+              page: 3,
+              readChapters: {'1', '3'},
+            ),
+          );
+        } else if (directReader) {
           fixture.histories.addHistory(
             History.fromModel(model: target, ep: 1, page: 2),
           );
         }
+        History? targetHistory() =>
+            fixture.histories.find(target.id, target.comicType);
+        final savedProgress = targetHistory()?.readingProgress?.toJson();
+        final savedTime = targetHistory()?.time;
+
+        void expectOriginalProgress() {
+          final history = fixture.histories.find(
+            fixture.comicId,
+            fixture.type,
+          )!;
+          expect(history.resumePosition?.ep, 2);
+          expect(history.resumePosition?.page, originalPage);
+          if (matching) expect(history.readEpisode, {'1', '2'});
+        }
+
+        void expectTargetUnchanged() {
+          final history = targetHistory();
+          expect(history?.time, savedTime);
+          expect(history?.readingProgress?.toJson(), savedProgress);
+          if (conflict) expect(history?.readEpisode, {'1', '3'});
+          if (directReader) expect(history?.page, 2);
+        }
+
         await tester.pumpWidget(
           directReader
               ? MaterialApp(
@@ -551,12 +607,15 @@ void main() {
               : fixture.page,
         );
         if (!directReader) {
-          await _waitForText(tester, fromReader ? 'Continue' : 'Read');
+          await _waitForText(
+            tester,
+            matching || fromReader ? 'Continue' : 'Read',
+          );
         }
         if (fromReader) {
           if (!directReader) await tester.tap(find.text('Continue'));
           final reader = await _waitForReaderRoute(tester);
-          await _waitForReader(tester, reader, 3);
+          await _waitForReader(tester, reader, originalPage);
           tester
               .state<ReaderScaffoldState>(find.byType(ReaderScaffold))
               .openOrClose();
@@ -572,7 +631,7 @@ void main() {
         await tester.tap(find.byType(SimpleComicTile));
         await tester.pumpAndSettle();
         expect(find.text('Alternate description'), findsOneWidget);
-        expect(find.text('Different chapter'), findsOneWidget);
+        if (!matching) expect(find.text('Different chapter'), findsOneWidget);
         expect(
           tester
               .widget<ComicChaptersView>(find.byType(ComicChaptersView))
@@ -581,30 +640,64 @@ void main() {
         );
         expect(find.byKey(const Key('use-comic-source')), findsOneWidget);
         expect(favorites.replacements, isEmpty);
-        expect(
-          fixture.histories.find(target.id, target.comicType)?.page,
-          directReader ? 2 : null,
-        );
-        await tester.pageBack();
-        await tester.pumpAndSettle();
-        expect(favorites.replacements, isEmpty);
+        expectTargetUnchanged();
+        if (!matching) {
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+          expect(favorites.replacements, isEmpty);
 
-        // Confirm from a source's full result list, not just its preview row.
-        await tester.tap(find.text('Comic details test source'));
-        await tester.pumpAndSettle();
-        final grid = tester.widget<SliverGridComics>(
-          find.byType(SliverGridComics),
-        );
-        grid.onTap!(grid.comics.single, 0);
-        await tester.pumpAndSettle();
+          // 从来源的完整搜索结果进入预览并确认换源。
+          await tester.tap(find.text('Comic details test source'));
+          await tester.pumpAndSettle();
+          final grid = tester.widget<SliverGridComics>(
+            find.byType(SliverGridComics),
+          );
+          grid.onTap!(grid.comics.single, 0);
+          await tester.pumpAndSettle();
+        }
         await tester.tap(find.byKey(const Key('use-comic-source')));
-        if (directReader) {
-          final reader = await _waitForReaderRoute(tester, comicId: target.id);
-          await _waitForReader(tester, reader, 2);
-          expect(reader.cid, target.id);
-          expect(reader.page, 2);
-          await _popReader(tester, fixture);
-        } else {
+        if (conflict) {
+          await _waitForText(tester, 'Cancel');
+          await tester.pumpAndSettle();
+          final original = find.byKey(const Key('source-progress-original'));
+          final targetOption = find.byKey(const Key('source-progress-target'));
+          expect(original, findsOneWidget);
+          expect(targetOption, findsOneWidget);
+          expect(favorites.replacements, isEmpty);
+          expectTargetUnchanged();
+          if (choice == 'cancel' || choice == 'back') {
+            if (choice == 'cancel') {
+              await tester.tap(find.text('Cancel'));
+            } else {
+              await tester.binding.handlePopRoute();
+            }
+            await tester.pumpAndSettle();
+            await _pumpAsyncWork(
+              tester,
+              fixture.histories.waitForAsyncWrites(),
+            );
+            expect(original, findsNothing);
+            expect(favorites.replacements, isEmpty);
+            expectTargetUnchanged();
+            expectOriginalProgress();
+            if (fromReader) {
+              expect(
+                tester.widget<Reader>(find.byType(Reader)).cid,
+                fixture.comicId,
+              );
+              await _popReader(tester, fixture);
+            } else {
+              expect(
+                tester.widget<ComicPage>(find.byType(ComicPage)).sourceKey,
+                fixture.sourceKey,
+              );
+            }
+            return;
+          }
+          await tester.tap(choice == 'original' ? original : targetOption);
+        }
+        if (!autoContinue) {
+          final label = matching ? 'Continue' : 'Read';
           final replacement = find.byWidgetPredicate(
             (widget) =>
                 widget is ComicPage &&
@@ -614,7 +707,7 @@ void main() {
           );
           final readButton = find.descendant(
             of: replacement,
-            matching: find.widgetWithText(FilledButton, 'Read'),
+            matching: find.widgetWithText(FilledButton, label),
           );
           final clock = Stopwatch()..start();
           while (true) {
@@ -630,13 +723,50 @@ void main() {
               fail(
                 'Timed out waiting for the current details page for '
                 '${target.id} ($targetKey) to finish its transition and show '
-                'the Read button.',
+                'the $label button.',
               );
             }
             await tester.pump(const Duration(milliseconds: 20));
             await tester.runAsync(
               () => Future<void>.delayed(const Duration(milliseconds: 5)),
             );
+          }
+          if (matching) {
+            expect(find.byType(Reader), findsNothing);
+            expect(targetHistory()!.readEpisode, containsAll(['2', '3']));
+            await tester.tap(readButton);
+          }
+        }
+        if (matching || directReader) {
+          final expectedPage = choice == 'target' ? 3 : 2;
+          Future<void> verifyReader() async {
+            final reader = await _waitForReaderRoute(
+              tester,
+              comicId: target.id,
+            );
+            await _waitForReader(tester, reader, expectedPage);
+            expect(reader.cid, target.id);
+            expect(reader.chapter, matching ? 3 : 1);
+            expect(reader.page, expectedPage);
+            await _popReader(tester, fixture);
+          }
+
+          await verifyReader();
+          if (choice == 'original') {
+            // 从持久化记录再次打开，较远的旧进度不能覆盖本次选择。
+            await _pumpAsyncWork(
+              tester,
+              fixture.histories.waitForAsyncWrites(),
+            );
+            fixture.histories.cachedHistories.clear();
+            await tester.tap(find.text('Continue'));
+            await verifyReader();
+          }
+          if (matching) {
+            final saved = targetHistory()!;
+            expect(saved.resumePosition?.chapterId, 'alt-2');
+            expect(saved.resumePosition?.page, expectedPage);
+            if (!conflict) expect(saved.readEpisode, {'2', '3'});
           }
         }
         expect(favorites.replacements, [
@@ -648,12 +778,7 @@ void main() {
         expect(pages, hasLength(1));
         expect(pages.single.sourceKey, targetKey);
         expect(find.byType(Reader), findsNothing);
-        if (fromReader) {
-          expect(
-            fixture.histories.find(fixture.comicId, fixture.type),
-            isNotNull,
-          );
-        }
+        if (fromReader || matching) expectOriginalProgress();
         expect(tester.takeException(), isNull);
       },
       skip: !isSqliteAvailable(),
