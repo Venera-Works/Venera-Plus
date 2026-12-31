@@ -284,6 +284,7 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
     String libraryId,
     RemoteLibraryEngine engine, {
     required bool deep,
+    bool failedOnly = false,
   }) async {
     if (_refreshing.contains(libraryId) || engine.syncStatus.value.isSyncing) {
       return;
@@ -293,7 +294,9 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
       _refreshErrors.remove(libraryId);
     });
     try {
-      final result = await engine.synchronize(force: true, deep: deep);
+      final result = failedOnly
+          ? await engine.retryFailedRoots()
+          : await engine.synchronize(force: true, deep: deep);
       if (result.error && engine.syncStatus.value.errorMessage == null) {
         _refreshErrors[libraryId] = result.errorMessage ?? 'Failed';
       }
@@ -377,6 +380,18 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
                         ),
                         maxLines: 3,
                         overflow: TextOverflow.ellipsis,
+                      ),
+                    if (!refreshing && failures.isNotEmpty && engine != null)
+                      TextButton.icon(
+                        key: ValueKey('retry-library-roots-${library.id}'),
+                        onPressed: () => _refresh(
+                          library.id,
+                          engine,
+                          deep: true,
+                          failedOnly: true,
+                        ),
+                        icon: const Icon(Icons.refresh),
+                        label: Text('Retry failed scans'.tl),
                       ),
                   ],
                 ),

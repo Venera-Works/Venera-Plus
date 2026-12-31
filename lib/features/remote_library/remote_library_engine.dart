@@ -249,7 +249,7 @@ class RemoteLibraryEngine {
         : 'Rate limited until @time'.tlParams({
             'time': until.toLocal().toString().split('.').first,
           });
-    if (_state.failedRoots.isNotEmpty) {
+    if (!status.isSyncing && _state.failedRoots.isNotEmpty) {
       final failures = 'Failed directories: @directories'.tlParams({
         'directories': _state.failedRoots.keys.join(', '),
       });
@@ -762,6 +762,13 @@ class RemoteLibraryEngine {
     return task;
   }
 
+  Future<Map<String, String>> _configuredRootFailures(
+    RemoteLibraryConfig config,
+  ) async {
+    final failures = await _cache.rootFailures(config.cacheKey);
+    return {for (final root in config.directories) root: ?failures[root]};
+  }
+
   Future<void> _readStatus() async {
     final config = _config;
     if (!config.isValid || _state.disposed) return;
@@ -774,7 +781,7 @@ class RemoteLibraryEngine {
     final generation = _state.syncGeneration;
     final last = await _cache.lastSuccessfulSync(config.cacheKey);
     if (_state.disposed || generation != _state.syncGeneration) return;
-    final failures = await _cache.rootFailures(config.cacheKey);
+    final failures = await _configuredRootFailures(config);
     if (_state.disposed ||
         generation != _state.syncGeneration ||
         _state.syncRun != null) {
@@ -939,6 +946,29 @@ class RemoteLibraryEngine {
     bool automatic = false,
     bool deep = true,
   }) => _scanner.synchronize(force: force, automatic: automatic, deep: deep);
+
+  /// Retry only configured failed roots, including failures restored on startup.
+  Future<Res<bool>> retryFailedRoots() async {
+    if (_state.disposed) {
+      return const Res.error('Remote comic library is closed');
+    }
+    if (_legacy || !_config.isValid) {
+      return const Res.error('Invalid remote comic library configuration');
+    }
+    await (_state.statusReady ??= _loadStatus());
+    if (_state.disposed) {
+      return const Res.error('Remote comic library is closed');
+    }
+    final running = _state.syncRun;
+    if (running != null && _isSynchronizationCurrent(running)) {
+      return running.complete;
+    }
+    final roots = _config.directories
+        .where(_state.failedRoots.containsKey)
+        .toList();
+    if (roots.isEmpty) return const Res(true);
+    return _scanner.start(roots: roots).complete;
+  }
 
   Future<String?> _directoryIndexError(
     RemoteLibraryConfig config, {
