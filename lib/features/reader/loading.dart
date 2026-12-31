@@ -6,6 +6,7 @@ import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
@@ -17,6 +18,7 @@ class ReaderWithLoading extends StatefulWidget {
     this.initialEp,
     this.initialPage,
     this.initialNavigationSource = ReadingNavigationSource.restore,
+    this.detailsBuilder,
   });
 
   final String id;
@@ -28,6 +30,10 @@ class ReaderWithLoading extends StatefulWidget {
   final int? initialPage;
 
   final ReadingNavigationSource initialNavigationSource;
+
+  /// Provides an escape when an ordinary card opens the reader directly but
+  /// its saved progress or reading information cannot be loaded.
+  final WidgetBuilder? detailsBuilder;
 
   @override
   State<ReaderWithLoading> createState() => _ReaderWithLoadingState();
@@ -42,9 +48,29 @@ class _ReaderWithLoadingState
   Widget buildLoading() => ReaderStatusFrame(child: super.buildLoading());
 
   @override
-  Widget buildError() => ReaderStatusFrame(
-    child: NetworkError(message: error!, retry: retry, withAppbar: false),
-  );
+  Widget buildError() {
+    final details = widget.detailsBuilder;
+    final failure = NetworkError(
+      message: error!,
+      retry: retry,
+      withAppbar: false,
+    );
+    return ReaderStatusFrame(
+      child: details == null
+          ? failure
+          : Column(
+              children: [
+                Expanded(child: failure),
+                TextButton.icon(
+                  icon: const Icon(Icons.info_outline),
+                  label: Text('Details'.tl),
+                  onPressed: () =>
+                      context.toReplacement(() => details(context)),
+                ),
+              ],
+            ),
+    );
+  }
 
   @override
   Widget buildContent(BuildContext context, ReaderProps data) {

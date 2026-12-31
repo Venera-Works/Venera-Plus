@@ -325,6 +325,10 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           },
         ),
         SwitchSetting(
+          title: 'Tap comics to read directly'.tl,
+          settingKey: 'directOpenComic',
+        ).toSliver(),
+        SwitchSetting(
           title: "Page animation".tl,
           settingKey: "enablePageAnimation",
           onChanged: () {

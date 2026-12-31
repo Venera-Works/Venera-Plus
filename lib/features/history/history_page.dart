@@ -383,7 +383,7 @@ class _HistoryPageState extends State<HistoryPage> {
                 onTap: (c, heroID) {
                   final group = c as History;
                   if (!multiSelectMode) {
-                    openComic(context, group, read: false, heroID: heroID);
+                    openComicFromEntry(context, group, heroID: heroID);
                     return;
                   }
                   setState(() {

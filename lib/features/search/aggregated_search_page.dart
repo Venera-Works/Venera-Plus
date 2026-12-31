@@ -278,7 +278,7 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
       onTap: onComicTap != null
           ? () => onComicTap(c)
           : c is LocalComic
-          ? () => openComic(context, c, read: false)
+          ? () => openComicFromEntry(context, c)
           : null,
       withTitle: true,
     ).paddingLeft(_kLeftPadding).paddingBottom(2);

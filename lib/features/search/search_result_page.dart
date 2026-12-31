@@ -304,7 +304,7 @@ class _SearchResultPageState extends State<SearchResultPage> {
             ? (comic, _) => onComicTap(comic)
             : source.key == localSearchTargetKey
             ? (comic, heroID) =>
-                  openComic(context, comic, read: false, heroID: heroID)
+                  openComicFromEntry(context, comic, heroID: heroID)
             : null,
         key: _listKey,
         initialPage: _initialPage,

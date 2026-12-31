@@ -338,6 +338,9 @@ Future<void> init({bool deferBackgroundTasks = false}) async {
           title: title,
           heroID: heroID,
         ),
+    openEntry: (context, comic, heroID) {
+      unawaited(openComicFromEntry(context, comic, heroID: heroID));
+    },
     openDetails: (context, comic, heroID) {
       unawaited(openComic(context, comic, read: false, heroID: heroID));
     },

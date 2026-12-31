@@ -69,6 +69,7 @@ class ComicFavoriteDisplayState {
 
 ComicPageBuilder? _comicPageBuilder;
 ComicDetailsHandler? _comicDetailsHandler;
+ComicDetailsHandler? _comicEntryHandler;
 ComicTileIdentityResolver? _comicTileIdentityResolver;
 
 Object comicWidgetIdentity(Comic comic) =>
@@ -85,6 +86,7 @@ ComicFavoriteDisplayStateResolver? _comicFavoriteDisplayStateResolver;
 void configureComicWidgets({
   ComicPageBuilder? comicPageBuilder,
   ComicDetailsHandler? openDetails,
+  ComicDetailsHandler? openEntry,
   ComicTileIdentityResolver? identityResolver,
   AddComicFavoriteHandler? addFavorite,
   ComicTileStateResolver? tileStateResolver,
@@ -96,6 +98,7 @@ void configureComicWidgets({
 }) {
   _comicPageBuilder = comicPageBuilder;
   _comicDetailsHandler = openDetails;
+  _comicEntryHandler = openEntry;
   _comicTileIdentityResolver = identityResolver;
   _addComicFavoriteHandler = addFavorite;
   _comicTileStateResolver = tileStateResolver;
@@ -136,6 +139,15 @@ Widget _buildComicPage({
     title: title,
     heroID: heroID,
   );
+}
+
+void _openComicEntry(BuildContext context, Comic comic, int? heroID) {
+  final handler = _comicEntryHandler;
+  if (handler != null) {
+    handler(context, comic, heroID);
+  } else {
+    _openComicPage(context: context, comic: comic, heroID: heroID);
+  }
 }
 
 void _openComicPage({
@@ -251,7 +263,7 @@ class ComicTile extends StatelessWidget {
       onTap!();
       return;
     }
-    _openDetails(context);
+    _openComicEntry(context, comic, heroID);
   }
 
   void _openDetails([BuildContext? context]) {
@@ -1116,11 +1128,18 @@ class SimpleComicTile extends StatelessWidget {
 
     child = AnimatedTapRegion(
       borderRadius: 8,
-      onTap:
-          onTap ??
-          () => _openComicPage(context: context, comic: comic, heroID: heroID),
+      onTap: onTap ?? () => _openComicEntry(context, comic, heroID),
       child: child,
     );
+
+    if (appdata.settings['directOpenComic'] == true && onTap == null) {
+      final menu = ComicTile(comic: comic, heroID: heroID);
+      child = GestureDetector(
+        onLongPress: () => menu.onLongPress(context),
+        onSecondaryTapDown: (details) => menu.onSecondaryTap(details, context),
+        child: child,
+      );
+    }
 
     if (withTitle) {
       child = Column(

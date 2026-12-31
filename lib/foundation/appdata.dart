@@ -1058,6 +1058,7 @@ class Settings with ChangeNotifier {
     'enableTapToTurnPages': true,
     'reverseTapToTurnPages': false,
     'oneHandedMode': false,
+    'directOpenComic': false,
     'enablePageAnimation': true,
     'readerBrightnessEnabled': false,
     'readerBrightness': 50.0, // 20 - 100，兼容旧整数和当前小数亮度。
