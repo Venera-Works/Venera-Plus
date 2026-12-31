@@ -1,3 +1,5 @@
+enum AppDownloadChannel { github, gitee }
+
 class AppReleaseAsset {
   const AppReleaseAsset({
     required this.name,
@@ -91,22 +93,36 @@ AppRelease? selectAppRelease(
   Object? response, {
   required bool includePrerelease,
 }) {
+  final selected = selectAppReleaseJson(
+    response,
+    includePrerelease: includePrerelease,
+  );
+  return selected == null ? null : AppRelease.fromJson(selected);
+}
+
+Map<dynamic, dynamic>? selectAppReleaseJson(
+  Object? response, {
+  required bool includePrerelease,
+}) {
   if (response is! List && response is! Map) {
     throw const FormatException('Invalid release response');
   }
   final releases = response is List ? response : [response];
-  AppRelease? latest;
+  Map<dynamic, dynamic>? latest;
   for (final release in releases.whereType<Map>()) {
     if (release['draft'] == true ||
         (!includePrerelease && release['prerelease'] == true)) {
       continue;
     }
-    final candidate = AppRelease.fromJson(release);
-    if (!includePrerelease && allowsPrereleaseAppUpdates(candidate.version)) {
+    final tag = release['tag_name'];
+    if (tag is! String || tag.isEmpty) {
+      throw const FormatException('Invalid release tag');
+    }
+    if (!includePrerelease && allowsPrereleaseAppUpdates(tag)) {
       continue;
     }
-    if (latest == null || _compareVersion(candidate.version, latest.version)) {
-      latest = candidate;
+    if (latest == null || _compareVersion(tag, latest['tag_name'] as String)) {
+      latest = release;
     }
   }
   return latest;

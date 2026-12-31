@@ -19,6 +19,7 @@ class _Updater extends AppUpdateService {
   final downloads = <AppReleaseAsset>[];
   final installs = <File>[];
   final channels = <bool>[];
+  final downloadChannels = <AppDownloadChannel>[];
   bool permission = true;
   Completer<File>? transfer;
   Completer<bool>? permissionResult;
@@ -30,9 +31,11 @@ class _Updater extends AppUpdateService {
   Future<AppRelease?> check(
     String currentVersion, {
     required bool includePrerelease,
+    AppDownloadChannel downloadChannel = AppDownloadChannel.github,
   }) async {
     checks++;
     channels.add(includePrerelease);
+    downloadChannels.add(downloadChannel);
     if (checkError != null) throw checkError!;
     return checkResult?.future;
   }
@@ -75,6 +78,7 @@ void main() {
   late List<String> messages;
   late Object? language;
   late Object? updateChannel;
+  late Object? downloadChannel;
   late String version;
   late bool muted;
 
@@ -137,6 +141,8 @@ void main() {
     language = appdata.settings['language'];
     appdata.settings['language'] = 'en-US';
     updateChannel = appdata.settings['appUpdateChannel'];
+    downloadChannel = appdata.settings['appDownloadChannel'];
+    appdata.settings['appDownloadChannel'] = 'github';
     appdata.settings['appUpdateChannel'] = 'stable';
     version = App.version;
     App.version = '3.2.0';
@@ -155,6 +161,7 @@ void main() {
     registerShowMessageHandler((_, _) {});
     appdata.settings['language'] = language;
     appdata.settings['appUpdateChannel'] = updateChannel;
+    appdata.settings['appDownloadChannel'] = downloadChannel;
     App.version = version;
     Log.isMuted = muted;
     messenger.setMockMethodCallHandler(urlChannel, null);
@@ -332,6 +339,59 @@ void main() {
   }
 
   testWidgets(
+    '切换下载渠道后忽略旧请求，启动与手动检查共享 Gitee 结果',
+    (tester) async {
+      await tester.pumpWidget(harness());
+      final prompt = AppUpdatePrompt(service: updater);
+      addTearDown(prompt.cancelStartupCheck);
+      final githubResult = Completer<AppRelease?>();
+      updater.checkResult = githubResult;
+      final oldStartup = prompt.checkOnStartup(canShow: () => true);
+      final oldManual = prompt.check();
+      appdata.settings['appDownloadChannel'] = 'gitee';
+      updater.checkResult = Completer<AppRelease?>();
+      final startup = prompt.checkOnStartup(canShow: () => true);
+      final manual = prompt.check();
+      expect(updater.downloadChannels, [
+        AppDownloadChannel.github,
+        AppDownloadChannel.gitee,
+      ]);
+      githubResult.complete(release(notes: 'GitHub release'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AppUpdateDialog), findsNothing);
+      updater.checkResult!.complete(release(notes: 'Gitee release'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AppUpdateDialog), findsOneWidget);
+      expect(find.text('Gitee release'), findsOneWidget);
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+      await Future.wait([oldStartup, oldManual, startup, manual]);
+      expect(messages, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets('切换下载渠道后取消等待解锁的启动提示并丢弃旧渠道错误', (tester) async {
+    await tester.pumpWidget(harness());
+    final prompt = AppUpdatePrompt(service: updater);
+    addTearDown(prompt.cancelStartupCheck);
+    var unlocked = false;
+    updater.checkResult = Completer<AppRelease?>()..complete(release());
+    await prompt.checkOnStartup(canShow: () => unlocked);
+    updater.checkResult = Completer<AppRelease?>();
+    final oldManual = prompt.check();
+    appdata.settings['appDownloadChannel'] = 'gitee';
+    updater.checkResult!.completeError(StateError('GitHub unavailable'));
+    await oldManual;
+    unlocked = true;
+    final showing = prompt.showStartupUpdateIfReady();
+    await tester.pumpAndSettle();
+    expect(find.byType(AppUpdateDialog), findsNothing);
+    expect(messages, isEmpty);
+    await showing;
+  });
+
+  testWidgets(
     '切换渠道后不复用旧渠道的检查或提示',
     (tester) async {
       await tester.pumpWidget(harness());
@@ -464,7 +524,9 @@ void main() {
       expect(messages, isEmpty);
       await prompt.check();
       await tester.pump();
-      expect(messages, ['Failed to check for updates']);
+      expect(messages, [
+        'Failed to check for updates. Try another download channel.',
+      ]);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );

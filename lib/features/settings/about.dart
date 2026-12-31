@@ -86,6 +86,11 @@ class _AboutSettingsState extends State<AboutSettings> {
           settingKey: 'appUpdateChannel',
           optionTranslation: {'stable': 'Stable'.tl, 'beta': 'Beta'.tl},
         ).toSliver(),
+        SelectSetting(
+          title: 'Download channel'.tl,
+          settingKey: 'appDownloadChannel',
+          optionTranslation: const {'github': 'GitHub', 'gitee': 'Gitee'},
+        ).toSliver(),
         ListTile(
           title: Text('Changelog'.tl),
           trailing: const Icon(Icons.arrow_right),

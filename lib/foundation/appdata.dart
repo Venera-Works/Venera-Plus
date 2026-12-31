@@ -1088,8 +1088,9 @@ class Settings with ChangeNotifier {
     'historyRetentionDays': 0, // 0 means disabled
     'downloadThreads': 5,
     'skipUnavailableDownloadImages': false,
-    'checkUpdateOnStart': false,
+    'checkUpdateOnStart': true,
     'appUpdateChannel': null,
+    'appDownloadChannel': 'github',
     'limitImageWidth': true,
     'readerSideMargin': 0, // Percent on each side of the limited flow width.
     'webdav': [], // empty means not configured
@@ -1198,6 +1199,9 @@ class Settings with ChangeNotifier {
     }
     if (key == 'aggregateSearchMode' && value != 'all' && value != 'subset') {
       throw const FormatException('Invalid aggregate search mode');
+    }
+    if (key == 'appDownloadChannel' && value != 'github' && value != 'gitee') {
+      throw const FormatException('Invalid app download channel');
     }
     jsonEncode(value);
   }

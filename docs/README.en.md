@@ -27,7 +27,9 @@ The main navigation bar has four top-level tabs: **Home**, **Library**, **Explor
 | **Preferences** | General · Appearance · Reader | Language, app lock, and window hotkey; theme colors and comic-card badges; global reader layout and navigation options |
 | **Content** | Library · Explore · Sources | Quick-favorite target and history retention; explore layout, search sources, and keyword filters; website extensions and cloud comic libraries |
 | **Data** | Sync · Storage · Reading statistics | Cloud accounts, app-data sync, comic archive backup, Bangumi connection, and local `.venera` import/export; local comic directory, download options, and cache cleanup; reading time and rankings |
-| **System** | Network · Advanced · About | Proxy and custom DNS; runtime logs, debug switches, and source reload; update checks and release channels |
+| **System** | Network · Advanced · About | Proxy and custom DNS, runtime logs, debug switches, source reload, update checks, release channels and download channels |
+
+Under **Settings → About**, **Check for updates on startup** is on by default. Upgrades preserve your saved preference. Choose an update channel (Stable or Beta) and a download channel (GitHub by default, or Gitee) independently. Startup and manual checks, release notes and downloads all use the selected download channel. If the mirror is behind or unavailable, switch channels and check again. The app asks before downloading or installing updates.
 
 > [!TIP]
 > Open the active download queue directly via the **Downloading** button in **Library → Local Comics**.

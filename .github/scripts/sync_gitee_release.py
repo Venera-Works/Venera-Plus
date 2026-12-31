@@ -298,6 +298,9 @@ def _upload_single_asset(
         form_file_spec = f'file=@"{_escape_curl_config_value(file_path.name)}"'
     else:
         form_file_spec = f"file=@{file_path.name}"
+    # Gitee 会解码 multipart 文件名，未转义的加号会变成空格。
+    if "+" in file_path.name or "%" in file_path.name:
+        form_file_spec += f";filename={quote(file_path.name, safe='')}"
     curl_config = f'form = "access_token={escaped_token}"\n'
 
     last_error = ""

@@ -106,6 +106,120 @@ void main() {
     },
   );
 
+  test('Gitee 按更新渠道选版，使用对应附件地址和字节数校验 APK', () async {
+    const api = '/api/v5/repos/venera-works/Venera-Plus/releases';
+    const page = 'https://gitee.com/venera-works/Venera-Plus/releases';
+    const apk = 'VeneraPlus-3.3.0-android-arm64-v8a.apk';
+    const installer = 'VeneraPlus-3.3.0-windows-installer.exe';
+    const portable = 'VeneraPlus-3.3.0-windows-portable.zip';
+    var truncated = true;
+    final adapter = _Adapter((request) async {
+      expect(request.uri.host, 'gitee.com');
+      if (request.uri.path == api) {
+        return ResponseBody.fromString(
+          jsonEncode([
+            {'id': 2, 'tag_name': 'v3.4.0-beta1', 'prerelease': true},
+            {
+              'id': 1,
+              'tag_name': 'v3.3.0',
+              'prerelease': false,
+              'body': '  更新说明  ',
+              'assets': [
+                {'name': 'v3.3.0.zip'},
+              ],
+            },
+          ]),
+          200,
+        );
+      }
+      if (request.uri.path == '$api/2/attach_files') {
+        return ResponseBody.fromString('[]', 200);
+      }
+      if (request.uri.path == '$api/1/attach_files') {
+        return ResponseBody.fromString(
+          jsonEncode([
+            for (final name in [apk, installer, portable])
+              {
+                'name': name,
+                'browser_download_url': '$page/download/v3.3.0/$name',
+                'size': bytes.length,
+              },
+            {
+              'name': 'VeneraPlus-3.3.0-android.apk',
+              'browser_download_url': 'https://example.org/other.apk',
+              'size': bytes.length,
+            },
+          ]),
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['application/json'],
+          },
+        );
+      }
+      expect(request.uri.toString(), '$page/download/v3.3.0/$apk');
+      return body(truncated ? bytes.sublist(1) : bytes);
+    });
+    final updater = service(adapter);
+    Future<AppRelease?> check(String version, {bool beta = false}) =>
+        updater.check(
+          version,
+          includePrerelease: beta,
+          downloadChannel: AppDownloadChannel.gitee,
+        );
+    expect(await check('3.3.0'), isNull);
+    expect(adapter.requests, hasLength(1));
+    final release = (await check('3.2.0'))!;
+    expect(release.pageUrl, '$page/tag/v3.3.0');
+    expect(release.notes, '更新说明');
+    expect(release.assets, hasLength(3));
+    expect(
+      release.windowsAsset(portable: false)!.url,
+      '$page/download/v3.3.0/$installer',
+    );
+    expect(
+      release.windowsAsset(portable: true)!.url,
+      '$page/download/v3.3.0/$portable',
+    );
+    final asset = release.androidAssetFor(['arm64-v8a'])!;
+    expect(asset.size, bytes.length);
+    Future<File> download() => updater.downloadApk(
+      asset,
+      cancelToken: CancelToken(),
+      onProgress: (_, _) {},
+    );
+    await expectLater(download(), throwsFormatException);
+    truncated = false;
+    expect(await (await download()).readAsBytes(), bytes);
+    final beta = (await check('3.3.0', beta: true))!;
+    expect(beta.tag, 'v3.4.0-beta1');
+    expect(beta.assets, isEmpty);
+    expect(beta.pageUrl, '$page/tag/v3.4.0-beta1');
+  });
+
+  test('Gitee 限流不回退到 GitHub，也不触发 GitHub 网页降级', () async {
+    final adapter = _Adapter((request) async {
+      if (request.uri.host == 'gitee.com') {
+        return ResponseBody.fromString('Too Many Requests', 429);
+      }
+      return ResponseBody.fromString(jsonEncode(releaseJson('v3.3.0')), 200);
+    });
+    final updater = service(adapter);
+    await expectLater(
+      updater.check(
+        '3.2.0',
+        includePrerelease: false,
+        downloadChannel: AppDownloadChannel.gitee,
+      ),
+      throwsA(isA<DioException>()),
+    );
+    expect(adapter.requests, hasLength(1));
+    expect(
+      (await updater.check('3.2.0', includePrerelease: false))!.tag,
+      'v3.3.0',
+    );
+    expect(adapter.requests.last.uri.host, 'api.github.com');
+  });
+
   test('更新渠道独立于安装版本，切回稳定版不会降级', () async {
     var stableTag = 'v3.3.0';
     final adapter = _Adapter(
