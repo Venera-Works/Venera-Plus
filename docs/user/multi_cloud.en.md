@@ -51,10 +51,12 @@ After selecting a cloud library in **Explore**, tap **Sort** in the toolbar to s
 
 ## Refresh, caches, and rate limits
 
-- **Progressive loading & status**: Opening a cloud library immediately shows cached or newly discovered entries while covers, authors, and tags fill in progressively in the background; chapter lists and archive contents load on demand when you open details or volumes. Both **Explore** and **Settings → Sources → Cloud Libraries** display live scan, metadata, and rate-limit status. Tap **Refresh** to re-fetch remote directories after external file changes.
+- Opening a **cloud library** shows cached or newly discovered entries first. During a scan, covers for the current list take priority. The app loads authors and tags in the background. Chapter lists and archive contents load on demand when you open details or volumes. Both **Explore** and **Settings → Sources → Cloud Libraries** display scan progress, metadata updates, and rate-limit status.
+- If the **initial scan fails**, you can still browse works already discovered. List updates do not repeatedly restart the scan. Tap **Refresh** when your connection recovers or after moving, adding, or removing files on the drive.
 - **Automatic refresh intervals**: Newly created **115** libraries default to **Auto refresh library** turned off; other providers default to on (every 6 hours by default; configurable to 15 minutes, 1 hour, 6 hours, or daily while the app is running). Opening an unindexed library for the first time builds an initial index even when auto-refresh is off.
 - **Directory cache & fault isolation**: Automatic scans reuse valid local directory caches (1 hour for 115, 10 minutes for other providers, persisted across restarts), whereas manual **Refresh** always queries the remote server. Configured root directories are scanned independently: a failing directory keeps its previous index and surfaces an error rather than wiping existing entries as if the folder were empty.
-- **Rate-limit cooldowns**: When rate limiting is detected, directory listings, download links, metadata writes, thumbnails, and range reads sharing that account pause while local cached content remains accessible. VeneraPlus honors server `Retry-After` hints or applies progressive provider-specific backoff persisted locally across manual refreshes and app restarts.
+- Each **115** account defaults to two requests per second, shared across path lookups, directory listings, and download link requests.
+- When a provider **rate-limits an account**, directory listings, download links, metadata writes, thumbnails, and range reads for that account pause. Cached content remains accessible. VeneraPlus honors the server’s `Retry-After` hint or applies progressively longer delays based on the provider and consecutive rate-limit responses. The cooldown persists across manual refreshes and app restarts.
 
 ## Online reading formats
 

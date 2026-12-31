@@ -20,6 +20,7 @@ import '../webdav.dart';
 
 const remoteStorageAccountsSetting = 'remoteStorageAccounts';
 const remoteLibrariesSetting = 'remoteLibraries';
+const _open115LimitRate = 2.0;
 
 typedef OpenListBinding = ({int version, bool changing, bool retry});
 
@@ -203,9 +204,9 @@ class RemoteStorageAccounts with ChangeNotifier {
     }
     return switch (account.driver) {
       '115 Open' => const RemoteReadPolicy(
-        maxConcurrent: 2,
-        minInterval: Duration(milliseconds: 500),
-        backgroundMinInterval: Duration(milliseconds: 800),
+        maxConcurrent: 3,
+        minInterval: Duration(milliseconds: 250),
+        backgroundMinInterval: Duration(milliseconds: 500),
         cooldownSteps: [
           Duration(seconds: 60),
           Duration(minutes: 3),
@@ -1583,6 +1584,7 @@ class RemoteStorageAccounts with ChangeNotifier {
             matchesSource &&
             !legacySource &&
             !result.authUnconfirmed;
+        final updateRate = mount.needsRateUpdate(item);
         if (wasPending &&
             (aligned ||
                 manual ||
@@ -1594,6 +1596,7 @@ class RemoteStorageAccounts with ChangeNotifier {
             mount.usable &&
             mount.state == 'ready' &&
             mount.error == null &&
+            !updateRate &&
             pending[id]!.isEmpty) {
           pending.remove(id);
           if (!aligning) rotated = true;
@@ -1612,7 +1615,7 @@ class RemoteStorageAccounts with ChangeNotifier {
             !mount.unconfirmed &&
             !item.authUnconfirmed &&
             mount.persisted &&
-            !mount.usable &&
+            (!mount.usable || (mount.state == 'ready' && updateRate)) &&
             !mount.invalid &&
             mount.error == null) {
           pending[id] = {};
@@ -1826,6 +1829,11 @@ class RemoteStorageAccounts with ChangeNotifier {
       ..remove('auth_exchange_settled')
       ..remove('committed_auth_revision')
       ..remove('committed_auth_version');
+    if (_protocol &&
+        value.driver == '115 Open' &&
+        (addition['limit_rate'] == null || addition['limit_rate'] == 1)) {
+      addition['limit_rate'] = _open115LimitRate;
+    }
     if (_protocol &&
         value.driver == 'BaiduNetdisk' &&
         _isVersionAlignment(_pendingData[id])) {
@@ -2142,11 +2150,13 @@ class RemoteStorageAccounts with ChangeNotifier {
         current != null &&
         _matchesGrant(target, current.addition) &&
         _fromMount(target, current) != null;
+    final updateRate = confirmed && current.needsRateUpdate(target);
     if (confirmed &&
         current.usable &&
         !current.unconfirmed &&
         current.state == 'ready' &&
-        current.error == null) {
+        current.error == null &&
+        !updateRate) {
       _revisions[id] = revision;
       _trackPersistence(id, current);
       return target;
@@ -2211,9 +2221,25 @@ class RemoteStorageAccounts with ChangeNotifier {
     }
     _NativeMount? receipt;
     try {
+      // 仅升级限速时沿用原挂载的目录、分页和排序，凭据及版本只取已核对的目标。
+      final registration = updateRate
+          ? target.copyWith(
+              authorization: {
+                ...target.authorization,
+                for (final key in const [
+                  'root_folder_id',
+                  'page_size',
+                  'order_by',
+                  'order_direction',
+                ])
+                  if (current.addition.containsKey(key))
+                    key: current.addition[key],
+              },
+            )
+          : target;
       receipt = await _saveNativeAccount(
         rpc,
-        target,
+        registration,
         expected: revision,
         mounted: current != null,
       );
@@ -2291,7 +2317,11 @@ class RemoteStorageAccounts with ChangeNotifier {
     if (superseded()) return null;
     if (receipt == null) throw _unconfirmed;
     // 补版本的同版回执不能用挂载时间改写原授权时间；真实后继仍按版本链采纳。
-    final saved = _fromMount(target, receipt, receipt: !aligning);
+    final saved = _fromMount(
+      target,
+      receipt,
+      receipt: !aligning && !updateRate,
+    );
     if (saved == null ||
         receipt.revision < (_revisions[id] ?? 0) ||
         receipt.revision < (_requested[id] ?? 0)) {
@@ -3397,6 +3427,10 @@ class _NativeMount {
   final String? state;
   final String? error;
 
+  // 仅迁移内核明确返回的旧默认值，不因缺少字段而重挂已有账号。
+  bool needsRateUpdate(StorageAccount account) =>
+      account.driver == '115 Open' && addition['limit_rate'] == 1;
+
   bool get invalid =>
       (state == 'invalid' && error == null) ||
       error == 'invalid_grant' ||
@@ -3678,9 +3712,17 @@ StorageAccount? _fromMount(
       !mount.unconfirmed &&
       (changed ||
           (mount.state == 'ready' && mount.usable && mount.error == null));
+  final updatedRate =
+      local.driver == '115 Open' &&
+      prior['limit_rate'] == 1 &&
+      raw['limit_rate'] == _open115LimitRate &&
+      mount.persisted &&
+      recovered;
   return local.copyWith(
     authorization: !adopt
-        ? prior
+        ? updatedRate
+              ? {...prior, 'limit_rate': _open115LimitRate}
+              : prior
         : !changed && _tokenUpdatedAt(raw) == 0 && _tokenUpdatedAt(prior) > 0
         ? {...raw, 'token_updated_at': prior['token_updated_at']}
         : raw,

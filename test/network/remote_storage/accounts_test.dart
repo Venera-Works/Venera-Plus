@@ -1456,11 +1456,12 @@ void main() {
     final next = storage.storeFor('a');
     addTearDown(() => storage.release(next));
     await next.list('/');
-    expect(storage.accounts.single.authorization, child);
-    expect(rpc.values, {'a': child});
+    final migrated = {...child, 'limit_rate': 2.0};
+    expect(storage.accounts.single.authorization, migrated);
+    expect(rpc.values, {'a': migrated});
     expect(
       rpc.calls.where((c) => c.$1 == 'saveAccount').single.$2['addition'],
-      child,
+      migrated,
     );
     expect(
       rpc.calls.map((c) => c.$1),
@@ -1792,6 +1793,94 @@ void main() {
       expect(storage.accounts.single.authorization['RefreshToken'], 'new');
     });
   }
+
+  test('115 新账号使用每秒两次的驱动限速，扫描与前台共享并发及冷却', () async {
+    final rpc = _MergeRpc()..protocol = true;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    final saved = await storage.save(
+      const StorageAccount(
+        id: '',
+        backend: StorageBackend.openlist,
+        driver: '115 Open',
+        name: '115',
+        authorization: {'access_token': 'access', 'refresh_token': 'refresh'},
+      ),
+    );
+    expect(rpc.values[saved.id]!['limit_rate'], 2);
+    expect(saved.authorization['limit_rate'], 2);
+    final scheduler = storage.readSchedulerFor(saved);
+    expect(scheduler.maxConcurrent, 3);
+    expect(scheduler.minInterval, const Duration(milliseconds: 250));
+    expect(scheduler.backgroundMinInterval, const Duration(milliseconds: 500));
+    await scheduler.defer(retryAfter: '120');
+    final store = storage.storeFor(saved.id);
+    addTearDown(() => storage.release(store));
+    await expectLater(
+      store.list('/'),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (error) => error.isRateLimited,
+          '共享冷却',
+          isTrue,
+        ),
+      ),
+    );
+    expect(rpc.calls.where((c) => c.$1 == 'list'), isEmpty);
+  });
+
+  test('115 旧默认限速按原版本迁移一次，重启不重复注册或轮换授权', () async {
+    const old = StorageAccount(
+      id: 'drive',
+      backend: StorageBackend.openlist,
+      driver: '115 Open',
+      name: '115',
+      authorization: {
+        'access_token': 'access',
+        'refresh_token': 'refresh',
+        'auth_version': 'version-1',
+        'auth_parents': ['version-0'],
+        'token_updated_at': 80,
+        'limit_rate': 1,
+      },
+    );
+    final mounted = {
+      ...old.authorization,
+      'page_size': 300,
+      'root_folder_id': '123',
+    };
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..revision = 7
+      ..values[old.id] = mounted;
+    appdata.settings[remoteStorageAccountsSetting] = [old.toJson()];
+    var rotations = 0;
+    storage.onAuthorizationChanged = () => rotations++;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
+    final store = storage.storeFor(old.id);
+    await Future.wait([store.list('/'), store.list('/books/')]);
+    storage.release(store);
+    final expected = {...old.authorization, 'limit_rate': 2.0};
+    final request = rpc.calls.singleWhere((c) => c.$1 == 'saveAccount').$2;
+    expect(request['expected_auth_revision'], 7);
+    expect(request['addition'], {...mounted, 'limit_rate': 2.0});
+    expect(storage.accounts.single.authorization, expected);
+    expect(rotations, 0);
+    expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+
+    await appdata.loadDataForTesting(dataDir.path);
+    storage.dispose();
+    storage = RemoteStorageAccounts()
+      ..configureOpenList(rpc, dataDir: dataDir.path)
+      ..onAuthorizationChanged = () => rotations++;
+    final reopened = storage.storeFor(old.id);
+    addTearDown(() => storage.release(reopened));
+    await reopened.list('/');
+    expect(storage.accounts.single.authorization, expected);
+    expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), hasLength(1));
+    expect(rotations, 0);
+  });
 
   test('115 新建漫画库默认手动更新，保留已有库明确开启的设置', () {
     const account115 = StorageAccount(

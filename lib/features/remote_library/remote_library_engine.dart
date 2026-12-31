@@ -944,10 +944,34 @@ class RemoteLibraryEngine {
     RemoteLibraryConfig config, {
     required bool initializeIndex,
   }) async {
+    final generation = _state.syncGeneration;
+    final current = _state.syncRun;
     final shouldInitialize =
         initializeIndex && !await _cache.hasDirectoryIndex(config.cacheKey);
     _ensureActive();
     if (!shouldInitialize) return null;
+    if (current != null &&
+        _isSynchronizationCurrent(current) &&
+        current.hasPublished) {
+      return null;
+    }
+    final cached = await _cache.count(
+      config.cacheKey,
+      roots: config.remoteLibrary?.directories,
+    );
+    _ensureActive();
+    if (cached > 0) {
+      // 部分摘要可直接浏览。重新打开时在后台补建索引，本次失败后的列表通知只读缓存。
+      if (current == null &&
+          generation == _state.syncGeneration &&
+          syncStatus.value.errorMessage == null) {
+        _scanner.start();
+      }
+      return null;
+    }
+    if (current != null && _isSynchronizationCurrent(current)) {
+      return (await current.indexReady).errorMessage;
+    }
     return (await _scanner.start().indexReady).errorMessage;
   }
 
@@ -970,6 +994,7 @@ class RemoteLibraryEngine {
         initializeIndex: initializeIndex,
       );
       if (error != null) return Res.error(error);
+      final generation = _state.syncGeneration;
       final (count: count, rows: rows) = await _cache.pageWithCount(
         config.cacheKey,
         page: page,
@@ -979,6 +1004,7 @@ class RemoteLibraryEngine {
         tags: tags,
         sort: sort ?? this.sort,
       );
+      if (initializeIndex) _metadata.prioritizeCovers(config, rows, generation);
       final maxPage = count == 0 ? 1 : (count + pageSize - 1) ~/ pageSize;
       return Res([
         for (final comic in rows)
@@ -1889,6 +1915,18 @@ class RemoteLibraryEngine {
     if (syncRun != null) {
       _throwIfSynchronizationObsolete(syncRun, comicId: id);
     }
+    // 仅恢复已落盘的缺封面摘要，没有扫描对象时也要拦截换库或强刷后的旧结果。
+    final restoringCover = background && summaryOnly && syncRun == null;
+    final isCurrent = restoringCover
+        ? _captureMetadataContext(config, _state.syncGeneration)
+        : null;
+    void checkCoverRequest() {
+      if (isCurrent != null &&
+          (!isCurrent() || _state.coverUpdates.containsKey(id))) {
+        throw const _RemoteSynchronizationObsoleteException();
+      }
+    }
+
     _RemoteComicSnapshot enqueueScrapeAndReturn(_RemoteComicSnapshot snapshot) {
       if (!background && !forceMetadataScrape) {
         _metadata.enqueueScrape(config, id, snapshot: snapshot, run: syncRun);
@@ -1908,6 +1946,10 @@ class RemoteLibraryEngine {
       }
       final diskCached = await _cache.find(config.cacheKey, id);
       _ensureActive();
+      checkCoverRequest();
+      if (restoringCover && diskCached == null) {
+        throw const _RemoteSynchronizationObsoleteException();
+      }
       final completedDuringRead = _snapshotCache[memoryKey];
       if (completedDuringRead != null &&
           (summaryOnly ||
@@ -1954,6 +1996,7 @@ class RemoteLibraryEngine {
         _snapshotInFlight.remove(memoryKey);
         _state.snapshotContexts.remove(memoryKey);
       }
+      checkCoverRequest();
       return _loadSnapshot(
         config,
         id,
@@ -1977,6 +2020,10 @@ class RemoteLibraryEngine {
     final future = context.run(() async {
       final existing = await _cache.find(config.cacheKey, id);
       _ensureActive();
+      checkCoverRequest();
+      if (restoringCover && existing == null) {
+        throw const _RemoteSynchronizationObsoleteException();
+      }
       final previousSnapshot = existing?.snapshot == null
           ? null
           : _RemoteComicSnapshot.fromJson(existing!.snapshot!);
@@ -1992,9 +2039,31 @@ class RemoteLibraryEngine {
           )) {
         aggregate = null;
       }
+      if (restoringCover) {
+        final target = _coverTarget(config, id);
+        final entries = await _metadata.readCoverDirectory(
+          config,
+          target.directory,
+        );
+        rootEntries = entries;
+        checkCoverRequest();
+        if (_isArchiveId(id)) {
+          archiveFile = entries.firstWhere(
+            (entry) => !entry.isDirectory && entry.name == target.prefix,
+          );
+        }
+      }
       var workEntries = rootEntries;
       if (aggregate == null && id.startsWith(remoteComicWorkPrefix)) {
-        final restored = await _restoreWork(config, id, refresh: forceRefresh);
+        final restored = await _restoreWork(
+          config,
+          id,
+          rootEntries: restoringCover ? rootEntries : null,
+          refresh: forceRefresh,
+          readDirectory: restoringCover
+              ? (path) => _metadata.readCoverDirectory(config, path)
+              : null,
+        );
         aggregate = restored.work;
         workEntries = restored.entries;
       }
@@ -2049,6 +2118,7 @@ class RemoteLibraryEngine {
       if (!background) await _metadata.flushSnapshots();
       return _withSnapshotLock(id, () async {
         _ensureActive();
+        checkCoverRequest();
         if (syncRun != null) {
           _throwIfSynchronizationObsolete(syncRun, comicId: id);
         }
@@ -2954,7 +3024,9 @@ class RemoteLibraryEngine {
           );
           try {
             chapterEntries = List<RemoteLibraryEntry>.from(
-              await _readSnapshotDirectory(config, chapterPath, syncRun),
+              summaryOnly && syncRun == null
+                  ? await _metadata.readCoverDirectory(config, chapterPath)
+                  : await _readSnapshotDirectory(config, chapterPath, syncRun),
             );
             if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
             inspectedChapterEntries[directory.name] = chapterEntries;

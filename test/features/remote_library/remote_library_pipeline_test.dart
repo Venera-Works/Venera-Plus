@@ -323,6 +323,153 @@ void main() {
     expect(page.data.single.tags, ['标签']);
   });
 
+  test('首次列目录失败不通知列表重扫，无缓存时仍可主动重试', () async {
+    final store = _PipelineStore();
+    store.onList = (_, _) async => throw StateError('目录不可用');
+    final engine = open(store, ['/books/']);
+    final before = engine.contentVersion.value;
+    final first = await engine.loadComics(1);
+    expect(first.errorMessage, contains('目录不可用'));
+    expect(engine.contentVersion.value, before);
+    expect(engine.failedRoots.keys, ['/books/']);
+    expect(store.lists, hasLength(1));
+
+    store.onList = null;
+    store.directories['/books/'] = [store.file('/books/Book.cbz')];
+    final retry = await engine.loadComics(1);
+    expect(retry.data.single.id, '/books/Book.cbz');
+    expect(store.lists, hasLength(2));
+  });
+
+  test('首次扫描仍在等待慢目录时，仅优先补全当前列表缺失的封面', () async {
+    final store = _PipelineStore();
+    final slow = Completer<List<RemoteEntry>>();
+    store.onList = (path, _) async {
+      if (path == '/slow/') return slow.future;
+      return [store.file('/books/Alpha.cbz'), store.file('/books/Zebra.cbz')];
+    };
+    final engine = open(store, ['/books/', '/slow/']);
+    final published = Completer<void>();
+    void onChanged() async {
+      if (published.isCompleted) return;
+      final page = await engine.loadComics(1, initializeIndex: false);
+      if (page.data.length == 2 && !published.isCompleted) published.complete();
+    }
+
+    engine.contentVersion.addListener(onChanged);
+    final scan = engine.synchronize();
+    try {
+      await published.future.timeout(const Duration(seconds: 3));
+      final page = await engine.loadComics(1, keyword: 'Zebra');
+      expect(page.data.single.cover, isEmpty);
+      await engine.waitForBackgroundTasks().timeout(const Duration(seconds: 3));
+      final comics = (await engine.loadComics(1, initializeIndex: false)).data;
+      expect(comics.singleWhere((c) => c.title == 'Zebra').cover, isNotEmpty);
+      expect(comics.singleWhere((c) => c.title == 'Alpha').cover, isEmpty);
+      expect(engine.syncStatus.value.isSyncing, isTrue);
+      expect(store.statCalls, 0);
+      expect(store.linkRefreshes, isEmpty);
+      expect(store.lists, hasLength(2));
+    } finally {
+      engine.contentVersion.removeListener(onChanged);
+      slow.complete([]);
+      await scan;
+      await engine.waitForBackgroundTasks();
+    }
+    final all = await engine.loadComics(1);
+    expect(all.data.map((comic) => comic.cover), everyElement(isNotEmpty));
+  });
+
+  test('首次部分扫描失败后列表只读已发现作品，重开先显示缓存且可刷新恢复', () async {
+    final store = _PipelineStore();
+    store.onList = (path, _) async {
+      if (path == '/bad/') throw StateError('根目录不可用');
+      return [store.file('/ok/Book.cbz')];
+    };
+    const roots = ['/bad/', '/ok/'];
+    final engine = open(store, roots);
+    expect((await engine.synchronize()).error, isTrue);
+    await engine.waitForBackgroundTasks();
+    for (var i = 0; i < 2; i++) {
+      expect((await engine.loadComics(1)).data.single.id, '/ok/Book.cbz');
+      expect((await engine.availableTags()).success, isTrue);
+    }
+    expect(store.lists, hasLength(2));
+    expect(engine.failedRoots.keys, ['/bad/']);
+    const key = 'remote-library:pipeline';
+    final cache = RemoteLibraryRepository.instance;
+    expect(await cache.hasDirectoryIndex(key), isFalse);
+    expect(await cache.lastSuccessfulSync(key), 0);
+    await engine.cancel();
+
+    final pending = Completer<void>();
+    final started = Completer<void>();
+    store.onList = (_, _) async {
+      if (!started.isCompleted) started.complete();
+      await pending.future;
+      throw StateError('仍不可用');
+    };
+    final reopened = open(store, roots);
+    try {
+      final page = await reopened
+          .loadComics(1)
+          .timeout(const Duration(seconds: 3));
+      expect(page.data.single.id, '/ok/Book.cbz');
+      await started.future.timeout(const Duration(seconds: 3));
+    } finally {
+      pending.complete();
+      await reopened.synchronize();
+    }
+    expect(store.lists, hasLength(4));
+    expect((await reopened.loadComics(1)).data.single.id, '/ok/Book.cbz');
+    expect(store.lists, hasLength(4));
+    store.onList = null;
+    store.directories['/ok/'] = [store.file('/ok/Book.cbz')];
+    store.directories['/bad/'] = [store.file('/bad/Restored.cbz')];
+    expect((await reopened.synchronize(force: true)).success, isTrue);
+    expect((await reopened.loadComics(1)).data, hasLength(2));
+    expect(reopened.failedRoots, isEmpty);
+    expect(await cache.hasDirectoryIndex(key), isTrue);
+  });
+
+  test('首次索引中断留下的无封面摘要可从目录缓存补全，失败根不逐本重试', () async {
+    const key = 'remote-library:pipeline';
+    final cache = RemoteLibraryRepository.instance;
+    await cache.upsertSummaries(key, [
+      for (final name in ['Cached', 'Missing'])
+        RemoteLibraryCachedComic(
+          id: '/books/$name/Book.cbz',
+          sortIndex: 0,
+          title: name,
+          author: '',
+          tags: const [],
+          cover: '',
+          snapshot: null,
+          remoteETag: null,
+          remoteModifiedAt: null,
+        ),
+    ], rootPath: '/books/');
+    await cache.cacheDirectoryEntries(key, '/books/Cached/', const [
+      {'name': 'Book.cbz', 'isDirectory': false, 'size': 4096, 'eTag': 'v1'},
+    ], DateTime.now().millisecondsSinceEpoch);
+    final store = _PipelineStore();
+    store.onList = (_, _) async => throw StateError('目录暂时不可用');
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).error, isTrue);
+    expect((await engine.loadComics(1)).data, hasLength(2));
+    await engine.waitForBackgroundTasks();
+    final rows = (await engine.loadComics(1)).data;
+    expect(
+      rows.singleWhere((c) => c.id.contains('/Cached/')).cover,
+      isNotEmpty,
+    );
+    expect(rows.singleWhere((c) => c.id.contains('/Missing/')).cover, isEmpty);
+    expect(store.lists.map((item) => item.path), ['/books/']);
+    expect(store.statCalls, 0);
+    expect(store.linkRefreshes, isEmpty);
+    expect(await cache.hasDirectoryIndex(key), isFalse);
+  });
+
   test('慢根与失败根保留各自状态，其他根先显示且缓存不被删除', () async {
     final store = _PipelineStore();
     store.directories['/slow/'] = [store.directory('/slow/Old/')];

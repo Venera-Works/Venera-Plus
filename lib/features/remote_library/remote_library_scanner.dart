@@ -268,6 +268,15 @@ class _RemoteLibraryScanner {
             for (final directory in index) {
               state.sortIndexes[directory.id] = directory.sortIndex;
             }
+            final contentChanged =
+                index.isNotEmpty ||
+                (previous.isNotEmpty &&
+                    await _engine._cache.count(
+                          config.cacheKey,
+                          roots: config.remoteLibrary == null ? null : [root],
+                        ) >
+                        0);
+            _engine._throwIfSynchronizationObsolete(run);
             if (config.remoteLibrary == null) {
               await _engine._cache.replaceDirectoryIndex(
                 config.cacheKey,
@@ -281,8 +290,10 @@ class _RemoteLibraryScanner {
             }
             _engine._throwIfSynchronizationObsolete(run);
             state.failedRoots.remove(root);
-            _engine._notifyContent(immediate: true);
-            if (!ready.isCompleted) ready.complete(const Res(true));
+            if (contentChanged) _engine._notifyContent(immediate: true);
+            if (index.isNotEmpty && !ready.isCompleted) {
+              ready.complete(const Res(true));
+            }
           } on _RemoteSynchronizationObsoleteException {
             rethrow;
           } catch (error, stackTrace) {
@@ -319,7 +330,10 @@ class _RemoteLibraryScanner {
       final result = failure ?? const Res<bool>(true);
       if (!ready.isCompleted) ready.complete(result);
       progress(isSyncing: false, errorMessage: failure?.errorMessage);
-      _engine._notifyContent(immediate: true);
+      // 空库扫描失败只更新状态，避免列表把失败通知当成新的首次加载。
+      if (failure == null || run.hasPublished) {
+        _engine._notifyContent(immediate: true);
+      }
       return result;
     } on _RemoteSynchronizationObsoleteException {
       if (!ready.isCompleted) ready.complete(const Res(true));
