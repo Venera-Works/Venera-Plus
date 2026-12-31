@@ -358,6 +358,10 @@ class RemoteStorageAccounts with ChangeNotifier {
 
   List<StorageAccount> get accounts => _readAccounts();
   List<RemoteLibrary> get libraries => _readLibraries();
+  List<RemoteLibrary> get mountableLibraries => RemoteLibrary.readList(
+    appdata.settings[remoteLibrariesSetting],
+    mountableOnly: true,
+  );
   bool isNameInUse(String name, {String? excludingId}) => accounts.any(
     (account) =>
         account.id != excludingId &&
@@ -3150,21 +3154,22 @@ class RemoteStorageAccounts with ChangeNotifier {
       autoRefresh: value.autoRefresh,
       refreshIntervalMinutes: value.refreshIntervalMinutes,
     ).normalized();
-    final values = libraries.where((item) => item.id != library.id).toList()
-      ..add(library);
-    appdata.settings[remoteLibrariesSetting] = values
-        .map((item) => item.toJson())
-        .toList();
+    appdata.settings[remoteLibrariesSetting] = RemoteLibrary.updateList(
+      appdata.settings[remoteLibrariesSetting],
+      library.id,
+      library,
+    );
     await appdata.saveData(false);
     notifyListeners();
     return library;
   }
 
   Future<void> removeLibrary(String id) async {
-    appdata.settings[remoteLibrariesSetting] = libraries
-        .where((item) => item.id != id)
-        .map((item) => item.toJson())
-        .toList();
+    appdata.settings[remoteLibrariesSetting] = RemoteLibrary.updateList(
+      appdata.settings[remoteLibrariesSetting],
+      id,
+      null,
+    );
     await appdata.saveData(false);
     notifyListeners();
   }
@@ -3173,10 +3178,8 @@ class RemoteStorageAccounts with ChangeNotifier {
     appdata.settings[remoteStorageAccountsSetting],
     StorageAccount.fromJson,
   );
-  List<RemoteLibrary> _readLibraries() => _readList(
-    appdata.settings[remoteLibrariesSetting],
-    RemoteLibrary.fromJson,
-  );
+  List<RemoteLibrary> _readLibraries() =>
+      RemoteLibrary.readList(appdata.settings[remoteLibrariesSetting]);
 }
 
 // beta.9 的四个驱动不保存授权时间，123 另有内核时间。

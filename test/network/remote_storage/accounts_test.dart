@@ -1796,6 +1796,80 @@ void main() {
     expect(afterRefresh.map((entry) => entry.name), ['已有.cbz', '新增.cbz']);
   });
 
+  test(
+    'bad library rows do not hide valid libraries or disappear on edits',
+    () async {
+      const book = RemoteLibrary(
+        id: 'one',
+        sourceKey: 'source',
+        accountId: 'missing',
+        directories: ['/Comics/'],
+        name: 'Books',
+      );
+      final other = {
+        ...book.toJson(),
+        'id': 'two',
+        'sourceKey': 'second',
+        'futureField': true,
+      };
+      final residual = <Object?>[
+        null,
+        'unknown',
+        {'id': 'one', 'directories': 42},
+        {
+          'id': 'one',
+          'directories': ['../bad'],
+        },
+        {'id': 'one', 'accountId': 'legacy-test'},
+        {
+          'id': 'one',
+          'sourceKey': ' ',
+          'accountId': 'a',
+          'directories': ['/'],
+        },
+      ];
+      appdata.settings[remoteLibrariesSetting] = [
+        ...residual,
+        book.toJson(),
+        other,
+      ];
+      expect(RemoteComicLibraryRegistry.read().map((x) => x.id), [
+        'one',
+        'two',
+      ]);
+      expect(
+        storage.libraries.any((x) => x.accountId == 'legacy-test'),
+        isTrue,
+      );
+      final renamed = book.copyWith(name: 'Renamed');
+      await storage.saveLibrary(renamed);
+      expect(appdata.settings[remoteLibrariesSetting], [
+        ...residual,
+        renamed.toJson(),
+        other,
+      ]);
+      await RemoteComicLibraryRegistry.remove(book.id);
+      expect(appdata.settings[remoteLibrariesSetting], [...residual, other]);
+      await RemoteComicLibraryRegistry.save(book);
+      await storage.removeLibrary('two');
+      final saved = jsonDecode(
+        await File('${dataDir.path}/appdata.json').readAsString(),
+      );
+      expect(saved['settings'][remoteLibrariesSetting], [
+        ...residual,
+        book.toJson(),
+      ]);
+    },
+  );
+
+  test('an unknown library container is not overwritten by an edit', () async {
+    const value = {'newSchema': true};
+    appdata.settings[remoteLibrariesSetting] = value;
+    expect(RemoteComicLibraryRegistry.read(), isEmpty);
+    await expectLater(storage.removeLibrary('one'), throwsFormatException);
+    expect(appdata.settings[remoteLibrariesSetting], value);
+  });
+
   test('saves the first library when no library setting exists', () async {
     appdata.settings[remoteStorageAccountsSetting] = [_account.toJson()];
     expect(appdata.settings[remoteLibrariesSetting], isNull);

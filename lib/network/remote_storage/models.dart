@@ -228,6 +228,63 @@ class RemoteLibrary {
     'refreshIntervalMinutes': refreshIntervalMinutes,
   };
 
+  // Migration still needs sparse account references. Opening a library
+  // requires a complete identity and at least one directory.
+  bool get _mountable =>
+      id.trim().isNotEmpty &&
+      sourceKey.trim().isNotEmpty &&
+      accountId.trim().isNotEmpty &&
+      directories.isNotEmpty;
+
+  static RemoteLibrary? _tryRead(Object? row) {
+    if (row is! Map) return null;
+    try {
+      return RemoteLibrary.fromJson(row);
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  static List<RemoteLibrary> readList(
+    Object? raw, {
+    bool mountableOnly = false,
+  }) {
+    if (raw is! List) return const [];
+    final seen = <String>{};
+    return [
+      for (final row in raw)
+        if (_tryRead(row) case final library?)
+          if (!mountableOnly || library._mountable && seen.add(library.id))
+            library,
+    ];
+  }
+
+  // Mutate only complete, matching rows. Unknown entries can include a newer
+  // schema or a partial migration with the same id as an active library.
+  static List<Object?> updateList(
+    Object? raw,
+    String id,
+    RemoteLibrary? value,
+  ) {
+    if (raw != null && raw is! List) {
+      throw const FormatException('Invalid remote library settings');
+    }
+    final result = <Object?>[];
+    var replaced = false;
+    for (final row in raw as List? ?? const []) {
+      if (row is Map && row['id'] == id && _tryRead(row)?._mountable == true) {
+        if (!replaced && value != null) result.add(value.toJson());
+        replaced = true;
+      } else {
+        result.add(row);
+      }
+    }
+    if (!replaced && value != null) result.add(value.toJson());
+    return result;
+  }
+
   factory RemoteLibrary.fromJson(Map<Object?, Object?> json) => RemoteLibrary(
     id: json['id'] as String? ?? '',
     sourceKey: json['sourceKey'] as String? ?? '',

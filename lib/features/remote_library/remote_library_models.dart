@@ -43,21 +43,8 @@ class RemoteComicLibraryRegistry {
   static const legacyAccountMigrationKey =
       'remoteComicLibraryLegacyAccountMigrated';
 
-  static List<RemoteLibrary> read() {
-    final value = appdata.settings[settingsKey];
-    if (value is! List) return const [];
-    return value
-        .whereType<Map>()
-        .map((item) => RemoteLibrary.fromJson(item))
-        .where(
-          (item) =>
-              item.id.isNotEmpty &&
-              item.sourceKey.isNotEmpty &&
-              item.accountId.isNotEmpty &&
-              item.directories.isNotEmpty,
-        )
-        .toList(growable: false);
-  }
+  static List<RemoteLibrary> read() =>
+      RemoteStorageAccounts.instance.mountableLibraries;
 
   static RemoteLibrary? findBySourceKey(String sourceKey) {
     for (final library in read()) {
@@ -76,7 +63,7 @@ class RemoteComicLibraryRegistry {
         'A comic library needs an id, source key, account and directory',
       );
     }
-    final libraries = read().toList();
+    final libraries = read();
     final index = libraries.indexWhere((item) => item.id == normalized.id);
     if (index >= 0) {
       // IDs and source keys are immutable once a library exists.
@@ -87,24 +74,25 @@ class RemoteComicLibraryRegistry {
           'A library cannot change source or account identity',
         );
       }
-      libraries[index] = normalized;
     } else {
       if (libraries.any((item) => item.sourceKey == normalized.sourceKey)) {
         throw ArgumentError('Comic library source key already exists');
       }
-      libraries.add(normalized);
     }
-    appdata.settings[settingsKey] = [
-      for (final item in libraries) item.toJson(),
-    ];
+    appdata.settings[settingsKey] = RemoteLibrary.updateList(
+      appdata.settings[settingsKey],
+      normalized.id,
+      normalized,
+    );
     await appdata.saveData(false);
   }
 
   static Future<void> remove(String libraryId) async {
-    final libraries = read().where((item) => item.id != libraryId).toList();
-    appdata.settings[settingsKey] = [
-      for (final item in libraries) item.toJson(),
-    ];
+    appdata.settings[settingsKey] = RemoteLibrary.updateList(
+      appdata.settings[settingsKey],
+      libraryId,
+      null,
+    );
     await appdata.saveData(false);
   }
 
