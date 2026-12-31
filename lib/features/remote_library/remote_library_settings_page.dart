@@ -354,7 +354,7 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
               final refreshing =
                   (status?.isSyncing ?? false) ||
                   _refreshing.contains(library.id);
-              final failures = engine?.failedRoots ?? const <String, String>{};
+              final failures = engine?.failedPaths ?? const <String>{};
               final error = status?.errorMessage ?? _refreshErrors[library.id];
               return ListTile(
                 leading: const Icon(Icons.folder_open_outlined),
@@ -382,16 +382,30 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
                         overflow: TextOverflow.ellipsis,
                       ),
                     if (!refreshing && failures.isNotEmpty && engine != null)
-                      TextButton.icon(
-                        key: ValueKey('retry-library-roots-${library.id}'),
-                        onPressed: () => _refresh(
-                          library.id,
-                          engine,
-                          deep: true,
-                          failedOnly: true,
-                        ),
-                        icon: const Icon(Icons.refresh),
-                        label: Text('Retry failed scans'.tl),
+                      Wrap(
+                        children: [
+                          TextButton.icon(
+                            key: ValueKey('retry-library-roots-${library.id}'),
+                            onPressed: () => _refresh(
+                              library.id,
+                              engine,
+                              deep: true,
+                              failedOnly: true,
+                            ),
+                            icon: const Icon(Icons.refresh),
+                            label: Text('Retry failed scans'.tl),
+                          ),
+                          TextButton(
+                            onPressed: () => showInfoDialog(
+                              context: context,
+                              title: library.name,
+                              content: failures.join('\n'),
+                            ),
+                            child: Text(
+                              '${'View details'.tl} (${failures.length})',
+                            ),
+                          ),
+                        ],
                       ),
                   ],
                 ),

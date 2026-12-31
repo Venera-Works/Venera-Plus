@@ -85,7 +85,7 @@ class _RemoteLibraryEngineState {
   Timer? autoSyncTimer;
   Timer? contentTimer;
   int lastSuccessfulSync = 0;
-  Map<String, String> failedRoots = {};
+  Map<String, RemoteRootFailure> failedRoots = {};
   final sortIndexes = <String, int>{};
   final statusLoads = <Future<void>>{};
   final snapshotQueries = <Future<void>>{};
@@ -166,7 +166,17 @@ class RemoteLibraryEngine {
       _metadata.metadataPendingVersion;
   List<RemoteLibraryMetadataPendingStatus> get metadataPendingStatuses =>
       _metadata.metadataPendingStatuses;
-  Map<String, String> get failedRoots => Map.unmodifiable(_state.failedRoots);
+  Map<String, String> get failedRoots => Map.unmodifiable({
+    for (final entry in _state.failedRoots.entries)
+      entry.key: entry.value.message,
+  });
+  Set<String> get failedPaths => {
+    for (final entry in _state.failedRoots.entries)
+      if (entry.value.directories.isEmpty)
+        entry.key
+      else
+        ...entry.value.directories.keys,
+  };
 
   /// 大段预读只和实际打开的阅读器同寿命，封面、目录检查不启动正文传输。
   VoidCallback beginArchiveReading(String comicId) {
@@ -250,8 +260,11 @@ class RemoteLibraryEngine {
             'time': until.toLocal().toString().split('.').first,
           });
     if (!status.isSyncing && _state.failedRoots.isNotEmpty) {
+      final paths = failedPaths;
       final failures = 'Failed directories: @directories'.tlParams({
-        'directories': _state.failedRoots.keys.join(', '),
+        'directories': paths.length > 3
+            ? '${paths.take(3).join(', ')}…'
+            : paths.join(', '),
       });
       return cooldownMessage == null ? failures : '$failures\n$cooldownMessage';
     }
@@ -376,9 +389,22 @@ class RemoteLibraryEngine {
         return entries;
       }
     }
-    final entries = await _archiveAccount(config).scheduler.run(() {
+    final entries = await _archiveAccount(config).scheduler.run(() async {
       _ensureActive();
-      return _activeOps.readDir(config, path, refresh: refresh);
+      try {
+        return await _activeOps.readDir(config, path, refresh: refresh);
+      } on RemoteStorageException catch (error) {
+        // 账号级故障影响整轮重试，在释放调度槽前停止尚未发出的目录请求。
+        if (identical(token, _state.scanToken) &&
+            _state.syncRun?.retrying == true &&
+            (error.isAuthorizationFailure ||
+                error.isRateLimited ||
+                error.code == '403' ||
+                error.code == 'network_unavailable')) {
+          token.cancel(error);
+        }
+        rethrow;
+      }
     }, cancelToken: token);
     if (!_state.disposed &&
         generation == _state.syncGeneration &&
@@ -762,10 +788,10 @@ class RemoteLibraryEngine {
     return task;
   }
 
-  Future<Map<String, String>> _configuredRootFailures(
+  Future<Map<String, RemoteRootFailure>> _configuredRootFailures(
     RemoteLibraryConfig config,
   ) async {
-    final failures = await _cache.rootFailures(config.cacheKey);
+    final failures = await _cache.rootFailureDetails(config.cacheKey);
     return {for (final root in config.directories) root: ?failures[root]};
   }
 
@@ -947,7 +973,7 @@ class RemoteLibraryEngine {
     bool deep = true,
   }) => _scanner.synchronize(force: force, automatic: automatic, deep: deep);
 
-  /// Retry only configured failed roots, including failures restored on startup.
+  /// 重试仍在配置中的失败目录，包含重启后恢复的故障记录。
   Future<Res<bool>> retryFailedRoots() async {
     if (_state.disposed) {
       return const Res.error('Remote comic library is closed');

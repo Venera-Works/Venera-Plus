@@ -844,6 +844,119 @@ void main() {
     }
   });
 
+  test('重启后逐次恢复失败子目录，不重扫健康兄弟或覆盖其他根，首次恢复完成后不重建', () async {
+    RemoteLibrarySource.archiveSchedulerFactory = () =>
+        RemoteReadScheduler(maxConcurrent: 1, minInterval: Duration.zero);
+    const key = 'remote-library:pipeline';
+    const roots = ['/books/', '/other/'];
+    const shelf = '/books/Shelf/';
+    const first = '${shelf}A/';
+    const second = '${shelf}B/';
+    const healthy = '${shelf}Healthy/';
+    final repository = RemoteLibraryRepository.instance;
+    final store = _PipelineStore();
+    store.directories['/books/'] = [
+      store.directory(shelf),
+      store.directory('/books/Skip/'),
+    ];
+    store.directories['/other/'] = [store.directory('/other/Book/')];
+    store.directories[shelf] = [
+      for (final path in [first, second, healthy]) store.directory(path),
+    ];
+    for (final path in [
+      first,
+      second,
+      healthy,
+      '/books/Skip/',
+      '/other/Book/',
+    ]) {
+      store.directories[path] = [store.image('${path}1.jpg')];
+    }
+    final failures = {first, second};
+    var authorizationExpired = false;
+    store.onList = (path, refresh) async {
+      if (authorizationExpired) {
+        throw const RemoteStorageException('expired', code: '401');
+      }
+      if (failures.contains(path)) throw TimeoutException('offline');
+      return store.directories[path] ?? [];
+    };
+    final engine = open(store, roots);
+    expect((await engine.synchronize()).error, isTrue);
+    await engine.waitForBackgroundTasks();
+    final snapshot = (await repository.find(key, healthy))!.snapshot;
+    await engine.cancel();
+    await repository.close();
+
+    final reopened = open(store, roots);
+    authorizationExpired = true;
+    store.lists.clear();
+    expect((await reopened.retryFailedRoots()).errorMessage, 'expired');
+    expect(store.lists, hasLength(1));
+    expect(reopened.failedPaths, failures);
+    authorizationExpired = false;
+    failures.remove(first);
+    store.lists.clear();
+    expect((await reopened.retryFailedRoots()).error, isTrue);
+    await reopened.waitForBackgroundTasks();
+    expect(
+      store.lists.map((item) => item.path),
+      unorderedEquals([first, second, second]),
+    );
+    expect(reopened.statusMessage, contains(second));
+    expect(reopened.statusMessage, isNot(contains(first)));
+    expect(await repository.hasDirectoryIndex(key), isFalse);
+    failures.clear();
+    store.lists.clear();
+    expect((await reopened.retryFailedRoots()).success, isTrue);
+    await reopened.waitForBackgroundTasks();
+    expect(store.lists, [(path: second, refresh: true)]);
+    expect(await repository.rootFailures(key), isEmpty);
+    expect(await repository.hasDirectoryIndex(key), isTrue);
+    expect(await repository.lastSuccessfulSync(key), 0);
+    expect((await repository.find(key, healthy))!.snapshot, snapshot);
+    await reopened.cancel();
+    await repository.close();
+    store.lists.clear();
+    final finalEngine = open(store, roots);
+    expect(
+      (await finalEngine.loadComics(1)).data.map((item) => item.id),
+      unorderedEquals([first, second, healthy, '/books/Skip/', '/other/Book/']),
+    );
+    expect(store.lists, isEmpty);
+  });
+
+  test('重试失败版本沿用同作品其他版本缓存，保留聚合身份和全库时间', () async {
+    const key = 'remote-library:pipeline';
+    const book = '/books/Series/';
+    const pdf = '${book}PDF/';
+    const epub = '${book}Epub格式/';
+    final store = _PipelineStore();
+    store.directories['/books/'] = [store.directory(book)];
+    store.directories[book] = [store.directory(pdf), store.directory(epub)];
+    store.directories[pdf] = [store.file('${pdf}Series_01.pdf')];
+    store.directories[epub] = [store.file('${epub}Series_01.epub')];
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).success, isTrue);
+    await engine.waitForBackgroundTasks();
+    final original = (await engine.loadComics(1)).data.single.id;
+    final repository = RemoteLibraryRepository.instance;
+    final last = await repository.lastSuccessfulSync(key);
+    store.onList = (path, refresh) async {
+      if (path == pdf) throw TimeoutException('offline');
+      return store.directories[path] ?? [];
+    };
+    expect((await engine.synchronize(force: true)).error, isTrue);
+    await engine.waitForBackgroundTasks();
+    store.onList = null;
+    store.lists.clear();
+    expect((await engine.retryFailedRoots()).success, isTrue);
+    await engine.waitForBackgroundTasks();
+    expect(store.lists, [(path: pdf, refresh: true)]);
+    expect((await engine.loadComics(1)).data.single.id, original);
+    expect(await repository.lastSuccessfulSync(key), last);
+  });
+
   test('重启后只重试仍在库中的失败根，保留健康根和全库同步时间', () async {
     const key = 'remote-library:pipeline';
     final repository = RemoteLibraryRepository.instance;

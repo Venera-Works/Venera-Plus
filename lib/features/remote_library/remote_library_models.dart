@@ -950,6 +950,7 @@ class _RemoteLibrarySyncRun {
     required this.generation,
     required this.indexReady,
     required this.complete,
+    required this.retrying,
     this.refresh = false,
     this.deep = true,
   });
@@ -958,6 +959,7 @@ class _RemoteLibrarySyncRun {
   final int generation;
   final Future<Res<bool>> indexReady;
   final Future<Res<bool>> complete;
+  final bool retrying;
   final bool refresh;
   final bool deep;
   final reusableRootChildren = <String, Set<String>>{};

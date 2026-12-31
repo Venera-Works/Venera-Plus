@@ -17,6 +17,7 @@ enum _RemoteLibraryOperation {
   upsertSummaries,
   lastSuccessfulSync,
   hasDirectoryIndex,
+  initializeRecoveredIndex,
   setLastSuccessfulSync,
   clear,
   directoryEntries,
@@ -573,6 +574,22 @@ class _RemoteLibraryDatabase {
               [configKey],
             )
             .isNotEmpty;
+      case _RemoteLibraryOperation.initializeRecoveredIndex:
+        final roots = arguments[1] as List<String>;
+        final complete = db
+            .select(
+              '''
+          SELECT root_path FROM remote_library_root_state
+          WHERE config_key = ? AND last_error IS NULL AND last_successful_sync > 0;
+          ''',
+              [configKey],
+            )
+            .map((row) => row['root_path'] as String)
+            .toSet();
+        if (roots.isNotEmpty && complete.containsAll(roots)) {
+          _markIndexInitialized(configKey);
+        }
+        return null;
       case _RemoteLibraryOperation.setLastSuccessfulSync:
         db.execute(
           '''
@@ -912,16 +929,20 @@ class _RemoteLibraryDatabase {
         remove.close();
       }
       _upsertDirectories(configKey, directories);
-      db.execute(
-        '''
+      _markIndexInitialized(configKey);
+    });
+  }
+
+  void _markIndexInitialized(String configKey) {
+    db.execute(
+      '''
         INSERT INTO remote_library_state
           (config_key, last_successful_sync, index_initialized)
         VALUES (?, 0, 1)
         ON CONFLICT(config_key) DO UPDATE SET index_initialized = 1;
       ''',
-        [configKey],
-      );
-    });
+      [configKey],
+    );
   }
 
   void _upsertDirectories(

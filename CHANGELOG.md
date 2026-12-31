@@ -6,7 +6,7 @@
 
 ### 新增
 
-- **云端漫画库**支持单独重试扫描失败的根目录，跳过已成功和已移除的根目录。感谢 [@sanshanhyo](https://github.com/sanshanhyo) 的贡献（[#16](https://github.com/Venera-Works/Venera-Plus/pull/16)）。
+- **云端漫画库**可查看失败目录并单独重试。已记录失败子目录时优先重扫对应子树，跳过正常和已移除的根目录。感谢 [@sanshanhyo](https://github.com/sanshanhyo) 的贡献（[#16](https://github.com/Venera-Works/Venera-Plus/pull/16)）。
 - **漫画换源**可一次性带入续读位置和已读章节。两边进度不同时，可选择沿用原进度或保留新来源的进度。
 - **Gitee 发布镜像**支持同步主分支、版本标签、发布说明和安装包。
 - **本地漫画筛选**支持按已收藏或未收藏状态筛选漫画。

@@ -427,6 +427,24 @@ void main() {
       expect(await repository.rootFailures(key), {'/A/': 'offline again'});
     });
 
+    test('首次重试仅在当前所有根都有成功记录后初始化，不更新全库同步时间', () async {
+      const roots = ['/A/', '/B/'];
+      await repository.replaceRootDirectoryIndex(key, _index('/A/', ['good']));
+      await repository.initializeRecoveredIndex(key, roots);
+      expect(await repository.hasDirectoryIndex(key), isFalse);
+      await repository.markRootFailure(key, '/B/', 'offline');
+      await repository.markRootFailure(key, '/removed/', 'offline');
+      await repository.initializeRecoveredIndex(key, roots);
+      expect(await repository.hasDirectoryIndex(key), isFalse);
+      await repository.replaceRootDirectoryIndex(key, _index('/B/', []));
+      await repository.initializeRecoveredIndex(key, roots);
+      await repository.close();
+      expect(await repository.hasDirectoryIndex(key), isTrue);
+      expect(await repository.lastSuccessfulSync(key), 0);
+      expect(await repository.count(key, roots: roots), 1);
+      expect(await repository.rootFailures(key), {'/removed/': 'offline'});
+    });
+
     test('部分扫描仅保留原有根成员，失败路径跨重启保留且成功后清空', () async {
       await repository.upsertSnapshots(key, [
         for (final id in ['keep', 'removed', 'other']) _comic(id),

@@ -275,6 +275,13 @@ class RemoteLibraryRepository {
   Future<bool> hasDirectoryIndex(String configKey) =>
       _request(_RemoteLibraryOperation.hasDirectoryIndex, [configKey]);
 
+  /// 首次扫描的最后一处故障恢复后标记索引可用，不推进全库同步时间。
+  Future<void> initializeRecoveredIndex(String configKey, List<String> roots) =>
+      _request(_RemoteLibraryOperation.initializeRecoveredIndex, [
+        configKey,
+        roots,
+      ]);
+
   Future<void> setLastSuccessfulSync(String configKey, int timestamp) =>
       _request(_RemoteLibraryOperation.setLastSuccessfulSync, [
         configKey,
