@@ -59,7 +59,7 @@ class VolumeKeyHandlerTest {
     }
 
     @Test
-    fun normalModeRetainsImmediateUpAndDownPaging() {
+    fun normalModeRetainsImmediateAndRepeatedUpAndDownPaging() {
         val f = Fixture()
         f.handler.configure(true)
         f.handler.onKeyDown(VolumeKey.UP, 0, 1000)
@@ -68,18 +68,18 @@ class VolumeKeyHandlerTest {
         f.handler.onKeyDown(VolumeKey.DOWN, 0, 2100)
         f.handler.onKeyDown(VolumeKey.DOWN, 5, 2900)
         f.handler.onKeyUp(VolumeKey.DOWN, 3100, false)
-        assertEquals(listOf(1, 2), f.events)
+        assertEquals(listOf(1, 1, 2, 2), f.events)
         assertNull(f.scheduled)
     }
 
     @Test
-    fun backEnabledDownStillPagesImmediatelyOnce() {
+    fun backEnabledDownStillPagesImmediatelyAndRepeats() {
         val f = Fixture()
         f.handler.configure(true, true)
         f.handler.onKeyDown(VolumeKey.DOWN, 0, 1000)
         f.handler.onKeyDown(VolumeKey.DOWN, 2, 1800)
         f.handler.onKeyUp(VolumeKey.DOWN, 2000, false)
-        assertEquals(listOf(2), f.events)
+        assertEquals(listOf(2, 2), f.events)
         assertNull(f.scheduled)
     }
 
@@ -122,6 +122,33 @@ class VolumeKeyHandlerTest {
         f.handler.onKeyUp(VolumeKey.UP, 2100, false)
         assertTrue(f.events.isEmpty())
         assertNull(f.scheduled)
+    }
+
+    @Test
+    fun lostFocusBlocksAllOrphanRepeatsUntilANewPress() {
+        val f = Fixture()
+        f.handler.configure(true)
+        f.handler.onKeyDown(VolumeKey.DOWN, 0, 1000)
+        f.handler.cancelPresses()
+        f.handler.onKeyDown(VolumeKey.DOWN, 3, 1800)
+        f.handler.onKeyDown(VolumeKey.DOWN, 4, 1900)
+        f.handler.onKeyUp(VolumeKey.DOWN, 2000, false)
+        assertEquals(listOf(2), f.events)
+        f.handler.onKeyDown(VolumeKey.DOWN, 0, 2100)
+        f.handler.onKeyDown(VolumeKey.DOWN, 1, 2600)
+        assertEquals(listOf(2, 2, 2), f.events)
+    }
+
+    @Test
+    fun relisteningDoesNotResumeRepeatsFromTheOldListener() {
+        val f = Fixture()
+        f.handler.configure(true)
+        f.handler.onKeyDown(VolumeKey.UP, 0, 1000)
+        f.handler.configure(false)
+        f.handler.configure(true)
+        f.handler.onKeyDown(VolumeKey.UP, 1, 1600)
+        f.handler.onKeyUp(VolumeKey.UP, 1800, false)
+        assertEquals(listOf(1), f.events)
     }
 
     @Test

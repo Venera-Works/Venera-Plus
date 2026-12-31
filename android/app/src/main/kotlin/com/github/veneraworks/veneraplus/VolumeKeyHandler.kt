@@ -18,26 +18,36 @@ internal class VolumeKeyHandler(
     private var enabled = false
     private var longPressUpBack = false
     private val pressed = mutableSetOf<VolumeKey>()
+    private val repeatable = mutableSetOf<VolumeKey>()
     private var pendingUp = false
     private var upDownTimeMillis = 0L
     private var upGeneration = 0L
 
     fun configure(enabled: Boolean, longPressUpBack: Boolean = false) {
-        if (!enabled || this.longPressUpBack != longPressUpBack) cancelPendingUp()
+        if (!enabled || this.longPressUpBack != longPressUpBack) {
+            cancelPendingUp()
+            repeatable.clear()
+        }
         this.enabled = enabled
         this.longPressUpBack = longPressUpBack
         // Keep consuming held keys through cancel/relisten until their release.
     }
 
     fun onKeyDown(key: VolumeKey, repeatCount: Int, eventTimeMillis: Long): Boolean {
-        if (key in pressed) return true
+        // A repeat is actionable only if this listener saw the original down.
+        // Held keys crossing focus or subscription changes stay inert.
+        if (key in pressed) {
+            if (repeatCount > 0 && enabled && key in repeatable) {
+                emit(if (key == VolumeKey.UP) EVENT_UP else EVENT_DOWN)
+            }
+            return true
+        }
         if (!enabled) return false
         pressed.add(key)
         if (repeatCount != 0) return true
-        if (key == VolumeKey.DOWN) {
-            emit(EVENT_DOWN)
-        } else if (!longPressUpBack) {
-            emit(EVENT_UP)
+        if (key == VolumeKey.DOWN || !longPressUpBack) {
+            repeatable.add(key)
+            emit(if (key == VolumeKey.UP) EVENT_UP else EVENT_DOWN)
         } else {
             pendingUp = true
             upDownTimeMillis = eventTimeMillis
@@ -55,6 +65,7 @@ internal class VolumeKeyHandler(
 
     fun onKeyUp(key: VolumeKey, eventTimeMillis: Long, canceled: Boolean): Boolean {
         if (!pressed.remove(key)) return false
+        repeatable.remove(key)
         if (key == VolumeKey.UP) {
             val shouldEmit = enabled && longPressUpBack && pendingUp && !canceled
             val long = eventTimeMillis - upDownTimeMillis >= longPressTimeoutMillis
@@ -68,6 +79,7 @@ internal class VolumeKeyHandler(
     fun cancelPresses() {
         cancelPendingUp()
         pressed.clear()
+        repeatable.clear()
     }
 
     private fun cancelPendingUp() {
