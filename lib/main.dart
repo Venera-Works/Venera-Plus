@@ -25,6 +25,7 @@ import 'components/message.dart';
 import 'components/window_frame.dart';
 import 'foundation/app.dart';
 import 'foundation/appdata.dart';
+import 'foundation/volume_navigation.dart';
 import 'foundation/context.dart';
 import 'foundation/js_engine.dart';
 import 'foundation/startup_timing.dart';
@@ -109,6 +110,7 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  final _volumeNavigationObserver = VolumeNavigationObserver();
   final _readerSystemBarsObserver = ReaderSystemBarsNavigatorObserver();
   AndroidDownloads? _downloads;
   WindowHotkeyController? _windowHotkey;
@@ -444,7 +446,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           debugShowCheckedModeBanner: false,
           theme: getTheme(primary, secondary, tertiary, Brightness.light),
           navigatorKey: App.rootNavigatorKey,
-          navigatorObservers: [_readerSystemBarsObserver],
+          navigatorObservers: [
+            _readerSystemBarsObserver,
+            _volumeNavigationObserver,
+          ],
           darkTheme: getTheme(primary, secondary, tertiary, Brightness.dark),
           themeMode: switch (appdata.settings['theme_mode']) {
             'light' => ThemeMode.light,
@@ -489,6 +494,18 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
               }
 
               widget = OverlayWidget(widget);
+              if (App.isAndroid) {
+                widget = ListenableBuilder(
+                  listenable: appdata.settings,
+                  builder: (context, child) => VolumeKeyScrollScope(
+                    enabled: appdata.settings['interfaceVolumeKeys'] == true,
+                    longPressUpBack:
+                        appdata.settings['volumeUpLongPressBack'] == true,
+                    child: child!,
+                  ),
+                  child: widget,
+                );
+              }
               if (App.isDesktop) {
                 widget = Shortcuts(
                   shortcuts: {

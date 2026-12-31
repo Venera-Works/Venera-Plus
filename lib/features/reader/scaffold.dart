@@ -1053,17 +1053,6 @@ class ReaderScaffoldState extends State<ReaderScaffold>
               ),
             );
           }
-          if (key == "enableTurnPageByVolumeKey") {
-            if (appdata.settings.getReaderSetting(
-              context.reader.cid,
-              context.reader.type.sourceKey,
-              key,
-            )) {
-              context.reader.handleVolumeEvent();
-            } else {
-              context.reader.stopVolumeEvent();
-            }
-          }
           if (key.startsWith('eInkRefresh')) {
             resetEInkRefreshCounter();
           }

@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/volume_navigation.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/consts.dart';
@@ -67,6 +68,7 @@ typedef NaviItemTapListener = void Function(int);
 
 class NaviPaneState extends State<NaviPane>
     with SingleTickerProviderStateMixin {
+  final _volumeNavigationObserver = VolumeNavigationObserver();
   bool _canPop = true;
 
   late int _currentPage = widget.initialPage;
@@ -250,6 +252,7 @@ class NaviPaneState extends State<NaviPane>
           child: Navigator(
             observers: [
               widget.observer,
+              _volumeNavigationObserver,
               ...widget.additionalNavigatorObservers,
             ],
             key: widget.navigatorKey,

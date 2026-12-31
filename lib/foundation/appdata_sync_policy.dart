@@ -28,6 +28,8 @@ const appdataDefaultDisabledSyncFields = <String>{
   'backupRemoteLocation',
   'disableSyncFields',
   'deviceId',
+  'interfaceVolumeKeys',
+  'volumeUpLongPressBack',
   'deviceSpecificSettings',
   'lastSyncTime',
   appdataPendingOpenListAccountsKey,
