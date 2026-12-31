@@ -231,6 +231,7 @@ class _RemoteLibraryDatabase {
         root_path TEXT NOT NULL,
         last_successful_sync INTEGER NOT NULL DEFAULT 0,
         last_error TEXT,
+        failed_directories_json TEXT,
         PRIMARY KEY (config_key, root_path)
       );
       CREATE INDEX IF NOT EXISTS remote_library_comics_page
@@ -251,6 +252,14 @@ class _RemoteLibraryDatabase {
         PRIMARY KEY (config_key, path)
       );
     ''');
+    if (!_columns(
+      'main',
+      'remote_library_root_state',
+    ).contains('failed_directories_json')) {
+      db.execute(
+        'ALTER TABLE remote_library_root_state ADD COLUMN failed_directories_json TEXT;',
+      );
+    }
     final comicColumns = _columns('main', 'remote_library_comics');
     if (!comicColumns.contains('snapshot_state_json')) {
       db.execute(
@@ -354,11 +363,13 @@ class _RemoteLibraryDatabase {
       if (tables.contains('${prefix}_root_state')) {
         db.execute('''
           INSERT INTO remote_library_root_state
+            (config_key, root_path, last_successful_sync, last_error)
           SELECT config_key, root_path, last_successful_sync, last_error
           FROM $schema.${prefix}_root_state WHERE true
           ON CONFLICT(config_key, root_path) DO UPDATE SET
             last_successful_sync = excluded.last_successful_sync,
-            last_error = excluded.last_error
+            last_error = excluded.last_error,
+            failed_directories_json = NULL
           WHERE excluded.last_successful_sync > remote_library_root_state.last_successful_sync;
         ''');
       }
@@ -516,7 +527,7 @@ class _RemoteLibraryDatabase {
             (config_key, root_path, last_successful_sync, last_error)
           VALUES (?, ?, 0, ?)
           ON CONFLICT(config_key, root_path) DO UPDATE SET
-            last_error = excluded.last_error;
+            last_error = excluded.last_error, failed_directories_json = NULL;
         ''',
           [configKey, arguments[1] as String, arguments[2] as String],
         );
@@ -525,12 +536,17 @@ class _RemoteLibraryDatabase {
         return {
           for (final row in db.select(
             '''
-            SELECT root_path, last_error FROM remote_library_root_state
+            SELECT root_path, last_error, failed_directories_json FROM remote_library_root_state
             WHERE config_key = ? AND last_error IS NOT NULL;
           ''',
             [configKey],
           ))
-            row['root_path'] as String: row['last_error'] as String,
+            row['root_path'] as String: (
+              message: row['last_error'] as String,
+              directories: _decodeFailures(
+                row['failed_directories_json'] as String?,
+              ),
+            ),
         };
       case _RemoteLibraryOperation.upsertSnapshots:
         upsertComics(configKey, arguments[1] as List<RemoteLibraryCachedComic>);
@@ -935,6 +951,23 @@ class _RemoteLibraryDatabase {
     }
   }
 
+  Map<String, String> _decodeFailures(String? encoded) {
+    if (encoded == null) return {};
+    try {
+      final value = jsonDecode(encoded);
+      if (value is Map) {
+        return {
+          for (final entry in value.entries)
+            if (entry.key is String && entry.value is String)
+              entry.key as String: entry.value as String,
+        };
+      }
+    } on FormatException {
+      // A damaged detail record must still leave the root error visible.
+    }
+    return {};
+  }
+
   void replaceRootDirectoryIndex(
     String configKey,
     RemoteLibraryRootIndex index,
@@ -950,7 +983,8 @@ class _RemoteLibraryDatabase {
         ))
           row['comic_id'] as String,
       };
-      final ids = index.directories.map((directory) => directory.id).toSet();
+      final ids = index.directories.map((directory) => directory.id).toSet()
+        ..addAll(existing.intersection(index.preserveIds));
       _upsertDirectories(configKey, index.directories);
       final remove = db.prepare('''
         DELETE FROM remote_library_root_membership
@@ -972,16 +1006,25 @@ class _RemoteLibraryDatabase {
         remove.close();
         insert?.close();
       }
+      final failures = index.failedDirectories;
       db.execute(
         '''
         INSERT INTO remote_library_root_state
-          (config_key, root_path, last_successful_sync, last_error)
-        VALUES (?, ?, ?, NULL)
+          (config_key, root_path, last_successful_sync, last_error, failed_directories_json)
+        VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(config_key, root_path) DO UPDATE SET
-          last_successful_sync = excluded.last_successful_sync,
-          last_error = NULL;
+          last_successful_sync = CASE WHEN excluded.last_error IS NULL
+            THEN excluded.last_successful_sync ELSE remote_library_root_state.last_successful_sync END,
+          last_error = excluded.last_error,
+          failed_directories_json = excluded.failed_directories_json;
       ''',
-        [configKey, index.rootPath, DateTime.now().millisecondsSinceEpoch],
+        [
+          configKey,
+          index.rootPath,
+          failures.isEmpty ? DateTime.now().millisecondsSinceEpoch : 0,
+          failures.values.firstOrNull,
+          failures.isEmpty ? null : jsonEncode(failures),
+        ],
       );
     });
   }

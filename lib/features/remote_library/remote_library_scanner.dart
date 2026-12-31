@@ -145,6 +145,8 @@ class _RemoteLibraryScanner {
       await Future.wait(
         config.directories.map((root) async {
           final rootConfig = _engine._configFor(root);
+          final recovering = state.failedRoots.containsKey(root);
+          final failedDirectories = <String, String>{};
           final batch = _RemoteLibrarySummaryBatch(
             _engine,
             rootConfig,
@@ -157,8 +159,8 @@ class _RemoteLibraryScanner {
             final entries = await _engine._readDirectory(
               rootConfig,
               root,
-              refresh: run.refresh,
-              useCache: automatic && !run.refresh,
+              refresh: run.refresh || recovering,
+              useCache: automatic && !run.refresh && !recovering,
               previousRootEntries: previousRootEntries,
               onCacheHit: () => reuseDirectory(root),
             );
@@ -184,6 +186,7 @@ class _RemoteLibraryScanner {
                 priority.add(directory);
               }
               if (run.refresh &&
+                  !recovering &&
                   !run.deep &&
                   sameVersion &&
                   directory._hasVersion) {
@@ -198,7 +201,9 @@ class _RemoteLibraryScanner {
               syncRun: run,
               priorityDirectories: priority,
               ordinaryDirectories: ordinary,
-              useCache: automatic,
+              useCache: automatic && !recovering,
+              failedDirectories: failedDirectories,
+              refresh: run.refresh || recovering,
               onDirectoryReused: reuseDirectory,
               onPhaseChanged: (phase) {
                 if (rootPhases[root] == phase) return;
@@ -276,18 +281,39 @@ class _RemoteLibraryScanner {
             } else {
               await _engine._cache.replaceRootDirectoryIndex(
                 config.cacheKey,
-                RemoteLibraryRootIndex(rootPath: root, directories: index),
+                RemoteLibraryRootIndex(
+                  rootPath: root,
+                  directories: index,
+                  failedDirectories: failedDirectories,
+                  preserveIds: {
+                    if (failedDirectories.isNotEmpty)
+                      for (final id in previous.keys)
+                        if (_overlaps(rootConfig, id, failedDirectories.keys))
+                          id,
+                  },
+                ),
               );
             }
             _engine._throwIfSynchronizationObsolete(run);
-            state.failedRoots.remove(root);
+            if (failedDirectories.isEmpty) {
+              state.failedRoots.remove(root);
+            } else {
+              final message = failedDirectories.values.first;
+              state.failedRoots[root] = message;
+              failed += failedDirectories.length;
+              failure ??= Res.error(message);
+            }
             _engine._notifyContent(immediate: true);
-            if (!ready.isCompleted) ready.complete(const Res(true));
+            if (!ready.isCompleted &&
+                (failedDirectories.isEmpty || index.isNotEmpty)) {
+              ready.complete(const Res(true));
+            }
           } on _RemoteSynchronizationObsoleteException {
             rethrow;
           } catch (error, stackTrace) {
             _engine._throwIfSynchronizationObsolete(run);
             await batch.flush();
+            _engine._throwIfSynchronizationObsolete(run);
             failed++;
             failure ??= Res.error(error.toString());
             state.failedRoots[root] = error.toString();
@@ -337,6 +363,28 @@ class _RemoteLibraryScanner {
     }
   }
 
+  static bool _validSegment(String name) =>
+      name.isNotEmpty &&
+      name != '.' &&
+      name != '..' &&
+      !name.contains('/') &&
+      !name.contains('\\');
+
+  bool _overlaps(
+    RemoteLibraryConfig config,
+    String id,
+    Iterable<String> paths,
+  ) {
+    // A failed child can belong to one aggregate comic above it, or
+    // hide an entire subtree of independently indexed comics below it.
+    final path = id.startsWith(remoteComicWorkPrefix)
+        ? RemoteComicWork.location(id).directory
+        : config.childDirectoryPath(id);
+    return paths.any(
+      (other) => other.startsWith(path) || path.startsWith(other),
+    );
+  }
+
   Set<String> _previousRootDirectoryNames(
     RemoteLibraryConfig config,
     Iterable<String> ids,
@@ -380,6 +428,8 @@ class _RemoteLibraryScanner {
     required List<RemoteLibraryEntry> priorityDirectories,
     required List<RemoteLibraryEntry> ordinaryDirectories,
     required bool useCache,
+    required bool refresh,
+    required Map<String, String> failedDirectories,
     required void Function(String path) onDirectoryReused,
     required void Function(RemoteLibrarySyncPhase phase) onPhaseChanged,
     required Future<void> Function() onPriorityDiscovered,
@@ -420,8 +470,8 @@ class _RemoteLibraryScanner {
             await _engine._readDirectory(
               config,
               path,
-              refresh: syncRun.refresh,
-              useCache: useCache && !syncRun.refresh,
+              refresh: refresh,
+              useCache: useCache && !refresh,
               useStaleCache: reuseCache && depth > 0,
               onCacheHit: () => onDirectoryReused(path),
             ),
@@ -442,6 +492,80 @@ class _RemoteLibraryScanner {
       }
       inspectedDirectories++;
       return directoryReads[path] = fetchDirectory(path, depth);
+    }
+
+    // A parent listing may outlive a move on the server. Confirm the removal
+    // against a fresh parent listing before dropping any cached membership.
+    final vanished = <String>{};
+    final refreshedParents = <String, Future<List<RemoteLibraryEntry>>>{};
+    bool isMissing(RemoteStorageException error) =>
+        error.isNotFound ||
+        ((error.code == null || error.code == 'operation_failed') &&
+            error.message.trim().toLowerCase() == 'not found');
+    bool mayIsolate(RemoteStorageException error) =>
+        !error.isAuthorizationFailure &&
+        !error.isRateLimited &&
+        (isMissing(error) ||
+            (config.remoteStore?.account.backend == StorageBackend.openlist &&
+                (error.code == null || error.code == 'operation_failed') &&
+                error.message.trim().toLowerCase() == 'operation failed'));
+
+    Future<List<RemoteLibraryEntry>?> readChild(
+      String parentId,
+      String name,
+      int depth,
+    ) async {
+      final id = _joinRelativeDirectoryPath(parentId, name);
+      final parent = config._discoveryDirectoryPath(parentId);
+      final path = '$parent$name/';
+      if (vanished.contains(id) || failedDirectories.containsKey(path)) {
+        return null;
+      }
+      if (!_validSegment(name)) {
+        if (config.remoteLibrary == null) {
+          throw const FormatException('Invalid remote directory name');
+        }
+        failedDirectories[path] = 'Invalid remote directory name';
+        return null;
+      }
+      try {
+        return await readDirectory(id, depth);
+      } on RemoteStorageException catch (error) {
+        _engine._throwIfSynchronizationObsolete(syncRun);
+        final missing = isMissing(error);
+        if (config.remoteLibrary == null || !mayIsolate(error)) rethrow;
+        if (missing) {
+          final siblings = await refreshedParents.putIfAbsent(
+            parent,
+            () => _engine._readDirectory(config, parent, refresh: true),
+          );
+          _engine._throwIfSynchronizationObsolete(syncRun);
+          if (!siblings.any((item) => item.isDirectory && item.name == name)) {
+            vanished.add(id);
+            final local = directoryReads[parent];
+            if (local is List<RemoteLibraryEntry>) {
+              local.removeWhere(
+                (item) => item.isDirectory && item.name == name,
+              );
+            }
+            return null;
+          }
+        }
+        try {
+          final entries = await _engine._readDirectory(
+            config,
+            path,
+            refresh: true,
+          );
+          _engine._throwIfSynchronizationObsolete(syncRun);
+          return directoryReads[path] = List<RemoteLibraryEntry>.of(entries);
+        } on RemoteStorageException catch (retryError) {
+          _engine._throwIfSynchronizationObsolete(syncRun);
+          if (!mayIsolate(retryError)) rethrow;
+          failedDirectories[path] = retryError.toString();
+          return null;
+        }
+      }
     }
 
     Future<_RemoteDiscoveredDirectory> publishWork(
@@ -519,7 +643,8 @@ class _RemoteLibraryScanner {
 
       Future<bool> probeChild(RemoteLibraryEntry child) async {
         final childId = _joinRelativeDirectoryPath(id, child.name);
-        final childEntries = await readDirectory(childId, depth + 1);
+        final childEntries = await readChild(id, child.name, depth + 1);
+        if (childEntries == null) return vanished.contains(childId);
         final files = _engine._archiveFiles(childEntries);
         if (_sortedDirectories(childEntries).isNotEmpty ||
             _imageEntries(
@@ -682,6 +807,14 @@ class _RemoteLibraryScanner {
       Future<List<_RemoteDiscoveredDirectory>> current({
         Map<String, List<RemoteLibraryEntry>> childEntries = const {},
       }) async {
+        // A partially readable chapter list must not replace a known-good
+        // aggregate with an incomplete or empty fallback work.
+        final currentPath = config._discoveryDirectoryPath(id);
+        if (failedDirectories.keys.any(
+          (path) => path.startsWith(currentPath),
+        )) {
+          return [...archiveComics, ...chapterArchives];
+        }
         final listedChildren = entries
             .where((entry) => entry.isDirectory && !_isIgnoredEntry(entry.name))
             .expand((child) {
@@ -762,7 +895,8 @@ class _RemoteLibraryScanner {
         throttleEvery: 0,
         run: (child) async {
           final childId = _joinRelativeDirectoryPath(id, child.name);
-          final childEntries = await readDirectory(childId, depth + 1);
+          final childEntries = await readChild(id, child.name, depth + 1);
+          if (childEntries == null) return;
           _engine._throwIfSynchronizationObsolete(syncRun);
           final pages = _imageEntries(
             childEntries,
@@ -809,7 +943,7 @@ class _RemoteLibraryScanner {
 
       if (!isCategory) {
         final children = [
-          for (final child in childDirectories) pendingChildren[child.name]!,
+          for (final child in childDirectories) ?pendingChildren[child.name],
         ];
         final childEntriesMap = {
           for (final child in children) child.directory.name: child.entries,
@@ -834,9 +968,10 @@ class _RemoteLibraryScanner {
             );
             return current(childEntries: childEntriesMap);
           }
-        } else if (childDirectories.every(
-          (child) => _looksLikeChapterName(child.name),
-        )) {
+        } else if (children.isNotEmpty &&
+            children.every(
+              (child) => _looksLikeChapterName(child.directory.name),
+            )) {
           Log.info(
             'Remote Library',
             'Treating "$id" as comic root because all child directory names match chapter naming',
@@ -861,7 +996,8 @@ class _RemoteLibraryScanner {
           throttleEvery: 0,
           run: (directory) async {
             final id = directory.name;
-            final entries = await readDirectory(id, 0);
+            final entries = await readChild('', id, 0);
+            if (entries == null) return;
             _engine._throwIfSynchronizationObsolete(syncRun);
             result.addAll(
               await scan(

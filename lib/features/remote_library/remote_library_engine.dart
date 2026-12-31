@@ -916,6 +916,19 @@ class RemoteLibraryEngine {
         initializeIndex && !await _cache.hasDirectoryIndex(config.cacheKey);
     _ensureActive();
     if (!shouldInitialize) return null;
+    // A partial first scan has no success timestamp, but its healthy members
+    // are already usable. Paging must not repeatedly rescan failed branches.
+    if (config.remoteLibrary != null && _state.syncRun == null) {
+      final failures = await _cache.rootFailureDetails(config.cacheKey);
+      if (config.directories.any(
+            (root) => failures[root]?.directories.isNotEmpty == true,
+          ) &&
+          await _cache.count(config.cacheKey, roots: config.directories) > 0) {
+        _ensureActive();
+        return null;
+      }
+    }
+    _ensureActive();
     return (await _scanner.start().indexReady).errorMessage;
   }
 
