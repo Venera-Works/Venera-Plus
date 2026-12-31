@@ -44,8 +44,25 @@ class _MainPageState extends State<MainPage> {
     3,
   ];
 
+  // Tab contents listen separately. Unrelated settings should not rebuild
+  // the shell or its nested navigator.
+  Object get _navigationOptions => (
+    home: isNavigationEntryVisible(NavigationEntry.home),
+    library: isNavigationEntryVisible(NavigationEntry.library),
+    explore: isNavigationEntryVisible(NavigationEntry.explore),
+    history: showHistoryNavigationEntry,
+    position: settingsNavigationPosition,
+    sync: isNavigationEntryVisible(NavigationEntry.homeDataSync),
+    search: isNavigationEntryVisible(NavigationEntry.homeSearch),
+    libraryHistory: isNavigationEntryVisible(NavigationEntry.libraryHistory),
+  );
+  late Object _lastNavigationOptions;
+
   void _onSettingsChanged() {
     if (!mounted) return;
+    final options = _navigationOptions;
+    if (options == _lastNavigationOptions) return;
+    _lastNavigationOptions = options;
     setState(() {
       final visiblePages = _visiblePageIds;
       if (!visiblePages.contains(index)) index = visiblePages.first;
@@ -113,6 +130,7 @@ class _MainPageState extends State<MainPage> {
 
     final visiblePages = _visiblePageIds;
     if (!visiblePages.contains(index)) index = visiblePages.first;
+    _lastNavigationOptions = _navigationOptions;
     appdata.settings.addListener(_onSettingsChanged);
 
     super.initState();

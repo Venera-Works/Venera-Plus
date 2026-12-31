@@ -115,6 +115,10 @@ void main() {
     await tester.pumpAndSettle();
 
     final pane = tester.state<NaviPaneState>(find.byType(NaviPane));
+    final shell = tester.widget<NaviPane>(find.byType(NaviPane));
+    appdata.settings['favoritesGalleryColumns'] = 3;
+    await tester.pumpAndSettle();
+    expect(tester.widget<NaviPane>(find.byType(NaviPane)), same(shell));
     expect(pane.currentPage, 0);
     expect(tester.widget<NaviPane>(find.byType(NaviPane)).pageIds, [0, 3]);
     expect(
