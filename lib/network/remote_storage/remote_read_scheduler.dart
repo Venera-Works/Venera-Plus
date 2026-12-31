@@ -46,6 +46,7 @@ class RemoteReadScheduler {
     this.failDuringCooldown = false,
     DateTime? cooldownUntil,
     this.onCooldown,
+    this.beforeDispatch,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now,
        _cooldownSteps = List.unmodifiable(cooldownSteps ?? const <Duration>[]),
@@ -63,6 +64,17 @@ class RemoteReadScheduler {
   }
 
   static final _schedulerZoneKey = Object();
+  final Future<void> Function()? beforeDispatch;
+  bool _checkingNetwork = false;
+  bool get isExecuting {
+    final current =
+        Zone.current[_schedulerZoneKey]
+            as (RemoteReadScheduler, _RemoteReadRequest<dynamic>)?;
+    return current != null &&
+        identical(current.$1, this) &&
+        !current.$2.result.isCompleted;
+  }
+
   final int maxConcurrent;
   final Duration minInterval;
   final Duration? backgroundMinInterval;
@@ -236,7 +248,26 @@ class RemoteReadScheduler {
     });
   }
 
-  void _pump() {
+  Future<void> _awaitNetwork() async {
+    _checkingNetwork = true;
+    try {
+      await beforeDispatch!();
+    } catch (error, stack) {
+      for (final request in _queue) {
+        if (!request.result.isCompleted) {
+          request.result.completeError(error, stack);
+        }
+      }
+      _queue.clear();
+    } finally {
+      _checkingNetwork = false;
+    }
+    // Select again after the wait. Cancellations, priority changes, cooldowns
+    // and both start intervals must apply at the actual time of dispatch.
+    _pump(networkChecked: true);
+  }
+
+  void _pump({bool networkChecked = false}) {
     _timer?.cancel();
     _timer = null;
     for (final context in _waitingOnBackgroundInterval) {
@@ -301,6 +332,11 @@ class RemoteReadScheduler {
         });
         return;
       }
+      if (beforeDispatch != null && !networkChecked) {
+        if (!_checkingNetwork) unawaited(_awaitNetwork());
+        return;
+      }
+      networkChecked = false;
       final request = _queue.removeAt(next);
       _active++;
       final nextStart = now.add(minInterval);

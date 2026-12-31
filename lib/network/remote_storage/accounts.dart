@@ -10,6 +10,7 @@ import 'package:venera_plus/foundation/appdata_sync_policy.dart';
 import 'package:venera_plus/foundation/sync_records.dart' show syncValuesEqual;
 import 'package:venera_plus/foundation/translations.dart';
 
+import 'android_network_readiness.dart';
 import 'models.dart';
 import 'openlist_authorization.dart';
 import 'openlist_rpc.dart';
@@ -47,8 +48,50 @@ class RemoteStorageAccounts with ChangeNotifier {
   @visibleForTesting
   WebDavFileStore Function(StorageAccount account)? debugWebDavStoreFactory;
 
-  RemoteStorageAccounts({OpenListRpcClient? openListRpc})
-    : _openListRpc = openListRpc;
+  RemoteStorageAccounts({
+    OpenListRpcClient? openListRpc,
+    AndroidNetworkReadiness? networkReadiness,
+  }) : _openListRpc = openListRpc,
+       _networkReadiness =
+           networkReadiness ??
+           (App.isAndroid ? AndroidNetworkReadiness() : null);
+  final AndroidNetworkReadiness? _networkReadiness;
+  bool _gated(StorageAccount value) =>
+      _networkReadiness != null &&
+      value.backend == StorageBackend.openlist &&
+      value.driver == '115 Open';
+
+  Future<T> _dispatch115<T>(
+    StorageAccount value,
+    Future<T> Function() send,
+  ) async {
+    final scheduler = readSchedulerFor(value);
+    if (!scheduler.isExecuting) {
+      try {
+        return await scheduler.run(send);
+      } on RemoteStorageException catch (error) {
+        // This direct RPC has left the scheduler's request zone. Carry its
+        // recorded deadline so the outer status tracker does not defer twice.
+        final until = scheduler.cooldownUntil;
+        if (!error.isRateLimited || error.retryAt != null || until == null) {
+          rethrow;
+        }
+        throw RemoteStorageException(
+          error.message,
+          code: error.code,
+          cause: error.cause,
+          retryAfter: error.retryAfter,
+          retryAt: until,
+          structured: error.structured,
+        );
+      }
+    }
+    // Never queue a second slot from inside a scheduled range/list operation.
+    await _networkReadiness!.checkNow();
+    scheduler.throwIfCoolingDown();
+    return send();
+  }
+
   static final instance = RemoteStorageAccounts();
   OpenListRpcClient? _openListRpc;
   Future<void>? _initialization;
@@ -248,6 +291,7 @@ class RemoteStorageAccounts with ChangeNotifier {
         final until = raw is Map ? raw[account.id] : null;
         final policy = readPolicyFor(account);
         return RemoteReadScheduler(
+          beforeDispatch: _gated(account) ? _networkReadiness!.wait : null,
           maxConcurrent: policy.maxConcurrent,
           minInterval: policy.minInterval,
           backgroundMinInterval: policy.backgroundMinInterval,
@@ -945,6 +989,9 @@ class RemoteStorageAccounts with ChangeNotifier {
                 );
               })
             : _openListRpc ?? _UnavailableOpenListRpc(),
+        dispatch: _gated(account)
+            ? (send) => _dispatch115(account, send)
+            : null,
         tasks: _tasks.putIfAbsent(account.id, OpenListTasks.new),
         prepareAccount: (readOnly) =>
             _ensureAccountInitialized(account.id, readOnly, checkBinding),
@@ -1857,13 +1904,35 @@ class RemoteStorageAccounts with ChangeNotifier {
         ..['AccessToken'] = ''
         ..['access_token_expires_at'] = 0;
     }
-    final response = await rpc.invoke('saveAccount', {
-      'id': id,
-      'driver': value.driver,
-      'name': value.name,
-      'addition': addition,
-      if (_protocol) 'expected_auth_revision': expected ?? _revisions[id] ?? 0,
-    });
+    final session = _session;
+    final binding = openListBinding(id).version;
+    final prior = account(id);
+    final revision = _revisions[id];
+    Future<Map<String, dynamic>> submit() {
+      if (_gated(value)) {
+        final current = account(id);
+        if (session != _session ||
+            binding != openListBinding(id).version ||
+            lifetime != _lifetimes[id] ||
+            !identical(rpc, _openListRpc) ||
+            revision != _revisions[id] ||
+            prior?.authUnconfirmed != current?.authUnconfirmed ||
+            !syncValuesEqual(prior?.authorization, current?.authorization)) {
+          throw _retiredAccount;
+        }
+      }
+      return rpc.invoke('saveAccount', {
+        'id': id,
+        'driver': value.driver,
+        'name': value.name,
+        'addition': addition,
+        if (_protocol) 'expected_auth_revision': expected ?? revision ?? 0,
+      });
+    }
+
+    final response = _gated(value)
+        ? await _dispatch115(value, submit)
+        : await submit();
     if (lifetime != _lifetimes[id] || !identical(rpc, _openListRpc)) {
       throw _retiredAccount;
     }

@@ -60,6 +60,13 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var textShareHandler: ((String) -> Unit)? = null
     private val openListExecutor = Executors.newCachedThreadPool()
+    private val openListNetwork by lazy { OpenListNetworkState(applicationContext) }
+
+    override fun onResume() {
+        // Reset before Flutter dispatches resumed work, including background sync.
+        openListNetwork.resumed()
+        super.onResume()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -389,6 +396,10 @@ class MainActivity : FlutterFragmentActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "venera/openlist")
             .setMethodCallHandler { call, result ->
+                if (call.method == "networkState") {
+                    result.success(openListNetwork.snapshot())
+                    return@setMethodCallHandler
+                }
                 if (call.method != "invoke") {
                     result.notImplemented()
                     return@setMethodCallHandler
