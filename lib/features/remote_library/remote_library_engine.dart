@@ -1589,7 +1589,11 @@ class RemoteLibraryEngine {
       final file = entries.firstWhere(
         (entry) => !entry.isDirectory && entry.name == target.prefix,
       );
-      version = _scanner._archiveContentVersion(file, entries);
+      version = _scanner._archiveContentVersion(
+        file,
+        entries,
+        _singleArchiveTitle(config, target.directory, file.name, entries),
+      );
     } else {
       final directory = target.directory;
       RemoteLibraryEntry? directoryEntry;
@@ -2329,13 +2333,39 @@ class RemoteLibraryEngine {
           .toList()
         ..sort((a, b) => compareComicFileNames(a.name, b.name));
 
+  String? _singleArchiveTitle(
+    RemoteLibraryConfig config,
+    String directory,
+    String fileName,
+    List<RemoteLibraryEntry> entries,
+  ) {
+    if (config.directories.contains(directory)) return null;
+    final name = RemoteComicVolumeName.parse(fileName, inferSerial: true);
+    if (!name.numbered ||
+        name.series.isNotEmpty ||
+        entries.any(
+          (entry) =>
+              !entry.isDirectory &&
+              entry.name != fileName &&
+              !isIgnoredComicStorageEntry(entry.name) &&
+              isRemoteComicArchive(entry.name),
+        ) ||
+        _sortedDirectories(entries).isNotEmpty ||
+        _imageEntries(
+          entries,
+        ).any((entry) => !isComicCoverFileName(entry.name))) {
+      return null;
+    }
+    return _directoryName(directory);
+  }
+
   RemoteComicVolume _archiveVolume(
     RemoteLibraryConfig config,
     RemoteLibraryEntry file,
     String parent, {
     String edition = '',
   }) {
-    final name = RemoteComicVolumeName.parse(file.name);
+    final name = RemoteComicVolumeName.parse(file.name, inferSerial: true);
     return RemoteComicVolume(
       archive: RemoteArchiveComic(
         path: config.childFilePath(
@@ -2371,13 +2401,17 @@ class RemoteLibraryEngine {
         : const <RemoteLibraryEntry>[];
     if (family == null && !_hasMetadataFile(entries)) {
       children.removeWhere(
-        (child) => !isRemoteComicEditionDirectory(child.name),
+        (child) => !isRemoteComicEditionDirectory(
+          child.name,
+          parent: _directoryName(directory),
+        ),
       );
     }
     final volumes = <RemoteComicVolume>[];
     for (final file in _archiveFiles(entries)) {
       if (familyKey != null) {
-        final name = RemoteComicVolumeName.parse(file.name);
+        final name = RemoteComicVolumeName.parse(file.name, inferSerial: true);
+        if (name.series.isEmpty && name.unit.isEmpty) continue;
         final series = name.series.isEmpty
             ? _directoryName(directory)
             : name.series;
@@ -2790,6 +2824,14 @@ class RemoteLibraryEngine {
       siblings,
       fileName: target.fileName,
     );
+    final fallbackTitle =
+        _singleArchiveTitle(
+          config,
+          target.directory,
+          _directoryName(path),
+          siblings,
+        ) ??
+        target.title;
     final sidecar = await _metadata._readMetadata(
       config,
       target.directory,
@@ -2799,7 +2841,7 @@ class RemoteLibraryEngine {
       pendingEpub: archive.epubCursor != null,
       fallback:
           archive.embeddedMetadata ??
-          ComicMetaData(title: target.title, author: '', tags: const []),
+          ComicMetaData(title: fallbackTitle, author: '', tags: const []),
     );
     if (sidecar != null) {
       final reader = _state.epubReaders[archive.epubCursor ?? archive];
@@ -2845,7 +2887,7 @@ class RemoteLibraryEngine {
         pageCount: archive.pageCount,
         fileName: target.fileName,
         input: RemoteLibraryMetadataInput(
-          title: target.title,
+          title: fallbackTitle,
           directoryTitle: archiveDirectoryName.isEmpty
               ? null
               : archiveDirectoryName,
@@ -2876,7 +2918,9 @@ class RemoteLibraryEngine {
     );
     return _RemoteComicSnapshot(
       archive: archive,
-      title: archive.title,
+      title: archive.title == target.title && !sidecarPresent
+          ? fallbackTitle
+          : archive.title,
       author: meta?.author ?? '',
       description: meta?.description ?? '',
       tags: meta?.tags ?? const [],

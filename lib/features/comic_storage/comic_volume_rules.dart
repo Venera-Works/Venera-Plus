@@ -11,6 +11,8 @@ class ComicVolumeName {
     required this.unit,
     required this.first,
     required this.last,
+    this.fraction = '',
+    this.special = false,
   });
 
   final String series;
@@ -18,9 +20,11 @@ class ComicVolumeName {
   final String unit;
   final int? first;
   final int? last;
+  final String fraction;
+  final bool special;
 
   bool get numbered => first != null;
-  String get identity => first == null ? title : '$unit:$first:$last';
+  String get identity => first == null ? title : '$unit:$first:$fraction:$last';
 
   static const _number = r'(?:\d+|[零〇一二三四五六七八九十百千两兩]+)';
   static final _unitNumber = RegExp(
@@ -29,11 +33,18 @@ class ComicVolumeName {
     caseSensitive: false,
   );
   static final _serial = RegExp(r'^(.*?)[\s_.-]+(\d+)(?:\s*[-~～–—]\s*(\d+))?$');
+  static final _bareSerial = RegExp(r'^(\d+)(?:\s*[-~～–—]\s*(\d+))?$');
+  static final _decimal = RegExp(r'^(?:(.+?)[\s_.-]+)?(\d+)\.(\d+)$');
+  static final _attached = RegExp(
+    r'^(.*[^\d\s_.-])(\d{1,3})(?:\s*[-~～–—]\s*(\d+))?$',
+  );
+  static final _trailingZeros = RegExp(r'0+$');
+  static final _special = RegExp(r'^(.*?)(?:特别篇|特別篇|番外)');
   static final _fullWidthDigits = RegExp(r'[０-９]');
   static final _seriesSuffix = RegExp(r'[\s_—–-]+$');
   static final _singleBracket = RegExp(r'^\[([^\[\]]+)\]$|^【([^【】]+)】$');
 
-  static ComicVolumeName parse(String fileName) {
+  static ComicVolumeName parse(String fileName, {bool inferSerial = false}) {
     var stem = comicFileStem(fileName);
     if (comicFileExtension(fileName) == 'epub' &&
         stem.toLowerCase().endsWith('.kepub')) {
@@ -68,7 +79,45 @@ class ComicVolumeName {
         );
       }
     }
-    final serial = _serial.firstMatch(stem);
+    // 云端扫描还会结合目录及同级文件确认归属，单独的刮削关键词不做这种推断。
+    if (inferSerial) {
+      final special = _special.firstMatch(stem);
+      if (special != null) {
+        return ComicVolumeName(
+          series: _series(special[1]!),
+          title: stem,
+          unit: '',
+          first: null,
+          last: null,
+          special: true,
+        );
+      }
+      final bare = _bareSerial.firstMatch(stem);
+      if (bare != null) {
+        return ComicVolumeName(
+          series: '',
+          title: stem,
+          unit: '',
+          first: int.tryParse(bare[1]!),
+          last: int.tryParse(bare[2] ?? bare[1]!),
+        );
+      }
+      final decimal = _decimal.firstMatch(stem);
+      if (decimal != null) {
+        final first = int.tryParse(decimal[2]!);
+        return ComicVolumeName(
+          series: _series(decimal[1] ?? ''),
+          title: stem,
+          unit: '',
+          first: first,
+          last: first,
+          fraction: decimal[3]!.replaceFirst(_trailingZeros, ''),
+        );
+      }
+    }
+    final serial =
+        _serial.firstMatch(stem) ??
+        (inferSerial ? _attached.firstMatch(stem) : null);
     return ComicVolumeName(
       series: serial == null ? '' : _series(serial[1]!),
       title: stem,
@@ -146,33 +195,27 @@ String comicSeriesKey(String title) =>
     title.toLowerCase().replaceAll(_seriesKeyPattern, '');
 
 abstract interface class ComicVolumeEntry {
+  ComicVolumeName get name;
   String get id;
   String get title;
   String get edition;
 }
 
 void sortComicVolumes<T extends ComicVolumeEntry>(List<T> volumes) {
-  _sortComicVolumes(volumes, _volumeNames(volumes));
-}
-
-Map<String, ComicVolumeName> _volumeNames(Iterable<ComicVolumeEntry> volumes) =>
-    {for (final volume in volumes) volume.id: ComicVolumeName.parse(volume.id)};
-
-void _sortComicVolumes<T extends ComicVolumeEntry>(
-  List<T> volumes,
-  Map<String, ComicVolumeName> names,
-) {
   volumes.sort((a, b) {
     final edition = compareComicFileNames(a.edition, b.edition);
     if (edition != 0) return edition;
-    final left = names[a.id]!;
-    final right = names[b.id]!;
+    final left = a.name;
+    final right = b.name;
+    if (left.special != right.special) return left.special ? 1 : -1;
     const units = {'卷': 0, '': 0, '话': 1, '章': 2};
     if (left.numbered && right.numbered) {
       final unit = units[left.unit]!.compareTo(units[right.unit]!);
       if (unit != 0) return unit;
       final number = left.first!.compareTo(right.first!);
       if (number != 0) return number;
+      final fraction = left.fraction.compareTo(right.fraction);
+      if (fraction != 0) return fraction;
     }
     return compareComicFileNames(a.id, b.id);
   });
@@ -183,14 +226,12 @@ List<T> separateComicVolumeEditions<T extends ComicVolumeEntry>(
   List<T> volumes,
   T Function(T volume, String edition) withEdition,
 ) {
-  final names = _volumeNames(volumes);
   final identities = <String>{};
   final hasDuplicates = volumes.any(
-    (volume) =>
-        !identities.add('${volume.edition}:${names[volume.id]!.identity}'),
+    (volume) => !identities.add('${volume.edition}:${volume.name.identity}'),
   );
   if (!hasDuplicates) {
-    _sortComicVolumes(volumes, names);
+    sortComicVolumes(volumes);
     return volumes;
   }
 
@@ -201,7 +242,7 @@ List<T> separateComicVolumeEditions<T extends ComicVolumeEntry>(
         ? comicFileExtension(volume.id).toUpperCase()
         : volume.edition;
     final bins = groups.putIfAbsent(base, () => []);
-    final identity = names[volume.id]!.identity;
+    final identity = volume.name.identity;
     var bin = bins.indexWhere((identities) => !identities.contains(identity));
     if (bin < 0) {
       bin = bins.length;
@@ -210,7 +251,7 @@ List<T> separateComicVolumeEditions<T extends ComicVolumeEntry>(
     bins[bin].add(identity);
     result.add(withEdition(volume, bin == 0 ? base : '$base (${bin + 1})'));
   }
-  _sortComicVolumes(result, names);
+  sortComicVolumes(result);
   return result;
 }
 

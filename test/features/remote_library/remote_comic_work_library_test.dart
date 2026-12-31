@@ -574,6 +574,112 @@ void main() {
     },
   );
 
+  test('数字区间、紧贴书名的序号和小数卷按作品归组并保持数值顺序', () async {
+    final files = {
+      '数字卷': ['1-2', '3', '4-5', '6', '10'],
+      '长瀞同学': ['长瀞同学01', '长瀞同学02', '长瀞同学10'],
+      '欺凌者': ['欺凌者.01.0', '欺凌者.01.05', '欺凌者.01.5', '欺凌者.02.0', '欺凌者.03'],
+    };
+    final pdf = _createPdfBytes(1);
+    for (final entry in files.entries) {
+      for (final name in entry.value.reversed) {
+        store.addFile('/library/${entry.key}/$name.pdf', pdf);
+      }
+    }
+    final sync = await engine.synchronize();
+    await engine.waitForBackgroundTasks();
+    expect(sync.success, isTrue, reason: sync.errorMessage);
+    final list = await source.explorePages.single.loadPage!(1);
+    expect(list.data.map((item) => item.title), unorderedEquals(files.keys));
+    for (final item in list.data) {
+      final info = await source.loadComicInfo!(item.id);
+      expect(info.success, isTrue, reason: info.errorMessage);
+      final chapters = info.data.chapters!;
+      expect(chapters.isGrouped, isFalse);
+      expect(chapters.allChapters.values, files[item.title]);
+    }
+    expect(ranges, isEmpty);
+  });
+
+  test('嵌套作品只发布一次，数字卷、特别篇和全彩版保留各自分组', () async {
+    final works = {
+      '少女终末旅行': {
+        '单行本': ['单行本/Snzmlx_01.pdf', '单行本/Snzmlx_02.pdf'],
+        '官方同人': ['官方同人/1-2.pdf', '官方同人/3.pdf', '官方同人/4-5.pdf'],
+      },
+      '枪王黑泽': {
+        '枪王黑泽': ['01.pdf', '02.pdf'],
+        '枪王黑泽epub': [
+          '枪王黑泽epub/枪王黑泽 - 第007-012話 (作者).epub',
+          '枪王黑泽epub/枪王黑泽 - 第013-018話 (作者).epub',
+          '枪王黑泽epub/枪王黑泽 - 特别篇IKnowYou (作者).epub',
+        ],
+      },
+      'I”S': {
+        'I”S': ['[完全版]Vol_01.zip', '[完全版]Vol_02.zip'],
+        'IS【AI 全彩】': ['IS【AI 全彩】/Vol.01.pdf', 'IS【AI 全彩】/Vol.02.pdf'],
+      },
+    };
+    final bytes = _createZip(1);
+    for (final work in works.entries) {
+      for (final group in work.value.values) {
+        for (final member in group) {
+          store.addFile('/library/分类/${work.key}/$member', bytes);
+        }
+      }
+    }
+    for (final refresh in [false, true]) {
+      final sync = await engine.synchronize(force: refresh);
+      await engine.waitForBackgroundTasks();
+      expect(sync.success, isTrue, reason: sync.errorMessage);
+      final list = await source.explorePages.single.loadPage!(1);
+      expect(list.data.map((item) => item.title), unorderedEquals(works.keys));
+      for (final item in list.data) {
+        final info = await source.loadComicInfo!(item.id);
+        expect(info.success, isTrue, reason: info.errorMessage);
+        final chapters = info.data.chapters!;
+        final expected = works[item.title]!;
+        expect(chapters.groups, unorderedEquals(expected.keys));
+        for (final group in expected.entries) {
+          expect(chapters.getGroup(group.key).keys, [
+            for (final member in group.value)
+              '/library/分类/${item.title}/$member',
+          ]);
+        }
+      }
+      expect(ranges, isEmpty);
+    }
+  });
+
+  test('作者分类保留独立作品，单文件只有话号时沿用作品目录名', () async {
+    final pdf = _createPdfBytes(1);
+    for (final path in [
+      '蓦然回首/第1话',
+      '再见绘梨/短篇 再见绘梨',
+      '炎拳pdf/炎拳_第01卷',
+      '炎拳pdf/炎拳_第02卷',
+    ]) {
+      store.addFile('/library/藤本树/$path.pdf', pdf);
+    }
+    for (final title in ['作品甲', '作品乙']) {
+      store.addFile('/library/另一作者/$title【AI 全彩】/01.pdf', pdf);
+      store.addFile('/library/另一作者/$title【AI 全彩】/02.pdf', pdf);
+    }
+    final sync = await engine.synchronize();
+    await engine.waitForBackgroundTasks();
+    expect(sync.success, isTrue, reason: sync.errorMessage);
+    final list = await source.explorePages.single.loadPage!(1);
+    expect(
+      list.data.map((item) => item.title),
+      unorderedEquals(['蓦然回首', '短篇 再见绘梨', '炎拳pdf', '作品甲【AI 全彩】', '作品乙【AI 全彩】']),
+    );
+    final single = list.data.singleWhere((item) => item.title == '蓦然回首');
+    expect(single.id, '/library/藤本树/蓦然回首/第1话.pdf');
+    final info = await source.loadComicInfo!(single.id);
+    expect(info.success, isTrue, reason: info.errorMessage);
+    expect(info.data.title, '蓦然回首');
+  });
+
   test(
     'explicit edition directories create native groups with stable member paths and preserve bare serial labels',
     () async {
@@ -984,6 +1090,13 @@ void main() {
       directory: '/library/Saved 版本 %/',
       family: null,
       members: ['CBZ/Vol. 01.cbz', 'ZIP/Vol. 01.cbz'],
+      grouped: true,
+    ),
+    (
+      name: '单行本与官方同人',
+      directory: '/library/少女终末旅行/',
+      family: null,
+      members: ['单行本/01.cbz', '官方同人/1-2.cbz', '官方同人/3.cbz'],
       grouped: true,
     ),
   ]) {

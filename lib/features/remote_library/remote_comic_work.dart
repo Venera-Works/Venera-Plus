@@ -24,6 +24,12 @@ class RemoteComicVolume implements ComicVolumeEntry {
   @override
   String get id => archive.path;
 
+  @override
+  late final ComicVolumeName name = ComicVolumeName.parse(
+    id,
+    inferSerial: true,
+  );
+
   Map<String, dynamic> toJson() => {
     'archive': archive.toJson(),
     'title': title,
@@ -146,8 +152,27 @@ class RemoteComicWork {
 
 typedef RemoteComicVolumeName = ComicVolumeName;
 
-bool isRemoteComicEditionDirectory(String name) =>
-    isComicEditionDirectory(name);
+final _remoteEdition = RegExp(
+  r'^(?:单行本|單行本|官方同人|特别篇|特別篇|番外篇?|(?:AI\s*)?全彩版?)$',
+  caseSensitive: false,
+);
+final _colorEdition = RegExp(
+  r'^(.*?)[【\[(（]\s*(?:AI\s*)?全彩版?\s*[】\])）]$',
+  caseSensitive: false,
+);
+final _titleQuotes = RegExp(r'''["'“”‘’]''');
+
+bool isRemoteComicEditionDirectory(String name, {required String parent}) {
+  if (isComicEditionDirectory(name) || _remoteEdition.hasMatch(name)) {
+    return true;
+  }
+  final color = _colorEdition.firstMatch(name);
+  if (color == null) return false;
+  // 作者目录下可能并列存放多部全彩作品，带书名时要求与父目录一致。
+  String key(String title) =>
+      comicSeriesKey(title.replaceAll(_titleQuotes, ''));
+  return color[1]!.isEmpty || key(color[1]!) == key(parent);
+}
 
 String remoteComicSeriesKey(String title) => comicSeriesKey(title);
 

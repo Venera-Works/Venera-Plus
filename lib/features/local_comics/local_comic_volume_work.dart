@@ -198,6 +198,7 @@ class _LocalVolume implements ComicVolumeEntry {
   final String id;
   @override
   final String edition;
+  @override
   late final ComicVolumeName name = ComicVolumeName.parse(id);
   late final String seriesKey = comicSeriesKey(name.series);
 

@@ -253,6 +253,8 @@ Placing `.zip`, `.cbz`, image-based `.epub`, or `.pdf` files inside a Cloud Libr
 #### Multi-file Volumes and Editions
 
 - **Automatic series grouping**: Sibling files sharing a title and volume/chapter numbers (e.g. `Series Vol.01.epub`, `Series Vol.02.pdf`, `Series Vol.03.cbz`) group into a single work with seamless cross-format reading.
+- **Numbered files in a series folder**. Create one folder per series under the library root. Names such as `01.pdf`, `2-3.pdf`, `Series04.pdf`, and `Series.04.5.pdf` are supported. A lone `Chapter 1.pdf` without a title uses its folder name. Include the series title in each filename when sharing a folder across series.
+- **Editions and extras**. Folders such as `单行本/` (collected volumes), `官方同人/` (official fan works), and `AI 全彩/` (AI color edition) appear as separate groups. Unnumbered extras marked `特别篇` or `番外` follow the numbered volumes. To regroup an existing library, select it in Discover and choose **Full refresh** from the top-right menu.
 - **Edition subfolders**: Subfolders like `EPUB/` and `PDF/` under a series directory appear as switchable chapter groups (continuous reading, auto-reading, and preloading stay within the active edition). Scans list member files lightly and parse archive headers only when a volume or cover is opened.
 
 #### Image-based EPUB

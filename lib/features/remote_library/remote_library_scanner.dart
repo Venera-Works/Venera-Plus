@@ -190,7 +190,10 @@ class _RemoteLibraryScanner {
                 retryPaths.isNotEmpty &&
                 !_hasMetadataFile(entries) &&
                 !children.every(
-                  (child) => isRemoteComicEditionDirectory(child.name),
+                  (child) => isRemoteComicEditionDirectory(
+                    child.name,
+                    parent: _directoryName(root),
+                  ),
                 );
             final branches = <String>{
               if (isolateBranches)
@@ -721,18 +724,23 @@ class _RemoteLibraryScanner {
       return comic;
     }
 
-    bool homogeneous(List<RemoteLibraryEntry> files) {
-      if (files.isEmpty) return false;
-      final names = files
-          .map((file) => RemoteComicVolumeName.parse(file.name))
-          .toList();
-      return names.every((name) => name.numbered) &&
-          names
-                  .map((name) => remoteComicSeriesKey(name.series))
-                  .where((name) => name.isNotEmpty)
-                  .toSet()
-                  .length <=
-              1;
+    bool homogeneous(List<RemoteLibraryEntry> files, String title) {
+      String? series;
+      var numbered = false;
+      for (final file in files) {
+        final name = RemoteComicVolumeName.parse(file.name, inferSerial: true);
+        if (!name.numbered && !name.special) return false;
+        numbered |= name.numbered;
+        if (name.series.isEmpty && (name.special || name.unit.isNotEmpty)) {
+          continue;
+        }
+        final key = remoteComicSeriesKey(
+          name.series.isEmpty ? title : name.series,
+        );
+        series ??= key;
+        if (key != series) return false;
+      }
+      return numbered;
     }
 
     Future<List<_RemoteDiscoveredDirectory>?> directoryWork(
@@ -747,24 +755,23 @@ class _RemoteLibraryScanner {
       }
       final marked = _hasMetadataFile(entries);
       final children = _sortedDirectories(entries);
+      final path = config._discoveryDirectoryPath(id);
+      final title = _directoryName(path);
       if (children.isEmpty ||
           !marked &&
               !children.every(
-                (child) => isRemoteComicEditionDirectory(child.name),
+                (child) =>
+                    isRemoteComicEditionDirectory(child.name, parent: title),
               )) {
         return null;
       }
       final direct = _engine._archiveFiles(entries);
-      if (direct.isNotEmpty && !marked && !homogeneous(direct)) return null;
-      final path = config._discoveryDirectoryPath(id);
+      if (direct.isNotEmpty && !marked && !homogeneous(direct, title)) {
+        return null;
+      }
       final volumes = [
         for (final file in direct)
-          _engine._archiveVolume(
-            config,
-            file,
-            path,
-            edition: _directoryName(path),
-          ),
+          _engine._archiveVolume(config, file, path, edition: title),
       ];
       final childVolumes = <String, List<RemoteComicVolume>>{};
       final orderedChildren = id.isEmpty
@@ -784,7 +791,7 @@ class _RemoteLibraryScanner {
             _imageEntries(
               childEntries,
             ).any((entry) => !isComicCoverFileName(entry.name)) ||
-            !marked && files.isNotEmpty && !homogeneous(files)) {
+            !marked && files.isNotEmpty && !homogeneous(files, title)) {
           return false;
         }
         if (files.isEmpty) return true;
@@ -825,7 +832,7 @@ class _RemoteLibraryScanner {
       if (!incomplete && volumes.length < 2) return null;
       final work = RemoteComicWork(
         directory: path,
-        title: _directoryName(path),
+        title: title,
         volumes: separateRemoteComicEditions(volumes),
       );
       // 已聚合的作品缺少版本时由旧索引保留，不再把其余版本拆成独立作品。
@@ -840,7 +847,9 @@ class _RemoteLibraryScanner {
       final files = _engine._archiveFiles(entries);
       final path = config._discoveryDirectoryPath(parent);
       if (files.length >= 2 &&
-          _hasMetadataFile(entries) &&
+          (_hasMetadataFile(entries) ||
+              !config.directories.contains(path) &&
+                  homogeneous(files, _directoryName(path))) &&
           _sortedDirectories(entries).isEmpty &&
           !_imageEntries(
             entries,
@@ -859,8 +868,10 @@ class _RemoteLibraryScanner {
       final families = <String, List<RemoteLibraryEntry>>{};
       final titles = <String, String>{};
       for (final file in files) {
-        final name = RemoteComicVolumeName.parse(file.name);
+        final name = RemoteComicVolumeName.parse(file.name, inferSerial: true);
         if (!name.numbered) continue;
+        // 混放目录中不能把无书名的数字文件拼成同一本书。
+        if (name.series.isEmpty && name.unit.isEmpty) continue;
         final family = remoteComicSeriesKey(name.series);
         (families[family] ??= []).add(file);
         titles.putIfAbsent(family, () => name.series);
@@ -868,20 +879,13 @@ class _RemoteLibraryScanner {
       final consumed = <String>{};
       for (final family in families.entries) {
         if (family.value.length < 2) continue;
-        final ownDirectory =
-            !config.directories.contains(path) &&
-            family.value.length == files.length &&
-            _sortedDirectories(entries).isEmpty &&
-            !_imageEntries(
-              entries,
-            ).any((entry) => !isComicCoverFileName(entry.name));
-        final title = ownDirectory || titles[family.key]!.isEmpty
+        final title = titles[family.key]!.isEmpty
             ? _directoryName(path)
             : titles[family.key]!;
         final work = RemoteComicWork(
           directory: path,
           title: title,
-          family: ownDirectory ? null : title,
+          family: title,
           volumes: separateRemoteComicEditions([
             for (final file in family.value)
               _engine._archiveVolume(config, file, path),
@@ -897,10 +901,14 @@ class _RemoteLibraryScanner {
         if (!seenArchives.add(config.childFilePath(path, file.name))) {
           continue;
         }
+        final inferredTitle = files.length == 1
+            ? _engine._singleArchiveTitle(config, path, file.name, entries)
+            : null;
         final comic = _RemoteDiscoveredDirectory(
           id: archiveId,
           entries: entries,
-          eTag: _archiveContentVersion(file, entries).eTag,
+          eTag: _archiveContentVersion(file, entries, inferredTitle).eTag,
+          inferredTitle: inferredTitle,
           archiveFile: file,
           sourceModifiedAt: file.modifiedAt,
         );
@@ -1020,7 +1028,7 @@ class _RemoteLibraryScanner {
               RemoteLibraryEntry directory,
               String id,
               List<RemoteLibraryEntry> entries,
-              Future<List<_RemoteDiscoveredDirectory>> archiveComics,
+              Future<List<_RemoteDiscoveredDirectory>>? archiveComics,
             })
           >{};
       final nestedByChild = <String, List<_RemoteDiscoveredDirectory>>{};
@@ -1052,7 +1060,8 @@ class _RemoteLibraryScanner {
             directory: child,
             id: childId,
             entries: childEntries,
-            archiveComics: archives(childEntries, childId),
+            // 分类下的作品先判断版本目录，避免提前发布尚未归组的分卷。
+            archiveComics: isCategory ? null : archives(childEntries, childId),
           );
           if (!isCategory) {
             pendingChildren[child.name] = probed;
@@ -1086,7 +1095,7 @@ class _RemoteLibraryScanner {
           for (final child in children) child.directory.name: child.entries,
         };
         for (final child in children) {
-          chapterArchives.addAll(await child.archiveComics);
+          chapterArchives.addAll(await child.archiveComics!);
         }
         final childrenWithImages = children.where(
           (child) => _imageEntries(
@@ -1162,8 +1171,8 @@ class _RemoteLibraryScanner {
     }.values.toList();
     unique.sort((a, b) {
       final comparison = compareComicFileNames(
-        a.work?.title ?? a.id,
-        b.work?.title ?? b.id,
+        a.work?.title ?? a.inferredTitle ?? a.id,
+        b.work?.title ?? b.inferredTitle ?? b.id,
       );
       return comparison != 0 ? comparison : a.id.compareTo(b.id);
     });
@@ -1203,6 +1212,7 @@ class _RemoteLibraryScanner {
   ({String? eTag, int? modifiedAt}) _archiveContentVersion(
     RemoteLibraryEntry file,
     List<RemoteLibraryEntry> entries,
+    String? inferredTitle,
   ) => _contentVersion([
     file,
     ...entries.where(
@@ -1212,7 +1222,7 @@ class _RemoteLibraryScanner {
                   '${file.name.toLowerCase()}.metadata.json' ||
               matchesComicCoverFileName(entry.name, prefix: file.name)),
     ),
-  ]);
+  ], inferredTitle: inferredTitle);
 
   ({String? eTag, int? modifiedAt}) _directoryContentVersion(
     RemoteLibraryEntry? directory,
@@ -1231,6 +1241,7 @@ class _RemoteLibraryScanner {
   ({String? eTag, int? modifiedAt}) _contentVersion(
     List<RemoteLibraryEntry> trackedEntries, {
     RemoteLibraryEntry? parent,
+    String? inferredTitle,
   }) {
     final hasReliableValidators =
         trackedEntries.isNotEmpty &&
@@ -1241,6 +1252,7 @@ class _RemoteLibraryScanner {
     final sorted = List<RemoteLibraryEntry>.from(trackedEntries)
       ..sort((a, b) => compareComicFileNames(a.name, b.name));
     final identity = jsonEncode([
+      ?inferredTitle,
       parent?.eTag,
       parent?.modifiedAt,
       for (final entry in sorted)
@@ -1268,6 +1280,7 @@ class _RemoteDiscoveredDirectory {
     this.modifiedAt,
     this.sourceModifiedAt,
     this.archiveFile,
+    this.inferredTitle,
     this.work,
   });
 
@@ -1278,6 +1291,7 @@ class _RemoteDiscoveredDirectory {
   final int? modifiedAt;
   final int? sourceModifiedAt;
   final RemoteLibraryEntry? archiveFile;
+  final String? inferredTitle;
   final RemoteComicWork? work;
 }
 
@@ -1354,6 +1368,7 @@ class _RemoteLibrarySummaryBatch {
               sortIndex: row.directory.sortIndex,
               title:
                   row.comic.work?.title ??
+                  row.comic.inferredTitle ??
                   (row.comic.archiveFile == null
                       ? _directoryName(row.directory.id)
                       : comicFileStem(row.comic.archiveFile!.name)),
