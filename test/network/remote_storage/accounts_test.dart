@@ -1968,6 +1968,109 @@ void main() {
     expect(afterRefresh.map((entry) => entry.name), ['已有.cbz', '新增.cbz']);
   });
 
+  test('异常记录不影响其他漫画库显示，编辑和删除同 ID 的有效库时保留原始异常记录', () async {
+    const book = RemoteLibrary(
+      id: 'one',
+      sourceKey: 'source',
+      accountId: 'missing',
+      directories: ['/Comics/'],
+      name: 'Books',
+    );
+    final other = {
+      ...book.toJson(),
+      'id': 'two',
+      'sourceKey': 'second',
+      'futureField': true,
+    };
+    final residual = <Object?>[
+      null,
+      'unknown',
+      {'id': 'one', 'directories': 42},
+      {
+        'id': 'one',
+        'directories': ['../bad'],
+      },
+      {'id': 'one', 'accountId': 'legacy-test'},
+      {
+        'id': 'one',
+        'sourceKey': ' ',
+        'accountId': 'a',
+        'directories': ['/'],
+      },
+    ];
+    appdata.settings[remoteLibrariesSetting] = [
+      ...residual,
+      book.toJson(),
+      other,
+    ];
+    expect(RemoteComicLibraryRegistry.read().map((x) => x.id), ['one', 'two']);
+    expect(storage.libraries.any((x) => x.accountId == 'legacy-test'), isTrue);
+    final renamed = book.copyWith(name: 'Renamed');
+    await storage.saveLibrary(renamed);
+    expect(appdata.settings[remoteLibrariesSetting], [
+      ...residual,
+      renamed.toJson(),
+      other,
+    ]);
+    await RemoteComicLibraryRegistry.remove(book.id);
+    expect(appdata.settings[remoteLibrariesSetting], [...residual, other]);
+    await RemoteComicLibraryRegistry.save(book);
+    await storage.removeLibrary('two');
+    final saved = jsonDecode(
+      await File('${dataDir.path}/appdata.json').readAsString(),
+    );
+    expect(saved['settings'][remoteLibrariesSetting], [
+      ...residual,
+      book.toJson(),
+    ]);
+  });
+
+  test('空白或非字符串路径不会挂载整个网盘，显式根路径仍然有效', () async {
+    const root = RemoteLibrary(
+      id: 'root',
+      sourceKey: 'remote',
+      accountId: 'account',
+      directories: ['/'],
+      name: 'Root',
+    );
+    final invalid = [
+      for (final paths in [
+        [' '],
+        ['', '/Books/'],
+        ['/Books/', 17],
+      ])
+        {...root.toJson(), 'directories': paths},
+    ];
+    appdata.settings[remoteLibrariesSetting] = invalid;
+    expect(storage.mountableLibraries, isEmpty);
+    expect(RemoteComicLibraryRegistry.read(), isEmpty);
+    await storage.saveLibrary(root);
+    expect(storage.mountableLibraries.single.directories, ['/']);
+    expect(RemoteComicLibraryRegistry.read().single.directories, ['/']);
+    await storage.removeLibrary(root.id);
+    expect(appdata.settings[remoteLibrariesSetting], invalid);
+  });
+
+  test('编辑时拒绝覆盖无法识别的漫画库配置容器', () async {
+    const value = {'newSchema': true};
+    appdata.settings[remoteLibrariesSetting] = value;
+    expect(RemoteComicLibraryRegistry.read(), isEmpty);
+    await expectLater(storage.removeLibrary('one'), throwsFormatException);
+    await expectLater(
+      storage.saveLibrary(
+        const RemoteLibrary(
+          id: 'one',
+          sourceKey: 'one',
+          accountId: 'drive',
+          directories: ['/books/'],
+          name: '图书',
+        ),
+      ),
+      throwsFormatException,
+    );
+    expect(appdata.settings[remoteLibrariesSetting], value);
+  });
+
   test('saves the first library when no library setting exists', () async {
     appdata.settings[remoteStorageAccountsSetting] = [_account.toJson()];
     expect(appdata.settings[remoteLibrariesSetting], isNull);

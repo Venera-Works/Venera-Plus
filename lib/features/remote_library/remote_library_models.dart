@@ -43,21 +43,8 @@ class RemoteComicLibraryRegistry {
   static const legacyAccountMigrationKey =
       'remoteComicLibraryLegacyAccountMigrated';
 
-  static List<RemoteLibrary> read() {
-    final value = appdata.settings[settingsKey];
-    if (value is! List) return const [];
-    return value
-        .whereType<Map>()
-        .map((item) => RemoteLibrary.fromJson(item))
-        .where(
-          (item) =>
-              item.id.isNotEmpty &&
-              item.sourceKey.isNotEmpty &&
-              item.accountId.isNotEmpty &&
-              item.directories.isNotEmpty,
-        )
-        .toList(growable: false);
-  }
+  static List<RemoteLibrary> read() =>
+      RemoteStorageAccounts.instance.mountableLibraries;
 
   static RemoteLibrary? findBySourceKey(String sourceKey) {
     for (final library in read()) {
@@ -68,10 +55,7 @@ class RemoteComicLibraryRegistry {
 
   static Future<void> save(RemoteLibrary library) async {
     final normalized = library.normalized();
-    if (normalized.id.isEmpty ||
-        normalized.sourceKey.isEmpty ||
-        normalized.accountId.isEmpty ||
-        normalized.directories.isEmpty) {
+    if (!normalized.isMountable) {
       throw ArgumentError(
         'A comic library needs an id, source key, account and directory',
       );

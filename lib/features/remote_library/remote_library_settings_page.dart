@@ -11,7 +11,7 @@ import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 final _storage = RemoteStorageAccounts.instance;
 
 bool _isPageTitleUsedElsewhere(String title, RemoteLibrary? library) =>
-    _storage.libraries.any(
+    _storage.mountableLibraries.any(
       (item) => item.id != library?.id && item.name == title,
     ) ||
     ComicSourceManager().all().any(
@@ -308,7 +308,7 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
     return ListenableBuilder(
       listenable: Listenable.merge([_storage, ComicSourceManager()]),
       builder: (context, _) {
-        final libraries = _storage.libraries;
+        final libraries = _storage.mountableLibraries;
         if (libraries.isEmpty) {
           final theme = Theme.of(context);
           final color = theme.colorScheme.onSurfaceVariant;

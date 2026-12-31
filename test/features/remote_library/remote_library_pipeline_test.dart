@@ -192,6 +192,338 @@ void main() {
     ]);
   });
 
+  test('二级目录局部失败保留旧作品、提交健康变更，重开仍可恢复', () async {
+    const key = 'remote-library:pipeline';
+    final repository = RemoteLibraryRepository.instance;
+    final store = _PipelineStore();
+    const parent = '/books/Shelf/';
+    const broken = '/books/Shelf/Old/';
+    const good = '/books/Shelf/Healthy/';
+    const removed = '/books/Shelf/Removed/';
+    const added = '/books/Shelf/New/';
+    store.directories['/books/'] = [store.directory(parent)];
+    store.directories[parent] = [
+      for (final path in [broken, good, removed]) store.directory(path),
+    ];
+    for (final path in [broken, good, removed, added]) {
+      store.directories[path] = [store.image('${path}001.jpg')];
+    }
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).success, isTrue);
+    await engine.waitForBackgroundTasks();
+    final original = (await repository.find(key, broken))!;
+    final lastSuccessful = await repository.lastSuccessfulSync(key);
+    store.directories[parent] = [
+      for (final path in [broken, good, added]) store.directory(path),
+    ];
+    store.onList = (path, refresh) async {
+      if (path == broken) throw const RemoteStorageException('not found');
+      return store.directories[path] ?? [];
+    };
+    expect((await engine.synchronize(force: true)).error, isTrue);
+    await engine.waitForBackgroundTasks();
+    expect(engine.failedRoots, {'/books/': 'not found'});
+    expect((await repository.rootFailureDetails(key))['/books/']!.directories, {
+      broken: 'not found',
+    });
+    expect((await repository.find(key, broken))!.snapshot, original.snapshot);
+    expect(await repository.lastSuccessfulSync(key), lastSuccessful);
+    expect(
+      (await engine.loadComics(1)).data.map((c) => c.id),
+      unorderedEquals([broken, good, added]),
+    );
+    await engine.cancel();
+    await repository.close();
+
+    final reopened = open(store, ['/books/']);
+    store.lists.clear();
+    store.onList = null;
+    expect((await repository.rootFailureDetails(key))['/books/']!.directories, {
+      broken: 'not found',
+    });
+    expect((await reopened.synchronize(automatic: true)).success, isTrue);
+    await reopened.waitForBackgroundTasks();
+    expect(store.lists, contains((path: broken, refresh: true)));
+    expect(reopened.failedRoots, isEmpty);
+    expect(await repository.rootFailures(key), isEmpty);
+    expect(
+      (await reopened.loadComics(1)).data.map((c) => c.id),
+      unorderedEquals([broken, good, added]),
+    );
+  });
+
+  test('子目录超时保留旧条目，不保留已从父目录删除的平铺分卷系列', () async {
+    const broken = '/books/Old/';
+    final store = _PipelineStore();
+    store.directories['/books/'] = [
+      store.directory(broken),
+      store.file('/books/作品 A 01.cbz'),
+      store.file('/books/作品 A 02.cbz'),
+    ];
+    store.directories[broken] = [store.image('${broken}001.jpg')];
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).success, isTrue);
+    await engine.waitForBackgroundTasks();
+    final page = (await engine.loadComics(1)).data;
+    final work = page.singleWhere((comic) => comic.id != broken);
+    expect(RemoteComicWork.location(work.id).family, '作品 A');
+
+    store.lists.clear();
+    store.onList = (path, refresh) async {
+      if (path == broken) {
+        throw const RemoteStorageException('请求超时', code: 'timeout');
+      }
+      return [store.directory(broken), store.file('/books/New.cbz')];
+    };
+    expect((await engine.synchronize(force: true)).error, isTrue);
+    await engine.waitForBackgroundTasks();
+    expect(store.lists.where((call) => call.path == broken), hasLength(2));
+    expect(
+      (await engine.loadComics(1)).data.map((comic) => comic.id),
+      unorderedEquals([broken, '/books/New.cbz']),
+    );
+  });
+
+  test('WebDAV 子目录服务异常和接收超时各强制重读一次，健康同级仍可浏览', () async {
+    final store = _PipelineStore(backend: StorageBackend.webdav);
+    const unavailable = '/books/Unavailable/';
+    const slow = '/books/Slow/';
+    const healthy = '/books/Healthy/';
+    store.onList = (path, refresh) async {
+      if (path == '/books/') {
+        return [
+          for (final child in [unavailable, slow, healthy])
+            store.directory(child),
+        ];
+      }
+      if (path == unavailable) {
+        throw const RemoteStorageException('服务暂不可用', code: '503');
+      }
+      if (path == slow) {
+        throw RemoteStorageException(
+          '读取超时',
+          code: 'null',
+          cause: DioException(
+            requestOptions: RequestOptions(path: path),
+            type: DioExceptionType.receiveTimeout,
+          ),
+        );
+      }
+      return [store.image('${healthy}001.jpg')];
+    };
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).error, isTrue);
+    await engine.waitForBackgroundTasks();
+    for (final path in [unavailable, slow]) {
+      expect(
+        store.lists
+            .where((call) => call.path == path)
+            .map((call) => call.refresh),
+        [false, true],
+      );
+    }
+    final details = await RemoteLibraryRepository.instance.rootFailureDetails(
+      'remote-library:pipeline',
+    );
+    expect(details['/books/']!.directories, {
+      unavailable: '服务暂不可用',
+      slow: '读取超时',
+    });
+    final reads = store.lists.length;
+    expect((await engine.loadComics(1)).data.single.id, healthy);
+    expect(store.lists, hasLength(reads));
+  });
+
+  test('同一作品的一个版本目录失败时，不把可读版本另列为新作品', () async {
+    const series = '/books/Nedpy/';
+    const pdf = '${series}PDF/';
+    const epub = '${series}Epub格式/';
+    final store = _PipelineStore();
+    store.directories['/books/'] = [store.directory(series)];
+    store.directories[series] = [store.directory(pdf), store.directory(epub)];
+    store.directories[pdf] = [store.file('${pdf}Nedpy_01.pdf')];
+    store.directories[epub] = [store.file('${epub}Nedpy_01.epub')];
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).success, isTrue);
+    await engine.waitForBackgroundTasks();
+    final original = (await engine.loadComics(1)).data.single.id;
+    expect(RemoteComicWork.location(original).directory, series);
+    store.onList = (path, refresh) async {
+      if (path == pdf) throw TimeoutException('目录请求超时');
+      return store.directories[path] ?? [];
+    };
+    expect((await engine.synchronize(force: true)).error, isTrue);
+    await engine.waitForBackgroundTasks();
+    expect((await engine.loadComics(1)).data.map((item) => item.id), [
+      original,
+    ]);
+  });
+
+  test('章节读取失败时不以不完整目录覆盖原作品快照', () async {
+    const key = 'remote-library:pipeline';
+    const series = '/books/Series/';
+    const missing = '/books/Series/2/';
+    final store = _PipelineStore();
+    store.directories['/books/'] = [store.directory(series)];
+    store.directories[series] = [
+      store.directory('${series}1/'),
+      store.directory(missing),
+    ];
+    store.directories['${series}1/'] = [store.image('${series}1/a.jpg')];
+    store.directories[missing] = [store.image('${missing}b.jpg')];
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).success, isTrue);
+    await engine.waitForBackgroundTasks();
+    final repository = RemoteLibraryRepository.instance;
+    final before = (await repository.find(key, series))!.snapshot;
+    expect(before?['chapters'], hasLength(2));
+    store.onList = (path, refresh) async {
+      if (path == missing) {
+        throw const RemoteStorageException('not found', code: 'not_found');
+      }
+      return store.directories[path] ?? [];
+    };
+    expect((await engine.synchronize(force: true)).error, isTrue);
+    await engine.waitForBackgroundTasks();
+    expect((await engine.loadComics(1)).data.single.id, series);
+    expect((await repository.find(key, series))!.snapshot, before);
+  });
+
+  test('首次扫描两个子目录同时失败仍可读健康条目，不重复扫描；恢复后只保留剩余故障', () async {
+    final store = _PipelineStore();
+    final faults = {'/books/A/', '/books/B/'};
+    store.directories['/books/'] = [
+      for (final path in [...faults, '/books/C/']) store.directory(path),
+    ];
+    store.onList = (path, refresh) async {
+      if (faults.contains(path)) {
+        throw const RemoteStorageException(
+          'operation failed',
+          code: 'operation_failed',
+        );
+      }
+      return store.directories[path] ?? [store.image('${path}001.jpg')];
+    };
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize(force: true)).error, isTrue);
+    await engine.waitForBackgroundTasks();
+    Future<Iterable<String>> failures() async =>
+        (await RemoteLibraryRepository.instance.rootFailureDetails(
+          'remote-library:pipeline',
+        ))['/books/']!.directories.keys;
+    expect(await failures(), unorderedEquals(faults));
+    expect(engine.syncStatus.value.failed, 2);
+    store.lists.clear();
+    expect((await engine.loadComics(1)).data.single.id, '/books/C/');
+    expect(store.lists, isEmpty);
+    await engine.cancel();
+    await RemoteLibraryRepository.instance.close();
+    final reopened = open(store, ['/books/']);
+    expect((await reopened.loadComics(1)).data.single.id, '/books/C/');
+    expect((await reopened.availableTags()).success, isTrue);
+    expect(store.lists, isEmpty);
+    faults.remove('/books/A/');
+    expect((await reopened.synchronize(automatic: true)).error, isTrue);
+    await reopened.waitForBackgroundTasks();
+    expect(await failures(), ['/books/B/']);
+    expect(
+      (await reopened.loadComics(1)).data.map((c) => c.id),
+      unorderedEquals(['/books/A/', '/books/C/']),
+    );
+  });
+
+  test('单段目录名含分隔符不允许访问其他路径，保留可读同级', () async {
+    final store = _PipelineStore();
+    store.directories['/books/'] = [
+      const RemoteEntry(name: 'A/B', path: '/books/A/B/', isDirectory: true),
+      const RemoteEntry(name: r'C\D', path: r'/books/C\D/', isDirectory: true),
+      store.directory('/books/Good/'),
+    ];
+    store.directories['/books/Good/'] = [store.image('/books/Good/001.jpg')];
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).error, isTrue);
+    expect(engine.syncStatus.value.failed, 2);
+    expect(store.lists.map((call) => call.path), ['/books/', '/books/Good/']);
+    expect((await engine.loadComics(1)).data.single.id, '/books/Good/');
+  });
+
+  test('自动扫描不能用旧目录缓存清除真实的根读取失败', () async {
+    final store = _PipelineStore();
+    store.directories['/books/'] = [store.directory('/books/A/')];
+    store.directories['/books/A/'] = [store.image('/books/A/001.jpg')];
+    final engine = open(store, ['/books/']);
+    await engine.synchronize();
+    await engine.waitForBackgroundTasks();
+    store.onList = (path, refresh) async =>
+        throw const RemoteStorageException('not found', code: 'not_found');
+    expect((await engine.synchronize(force: true)).error, isTrue);
+    store.lists.clear();
+    expect((await engine.synchronize(automatic: true)).error, isTrue);
+    expect(store.lists, [(path: '/books/', refresh: true)]);
+    expect(engine.failedRoots.keys, ['/books/']);
+    expect((await engine.loadComics(1)).data.single.id, '/books/A/');
+  });
+
+  test('子目录消失必须先重读父目录，保留同根其他作品', () async {
+    final store = _PipelineStore();
+    final kept = store.directory('/books/Kept/');
+    final gone = store.directory('/books/Gone/');
+    var parentReads = 0;
+    store.onList = (path, refresh) async {
+      if (path == '/books/') {
+        parentReads++;
+        return parentReads == 1 ? [kept, gone] : [kept];
+      }
+      if (path == '/books/Gone/') {
+        throw const RemoteStorageException('not found');
+      }
+      return [store.image('/books/Kept/001.jpg')];
+    };
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).success, isTrue);
+    expect(
+      store.lists
+          .where((item) => item.path == '/books/')
+          .map((item) => item.refresh),
+      [false, true],
+    );
+    expect((await engine.loadComics(1)).data.single.id, '/books/Kept/');
+    expect(engine.failedRoots, isEmpty);
+  });
+
+  test('父目录仍列出子目录时重试一次，成功后才写入索引', () async {
+    final store = _PipelineStore();
+    var attempts = 0;
+    store.onList = (path, refresh) async {
+      if (path == '/books/') return [store.directory('/books/Book/')];
+      if (attempts++ == 0) {
+        throw const RemoteStorageException('not found', code: '404');
+      }
+      expect(refresh, isTrue);
+      return [store.image('/books/Book/001.jpg')];
+    };
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).success, isTrue);
+    expect(attempts, 2);
+    expect((await engine.loadComics(1)).data.single.id, '/books/Book/');
+  });
+
+  test('授权失败即使同样返回 not found 也不能当作子目录已删除', () async {
+    final store = _PipelineStore();
+    store.onList = (path, refresh) async {
+      if (path == '/books/') return [store.directory('/books/Book/')];
+      throw const RemoteStorageException(
+        'not found',
+        code: 'invalid_grant',
+        structured: true,
+      );
+    };
+    final engine = open(store, ['/books/']);
+    expect((await engine.synchronize()).error, isTrue);
+    expect(engine.failedRoots.keys, ['/books/']);
+    expect(store.lists.map((item) => item.path), ['/books/', '/books/Book/']);
+  });
+
   test('慢刮削期间新增作品先显示，后续作品与前台阅读继续推进', () async {
     final store = _PipelineStore();
     store.directories['/books/'] = [
@@ -582,14 +914,17 @@ class _ImageAdapter implements HttpClientAdapter {
 }
 
 class _PipelineStore extends Fake implements RemoteFileStore {
+  _PipelineStore({StorageBackend backend = StorageBackend.openlist})
+    : account = StorageAccount(
+        id: 'pipeline-account',
+        backend: backend,
+        driver: backend == StorageBackend.webdav ? 'webdav' : 'test',
+        name: '测试账号',
+        authorization: const {},
+      );
+
   @override
-  final account = const StorageAccount(
-    id: 'pipeline-account',
-    backend: StorageBackend.openlist,
-    driver: 'test',
-    name: '测试账号',
-    authorization: {},
-  );
+  final StorageAccount account;
   final directories = <String, List<RemoteEntry>>{};
   final texts = <String, String>{};
   final writes = <String>[];

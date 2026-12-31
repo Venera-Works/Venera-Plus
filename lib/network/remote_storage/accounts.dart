@@ -362,6 +362,8 @@ class RemoteStorageAccounts with ChangeNotifier {
 
   List<StorageAccount> get accounts => _readAccounts();
   List<RemoteLibrary> get libraries => _readLibraries();
+  List<RemoteLibrary> get mountableLibraries =>
+      _readLibraries(mountableOnly: true);
   bool isNameInUse(String name, {String? excludingId}) => accounts.any(
     (account) =>
         account.id != excludingId &&
@@ -3273,35 +3275,51 @@ class RemoteStorageAccounts with ChangeNotifier {
       autoRefresh: value.autoRefresh,
       refreshIntervalMinutes: value.refreshIntervalMinutes,
     ).normalized();
-    final values = libraries;
-    final index = values.indexWhere((item) => item.id == library.id);
-    if (index < 0) {
-      values.add(library);
-    } else {
-      if (syncValuesEqual(values[index].toJson(), library.toJson())) {
-        return library;
-      }
-      values[index] = library;
+    if (!library.isMountable) {
+      throw ArgumentError(
+        'A comic library needs an id, source key, account and directory',
+      );
     }
-    appdata.settings[remoteLibrariesSetting] = values
-        .map((item) => item.toJson())
-        .toList();
-    await appdata.saveData(false);
-    if (sync) appdata.notifySettingsChanged();
-    notifyListeners();
+    await _updateLibrary(id, library, sync: sync);
     return library;
   }
 
-  Future<void> removeLibrary(String id) async {
-    final values = libraries;
-    final count = values.length;
-    values.removeWhere((item) => item.id == id);
-    if (values.length == count) return;
-    appdata.settings[remoteLibrariesSetting] = values
-        .map((item) => item.toJson())
-        .toList();
+  Future<void> removeLibrary(String id) => _updateLibrary(id, null, sync: true);
+
+  Future<void> _updateLibrary(
+    String id,
+    RemoteLibrary? value, {
+    required bool sync,
+  }) async {
+    final raw = appdata.settings[remoteLibrariesSetting];
+    if (raw != null && raw is! List) {
+      throw const FormatException('Invalid remote library settings');
+    }
+    // 只编辑可挂载的同 ID 记录，原样保留异常项、迁移引用及其他库的未知字段。
+    final result = <Object?>[];
+    var matched = false;
+    for (final row in raw as List? ?? const []) {
+      final current = row is Map && row['id'] == id
+          ? RemoteLibrary.tryRead(row)
+          : null;
+      if (current == null || !current.isMountable) {
+        result.add(row);
+        continue;
+      }
+      if (!matched && value != null) {
+        final json = value.toJson();
+        if (syncValuesEqual(current.toJson(), json)) return;
+        result.add(json);
+      }
+      matched = true;
+    }
+    if (!matched) {
+      if (value == null) return;
+      result.add(value.toJson());
+    }
+    appdata.settings[remoteLibrariesSetting] = result;
     await appdata.saveData(false);
-    appdata.notifySettingsChanged();
+    if (sync) appdata.notifySettingsChanged();
     notifyListeners();
   }
 
@@ -3309,10 +3327,17 @@ class RemoteStorageAccounts with ChangeNotifier {
     appdata.settings[remoteStorageAccountsSetting],
     StorageAccount.fromJson,
   );
-  List<RemoteLibrary> _readLibraries() => _readList(
-    appdata.settings[remoteLibrariesSetting],
-    RemoteLibrary.fromJson,
-  );
+  List<RemoteLibrary> _readLibraries({bool mountableOnly = false}) {
+    final raw = appdata.settings[remoteLibrariesSetting];
+    if (raw is! List) return const [];
+    final seen = <String>{};
+    return [
+      for (final row in raw)
+        if (RemoteLibrary.tryRead(row) case final library?)
+          if (!mountableOnly || library.isMountable && seen.add(library.id))
+            library,
+    ];
+  }
 }
 
 // beta.9 的四个驱动不保存授权时间，123 另有内核时间。

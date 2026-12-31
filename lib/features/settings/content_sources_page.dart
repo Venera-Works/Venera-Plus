@@ -113,7 +113,7 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
                     Tab(text: '${'Website Sources'.tl} · $websiteCount'),
                     Tab(
                       text:
-                          '${'Cloud Comic Libraries'.tl} · ${storage.libraries.length}',
+                          '${'Cloud Comic Libraries'.tl} · ${storage.mountableLibraries.length}',
                     ),
                   ],
                 ),

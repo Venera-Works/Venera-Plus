@@ -961,11 +961,20 @@ class RemoteLibraryEngine {
     );
     _ensureActive();
     if (cached > 0) {
-      // 部分摘要可直接浏览。重新打开时在后台补建索引，本次失败后的列表通知只读缓存。
+      // 部分摘要可直接浏览。中断的扫描在后台补建索引，已记录的子目录故障留待下次同步恢复。
       if (current == null &&
           generation == _state.syncGeneration &&
           syncStatus.value.errorMessage == null) {
-        _scanner.start();
+        if (config.remoteLibrary != null) {
+          final failures = await _cache.rootFailureDetails(config.cacheKey);
+          _ensureActive();
+          if (config.directories.any(
+            (root) => failures[root]?.directories.isNotEmpty == true,
+          )) {
+            return null;
+          }
+        }
+        if (generation == _state.syncGeneration) _scanner.start();
       }
       return null;
     }
