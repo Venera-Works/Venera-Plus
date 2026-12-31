@@ -7,9 +7,11 @@ import 'package:uuid/uuid.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/window_frame.dart';
 import 'package:venera_plus/features/sync/app_data_transfer.dart';
+import 'package:venera_plus/features/sync/comic_backup.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_exit.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/appdata_sync_policy.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
@@ -18,7 +20,6 @@ import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/network/webdav.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 import 'package:webdav_client/webdav_client.dart' as dav;
-import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/file_system.dart';
 
@@ -223,6 +224,8 @@ class DataSync with ChangeNotifier {
   static const _edited = 'Restore stopped. Local data changed during download.';
   static const _remoteChanged =
       'Restore stopped. The cloud snapshot changed during download.';
+  static const _initialChanged =
+      'Sync data changed during setup. Save again to retry.';
   static const _verification =
       'Auto sync paused. The uploaded snapshot could not be verified.';
 
@@ -253,6 +256,16 @@ class DataSync with ChangeNotifier {
   }
 
   String? get pauseReason {
+    final conflict = _conflictPauseReason;
+    if (conflict != null) return conflict;
+    if (appdata.implicitData[_confirmedTargetKey] == '' && hasConfiguration) {
+      return 'Confirm the restored sync location before syncing automatically.'
+          .tl;
+    }
+    return null;
+  }
+
+  String? get _conflictPauseReason {
     final reason = _pauses[_target];
     if (reason is String) return reason.tl;
     // Older clients only persisted a flag for authorization conflicts.
@@ -404,22 +417,13 @@ class DataSync with ChangeNotifier {
     _otherChanges = null;
   }
 
-  static DataSyncMode get mode {
-    final stored = appdata.implicitData['webdavSyncMode'];
-    return DataSyncMode.values.firstWhereOrNull(
-          (value) => value.name == stored,
-        ) ??
-        (appdata.implicitData['webdavAutoSync'] == true
-            ? DataSyncMode.realtime
-            : DataSyncMode.manual);
-  }
+  static DataSyncMode get mode =>
+      DataSyncMode.values.byName(appdataSyncMode(appdata.implicitData));
 
-  static const intervalOptions = [5, 15, 30, 60, 180, 360];
+  static const intervalOptions = appdataSyncIntervalOptions;
 
-  static int get intervalMinutes {
-    final value = appdata.implicitData['webdavSyncIntervalMinutes'];
-    return value is int && intervalOptions.contains(value) ? value : 30;
-  }
+  static int get intervalMinutes =>
+      appdataSyncIntervalMinutes(appdata.implicitData);
 
   bool get hasConfiguration {
     final location = _remoteLocation;
@@ -428,12 +432,8 @@ class DataSync with ChangeNotifier {
         : _validateConfig()?.isValid == true;
   }
 
-  RemoteLocation? get _remoteLocation {
-    final raw = appdata.settings[_remoteLocationSetting];
-    if (raw is! Map) return null;
-    final location = RemoteLocation.fromJson(raw);
-    return location.accountId.isEmpty ? null : location;
-  }
+  RemoteLocation? get _remoteLocation =>
+      parseAppDataRemoteLocation(appdata.settings[_remoteLocationSetting]);
 
   bool get hasPendingChanges =>
       appdata.implicitData['webdavSyncPending'] == true;
@@ -446,6 +446,7 @@ class DataSync with ChangeNotifier {
   DateTime? _lastReadingUpload;
   bool _disposed = false;
   bool _configuring = false;
+  ({String mode, int minutes})? _draftSchedule;
   int _changeGeneration = 0;
   int _taskEpoch = 0;
   DateTime? _lastRealtimeCheck;
@@ -531,6 +532,64 @@ class DataSync with ChangeNotifier {
     }
   }
 
+  /// 本地恢复与同步传输共用导入目录，恢复完成前暂停调度。
+  Future<bool> importLocalBackup(File file) async {
+    if (_disposed ||
+        _configuring ||
+        _activeTask != null ||
+        _pendingTask != null ||
+        isAppDataImporting) {
+      return false;
+    }
+    _configuring = true;
+    final epoch = ++_taskEpoch;
+    _scheduleTimer?.cancel();
+    _cancelRealtimeUpload();
+    final previousTarget = _target;
+    try {
+      await ComicBackupManager.cancelActiveTasks();
+      if (!_isTaskCurrent(epoch)) return false;
+      await importAppData(
+        file,
+        restoreSyncPreferences: true,
+        canApply: () => _isTaskCurrent(epoch),
+        onSyncPreferencesRestored: () async {
+          final implicit = appdata.implicitData;
+          if (_target != previousTarget) {
+            implicit.remove('webdavLastBackup');
+            implicit.remove('webdavLastCleanup');
+            implicit.remove('webdavSyncLastAttempt');
+            // 明确记录未确认，避免下次启动把恢复的位置当成旧版已确认配置。
+            implicit[_confirmedTargetKey] = '';
+            _clearAuthorizationOnly();
+            appdata.settings['lastSyncTime'] = 0;
+            await appdata.saveData(false);
+          }
+          implicit.remove(_authorizationOnlyKey);
+          implicit['webdavSyncPending'] = hasConfiguration;
+        },
+      );
+      _changeGeneration++;
+      _lastReadingUpload = null;
+      _authFollowUp = false;
+      return true;
+    } finally {
+      _resumeAfterConfiguration();
+    }
+  }
+
+  void _resumeAfterConfiguration() {
+    _configuring = false;
+    if (_disposed) return;
+    _lastRealtimeCheck = _now;
+    if (mode == DataSyncMode.scheduled) {
+      checkForAutomaticSync();
+    } else if (hasPendingChanges) {
+      _scheduleRealtimeUpload();
+    }
+    notifyListeners();
+  }
+
   /// Save a draft only after its initial transfer succeeds. Automatic work is
   /// suspended while validating it, and existing transfers finish first.
   Future<Res<bool>> configure({
@@ -538,10 +597,13 @@ class DataSync with ChangeNotifier {
     required String excludedFields,
     required DataSyncMode syncMode,
     required int minutes,
-    required bool initialUpload,
+    bool? initialUpload,
+    Future<bool?> Function()? chooseInitialUpload,
     RemoteLocation? remoteLocation,
   }) async {
-    if (_configuring) return const Res.error('Sync configuration is busy');
+    if (_configuring || isAppDataImporting) {
+      return const Res.error('Sync configuration is busy');
+    }
     const cancelled = 'Sync configuration was cancelled';
     if (_disposed) return const Res.error(cancelled);
     _configuring = true;
@@ -584,13 +646,15 @@ class DataSync with ChangeNotifier {
           key: appdata.implicitData[key],
     };
     final previousGeneration = _changeGeneration;
+    final previousMode = mode;
+    final previousInterval = intervalMinutes;
+    final previousTarget = _target;
     final previousAuthorization = _authorizationGeneration;
     final previousDataWriteGeneration = appdata.dataWriteGeneration;
     VoidCallback? releasePreservedSettings;
     var implicitDraftQueued = false;
     var finalCommitStarted = false;
     var committed = false;
-    Res<bool>? failureResult;
     try {
       releasePreservedSettings = appdata.preserveSettingsForSave(
         draftKeys,
@@ -605,48 +669,64 @@ class DataSync with ChangeNotifier {
             .toJson();
       }
       appdata.settings['disableSyncFields'] = excludedFields;
-      if ((config.isNotEmpty || remoteLocation != null) && !hasConfiguration) {
-        failureResult = const Res.error('Invalid storage configuration');
-        return failureResult;
+      final configured = config.isNotEmpty || remoteLocation != null;
+      if (configured && !hasConfiguration) {
+        return const Res.error('Invalid storage configuration');
       }
-      if ((config.isNotEmpty || remoteLocation != null) &&
-          syncMode != DataSyncMode.manual) {
-        final result = initialUpload
-            ? await uploadData()
-            : await downloadData();
-        if (result.error) {
-          failureResult = result;
-          return result;
-        }
+      final selected = configured ? syncMode : DataSyncMode.manual;
+      final interval = intervalOptions.contains(minutes) ? minutes : 30;
+      final target = _target;
+      final initial =
+          selected != DataSyncMode.manual &&
+          (initialUpload != null ||
+              previousMode == DataSyncMode.manual ||
+              previousTarget != target ||
+              (remoteLocation != null && needsInitialTransfer(remoteLocation)));
+      if (initial) {
+        // 首次上传使用本次选择的计划，传输成功后才写入本机。
+        _draftSchedule = (mode: selected.name, minutes: interval);
+        final result = await _initialTransfer(
+          initialUpload,
+          chooseInitialUpload,
+        );
+        if (result.error || !result.data) return result;
+        if (target != _target) return const Res.error(_initialChanged);
       }
       if (!_isTaskCurrent(epoch)) return const Res.error(cancelled);
-      final selected = config.isEmpty && remoteLocation == null
-          ? DataSyncMode.manual
-          : syncMode;
-      appdata.implicitData[_confirmedTargetKey] = _target;
+      appdata.implicitData[_confirmedTargetKey] = target;
       appdata.implicitData['webdavSyncMode'] = selected.name;
       appdata.implicitData['webdavAutoSync'] = selected != DataSyncMode.manual;
-      appdata.implicitData['webdavSyncIntervalMinutes'] =
-          intervalOptions.contains(minutes) ? minutes : 30;
+      appdata.implicitData['webdavSyncIntervalMinutes'] = interval;
       appdata.implicitData['webdavSyncLastAttempt'] =
           _now.millisecondsSinceEpoch;
-      if (config.isEmpty && remoteLocation == null) {
+      if (!configured) {
         _clearAuthorizationOnly();
         appdata.implicitData['webdavSyncPending'] = false;
+      } else if (!initial &&
+          isAppDataSyncDomainEnabled(appdata.implicitData, 'setting') &&
+          ((previousTarget != target &&
+                  appdata.isSettingSyncAllowed(_remoteLocationSetting)) ||
+              (previousMode != selected &&
+                  appdata.isSettingSyncAllowed('webdavSyncMode')) ||
+              (previousInterval != interval &&
+                  appdata.isSettingSyncAllowed('webdavSyncIntervalMinutes')))) {
+        appdata.implicitData.remove(_authorizationOnlyKey);
+        appdata.implicitData['webdavSyncPending'] = true;
       }
       implicitDraftQueued = true;
       await appdata.writeImplicitData();
       finalCommitStarted = true;
       await appdata.commitPreservedSettings(() {
         if (!_isTaskCurrent(epoch)) throw StateError(cancelled);
+        if (target != _target) throw StateError(_initialChanged);
       });
       committed = true;
       return const Res(true);
     } catch (error, stack) {
       Log.error('Data Sync', error, stack);
-      failureResult = Res.error(error.toString());
-      return failureResult;
+      return Res.error(error.toString());
     } finally {
+      _draftSchedule = null;
       try {
         if (!committed) {
           for (final key in draftKeys) {
@@ -706,17 +786,101 @@ class DataSync with ChangeNotifier {
         }
       } finally {
         releasePreservedSettings?.call();
-        _configuring = false;
-        _lastRealtimeCheck = _now;
-        if (mode == DataSyncMode.scheduled) {
-          checkForAutomaticSync();
-        } else if (mode == DataSyncMode.realtime &&
-            hasPendingChanges &&
-            isEnabled) {
-          _scheduleRealtimeUpload();
-        }
-        if (!_disposed) notifyListeners();
+        _resumeAfterConfiguration();
       }
+    }
+  }
+
+  /// 显式指定方向的调用保留原语义。设置页仅在探测到已有快照时询问方向。
+  Future<Res<bool>> _initialTransfer(
+    bool? initialUpload,
+    Future<bool?> Function()? chooseInitialUpload,
+  ) async {
+    if (initialUpload != null) {
+      final task = initialUpload
+          ? _DataSyncTask.upload
+          : _DataSyncTask.download;
+      return _startTask(task, () => _transferSnapshot(task, automatic: false));
+    }
+    final epoch = _taskEpoch;
+    final generation = _changeGeneration;
+    final target = _target!;
+    final location = _remoteLocation;
+    final directory = location?.directory ?? _remoteDirectory;
+    final store = location == null
+        ? _legacyStore(_validateConfig()!)
+        : RemoteStorageAccounts.instance.storeFor(
+            location.accountId,
+            optimizeWebDavTransfers: true,
+          );
+    _activeStore = store;
+    bool current() => _isTaskCurrent(epoch) && _target == target;
+    try {
+      final listed = await _listSnapshots(store, directory);
+      if (!current()) return const Res.error(_initialChanged);
+      var files = listed ?? const <RemoteEntry>[];
+      final latest = _latestSnapshot(files);
+      if (latest == null) {
+        final pause = _conflictPauseReason;
+        if (pause != null) return Res.error(pause);
+        if (_baseline(target) != null) return const Res.error(_missing);
+        if (listed == null) {
+          await store.mkdir(directory);
+          if (!current()) return const Res.error(_initialChanged);
+          files = await store.list(directory, refresh: true);
+          if (!current() || _latestSnapshot(files) != null) {
+            return const Res.error(_initialChanged);
+          }
+        }
+      } else if (_heads(files, latest).length != 1) {
+        return const Res.error(_fork);
+      }
+      final upload = latest == null ? true : await chooseInitialUpload?.call();
+      if (upload == null) return const Res(false);
+      if (!current() || (latest != null && generation != _changeGeneration)) {
+        return const Res.error(_initialChanged);
+      }
+      final task = upload ? _DataSyncTask.upload : _DataSyncTask.download;
+      return await _startTask(task, () async {
+        // 上传在导出完成后再次检查。下载在还原前检查，避免覆盖选择期间的变更。
+        if (latest != null) {
+          final after = await store.list(directory, refresh: true);
+          if (!current() ||
+              generation != _changeGeneration ||
+              !_sameSnapshots(files, after)) {
+            return const Res.error(_initialChanged);
+          }
+        }
+        final override = upload ? debugUploadOverride : debugDownloadOverride;
+        if (override != null) {
+          final result = await override();
+          if (result.success && upload) _acknowledgeChanges();
+          return result;
+        }
+        if (upload) {
+          return _uploadToStore(
+            store,
+            directory,
+            target,
+            epoch,
+            files,
+            automatic: false,
+            parent: null,
+          );
+        }
+        return _downloadFromStore(
+          store,
+          directory,
+          target,
+          epoch,
+          files,
+          latest,
+        );
+      });
+    } finally {
+      if (identical(_activeStore, store)) _activeStore = null;
+      if (store is WebDavFileStore) store.close();
+      RemoteStorageAccounts.instance.release(store);
     }
   }
 
@@ -929,6 +1093,7 @@ class DataSync with ChangeNotifier {
   Future<Res<bool>> _uploadAutomatically() => _requestUpload(automatic: true);
 
   Future<Res<bool>> _requestUpload({required bool automatic}) async {
+    if (_configuring) return const Res.error('Sync configuration is busy');
     if (automatic && _automaticPaused) return const Res(true);
     Future<Res<bool>> run() =>
         _transferSnapshot(_DataSyncTask.upload, automatic: automatic);
@@ -953,6 +1118,7 @@ class DataSync with ChangeNotifier {
   /// Explicit downloads restore the latest remote snapshot, including an older
   /// or already restored backup. Automatic checks pass [force] as false.
   Future<Res<bool>> downloadData({bool force = true}) async {
+    if (_configuring) return const Res.error('Sync configuration is busy');
     if (!force && _automaticPaused) return const Res(true);
     if (!force && hasPendingChanges) return _uploadAutomatically();
     _cancelRealtimeUpload();
@@ -1104,6 +1270,8 @@ class DataSync with ChangeNotifier {
     return debugSnapshotProducer?.call() ??
         exportSyncSnapshot(
           configuring: _configuring,
+          syncMode: _draftSchedule?.mode,
+          syncIntervalMinutes: _draftSchedule?.minutes,
           lineage: {'schema': 1, 'name': name, 'ancestors': ancestors},
           authorizationCaptured: () {
             _includedAuthorization = _authorizationGeneration;
@@ -1112,6 +1280,18 @@ class DataSync with ChangeNotifier {
   }
 
   bool _isTaskCurrent(int epoch) => !_disposed && epoch == _taskEpoch;
+
+  Future<List<RemoteEntry>?> _listSnapshots(
+    RemoteFileStore store,
+    String directory,
+  ) async {
+    try {
+      return await store.list(directory, refresh: true);
+    } on RemoteStorageException catch (error) {
+      if (!error.isNotFound) rethrow;
+      return null;
+    }
+  }
 
   Future<Res<bool>> _transferSnapshot(
     _DataSyncTask task, {
@@ -1152,23 +1332,14 @@ class DataSync with ChangeNotifier {
       _activeStore = store;
       final uploading = task == _DataSyncTask.upload;
       final baseline = _baseline(target);
-      Future<List<RemoteEntry>?> listSnapshots(RemoteFileStore source) async {
-        try {
-          return await source.list(directory, refresh: true);
-        } on RemoteStorageException catch (error) {
-          if (!error.isNotFound) rethrow;
-          return null;
-        }
-      }
-
-      var files = await listSnapshots(store);
+      var files = await _listSnapshots(store, directory);
       if (automatic &&
           baseline != null &&
           (files == null ||
               !files.any((file) => file.name == baseline['name']))) {
         // 部分网盘在短时间内可能返回旧目录、空列表或暂时的 404。
         if (!_isTaskCurrent(epoch) || _target != target) return const Res(true);
-        files = await listSnapshots(store);
+        files = await _listSnapshots(store, directory);
       }
       if (!_isTaskCurrent(epoch) || _target != target) return const Res(true);
       if (files == null) {
@@ -1354,13 +1525,14 @@ class DataSync with ChangeNotifier {
       if (!_isTaskCurrent(epoch) || _target != target) {
         return const Res(true);
       }
-      if (automatic) {
+      if (automatic || _configuring) {
         // Export can take minutes. Recheck before making any cloud write.
         final current = await store.list(directory, refresh: true);
         if (!_isTaskCurrent(epoch) || _target != target) {
           return const Res(true);
         }
         if (!_sameSnapshots(files, current)) {
+          if (_configuring) return const Res.error(_initialChanged);
           return await _pause(
             target,
             _conflict(current, target, _latestSnapshot(current)) ?? _diverged,

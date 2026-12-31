@@ -82,6 +82,29 @@ void main() {
     expect(DataSync.intervalMinutes, 60);
   });
 
+  scheduleTest('编辑已有调度只对实际修改排队，并按新间隔上传', (clock, calls) async {
+    final sync = DataSync();
+    Future<Res<bool>> save(int minutes) => sync.configure(
+      config: config,
+      excludedFields: '',
+      syncMode: DataSyncMode.scheduled,
+      minutes: minutes,
+    );
+    expect((await save(30)).data, isTrue);
+    expect(sync.hasPendingChanges, isFalse);
+    expect((await save(15)).data, isTrue);
+    expect(sync.hasPendingChanges, isTrue);
+    expect(appdata.exportSyncSettings()['webdavSyncIntervalMinutes'], 15);
+    await clock.elapse(const Duration(minutes: 14));
+    expect(calls.uploads, 0);
+    await clock.elapse(const Duration(minutes: 1));
+    expect(calls.uploads, 1);
+    expect(sync.hasPendingChanges, isFalse);
+    expect((await save(15)).data, isTrue);
+    expect(sync.hasPendingChanges, isFalse);
+    expect(calls.downloads, 0);
+  });
+
   scheduleTest('cloud location keeps the selected automatic mode', (
     clock,
     calls,

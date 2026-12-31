@@ -36,6 +36,89 @@ void main() {
     await dataDir.delete(recursive: true);
   });
 
+  const webdav = StorageAccount(
+    id: 'shared-webdav',
+    backend: StorageBackend.webdav,
+    driver: 'webdav',
+    name: 'Shared WebDAV',
+    authorization: {
+      'url': 'https://example.com/dav',
+      'user': 'user',
+      'password': 'password',
+    },
+  );
+
+  test('仅账号和漫画库的真实编辑标记设置待传，刷新状态和重复保存不触发', () async {
+    final events = <Set<String>>[];
+    appdata.registerSyncDataRequestHandler(({Set<String>? domains}) {
+      events.add(domains!);
+    });
+    addTearDown(() => appdata.registerSyncDataRequestHandler(null));
+    events.clear();
+    final saved = await storage.save(webdav);
+    expect(events.single, {'setting'});
+    events.clear();
+    await storage.save(saved);
+    await storage.updateStatus(
+      saved.copyWith(
+        status: StorageAuthorizationStatus.unknown,
+        statusMessage: 'testing',
+      ),
+    );
+    expect(events, isEmpty);
+    final library = await storage.saveLibrary(
+      const RemoteLibrary(
+        id: 'lib',
+        sourceKey: 'src',
+        accountId: 'shared-webdav',
+        directories: ['/Books/'],
+        name: 'Books',
+      ),
+    );
+    expect(events.single, {'setting'});
+    events.clear();
+    await storage.saveLibrary(library);
+    expect(events, isEmpty);
+    await storage.removeLibrary(library.id);
+    await storage.removeLibrary(library.id);
+    expect(events.single, {'setting'});
+    events.clear();
+    await storage.remove(saved.id);
+    expect(events.single, {'setting'});
+    expect(storage.accounts, isEmpty);
+    expect(storage.libraries, isEmpty);
+
+    events.clear();
+    appdata.implicitData[appdataSyncExcludedDomainsKey] = ['setting'];
+    await storage.save(webdav);
+    await storage.saveLibrary(library);
+    await storage.removeLibrary(library.id);
+    await storage.remove(webdav.id);
+    expect(events, isEmpty);
+  });
+
+  test('跨端合并不把同名异端点的 WebDAV 目录绑定到正在使用的同步账号', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [webdav.toJson()];
+    final location = const RemoteLocation(
+      accountId: 'shared-webdav',
+      directory: '/Sync/',
+    ).toJson();
+    appdata.settings['syncRemoteLocation'] = location;
+    final other = webdav.copyWith(
+      id: 'remote',
+      authorization: {...webdav.authorization, 'url': 'https://other.test/dav'},
+    );
+    final aliases = <String, String>{};
+    await storage.mergeImportedSettings(
+      [other.toJson()],
+      idAliases: aliases,
+      preserveSyncAccountId: true,
+    );
+    expect(aliases[other.id], isNot(webdav.id));
+    expect(storage.account(webdav.id)!.authorization, webdav.authorization);
+    expect(appdata.settings['syncRemoteLocation'], location);
+  });
+
   for (final rename in [false, true]) {
     test('账号导入落盘失败撤销退役，仅允许新建连接，改 ID=$rename', () async {
       final local = _account.copyWith(id: 'z');

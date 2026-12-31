@@ -85,7 +85,7 @@ class _SyncSettingsState extends State<SyncSettings> {
             'This backup merges local favorites and image favorites and may update matching reading history.'
                 .tl
           else
-            'This backup can replace app settings, reading history, local favorites, login cookies and comic sources.'
+            'This backup can restore cloud account credentials and sync locations, and replace app settings, reading history, local favorites, login cookies and comic sources.'
                 .tl,
         ].join('\n\n'),
         confirmText: 'Import',
@@ -104,9 +104,10 @@ class _SyncSettingsState extends State<SyncSettings> {
       reload = true;
       if (pica) {
         await importPicaData(copy);
-      } else {
-        await importAppData(copy);
-        _sync.onDataChanged();
+      } else if (!await _sync.importLocalBackup(copy)) {
+        reload = false;
+        message = 'Sync is currently in progress'.tl;
+        return;
       }
       message = 'Import complete'.tl;
     } catch (error, stack) {
@@ -209,6 +210,9 @@ class _SyncSettingsState extends State<SyncSettings> {
             ),
             CallbackSetting(
               title: 'Export App Data'.tl,
+              subtitle:
+                  'Backups can contain login credentials. Keep them private.'
+                      .tl,
               callback: () async {
                 final controller = showLoadingDialog(context);
                 final file = await exportAppData(false);
@@ -286,7 +290,6 @@ class _WebdavSettingState extends State<_WebdavSetting> {
   String disableSync = '';
   DataSyncMode syncMode = DataSyncMode.realtime;
   int syncInterval = 30;
-  bool initialUpload = true;
   late final TextEditingController fieldsController;
   bool isTesting = false;
   StorageAccount? remoteAccount;
@@ -300,17 +303,6 @@ class _WebdavSettingState extends State<_WebdavSetting> {
             accountId: account.id,
             directory: remoteDirectory,
           ).normalized();
-  }
-
-  bool get _needsInitialTransfer {
-    final location = _location;
-    if (location == null || syncMode == DataSyncMode.manual) return false;
-    final raw = appdata.settings['syncRemoteLocation'];
-    final previous = raw is Map ? RemoteLocation.fromJson(raw) : null;
-    return DataSync.mode == DataSyncMode.manual ||
-        previous?.accountId != location.accountId ||
-        previous?.directory != location.directory ||
-        DataSync().needsInitialTransfer(location);
   }
 
   @override
@@ -371,19 +363,6 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                 onIntervalChanged: (value) =>
                     setState(() => syncInterval = value),
               ),
-              if (_needsInitialTransfer) ...[
-                const SizedBox(height: 12),
-                SettingSwitchTile(
-                  adaptive: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: 'Upload local data first'.tl,
-                  help:
-                      'For the first automatic sync, choose whether to upload local data or download remote data.'
-                          .tl,
-                  value: initialUpload,
-                  onChanged: (value) => setState(() => initialUpload = value),
-                ),
-              ],
               const SizedBox(height: 12),
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
@@ -495,57 +474,87 @@ class _WebdavSettingState extends State<_WebdavSetting> {
     );
   }
 
+  Future<bool?> _chooseInitialUpload() async {
+    if (!mounted) return null;
+    final target = 'Sync target: @target'.tlParams({
+      'target': '${remoteAccount!.name} · ${_location!.directory}',
+    });
+    final choice = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => ContentDialog(
+        title: 'Cloud snapshot found'.tl,
+        content: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(
+            [
+              target,
+              'Upload to keep local data, or download to restore from the cloud.'
+                  .tl,
+            ].join('\n\n'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text('Cancel'.tl),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text('Upload'.tl),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text('Download'.tl),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return null;
+    var confirmed = false;
+    await showConfirmDialog(
+      context: context,
+      title: choice ? 'Upload to Cloud'.tl : 'Restore from Cloud'.tl,
+      content: [
+        target,
+        choice
+            ? 'Uploading will make local data the latest cloud snapshot. Other devices may restore this data on their next sync.'
+                  .tl
+            : 'Restoring the cloud snapshot will overwrite local app data, including reading history and local favorites.'
+                  .tl,
+      ].join('\n\n'),
+      confirmText: choice ? 'Upload' : 'Download',
+      btnColor: context.colorScheme.error,
+      onConfirm: () => confirmed = true,
+    );
+    return confirmed && mounted ? choice : null;
+  }
+
   Future<void> _save() async {
     if (isTesting) return;
     setState(() => isTesting = true);
     try {
       final location = _location;
-      final needsInitialTransfer = _needsInitialTransfer;
-      if (needsInitialTransfer && !initialUpload) {
-        var confirmed = false;
-        await showConfirmDialog(
-          context: context,
-          title: 'Restore from Cloud'.tl,
-          content: [
-            'Sync target: @target'.tlParams({
-              'target': '${remoteAccount!.name} · ${location!.directory}',
-            }),
-            'Restoring the cloud snapshot will overwrite local app data, including reading history and local favorites.'
-                .tl,
-          ].join('\n\n'),
-          btnColor: context.colorScheme.error,
-          onConfirm: () => confirmed = true,
-        );
-        if (!confirmed || !mounted) return;
-      }
       final sync = DataSync();
       if (sync.isSyncing) {
         context.showMessage(message: 'Sync is currently in progress'.tl);
         return;
       }
-      if (location != null &&
-          syncMode != DataSyncMode.manual &&
-          !needsInitialTransfer &&
-          sync.hasConfiguration) {
-        await _saveAutomaticOptions(sync);
-      } else {
-        final result = await sync.configure(
-          config: const [],
-          excludedFields: disableSync,
-          syncMode: syncMode,
-          minutes: syncInterval,
-          initialUpload: initialUpload,
-          remoteLocation: location,
+      final result = await sync.configure(
+        config: const [],
+        excludedFields: disableSync,
+        syncMode: syncMode,
+        minutes: syncInterval,
+        chooseInitialUpload: _chooseInitialUpload,
+        remoteLocation: location,
+      );
+      if (!mounted || result.dataOrNull == false) return;
+      if (result.error) {
+        context.showMessage(
+          message: result.errorMessage?.tl ?? 'Saved Failed'.tl,
         );
-        if (!mounted) return;
-        if (result.error) {
-          context.showMessage(
-            message: result.errorMessage?.tl ?? 'Saved Failed'.tl,
-          );
-          return;
-        }
+        return;
       }
-      if (!mounted) return;
+
       context.showMessage(message: 'Saved'.tl);
       Navigator.of(context, rootNavigator: true).pop();
     } catch (error, stack) {
@@ -554,28 +563,6 @@ class _WebdavSettingState extends State<_WebdavSetting> {
     } finally {
       if (mounted) setState(() => isTesting = false);
     }
-  }
-
-  Future<void> _saveAutomaticOptions(DataSync sync) async {
-    final previousMode = DataSync.mode;
-    final implicit = appdata.implicitData;
-    // 重设现有定时任务时，从保存时刻起等待完整的间隔。
-    if (syncMode == DataSyncMode.scheduled) {
-      implicit['webdavSyncLastAttempt'] = DateTime.now().millisecondsSinceEpoch;
-    } else if (previousMode == DataSyncMode.scheduled) {
-      // 同步检查先取消定时器。在手动模式下调用时不会发起传输。
-      implicit['webdavSyncMode'] = DataSyncMode.manual.name;
-      sync.checkForAutomaticSync();
-    }
-    implicit['webdavSyncMode'] = syncMode.name;
-    implicit['webdavAutoSync'] = true;
-    implicit['webdavSyncIntervalMinutes'] = syncInterval;
-    appdata.settings['disableSyncFields'] = disableSync;
-    if (syncMode == DataSyncMode.scheduled) {
-      sync.checkForAutomaticSync();
-    }
-    await appdata.writeImplicitData();
-    await appdata.saveData(false);
   }
 
   Future<void> testConnection() async {
@@ -618,7 +605,6 @@ class _BackupWebdavSetting extends StatefulWidget {
 }
 
 class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
-  bool syncEnabled = false;
   bool isTesting = false;
   StorageAccount? remoteAccount;
   String remoteDirectory = '/venera_backup/';
@@ -626,7 +612,6 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
   @override
   void initState() {
     super.initState();
-    syncEnabled = appdata.settings['backupWebdavSyncEnabled'] == true;
     final location = BackupConfig.remoteLocation;
     if (location != null) {
       remoteAccount = RemoteStorageAccounts.instance.account(
@@ -682,24 +667,6 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
                 onTap: canBrowseBackups
                     ? () => context.to(() => const ComicArchivePage())
                     : null,
-              ),
-              const SizedBox(height: 12),
-              ListTile(
-                leading: Icon(Icons.sync),
-                title: SettingTitle(
-                  title: "Sync archive config".tl,
-                  help: "Sync the archive account and directory with app data."
-                      .tl,
-                ),
-                trailing: Switch(
-                  value: syncEnabled,
-                  onChanged: (v) {
-                    setState(() {
-                      syncEnabled = v;
-                    });
-                  },
-                ),
-                contentPadding: EdgeInsets.zero,
               ),
               const SizedBox(height: 16),
               OutlinedButton(
@@ -762,7 +729,10 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
     final account = remoteAccount;
     final location = account == null
         ? null
-        : RemoteLocation(accountId: account.id, directory: remoteDirectory);
+        : RemoteLocation(
+            accountId: account.id,
+            directory: remoteDirectory,
+          ).normalized();
     try {
       await ComicBackupManager.cancelActiveTasks();
       if (!mounted) return;
@@ -775,14 +745,18 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
           accounts.release(store);
         }
       }
-      appdata.settings['backupWebdavSyncEnabled'] = syncEnabled;
-      if (location == null) {
-        appdata.settings.remove('backupRemoteLocation');
+      final previous = BackupConfig.remoteLocation;
+      final legacy = appdata.settings['backupWebdav'];
+      if (previous?.accountId != location?.accountId ||
+          previous?.directory != location?.directory ||
+          (location == null && legacy is List && legacy.isNotEmpty)) {
+        appdata.settings['backupRemoteLocation'] = location?.toJson();
         appdata.settings['backupWebdav'] = const [];
-      } else {
-        appdata.settings['backupRemoteLocation'] = location.toJson();
+        await appdata.saveData(
+          syncStorageAccountsEnabled &&
+              appdata.isSettingSyncAllowed('backupRemoteLocation'),
+        );
       }
-      await appdata.saveData(false);
       if (!mounted) return;
       context.showMessage(message: 'Saved'.tl);
       App.rootPop();

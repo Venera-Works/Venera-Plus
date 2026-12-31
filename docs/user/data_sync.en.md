@@ -12,7 +12,7 @@ Configure **Settings → Sync → App Data Sync** to keep your personal library 
 To back up offline, move to a new device without cloud sync, or migrate from legacy Venera:
 
 1. On your source device, open **Settings → Sync**, find **Local Backup**, and tap **Export app data** to save a `.venera` archive.
-2. On the target device, tap **Import app data** in the same section, pick the `.venera` file, and confirm restore.
+2. On the new device, tap **Import app data** in the same section, choose the `.venera` file, and confirm. If the sync location changes, confirm the first transfer in **App Data Sync**. Without a local backup, sign in to the sync account on the new device and download from the original folder.
 
 > [!NOTE]
 > `.venera` backups **do not include downloaded comic images or archive files**. To back up or migrate local comics, use **Settings → Sync → Comic Archive Backup** (see [Comic Archive and Restore](import_comic.en.md#comic-archive-and-restore)), or keep your local download folder and rebuild the database index via [Restore Local Downloads](import_comic.en.md#restore-local-downloads).
@@ -27,7 +27,7 @@ To back up offline, move to a new device without cloud sync, or migrate from leg
 
 - **Reading and closing the app**. Page turns still save locally. An upload triggered by other edits includes the latest reading progress. Real-time sync attempts to send pending changes when you leave the reader or the app moves into the background. A normal desktop close waits for the final upload. If the OS suspends the app or a transfer fails, unsent changes stay pending. Manual upload is available at any time.
 - **Conflict protection**. Automatic sync checks the cloud snapshot before transferring. It uploads local-only changes and downloads cloud-only updates. If the cloud changed only the theme, language, cache size or certain comic card display preferences, the app can combine them with local edits after verifying the shared snapshot, unchanged remaining data and agreement on any fields edited on both devices. Automatic sync pauses if it cannot merge safely, if multiple snapshots share the newest version or if local data changes during restore. In the sync menu, choose Upload to keep local data or Download to restore cloud data.
-- **Initial direction when enabling auto-sync**: Switching from Manual to Real-time/Scheduled—or changing the sync account/folder—lets you choose **Upload local data first on initial sync** (enabled by default); the new configuration is committed only after that initial transfer succeeds.
+- **First automatic sync** checks the folder when you switch from Manual to Real-time or Scheduled, or change the automatic sync account or folder. An empty folder receives an initial upload. If snapshots exist, choose upload or download and confirm. Canceling or a failed transfer leaves your previous settings in place. The app blocks automatic overwrites if snapshots diverge or the last confirmed snapshot cannot be verified.
 
 ## Snapshots and restore
 
@@ -46,11 +46,11 @@ Not every setting belongs on another device. Here is how data is scoped:
 
 | Data Category | Synced in `.venera`? | Details |
 |---|---|---|
-| **Saved cloud & WebDAV accounts** | **Yes** | Includes account configs and credentials (even accounts not yet attached to a library, plus Google Drive secrets); see [Multi-cloud storage](multi_cloud.en.md#cross-device-configuration-and-legacy-data). |
+| **Saved cloud & WebDAV accounts** | **By default** | Includes credentials, accounts without a library, and Google Drive secrets. Account and library edits queue a sync. Refreshing a list alone does not. See [Multi-cloud storage](multi_cloud.en.md#cross-device-configuration-and-legacy-data) for merge rules. |
 | **Cloud comic library configs** | **Yes** | Includes library names, account references, directories, source keys, and auto-refresh settings (always synced; unaffected by field exclusions). |
-| **Comic archive backup target** | **Optional** | Controlled by **Sync archive configuration** inside Comic Archive Backup. |
-| **App Data Sync target & schedule** | **Device-local** | Which account/folder this device syncs to, sync mode, and interval stay local so devices never overwrite each other's sync channel. |
-| **Device runtime & caches** | **Device-local** | Local comic storage path, network proxy, device-scoped reader overrides, Bangumi retry queues, remote library SQLite index, image caches, and rate-limit cooldowns stay on each device. |
+| **Comic archive backup target** | **By default** | Restores the account and folder. Clearing the target also syncs. Older backups without this field leave the local target in place. |
+| **App Data Sync target & schedule** | **Backed up by default** | A local import can restore the account, folder, mode, and interval. Cloud downloads keep the current sync connection and schedule. Use advanced field exclusions to skip selected settings. |
+| **Device runtime & caches** | **Device-local** | Device ID, last confirmed snapshot, pause reason, pending changes flag, local comic storage path, network proxy, device-specific reader overrides, Bangumi retry queues, remote library index, image caches, and rate limits stay on each device. |
 
 > [!IMPORTANT]
 > - Snapshots contain cloud credentials and website cookies. Store them only in trusted private locations, and review account contents before sharing any exported `.venera` file.

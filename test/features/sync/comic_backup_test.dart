@@ -60,61 +60,53 @@ void main() {
     });
   });
 
-  group('archive WebDAV config sync setting', () {
-    test('does not sync archive WebDAV config when disabled', () async {
-      appdata.settings['backupWebdavSyncEnabled'] = false;
-      appdata.settings['backupWebdav'] = [
-        'https://local.example/dav',
-        'local',
-        'pass',
-      ];
-      appdata.settings['backupWebdavPath'] = '/local/';
+  group('漫画归档位置同步', () {
+    const location = {'accountId': 'archive', 'directory': '/remote/'};
 
+    test('旧开关关闭也能同步，旧快照缺字段保留，显式空值清除', () async {
       await appdata.syncData({
         'settings': {
-          'backupWebdavSyncEnabled': true,
-          'backupWebdav': ['https://remote.example/dav', 'remote', 'pass'],
-          'backupWebdavPath': '/remote/',
+          'backupRemoteLocation': location,
+          'backupWebdavSyncEnabled': false,
         },
         'searchHistory': [],
       });
-
-      // The opt-in is device-local, so a remote profile cannot enable
-      // credential synchronization on this device.
-      expect(appdata.settings['backupWebdavSyncEnabled'], isFalse);
-      expect(appdata.settings['backupWebdav'], [
-        'https://local.example/dav',
-        'local',
-        'pass',
-      ]);
-      expect(appdata.settings['backupWebdavPath'], '/local/');
+      expect(appdata.settings['backupRemoteLocation'], location);
+      expect(appdata.exportSyncSettings()['backupRemoteLocation'], location);
+      expect(
+        appdata.exportSyncSettings(),
+        isNot(contains('backupWebdavSyncEnabled')),
+      );
+      await appdata.syncData({
+        'settings': <String, dynamic>{},
+        'searchHistory': [],
+      });
+      expect(appdata.settings['backupRemoteLocation'], location);
+      await appdata.syncData({
+        'settings': {'backupRemoteLocation': null},
+        'searchHistory': [],
+      });
+      expect(appdata.settings['backupRemoteLocation'], isNull);
+      expect(
+        appdata.exportSyncSettings(),
+        containsPair('backupRemoteLocation', null),
+      );
     });
 
-    test('syncs archive WebDAV config when enabled locally', () async {
-      appdata.settings['backupWebdavSyncEnabled'] = true;
-      appdata.settings['backupWebdav'] = [
-        'https://local.example/dav',
-        'local',
-        'pass',
-      ];
-      appdata.settings['backupWebdavPath'] = '/local/';
-
+    test('高级字段排除同时阻止导出与覆盖本机归档位置', () async {
+      final previous = appdata.settings['disableSyncFields'];
+      addTearDown(() => appdata.settings['disableSyncFields'] = previous);
+      appdata.settings['disableSyncFields'] = 'backupRemoteLocation';
+      appdata.settings['backupRemoteLocation'] = location;
       await appdata.syncData({
-        'settings': {
-          'backupWebdavSyncEnabled': true,
-          'backupWebdav': ['https://remote.example/dav', 'remote', 'pass'],
-          'backupWebdavPath': '/remote/',
-        },
+        'settings': {'backupRemoteLocation': null},
         'searchHistory': [],
       });
-
-      expect(appdata.settings['backupWebdavSyncEnabled'], isTrue);
-      expect(appdata.settings['backupWebdav'], [
-        'https://remote.example/dav',
-        'remote',
-        'pass',
-      ]);
-      expect(appdata.settings['backupWebdavPath'], '/remote/');
+      expect(appdata.settings['backupRemoteLocation'], location);
+      expect(
+        appdata.exportSyncSettings(),
+        isNot(contains('backupRemoteLocation')),
+      );
     });
   });
 

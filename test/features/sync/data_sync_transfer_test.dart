@@ -133,6 +133,87 @@ void main() {
     await manager.ensureInitialized();
   }
 
+  Future<Res<bool>> configureAutomatic(Future<bool?> Function() choose) =>
+      DataSync().configure(
+        config: const [],
+        remoteLocation: const RemoteLocation(
+          accountId: 'sync-cloud',
+          directory: '/sync/',
+        ),
+        excludedFields: '',
+        syncMode: DataSyncMode.scheduled,
+        minutes: 15,
+        chooseInitialUpload: choose,
+      );
+
+  test('首次配置空目录自动上传，随后修改间隔无需再次选择方向', () async {
+    await initializeAccounts(
+      _account.copyWith(authorization: {'refresh_token': 'sync'}),
+    );
+    final result = await configureAutomatic(() async => fail('空目录不应询问方向'));
+    expect(result.errorMessage, isNull);
+    expect(result.data, isTrue);
+    expect(rpc.files.where((path) => path.endsWith('.venera')), hasLength(1));
+    expect(DataSync.mode, DataSyncMode.scheduled);
+    expect(DataSync.intervalMinutes, 15);
+    expect(DataSync().hasPendingChanges, isFalse);
+    expect((await configureAutomatic(() async => fail('无需再询问'))).data, isTrue);
+    expect(rpc.files.where((path) => path.endsWith('.venera')), hasLength(1));
+  });
+
+  for (final choice in <bool?>[true, false, null]) {
+    test('首次发现快照时按用户选择执行，上传=$choice', () async {
+      await initializeAccounts(
+        _account.copyWith(authorization: {'refresh_token': 'sync'}),
+      );
+      rpc.files.add('/sync/1-11-remote.venera');
+      final sync = DataSync();
+      var choices = 0;
+      final actions = <String>[];
+      DataSync.debugUploadOverride = () async {
+        actions.add('upload');
+        return const Res(true);
+      };
+      DataSync.debugDownloadOverride = () async {
+        actions.add('download');
+        return const Res(true);
+      };
+      final result = await configureAutomatic(() async {
+        choices++;
+        expect((await sync.uploadData()).error, isTrue);
+        expect((await sync.downloadData()).error, isTrue);
+        expect(await sync.importLocalBackup(File('unused')), isFalse);
+        return choice;
+      });
+      expect(choices, 1);
+      expect(result.errorMessage, isNull);
+      expect(result.data, choice != null);
+      expect(actions, [if (choice != null) choice ? 'upload' : 'download']);
+      expect(
+        DataSync.mode,
+        choice == null ? DataSyncMode.manual : DataSyncMode.scheduled,
+      );
+      expect(DataSync.intervalMinutes, choice == null ? 30 : 15);
+      expect(sync.hasPendingChanges, isFalse);
+    });
+  }
+
+  test('首次选择期间远端变化则中止，恢复原配置且不覆盖快照', () async {
+    await initializeAccounts(
+      _account.copyWith(authorization: {'refresh_token': 'sync'}),
+    );
+    rpc.files.add('/sync/1-11-remote.venera');
+    final result = await configureAutomatic(() async {
+      rpc.files.add('/sync/1-12-other.venera');
+      return true;
+    });
+    expect(result.error, isTrue);
+    expect(DataSync.mode, DataSyncMode.manual);
+    expect(DataSync.intervalMinutes, 30);
+    expect(rpc.files, hasLength(2));
+    expect(DataSync().hasPendingChanges, isFalse);
+  });
+
   for (final paused in [false, true]) {
     test('切换目标时发生授权轮换后失败，恢复原通道冲突保护，已暂停=$paused', () async {
       await initializeAccounts(baidu);
@@ -1097,6 +1178,8 @@ void main() {
       final projection =
           jsonDecode(await syncData.readAsString())['settings'] as Map;
       expect(projection['cacheSize'], 321);
+      expect(projection['webdavSyncMode'], 'manual');
+      expect(projection['webdavSyncIntervalMinutes'], 30);
       expect(projection.containsKey('aggregateSources'), isFalse);
       expect(backupAtRename, orderedEquals(backupBefore));
 
