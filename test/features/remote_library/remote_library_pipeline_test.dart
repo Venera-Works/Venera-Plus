@@ -365,6 +365,64 @@ void main() {
     }
   });
 
+  test('重启后只重试仍在库中的失败根，保留健康根和全库同步时间', () async {
+    const key = 'remote-library:pipeline';
+    final repository = RemoteLibraryRepository.instance;
+    final store = _PipelineStore();
+    for (final root in ['/good/', '/bad/']) {
+      store.directories[root] = [store.directory('${root}Book/')];
+      store.directories['${root}Book/'] = [store.image('${root}Book/1.jpg')];
+    }
+    final first = open(store, ['/good/', '/bad/']);
+    expect((await first.synchronize()).success, isTrue);
+    await first.waitForBackgroundTasks();
+    await first.cancel();
+    await repository.markRootFailure(key, '/removed/', 'removed');
+    await repository.markRootFailure(key, '/bad/', 'old failure');
+    final previous = await repository.lastSuccessfulSync(key);
+
+    final engine = open(store, ['/good/', '/bad/']);
+    store.lists.clear();
+    String? retryProgress;
+    store.onList = (path, refresh) async {
+      retryProgress = engine.statusMessage;
+      throw StateError('offline');
+    };
+    expect((await engine.retryFailedRoots()).error, isTrue);
+    expect(retryProgress, isNotNull);
+    expect(retryProgress, isNot(contains('/bad/')));
+    expect(engine.failedRoots.keys, ['/bad/']);
+    expect(engine.statusMessage, contains('/bad/'));
+    expect(store.lists, [(path: '/bad/', refresh: true)]);
+    expect(
+      (await engine.loadComics(1)).data.map((item) => item.id),
+      containsAll(['/good/Book/', '/bad/Book/']),
+    );
+
+    store.lists.clear();
+    final gate = Completer<void>();
+    store.onList = (path, refresh) async {
+      await gate.future;
+      return store.directories[path] ?? [];
+    };
+    final one = engine.retryFailedRoots();
+    final two = engine.retryFailedRoots();
+    gate.complete();
+    expect((await one).success, isTrue);
+    expect((await two).success, isTrue);
+    expect(engine.failedRoots, isEmpty);
+    expect(engine.syncStatus.value.errorMessage, isNull);
+    expect(store.lists, [
+      (path: '/bad/', refresh: true),
+      (path: '/bad/Book/', refresh: true),
+    ]);
+    expect(await repository.rootFailures(key), {'/removed/': 'removed'});
+    expect(await repository.lastSuccessfulSync(key), previous);
+    store.lists.clear();
+    expect((await engine.retryFailedRoots()).success, isTrue);
+    expect(store.lists, isEmpty);
+  });
+
   test('ZIP EPUB PDF 首次扫描仅登记作品，退出拒绝晚到刮削写回', () async {
     final store = _PipelineStore();
     store.directories['/books/'] = [

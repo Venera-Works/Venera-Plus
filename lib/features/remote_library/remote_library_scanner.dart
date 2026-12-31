@@ -24,6 +24,7 @@ class _RemoteLibraryScanner {
     bool force = false,
     bool automatic = false,
     bool deep = true,
+    List<String>? roots,
   }) {
     final state = _engine._state;
     final config = _engine._config;
@@ -43,16 +44,22 @@ class _RemoteLibraryScanner {
     final ready = Completer<Res<bool>>();
     late final _RemoteLibrarySyncRun run;
     final complete = Future<Res<bool>>.microtask(
-      () => RemoteReadContext(
-        priority: RemoteReadPriority.background,
-      ).run(() => _scanRoots(config, run, ready, automatic: automatic)),
+      () => RemoteReadContext(priority: RemoteReadPriority.background).run(
+        () => _scanRoots(
+          config,
+          run,
+          ready,
+          automatic: automatic,
+          roots: roots ?? config.directories,
+        ),
+      ),
     );
     run = _RemoteLibrarySyncRun(
       configurationIdentity: _engine._configurationIdentity(config),
       generation: state.syncGeneration,
       indexReady: ready.future,
       complete: complete,
-      refresh: force,
+      refresh: force || roots != null,
       deep: deep,
     );
     state.syncRun = run;
@@ -69,6 +76,7 @@ class _RemoteLibraryScanner {
     _RemoteLibrarySyncRun run,
     Completer<Res<bool>> ready, {
     required bool automatic,
+    required List<String> roots,
   }) async {
     if (!_engine._isSynchronizationCurrent(run)) {
       ready.complete(const Res(true));
@@ -77,8 +85,7 @@ class _RemoteLibraryScanner {
     final state = _engine._state;
     final scheduler = _engine._archiveAccount(config).scheduler;
     final rootPhases = {
-      for (final root in config.directories)
-        root: RemoteLibrarySyncPhase.listingRoots,
+      for (final root in roots) root: RemoteLibrarySyncPhase.listingRoots,
     };
     final newComics = <String>{};
     final reusedDirectories = <String>{};
@@ -132,18 +139,19 @@ class _RemoteLibraryScanner {
       final previous = await _engine._cache.versions(config.cacheKey);
       _engine._throwIfSynchronizationObsolete(run);
       state.lastSuccessfulSync = previousLastSync;
-      state.failedRoots = await _engine._cache.rootFailures(config.cacheKey);
+      final failures = await _engine._configuredRootFailures(config);
       _engine._throwIfSynchronizationObsolete(run);
+      state.failedRoots = failures;
       progress();
       final previousRootEntries = await _engine._readCachedDirectories(
         config,
-        config.directories.map(normalizeRemoteDirectory),
+        roots.map(normalizeRemoteDirectory),
       );
       _engine._throwIfSynchronizationObsolete(run);
 
       // 各根先独立推进，慢根不会挡住其他根的首批发现。
       await Future.wait(
-        config.directories.map((root) async {
+        roots.map((root) async {
           final rootConfig = _engine._configFor(root);
           final batch = _RemoteLibrarySummaryBatch(
             _engine,
@@ -310,7 +318,7 @@ class _RemoteLibraryScanner {
       _engine._throwIfSynchronizationObsolete(run);
       await _engine._flushDirectoryCache();
       _engine._throwIfSynchronizationObsolete(run);
-      if (failure == null) {
+      if (failure == null && roots.length == config.directories.length) {
         final now = DateTime.now().millisecondsSinceEpoch;
         await _engine._cache.setLastSuccessfulSync(config.cacheKey, now);
         _engine._throwIfSynchronizationObsolete(run);
