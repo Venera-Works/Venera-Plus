@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/log.dart';
@@ -177,7 +178,8 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
 
   Widget buildLoading() {
     return Center(
-      child: const CircularProgressIndicator(
+      child: CircularProgressIndicator(
+        value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
         strokeWidth: 2,
       ).fixWidth(32).fixHeight(32),
     );
@@ -434,6 +436,21 @@ class _FiveDotLoadingAnimationState extends State<FiveDotLoadingAnimation>
       duration: const Duration(milliseconds: 1200),
       upperBound: 6,
     )..repeat(min: 0, max: 5.2, period: const Duration(milliseconds: 1200));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (AnimationPolicy.disabledOf(context)) {
+      _controller.stop();
+      _controller.value = 0;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(
+        min: 0,
+        max: 5.2,
+        period: const Duration(milliseconds: 1200),
+      );
+    }
   }
 
   @override

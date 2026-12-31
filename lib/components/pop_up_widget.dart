@@ -1,20 +1,36 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 class PopUpWidget<T> extends PopupRoute<T> {
-  PopUpWidget(this.widget);
+  PopUpWidget(this.widget, {this.animationPolicy});
+  final AnimationPolicy? animationPolicy;
+
+  @override
+  void install() {
+    super.install();
+    animationPolicy?.listenable.addListener(changedInternalState);
+  }
+
+  @override
+  void dispose() {
+    animationPolicy?.listenable.removeListener(changedInternalState);
+    super.dispose();
+  }
 
   final Widget widget;
 
   final _navigatorKey = GlobalKey<NavigatorState>();
 
   @override
-  Color? get barrierColor => Colors.black54;
+  Color? get barrierColor => animationPolicy?.animationsDisabled() == true
+      ? Colors.transparent
+      : Colors.black54;
 
   @override
   bool get barrierDismissible => true;
@@ -28,6 +44,11 @@ class PopUpWidget<T> extends PopupRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
+    final child = Builder(builder: _buildContent);
+    return animationPolicy?.wrap(context, child) ?? child;
+  }
+
+  Widget _buildContent(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
     final showPopUp = mediaQuery.size.width > 500;
     final centeredMargin = showPopUp ? mediaQuery.size.height * 0.05 : 0.0;
@@ -47,13 +68,15 @@ class PopUpWidget<T> extends PopupRoute<T> {
           ? BoxDecoration(
               color: colors.surface,
               borderRadius: borderRadius,
-              boxShadow: [
-                BoxShadow(
-                  color: colors.shadow.withValues(alpha: 0.2),
-                  blurRadius: 18,
-                  offset: const Offset(0, 4),
-                ),
-              ],
+              boxShadow: AnimationPolicy.disabledOf(context)
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: colors.shadow.withValues(alpha: 0.2),
+                        blurRadius: 18,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
             )
           : null,
       foregroundDecoration: showPopUp
@@ -112,7 +135,16 @@ class PopUpWidget<T> extends PopupRoute<T> {
   }
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 350);
+  Duration get transitionDuration =>
+      animationPolicy?.animationsDisabled() == true
+      ? Duration.zero
+      : const Duration(milliseconds: 350);
+
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = transitionDuration;
+    return super.didPop(result);
+  }
 
   @override
   Widget buildTransitions(
@@ -121,6 +153,7 @@ class PopUpWidget<T> extends PopupRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (animationPolicy?.animationsDisabled() == true) return child;
     return FadeTransition(
       opacity: animation.drive(
         Tween(begin: 0.0, end: 1.0).chain(CurveTween(curve: Curves.ease)),
@@ -142,10 +175,12 @@ class PopupIndicatorWidget extends InheritedWidget {
 }
 
 Future<T> showPopUpWidget<T>(BuildContext context, Widget widget) async {
-  return await Navigator.of(
-    context,
-    rootNavigator: true,
-  ).push(PopUpWidget(widget));
+  return await Navigator.of(context, rootNavigator: true).push(
+    PopUpWidget(
+      InheritedTheme.captureAll(context, widget),
+      animationPolicy: AnimationPolicy.maybeOf(context),
+    ),
+  );
 }
 
 class PopUpWidgetScaffold extends StatefulWidget {
@@ -180,6 +215,8 @@ class _PopUpWidgetScaffoldState extends State<PopUpWidgetScaffold> {
             decoration: BoxDecoration(
               color: top
                   ? null
+                  : AnimationPolicy.disabledOf(context)
+                  ? context.colorScheme.surfaceContainer
                   : Theme.of(context).colorScheme.surfaceTint.withAlpha(20),
             ),
             child: Row(

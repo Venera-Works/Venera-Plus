@@ -1,6 +1,7 @@
 import 'screen_awake.dart';
 import 'system_bars.dart';
 import 'diagnostics_dialog.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
 import 'dart:async';
 import 'package:dio/dio.dart' show CancelToken;
@@ -1066,8 +1067,12 @@ class ReaderState extends State<Reader>
       );
     }
     if (!_readingProgressResolutionComplete) {
-      return const ReaderStatusFrame(
-        child: Center(child: CircularProgressIndicator()),
+      return ReaderStatusFrame(
+        child: Center(
+          child: CircularProgressIndicator(
+            value: readerReducesMotion(cid, type.sourceKey) ? .5 : null,
+          ),
+        ),
       );
     }
     if (_showProgressConflict) {
@@ -1116,13 +1121,17 @@ class ReaderState extends State<Reader>
       focusNode: focusNode,
       autofocus: true,
       onKeyEvent: onKeyEvent,
-      child: Overlay.wrap(
-        child: ReaderScaffold(
-          key: _scaffoldKey,
-          child: ReaderGestureDetector(
-            child: ReaderImages(
-              key: Key(
-                '${mode.isWaterfall ? mode.key : chapter}:$_bookmarkNavigationGeneration',
+      child: AnimationPolicy(
+        listenable: appdata.settings,
+        animationsDisabled: readerMotionPreference(cid, type.sourceKey),
+        child: Overlay.wrap(
+          child: ReaderScaffold(
+            key: _scaffoldKey,
+            child: ReaderGestureDetector(
+              child: ReaderImages(
+                key: Key(
+                  '${mode.isWaterfall ? mode.key : chapter}:$_bookmarkNavigationGeneration',
+                ),
               ),
             ),
           ),

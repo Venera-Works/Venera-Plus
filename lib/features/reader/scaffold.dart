@@ -25,6 +25,7 @@ import 'package:venera_plus/features/reader/orientation.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart'
     show epubStartId;
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -222,7 +223,10 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           ),
         if (!_isOnChapterCommentsPage) _buildReaderStatus(padding),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
+          duration: AnimationPolicy.durationOf(
+            context,
+            const Duration(milliseconds: 180),
+          ),
           right: 16 + padding.right,
           bottom: showFloatingButtonValue == 0
               ? -_chapterButtonSize
@@ -230,7 +234,10 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           child: buildEpChangeButton(),
         ),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
+          duration: AnimationPolicy.durationOf(
+            context,
+            const Duration(milliseconds: 180),
+          ),
           top: _isOpen ? 0 : -(kTopBarHeight + padding.top),
           left: 0,
           right: 0,
@@ -238,7 +245,10 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           child: _buildToolbar(_topBarFocus, buildTop),
         ),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
+          duration: AnimationPolicy.durationOf(
+            context,
+            const Duration(milliseconds: 180),
+          ),
           bottom: _isOpen ? 0 : -(kBottomBarHeight + padding.bottom),
           left: 0,
           right: 0,
@@ -257,13 +267,19 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                 child: IgnorePointer(
                   ignoring: !brightnessBarVisible,
                   child: AnimatedSlide(
-                    duration: const Duration(milliseconds: 180),
+                    duration: AnimationPolicy.durationOf(
+                      context,
+                      const Duration(milliseconds: 180),
+                    ),
                     curve: Curves.easeOut,
                     offset: brightnessBarVisible
                         ? Offset.zero
                         : const Offset(-1.5, 0),
                     child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 180),
+                      duration: AnimationPolicy.durationOf(
+                        context,
+                        const Duration(milliseconds: 180),
+                      ),
                       opacity: brightnessBarVisible ? 1 : 0,
                       child: LayoutBuilder(
                         builder: (context, constraints) =>

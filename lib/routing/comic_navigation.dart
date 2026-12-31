@@ -6,6 +6,7 @@ import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/reader.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -37,6 +38,7 @@ Future<void> openComic(
     }
     await context.to(
       () => ReaderWithLoading(id: comic.id, sourceKey: comic.sourceKey),
+      animationsDisabled: readerMotionPreference(comic.id, comic.sourceKey),
     );
   } else {
     await context.to(
@@ -109,5 +111,6 @@ Future<void> openLocalComicReader(
       author: comic.subtitle,
       tags: comic.tags,
     ),
+    animationsDisabled: readerMotionPreference(comic.id, comic.sourceKey),
   );
 }

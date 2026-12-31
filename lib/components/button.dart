@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderProxyBox;
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
@@ -44,6 +45,7 @@ class ButtonLoadingContent extends StatelessWidget {
         SizedBox.square(
           dimension: 18,
           child: CircularProgressIndicator(
+            value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
             strokeWidth: 2,
             color: DefaultTextStyle.of(context).style.color,
           ),
@@ -78,7 +80,10 @@ class _HoverBoxState extends State<HoverBox> {
       onExit: (_) => setState(() => isHover = false),
       cursor: SystemMouseCursors.click,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+        duration: AnimationPolicy.durationOf(
+          context,
+          const Duration(milliseconds: 200),
+        ),
         decoration: BoxDecoration(
           color: isHover
               ? Theme.of(context).colorScheme.surfaceContainerLow
@@ -252,7 +257,10 @@ class _ButtonState extends State<Button> {
         textStyle: theme.textTheme.labelLarge!.copyWith(color: foregroundColor),
         shape: shape,
         clipBehavior: Clip.antiAlias,
-        animationDuration: fastAnimationDuration,
+        animationDuration: AnimationPolicy.durationOf(
+          context,
+          fastAnimationDuration,
+        ),
         child: InkWell(
           customBorder: shape,
           mouseCursor: WidgetStateMouseCursor.clickable,
@@ -260,7 +268,10 @@ class _ButtonState extends State<Button> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 76, minHeight: 36),
             child: AnimatedSize(
-              duration: fastAnimationDuration,
+              duration: AnimationPolicy.durationOf(
+                context,
+                fastAnimationDuration,
+              ),
               child: SizedBox(
                 width: widget.width,
                 height: widget.height,
@@ -312,7 +323,8 @@ class _IconButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final iconSize = size ?? 24;
     final buttonIcon = isLoading
-        ? const CircularProgressIndicator(
+        ? CircularProgressIndicator(
+            value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
             strokeWidth: 1.5,
           ).paddingAll(2).fixWidth(iconSize).fixHeight(iconSize)
         : IconTheme(

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 
 import 'app_page_route.dart';
 
@@ -24,19 +25,28 @@ extension Navigation on BuildContext {
   Future<T?> to<T>(
     Widget Function() builder, {
     bool animatePreviousPage = true,
+    bool Function()? animationsDisabled,
   }) {
+    final policy = AnimationPolicy.maybeOf(this);
     return Navigator.of(this).push<T>(
       AppPageRoute(
-        builder: (context) => builder(),
+        builder: (context) =>
+            policy?.wrapNavigation(context, builder()) ?? builder(),
+        animationsDisabled: animationsDisabled ?? policy?.animationsDisabled,
         animatePreviousPage: animatePreviousPage,
       ),
     );
   }
 
   Future<void> toReplacement<T>(Widget Function() builder) {
-    return Navigator.of(
-      this,
-    ).pushReplacement(AppPageRoute(builder: (context) => builder()));
+    final policy = AnimationPolicy.maybeOf(this);
+    return Navigator.of(this).pushReplacement(
+      AppPageRoute(
+        builder: (context) =>
+            policy?.wrapNavigation(context, builder()) ?? builder(),
+        animationsDisabled: policy?.animationsDisabled,
+      ),
+    );
   }
 
   double get width => MediaQuery.sizeOf(this).width;

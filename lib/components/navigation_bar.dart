@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/consts.dart';
@@ -159,6 +160,13 @@ class NaviPaneState extends State<NaviPane>
 
   void onRebuild(BuildContext context) {
     double target = targetFormContext(context);
+    if (AnimationPolicy.disabledOf(context)) {
+      if (controller.value != target || controller.isAnimating) {
+        controller.value = target;
+      }
+      animationTarget = target;
+      return;
+    }
     if (controller.value != target || animationTarget != target) {
       if (controller.isAnimating) {
         if (animationTarget == target) {
@@ -411,7 +419,10 @@ class _SideNaviWidget extends StatelessWidget {
       borderRadius: BorderRadius.circular(12),
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
+        duration: AnimationPolicy.durationOf(
+          context,
+          const Duration(milliseconds: 180),
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 12),
         constraints: const BoxConstraints(minHeight: 38),
         decoration: BoxDecoration(
@@ -487,7 +498,9 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
   void didUpdateWidget(covariant _SingleBottomNaviWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.enabled != widget.enabled) {
-      if (widget.enabled) {
+      if (AnimationPolicy.disabledOf(context)) {
+        controller.value = widget.enabled ? 1 : 0;
+      } else if (widget.enabled) {
         controller.forward(from: 0);
       } else {
         controller.reverse(from: 1);
@@ -503,6 +516,14 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
       vsync: this,
       duration: fastAnimationDuration,
     );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (AnimationPolicy.disabledOf(context)) {
+      controller.value = widget.enabled ? 1 : 0;
+    }
   }
 
   @override
@@ -746,7 +767,10 @@ class _NaviMainViewState extends State<_NaviMainView> {
             context: context,
             removeTop: true,
             child: AnimatedSwitcher(
-              duration: fastAnimationDuration,
+              duration: AnimationPolicy.durationOf(
+                context,
+                fastAnimationDuration,
+              ),
               child: state.buildMainViewContent(),
             ),
           ),

@@ -8,6 +8,7 @@ import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/components/setting_tile.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -70,6 +71,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
       enabled: widget.enabled,
       title: SettingTitle(title: widget.title, help: widget.help),
       trailing: Switch(
+        key: AnimationPolicy.disabledOf(context) ? ValueKey(value) : null,
         value: value,
         onChanged: widget.enabled ? _changeValue : null,
       ),
@@ -244,7 +246,10 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
     final selection = await showMenu<String>(
       context: context,
       useRootNavigator: true,
-      elevation: 3,
+      popUpAnimationStyle: AnimationPolicy.disabledOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
       color: colors.surfaceContainerHigh,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       clipBehavior: Clip.antiAlias,
@@ -670,6 +675,9 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
     var selected = <String>[];
     showDialog(
       context: context,
+      animationStyle: AnimationPolicy.disabledOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setState) {

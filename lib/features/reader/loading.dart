@@ -5,6 +5,7 @@ import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -39,7 +40,21 @@ class _ReaderWithLoadingState
   int get maxAutoRetries => 0;
 
   @override
-  Widget buildLoading() => ReaderStatusFrame(child: super.buildLoading());
+  Widget buildLoading() => ReaderStatusFrame(
+    child: Center(
+      child: SizedBox.square(
+        dimension: 32,
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          value:
+              AnimationPolicy.disabledOf(context) ||
+                  readerReducesMotion(widget.id, widget.sourceKey)
+              ? .5
+              : null,
+        ),
+      ),
+    ),
+  );
 
   @override
   Widget buildError() => ReaderStatusFrame(

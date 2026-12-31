@@ -21,6 +21,7 @@ import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/search/search.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
@@ -725,6 +726,10 @@ abstract mixin class ComicPageActions {
             author: comic.findAuthor() ?? '',
             tags: comic.plainTags,
             updateSnapshot: updateSnapshot,
+          ),
+          animationsDisabled: readerMotionPreference(
+            comic.id,
+            comic.comicType.sourceKey,
           ),
         )
         .then((selected) {

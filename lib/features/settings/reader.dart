@@ -495,9 +495,9 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           },
         ).toSliver(),
         SwitchSetting(
-          title: "E-Ink display refresh".tl,
+          title: "E-Ink display".tl,
           help:
-              "Flash the screen after page changes to reduce ghosting on E-Ink displays. Only applies to Gallery modes."
+              "Use a grayscale interface and reduce animations. Page flashes apply only in gallery modes."
                   .tl,
           settingKey: "eInkRefreshEnabled",
           onChanged: () {

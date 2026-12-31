@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -14,9 +15,12 @@ class SideBarRoute<T> extends PopupRoute<T> {
     required this.width,
     this.addBottomPadding = true,
     this.addTopPadding = true,
+    this.animationPolicy,
   });
 
   final Widget widget;
+
+  final AnimationPolicy? animationPolicy;
 
   final bool showBarrier;
 
@@ -33,7 +37,22 @@ class SideBarRoute<T> extends PopupRoute<T> {
   bool _barrierSawPointerDown = false;
 
   @override
-  Color? get barrierColor => showBarrier ? Colors.black54 : Colors.transparent;
+  void install() {
+    super.install();
+    animationPolicy?.listenable.addListener(changedInternalState);
+  }
+
+  @override
+  void dispose() {
+    animationPolicy?.listenable.removeListener(changedInternalState);
+    super.dispose();
+  }
+
+  @override
+  Color? get barrierColor =>
+      showBarrier && animationPolicy?.animationsDisabled() != true
+      ? Colors.black54
+      : Colors.transparent;
 
   @override
   bool get barrierDismissible => dismissible;
@@ -82,8 +101,14 @@ class SideBarRoute<T> extends PopupRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
+    final child = Builder(builder: _buildContent);
+    return animationPolicy?.wrap(context, child) ?? child;
+  }
+
+  Widget _buildContent(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
     bool showSideBar = mediaQuery.size.width > width;
+    final eInk = animationPolicy?.animationsDisabled() == true;
 
     Widget body = widget;
 
@@ -116,7 +141,7 @@ class SideBarRoute<T> extends PopupRoute<T> {
     body = Container(
       decoration: BoxDecoration(
         borderRadius: borderRadius,
-        boxShadow: showSideBar
+        boxShadow: !eInk && showSideBar
             ? [
                 BoxShadow(
                   color: colors.shadow.withValues(alpha: 0.18),
@@ -130,7 +155,12 @@ class SideBarRoute<T> extends PopupRoute<T> {
       height: mediaQuery.size.height,
       child: Material(
         color: useSurfaceTintColor
-            ? Color.alphaBlend(colors.surfaceTint.withAlpha(20), colors.surface)
+            ? eInk
+                  ? colors.surfaceContainer
+                  : Color.alphaBlend(
+                      colors.surfaceTint.withAlpha(20),
+                      colors.surface,
+                    )
             : colors.surface,
         shape: RoundedRectangleBorder(
           borderRadius: borderRadius,
@@ -165,7 +195,16 @@ class SideBarRoute<T> extends PopupRoute<T> {
   }
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 300);
+  Duration get transitionDuration =>
+      animationPolicy?.animationsDisabled() == true
+      ? Duration.zero
+      : const Duration(milliseconds: 300);
+
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = transitionDuration;
+    return super.didPop(result);
+  }
 
   @override
   Widget buildTransitions(
@@ -174,6 +213,7 @@ class SideBarRoute<T> extends PopupRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (animationPolicy?.animationsDisabled() == true) return child;
     var offset = Tween<Offset>(
       begin: const Offset(1, 0),
       end: const Offset(0, 0),
@@ -198,7 +238,8 @@ Future<void> showSideBar(
 }) {
   return Navigator.of(context).push(
     SideBarRoute(
-      widget,
+      InheritedTheme.captureAll(context, widget),
+      animationPolicy: AnimationPolicy.maybeOf(context),
       showBarrier: showBarrier,
       useSurfaceTintColor: useSurfaceTintColor,
       dismissible: dismissible,
