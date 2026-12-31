@@ -70,8 +70,7 @@ class RemoteStorageAccounts with ChangeNotifier {
       try {
         return await scheduler.run(send);
       } on RemoteStorageException catch (error) {
-        // This direct RPC has left the scheduler's request zone. Carry its
-        // recorded deadline so the outer status tracker does not defer twice.
+        // 直接调用已离开调度区，传递已记录的截止时间，避免外层重复计入冷却。
         final until = scheduler.cooldownUntil;
         if (!error.isRateLimited || error.retryAt != null || until == null) {
           rethrow;
@@ -86,7 +85,7 @@ class RemoteStorageAccounts with ChangeNotifier {
         );
       }
     }
-    // Never queue a second slot from inside a scheduled range/list operation.
+    // 目录及分段读取已占用调度槽，避免嵌套排队。
     await _networkReadiness!.checkNow();
     scheduler.throwIfCoolingDown();
     return send();

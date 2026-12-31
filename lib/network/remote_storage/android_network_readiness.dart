@@ -15,8 +15,7 @@ enum _Signal {
   unknown,
 }
 
-/// A shared, bounded local check before an Android 115 operation can start.
-/// It never issues a remote probe, refreshes a token or retries a submitted RPC.
+/// Android 的 115 请求共享限时本地检查，不发起探测或重放请求。
 class AndroidNetworkReadiness {
   AndroidNetworkReadiness({
     MethodChannel channel = const MethodChannel('venera/openlist'),
@@ -31,8 +30,7 @@ class AndroidNetworkReadiness {
     _waiting = null;
   });
 
-  /// A scheduled operation may have spent time checking local credentials.
-  /// If its route disappeared, do not sleep inside a reserved scheduler slot.
+  /// 已占用调度槽时只复查一次，避免等待期间阻塞其他请求。
   Future<void> checkNow() => _check(wait: false);
 
   Future<void> _check({required bool wait}) async {
@@ -56,10 +54,15 @@ class AndroidNetworkReadiness {
                 .firstOrNull ??
             _Signal.unknown;
         stable = state?['stableMs'] is int ? state!['stableMs'] as int : 0;
-      } catch (_) {
-        signal = _Signal.unknown;
-        stable = 0;
+      } on PlatformException {
+        return;
+      } on MissingPluginException {
+        return;
+      } on TimeoutException {
+        return;
       }
+      // 系统无法提供状态时沿用原有请求逻辑，明确未就绪时才等待。
+      if (signal == _Signal.unknown) return;
       final ready =
           signal == _Signal.validated && stable >= 350 ||
           signal == _Signal.routed && stable >= 2500;

@@ -7,7 +7,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 
-/** Only local OS signals. No URLs, network identifiers, DNS or HTTP probes. */
+/** 仅返回系统网络状态与稳定时长，不主动发起 DNS 或 HTTP 探测。 */
 internal class OpenListNetworkState(context: Context) {
     private val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private var lastNetwork: Network? = null
@@ -33,8 +33,7 @@ internal class OpenListNetworkState(context: Context) {
                     !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED) -> "suspended"
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> "validated"
                 else -> {
-                    // Some ROMs cannot reach the system validation service. A
-                    // usable default route (including VPN) needs a longer grace.
+                    // 部分系统无法访问验证服务，有可用路由时延长稳定等待时间。
                     val links = connectivity.getLinkProperties(active)
                     if (links != null && links.dnsServers.isNotEmpty() &&
                         (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||

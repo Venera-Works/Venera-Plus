@@ -83,14 +83,7 @@ void main() {
 
   test('local signals require stability and a usable fallback route', () async {
     final gate = AndroidNetworkReadiness(channel: channel);
-    for (final status in [
-      'portal',
-      'offline',
-      'suspended',
-      'unverified',
-      'unknown',
-      'unexpected',
-    ]) {
+    for (final status in ['portal', 'offline', 'suspended', 'unverified']) {
       signal = status;
       await expectLater(gate.checkNow(), offline);
     }
@@ -105,6 +98,21 @@ void main() {
     stable++;
     await gate.checkNow();
   });
+  test('系统无法判断网络状态时沿用原有请求逻辑', () async {
+    final gate = AndroidNetworkReadiness(channel: channel);
+    for (final status in ['unknown', 'unexpected']) {
+      signal = status;
+      await gate.wait();
+      await gate.checkNow();
+    }
+    messenger.setMockMethodCallHandler(channel, (_) async {
+      throw PlatformException(code: 'unavailable');
+    });
+    await gate.wait();
+    messenger.setMockMethodCallHandler(channel, null);
+    await gate.checkNow();
+  });
+
   test('a wake burst shares one bounded check then samples again', () async {
     final gate = AndroidNetworkReadiness(
       channel: channel,

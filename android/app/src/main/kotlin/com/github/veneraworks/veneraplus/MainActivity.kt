@@ -63,7 +63,7 @@ class MainActivity : FlutterFragmentActivity() {
     private val openListNetwork by lazy { OpenListNetworkState(applicationContext) }
 
     override fun onResume() {
-        // Reset before Flutter dispatches resumed work, including background sync.
+        // 在 Flutter 恢复后台同步等任务前重置网络稳定时间。
         openListNetwork.resumed()
         super.onResume()
     }

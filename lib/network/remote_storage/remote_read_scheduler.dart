@@ -250,20 +250,24 @@ class RemoteReadScheduler {
 
   Future<void> _awaitNetwork() async {
     _checkingNetwork = true;
+    final waiting = _queue.toSet();
     try {
       await beforeDispatch!();
     } catch (error, stack) {
-      for (final request in _queue) {
+      // 此次检查超时只影响开始时已排队的请求，后来者重新检查网络。
+      _queue.removeWhere((request) {
+        if (!waiting.contains(request)) return false;
         if (!request.result.isCompleted) {
           request.result.completeError(error, stack);
         }
-      }
-      _queue.clear();
+        return true;
+      });
+      _schedulePump();
+      return;
     } finally {
       _checkingNetwork = false;
     }
-    // Select again after the wait. Cancellations, priority changes, cooldowns
-    // and both start intervals must apply at the actual time of dispatch.
+    // 放行前重新计算取消、优先级、冷却及前后台间隔。
     _pump(networkChecked: true);
   }
 
