@@ -238,6 +238,13 @@ class RemoteLibrary {
 
   static RemoteLibrary? _tryRead(Object? row) {
     if (row is! Map) return null;
+    // Normalizing an empty directory would silently widen it to the root.
+    // Reject the whole malformed row rather than editing a partial path list.
+    final paths = row['directories'];
+    if (paths is List &&
+        paths.any((path) => path is! String || path.trim().isEmpty)) {
+      return null;
+    }
     try {
       return RemoteLibrary.fromJson(row);
     } on FormatException {

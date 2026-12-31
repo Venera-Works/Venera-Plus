@@ -1862,6 +1862,32 @@ void main() {
     },
   );
 
+  test('only explicit root settings can mount the entire drive', () async {
+    const root = RemoteLibrary(
+      id: 'root',
+      sourceKey: 'remote',
+      accountId: 'account',
+      directories: ['/'],
+      name: 'Root',
+    );
+    final invalid = [
+      for (final paths in [
+        [' '],
+        ['', '/Books/'],
+        ['/Books/', 17],
+      ])
+        {...root.toJson(), 'directories': paths},
+    ];
+    appdata.settings[remoteLibrariesSetting] = invalid;
+    expect(storage.mountableLibraries, isEmpty);
+    expect(RemoteComicLibraryRegistry.read(), isEmpty);
+    await storage.saveLibrary(root);
+    expect(storage.mountableLibraries.single.directories, ['/']);
+    expect(RemoteComicLibraryRegistry.read().single.directories, ['/']);
+    await storage.removeLibrary(root.id);
+    expect(appdata.settings[remoteLibrariesSetting], invalid);
+  });
+
   test('an unknown library container is not overwritten by an edit', () async {
     const value = {'newSchema': true};
     appdata.settings[remoteLibrariesSetting] = value;
