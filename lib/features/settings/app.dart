@@ -19,7 +19,6 @@ import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 import 'content_sources_page.dart';
@@ -160,7 +159,7 @@ class _SyncSettingsState extends State<SyncSettings> {
             ? '${'Last synced'.tl}: ${status.formattedLastSyncTime}'
             : 'Not synced yet'.tl;
         return SmoothCustomScrollView(
-          slivers: [
+          slivers: settingsSlivers(context, [
             SliverAppbar(title: Text('Sync'.tl)),
             SettingPartTitle(
               title: 'Cloud Accounts'.tl,
@@ -177,44 +176,39 @@ class _SyncSettingsState extends State<SyncSettings> {
               ),
               trailing: const Icon(Icons.arrow_right),
               onTap: _manageAccounts,
-            ).markSetting(context, SettingEntry.accounts).toSliver(),
+            ).markSetting(context, SettingEntry.accounts),
             SettingPartTitle(
               title: 'Cloud Services'.tl,
               icon: Icons.cloud_sync_outlined,
             ),
             ListTile(
-                  key: const Key('data-sync-entry'),
-                  title: Text(SettingEntry.appDataSync.title),
-                  subtitle: Text(
-                    '${_locationSummary('syncRemoteLocation')}'
-                    '${status.isConfigured ? '\n$mode · $syncStatus' : ''}',
-                  ),
-                  trailing: const Icon(Icons.arrow_right),
-                  onTap: () => showDataSyncSettings(context),
-                )
-                .markSetting(
-                  context,
-                  SettingEntry.appDataSync,
-                  open: () => showDataSyncSettings(
-                    context,
-                    request: SettingSearchScope.of(context),
-                  ),
-                )
-                .toSliver(),
+              key: const Key('data-sync-entry'),
+              title: Text(SettingEntry.appDataSync.title),
+              subtitle: Text(
+                '${_locationSummary('syncRemoteLocation')}'
+                '${status.isConfigured ? '\n$mode · $syncStatus' : ''}',
+              ),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: () => showDataSyncSettings(context),
+            ).markSetting(
+              context,
+              SettingEntry.appDataSync,
+              open: () => showDataSyncSettings(
+                context,
+                request: SettingSearchScope.of(context),
+              ),
+            ),
             ListTile(
-                  key: const Key('comic-backup-entry'),
-                  title: Text(SettingEntry.comicArchiveBackup.title),
-                  subtitle: Text(_locationSummary('backupRemoteLocation')),
-                  trailing: const Icon(Icons.arrow_right),
-                  onTap: () => _showBackupSettings(),
-                )
-                .markSetting(
-                  context,
-                  SettingEntry.comicArchiveBackup,
-                  open: () =>
-                      _showBackupSettings(SettingSearchScope.of(context)),
-                )
-                .toSliver(),
+              key: const Key('comic-backup-entry'),
+              title: Text(SettingEntry.comicArchiveBackup.title),
+              subtitle: Text(_locationSummary('backupRemoteLocation')),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: () => _showBackupSettings(),
+            ).markSetting(
+              context,
+              SettingEntry.comicArchiveBackup,
+              open: () => _showBackupSettings(SettingSearchScope.of(context)),
+            ),
             SettingPartTitle(
               title: 'Progress Tracking'.tl,
               icon: Icons.track_changes_outlined,
@@ -228,7 +222,7 @@ class _SyncSettingsState extends State<SyncSettings> {
               callback: () =>
                   showPopUpWidget(context, const BangumiSettingsPage()),
               actionTitle: 'Set'.tl,
-            ).markSetting(context, SettingEntry.bangumi).toSliver(),
+            ).markSetting(context, SettingEntry.bangumi),
             SettingPartTitle(
               title: 'Local Backup'.tl,
               icon: Icons.save_alt_outlined,
@@ -245,13 +239,13 @@ class _SyncSettingsState extends State<SyncSettings> {
                 controller.close();
               },
               actionTitle: 'Export'.tl,
-            ).markSetting(context, SettingEntry.exportAppData).toSliver(),
+            ).markSetting(context, SettingEntry.exportAppData),
             CallbackSetting(
               title: SettingEntry.importAppData.title,
               callback: _importData,
               actionTitle: 'Import'.tl,
-            ).markSetting(context, SettingEntry.importAppData).toSliver(),
-          ],
+            ).markSetting(context, SettingEntry.importAppData),
+          ]),
         );
       },
     );

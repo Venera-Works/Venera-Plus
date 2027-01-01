@@ -369,8 +369,10 @@ class NaviPaneState extends State<NaviPane>
     return widget.pageBuilder(currentPage);
   }
 
-  Widget buildTop() {
+  Widget buildTop(BuildContext context) {
+    final modern = context.modernTheme != null;
     return Material(
+      color: modern ? context.colorScheme.surface : null,
       child: Container(
         padding: const EdgeInsets.only(left: 16, right: 8),
         height: _kTopBarHeight,
@@ -380,10 +382,12 @@ class NaviPaneState extends State<NaviPane>
             Expanded(
               child: Text(
                 _currentItem.label,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
+                style: modern
+                    ? Theme.of(context).textTheme.titleLarge
+                    : const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -407,10 +411,13 @@ class NaviPaneState extends State<NaviPane>
     );
   }
 
-  Widget buildBottom() {
+  Widget buildBottom(BuildContext context) {
     final footerIndices = _footerIndices;
     final mainIndices = _mainIndices;
     return Material(
+      color: context.modernTheme == null
+          ? null
+          : context.colorScheme.surfaceContainerLow,
       textStyle: Theme.of(context).textTheme.labelSmall,
       elevation: 0,
       child: Container(
@@ -467,6 +474,9 @@ class NaviPaneState extends State<NaviPane>
     );
     final dividerColor = Theme.of(context).colorScheme.outlineVariant;
     return Material(
+      color: context.modernTheme == null
+          ? null
+          : context.colorScheme.surfaceContainerLow,
       child: SizedBox(
         width:
             _kFoldedSideBarWidth +
@@ -557,9 +567,17 @@ class _SideNaviWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final icon = Icon(enabled ? entry.activeIcon : entry.icon);
+    final modern = context.modernTheme;
+    final radius = BorderRadius.circular(modern?.controlRadius ?? 12);
+    final foreground = enabled
+        ? colorScheme.primary
+        : colorScheme.onSurfaceVariant;
+    final icon = Icon(
+      enabled ? entry.activeIcon : entry.icon,
+      color: modern == null ? null : foreground,
+    );
     final item = ClickInkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: radius,
       onTap: onTap,
       child: AnimatedContainer(
         duration: AnimationPolicy.durationOf(
@@ -567,10 +585,10 @@ class _SideNaviWidget extends StatelessWidget {
           const Duration(milliseconds: 180),
         ),
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        constraints: const BoxConstraints(minHeight: 38),
+        constraints: BoxConstraints(minHeight: modern == null ? 38 : 44),
         decoration: BoxDecoration(
           color: enabled ? colorScheme.primaryContainer : null,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: radius,
         ),
         child: showTitle
             ? Row(
@@ -580,6 +598,14 @@ class _SideNaviWidget extends StatelessWidget {
                   Expanded(
                     child: Text(
                       entry.label,
+                      style: modern == null
+                          ? null
+                          : TextStyle(
+                              color: foreground,
+                              fontWeight: enabled
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -697,13 +723,23 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
   Widget buildContent() {
     final value = controller.value;
     final colorScheme = Theme.of(context).colorScheme;
+    final modern = context.modernTheme != null;
+    final height = modern ? 36.0 : 28.0;
+    final selectedColor = modern
+        ? colorScheme.primaryContainer
+        : colorScheme.secondaryContainer;
     final icon = Icon(
       widget.enabled ? widget.entry.activeIcon : widget.entry.icon,
+      color: !modern
+          ? null
+          : widget.enabled
+          ? colorScheme.primary
+          : colorScheme.onSurfaceVariant,
     );
     return Center(
       child: Container(
         width: 64,
-        height: 28,
+        height: height,
         decoration: BoxDecoration(
           borderRadius: const BorderRadius.all(Radius.circular(32)),
           color: isHovering ? colorScheme.surfaceContainer : Colors.transparent,
@@ -711,12 +747,10 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
         child: Center(
           child: Container(
             width: 32 + value * 32,
-            height: 28,
+            height: height,
             decoration: BoxDecoration(
               borderRadius: const BorderRadius.all(Radius.circular(32)),
-              color: value != 0
-                  ? colorScheme.secondaryContainer
-                  : Colors.transparent,
+              color: value != 0 ? selectedColor : Colors.transparent,
             ),
             child: Center(child: icon),
           ),
@@ -903,7 +937,7 @@ class _NaviMainViewState extends State<_NaviMainView> {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        state.buildTop().paddingTop(context.padding.top),
+        state.buildTop(context).paddingTop(context.padding.top),
         Expanded(
           child: MediaQuery.removePadding(
             context: context,
@@ -920,7 +954,7 @@ class _NaviMainViewState extends State<_NaviMainView> {
         AnimatedBuilder(
           animation: state.controller,
           builder: (context, _) => state.controller.value < 2
-              ? state.buildBottom().paddingBottom(context.padding.bottom)
+              ? state.buildBottom(context).paddingBottom(context.padding.bottom)
               : const SizedBox.shrink(),
         ),
       ],

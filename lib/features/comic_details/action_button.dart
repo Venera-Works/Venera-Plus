@@ -35,6 +35,12 @@ class ComicDetailActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = !(isLoading ?? false);
+    final modern = context.modernTheme;
+    final active = isActive == true;
+    final radius = BorderRadius.circular(modern?.controlRadius ?? 18);
+    final foreground = active
+        ? context.colorScheme.onPrimaryContainer
+        : context.colorScheme.onSurfaceVariant;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Semantics(
@@ -48,19 +54,29 @@ class ComicDetailActionButton extends StatelessWidget {
             mouseCursor: enabled
                 ? SystemMouseCursors.click
                 : SystemMouseCursors.basic,
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: radius,
             // Keep the compact outline inside the full-height touch target.
             child: Container(
               margin: const EdgeInsets.symmetric(vertical: 6),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: context.colorScheme.outlineVariant,
-                  width: 0.6,
-                ),
+                borderRadius: radius,
+                color: modern == null
+                    ? null
+                    : active
+                    ? context.colorScheme.primaryContainer
+                    : context.colorScheme.surfaceContainerLow,
+                border: modern != null
+                    ? null
+                    : Border.all(
+                        color: context.colorScheme.outlineVariant,
+                        width: 0.6,
+                      ),
               ),
               child: IconTheme.merge(
-                data: IconThemeData(size: 20, color: iconColor),
+                data: IconThemeData(
+                  size: modern == null ? 20 : 18,
+                  color: modern == null ? iconColor : foreground,
+                ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -72,10 +88,21 @@ class ComicDetailActionButton extends StatelessWidget {
                       )
                     else
                       (isActive ?? false) ? (activeIcon ?? icon) : icon,
-                    const SizedBox(width: 8),
-                    Text(text),
+                    SizedBox(width: modern == null ? 8 : 6),
+                    Text(
+                      text,
+                      style: modern == null
+                          ? null
+                          : TextStyle(
+                              color: foreground,
+                              fontSize: 13,
+                              fontWeight: active
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                            ),
+                    ),
                   ],
-                ).paddingHorizontal(16),
+                ).paddingHorizontal(modern == null ? 16 : 12),
               ),
             ),
           ),

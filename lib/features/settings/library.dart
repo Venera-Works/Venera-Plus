@@ -12,7 +12,6 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 
 import 'setting_components.dart';
 
@@ -64,22 +63,22 @@ class LibrarySettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SmoothCustomScrollView(
-      slivers: [
+      slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('Library'.tl)),
         SettingPartTitle(title: 'Favorites'.tl, icon: Icons.favorite_border),
         SwitchSetting(
           entry: SettingEntry.localFavoritesFirst,
           settingKey: 'localFavoritesFirst',
-        ).toSliver(),
+        ),
         SwitchSetting(
           entry: SettingEntry.autoCloseFavoritePanel,
           settingKey: 'autoCloseFavoritePanel',
-        ).toSliver(),
+        ),
         SelectSetting(
           entry: SettingEntry.newFavoriteAddTo,
           settingKey: 'newFavoriteAddTo',
           optionTranslation: {'start': 'Start'.tl, 'end': 'End'.tl},
-        ).toSliver(),
+        ),
         SelectSetting(
           entry: SettingEntry.moveFavoriteAfterRead,
           settingKey: 'moveFavoriteAfterRead',
@@ -88,7 +87,7 @@ class LibrarySettings extends StatelessWidget {
             'end': 'End'.tl,
             'start': 'Start'.tl,
           },
-        ).toSliver(),
+        ),
         SelectSetting(
           entry: SettingEntry.quickFavorite,
           settingKey: 'quickFavorite',
@@ -99,7 +98,7 @@ class LibrarySettings extends StatelessWidget {
             for (final folder in LocalFavoritesManager().folders)
               folder.name: folder.path,
           },
-        ).toSliver(),
+        ),
         SelectSetting(
           entry: SettingEntry.onClickFavorite,
           settingKey: 'onClickFavorite',
@@ -107,17 +106,15 @@ class LibrarySettings extends StatelessWidget {
             'viewDetail': 'View Detail'.tl,
             'read': 'Read'.tl,
           },
-        ).toSliver(),
+        ),
         ListTile(
-              title: Text(SettingEntry.cleanUnavailableLocalFavorites.title),
-              trailing: FilledButton.tonal(
-                style: actionButtonStyle,
-                onPressed: () => _cleanUnavailableFavorites(context),
-                child: Text('Delete'.tl),
-              ),
-            )
-            .markSetting(context, SettingEntry.cleanUnavailableLocalFavorites)
-            .toSliver(),
+          title: Text(SettingEntry.cleanUnavailableLocalFavorites.title),
+          trailing: FilledButton.tonal(
+            style: actionButtonStyle,
+            onPressed: () => _cleanUnavailableFavorites(context),
+            child: Text('Delete'.tl),
+          ),
+        ).markSetting(context, SettingEntry.cleanUnavailableLocalFavorites),
         SettingPartTitle(title: 'History'.tl, icon: Icons.history),
         SliderSetting(
           entry: SettingEntry.historyRetentionDays,
@@ -155,8 +152,8 @@ class LibrarySettings extends StatelessWidget {
               HistoryManager().clearExpiredHistory(retentionDays);
             }
           },
-        ).toSliver(),
-      ],
+        ),
+      ]),
     );
   }
 }

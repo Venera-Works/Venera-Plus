@@ -220,6 +220,7 @@ class _SearchShortcutsSliverState extends State<SearchShortcutsSliver> {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
 
+    final modern = context.modernTheme != null;
     final authors = shortcuts
         .where((shortcut) => shortcut.isAuthor)
         .toList(growable: false);
@@ -230,7 +231,8 @@ class _SearchShortcutsSliverState extends State<SearchShortcutsSliver> {
       const SizedBox(height: 16),
       ListTile(
         contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.bookmarks_outlined),
+        leading: modern ? null : const Icon(Icons.bookmarks_outlined),
+        titleTextStyle: modern ? Theme.of(context).textTheme.titleMedium : null,
         title: Text('Search shortcuts'.tl),
       ),
       if (authors.isNotEmpty) ...[
@@ -253,7 +255,14 @@ class _SearchShortcutsSliverState extends State<SearchShortcutsSliver> {
   Widget _buildSectionTitle(String title) {
     return Padding(
       padding: const EdgeInsets.only(top: 8, bottom: 4),
-      child: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+      child: Text(
+        title,
+        style: context.modernTheme == null
+            ? const TextStyle(fontWeight: FontWeight.w600)
+            : Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: context.colorScheme.onSurfaceVariant,
+              ),
+      ),
     );
   }
 
@@ -268,6 +277,10 @@ class _SearchShortcutsSliverState extends State<SearchShortcutsSliver> {
 
     return Builder(
       builder: (itemContext) {
+        final modern = itemContext.modernTheme;
+        final text = Theme.of(itemContext).textTheme;
+        final muted = itemContext.colorScheme.onSurfaceVariant;
+
         void showShortcutMenu([Offset? position]) {
           final renderBox = itemContext.findRenderObject() as RenderBox;
           final offset = renderBox.localToGlobal(Offset.zero);
@@ -286,18 +299,29 @@ class _SearchShortcutsSliverState extends State<SearchShortcutsSliver> {
         }
 
         return ClickInkWell(
+          borderRadius: modern == null
+              ? null
+              : BorderRadius.circular(modern.controlRadius),
           onTap: () => openSearchShortcut(itemContext, shortcut),
           onLongPress: () => showShortcutMenu(),
           onSecondaryTapUp: (details) =>
               showShortcutMenu(details.globalPosition),
           child: ListTile(
             contentPadding: EdgeInsets.zero,
+            minLeadingWidth: modern == null ? null : 20,
+            horizontalTitleGap: modern == null ? null : 12,
+            titleTextStyle: modern == null ? null : text.titleSmall,
+            subtitleTextStyle: modern == null
+                ? null
+                : text.bodySmall?.copyWith(color: muted),
             leading: Icon(
               shortcut.isAuthor ? Icons.person_outline : Icons.label_outline,
+              size: modern == null ? null : 20,
+              color: modern == null ? null : muted,
             ),
             title: Text(
               shortcut.value,
-              maxLines: 1,
+              maxLines: modern == null ? 1 : 2,
               overflow: TextOverflow.ellipsis,
             ),
             subtitle: Text(

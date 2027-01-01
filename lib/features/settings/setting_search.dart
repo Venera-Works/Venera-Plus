@@ -44,6 +44,12 @@ enum SettingEntry {
     'Window',
     '老板键 隐藏窗口 快捷键 hotkey',
   ),
+  interfaceStyle(
+    SettingsDestination.appearance,
+    'Interface style',
+    'Theme',
+    '现代 经典 現代 經典 modern classic',
+  ),
   themeMode(
     SettingsDestination.appearance,
     'Theme Mode',
@@ -654,7 +660,7 @@ class _SettingHighlightState extends State<_SettingHighlight> {
     } else {
       request.located = true;
     }
-    // 各设置项均为独立的 SliverToBoxAdapter，首次布局后即可定位屏幕外的条目。
+    // 设置项随页面或分组一起构建，首次布局后即可定位屏幕外的条目。
     await Scrollable.ensureVisible(
       context,
       alignment: 0.45,

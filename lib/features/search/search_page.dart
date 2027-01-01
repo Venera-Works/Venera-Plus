@@ -324,6 +324,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget buildSearchTarget() {
+    final modern = context.modernTheme != null;
     final sources = enabledSearchTargets();
     final chooseSubset = aggregatedSearch && usesAggregateSearchSubset;
     final selected = chooseSubset
@@ -338,11 +339,14 @@ class _SearchPageState extends State<SearchPage> {
           children: [
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.search),
+              leading: modern ? null : const Icon(Icons.search),
+              titleTextStyle: modern
+                  ? Theme.of(context).textTheme.titleMedium
+                  : null,
               title: Text("Search in".tl),
               trailing: IconButton(
                 tooltip: 'Search Sources'.tl,
-                icon: const Icon(Icons.settings),
+                icon: Icon(modern ? Icons.settings_outlined : Icons.settings),
                 onPressed: manageSearchSources,
               ),
             ),
@@ -352,7 +356,11 @@ class _SearchPageState extends State<SearchPage> {
               children: sources.map((e) {
                 if (chooseSubset) {
                   return FilterChip(
-                    label: Text(e.name),
+                    label: Text(
+                      e.name,
+                      maxLines: modern ? 2 : null,
+                      overflow: modern ? TextOverflow.ellipsis : null,
+                    ),
                     selected: selected.contains(e.key),
                     onSelected: (checked) {
                       final keys = aggregateSearchSourceKeys(sources);
@@ -595,11 +603,15 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
 
+    final modern = context.modernTheme != null;
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(
           child: ListTile(
-            leading: const Icon(Icons.hub_outlined),
+            leading: modern ? null : const Icon(Icons.hub_outlined),
+            titleTextStyle: modern
+                ? Theme.of(context).textTheme.titleMedium
+                : null,
             title: Text("Suggestions".tl),
             trailing: Tooltip(
               message: "Clear".tl,
@@ -650,6 +662,9 @@ class SearchOptionWidget extends StatelessWidget {
       children: [
         ListTile(
           contentPadding: EdgeInsets.zero,
+          titleTextStyle: context.modernTheme == null
+              ? null
+              : Theme.of(context).textTheme.titleSmall,
           title: Text(option.label.ts(sourceKey)),
         ),
         if (option.type == 'select')
@@ -760,13 +775,23 @@ class _SearchHistoryState extends State<_SearchHistory> {
     return SliverList(
       delegate: SliverChildBuilderDelegate((context, index) {
         if (index == 0) {
+          final modern = context.modernTheme != null;
           return Padding(
             padding: const EdgeInsets.only(top: 16, bottom: 8),
             child: Row(
               children: [
-                const Icon(Icons.history),
-                const SizedBox(width: 12),
-                Expanded(child: Text('Search History'.tl)),
+                if (!modern) ...[
+                  const Icon(Icons.history),
+                  const SizedBox(width: 12),
+                ],
+                Expanded(
+                  child: Text(
+                    'Search History'.tl,
+                    style: modern
+                        ? Theme.of(context).textTheme.titleMedium
+                        : null,
+                  ),
+                ),
                 IconButton(
                   tooltip: keywordOnly
                       ? 'Switch to detailed search history'.tl
@@ -811,6 +836,12 @@ class _SearchHistoryState extends State<_SearchHistory> {
   }
 
   Widget buildItem(String word, SearchHistoryEntry? entry) {
+    final modern = context.modernTheme;
+    final text = Theme.of(context).textTheme;
+    final colors = context.colorScheme;
+    final detailStyle = text.bodySmall?.copyWith(
+      color: colors.onSurfaceVariant,
+    );
     final source = entry == null ? null : findSearchTarget(entry.sourceKey);
     final sourceName =
         entry?.sourceKey == SearchHistoryEntry.aggregatedSourceKey
@@ -864,6 +895,9 @@ class _SearchHistoryState extends State<_SearchHistory> {
     }
 
     return ClickInkWell(
+      borderRadius: modern == null
+          ? null
+          : BorderRadius.circular(modern.controlRadius),
       onTap: () => entry == null
           ? widget.search(word)
           : unawaited(widget.openHistory(entry)),
@@ -871,18 +905,29 @@ class _SearchHistoryState extends State<_SearchHistory> {
           unawaited(showHistoryMenu(details.globalPosition)),
       child: Row(
         children: [
+          if (modern != null)
+            Icon(Icons.history, size: 20, color: colors.onSurfaceVariant),
           Expanded(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Chip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(word),
-                    labelStyle: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
+                  if (modern != null)
+                    Text(
+                      word,
+                      style: text.titleSmall,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    )
+                  else
+                    Chip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(word),
+                      labelStyle: text.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   if (entry != null) ...[
                     const SizedBox(height: 4),
                     Wrap(
@@ -892,22 +937,27 @@ class _SearchHistoryState extends State<_SearchHistory> {
                       children: [
                         Text(
                           sourceName!,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: context.colorScheme.onSurfaceVariant,
-                              ),
+                          style: modern == null
+                              ? detailStyle
+                              : text.labelMedium?.copyWith(
+                                  color: colors.primary,
+                                ),
                         ),
                         ...labels.map(
                           (label) => Text(
                             label,
-                            style: Theme.of(context).textTheme.bodySmall,
+                            style: modern == null
+                                ? text.bodySmall
+                                : detailStyle,
                           ),
                         ),
                         if (entry.sourceKey !=
                             SearchHistoryEntry.aggregatedSourceKey)
                           Text(
                             'Page @page'.tlParams({'page': entry.page}),
-                            style: Theme.of(context).textTheme.labelMedium,
+                            style: modern == null
+                                ? text.labelMedium
+                                : detailStyle,
                           ),
                       ],
                     ),
@@ -924,6 +974,6 @@ class _SearchHistoryState extends State<_SearchHistory> {
           ),
         ],
       ),
-    ).paddingBottom(8);
+    ).paddingBottom(modern == null ? 8 : 4);
   }
 }

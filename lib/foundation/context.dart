@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 
 import 'app_page_route.dart';
+import 'modern_theme.dart';
+
+export 'modern_theme.dart' show ModernTheme;
 
 void Function(BuildContext context, String message)? _showMessageHandler;
 
@@ -58,6 +61,8 @@ extension Navigation on BuildContext {
   EdgeInsets get viewInsets => MediaQuery.viewInsetsOf(this);
 
   ColorScheme get colorScheme => Theme.of(this).colorScheme;
+
+  ModernTheme? get modernTheme => Theme.of(this).extension<ModernTheme>();
 
   Brightness get brightness => Theme.of(this).brightness;
 

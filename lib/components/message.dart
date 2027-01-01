@@ -104,7 +104,9 @@ class _ToastOverlay extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: Theme.of(context).colorScheme.inverseSurface,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(
+        context.modernTheme?.controlRadius ?? 8,
+      ),
       elevation: AnimationPolicy.disabledOf(context) ? 0 : 2,
       textStyle: ts.withColor(Theme.of(context).colorScheme.onInverseSurface),
       child: IconTheme(
@@ -253,7 +255,7 @@ void showDialogMessage(BuildContext context, String title, String message) {
       content: Text(message).paddingHorizontal(16),
       actions: [
         FilledButton(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           onPressed: context.pop,
           child: Text("OK".tl),
         ),
@@ -285,14 +287,18 @@ Future<void> showConfirmDialog({
             context.pop();
             onConfirm();
           },
-          style: actionButtonStyle.merge(
-            FilledButton.styleFrom(
-              backgroundColor: btnColor,
-              foregroundColor: btnColor == context.colorScheme.error
-                  ? context.colorScheme.onError
-                  : null,
-            ),
-          ),
+          style:
+              (context.modernTheme == null
+                      ? actionButtonStyle
+                      : const ButtonStyle())
+                  .merge(
+                    FilledButton.styleFrom(
+                      backgroundColor: btnColor,
+                      foregroundColor: btnColor == context.colorScheme.error
+                          ? context.colorScheme.onError
+                          : null,
+                    ),
+                  ),
           child: Text(confirmText.tl),
         ),
       ],
@@ -490,6 +496,7 @@ class ContentDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final modern = context.modernTheme != null;
     var content = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -520,23 +527,31 @@ class ContentDialog extends StatelessWidget {
         if (actions.isNotEmpty) ...[
           const SizedBox(height: 16),
           Theme(
-            data: theme.copyWith(
-              filledButtonTheme: FilledButtonThemeData(
-                style:
-                    theme.filledButtonTheme.style?.merge(actionButtonStyle) ??
-                    actionButtonStyle,
-              ),
-              outlinedButtonTheme: OutlinedButtonThemeData(
-                style:
-                    theme.outlinedButtonTheme.style?.merge(actionButtonStyle) ??
-                    actionButtonStyle,
-              ),
-              textButtonTheme: TextButtonThemeData(
-                style:
-                    theme.textButtonTheme.style?.merge(actionButtonStyle) ??
-                    actionButtonStyle,
-              ),
-            ),
+            data: modern
+                ? theme
+                : theme.copyWith(
+                    filledButtonTheme: FilledButtonThemeData(
+                      style:
+                          theme.filledButtonTheme.style?.merge(
+                            actionButtonStyle,
+                          ) ??
+                          actionButtonStyle,
+                    ),
+                    outlinedButtonTheme: OutlinedButtonThemeData(
+                      style:
+                          theme.outlinedButtonTheme.style?.merge(
+                            actionButtonStyle,
+                          ) ??
+                          actionButtonStyle,
+                    ),
+                    textButtonTheme: TextButtonThemeData(
+                      style:
+                          theme.textButtonTheme.style?.merge(
+                            actionButtonStyle,
+                          ) ??
+                          actionButtonStyle,
+                    ),
+                  ),
             child: OverflowBar(
               alignment: MainAxisAlignment.end,
               overflowAlignment: OverflowBarAlignment.end,
@@ -550,14 +565,16 @@ class ContentDialog extends StatelessWidget {
       ],
     );
     return Dialog(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side:
-            AnimationPolicy.disabledOf(context) ||
-                context.brightness == Brightness.dark
-            ? BorderSide(color: context.colorScheme.outlineVariant)
-            : BorderSide.none,
-      ),
+      shape: modern
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side:
+                  AnimationPolicy.disabledOf(context) ||
+                      context.brightness == Brightness.dark
+                  ? BorderSide(color: context.colorScheme.outlineVariant)
+                  : BorderSide.none,
+            ),
       insetPadding: EdgeInsets.symmetric(
         horizontal: context.width < 400 ? 16 : 24,
         vertical: 24,
@@ -570,7 +587,7 @@ class ContentDialog extends StatelessWidget {
       shadowColor: AnimationPolicy.disabledOf(context)
           ? Colors.transparent
           : context.colorScheme.shadow,
-      backgroundColor: context.colorScheme.surface,
+      backgroundColor: modern ? null : context.colorScheme.surface,
       child: IntrinsicWidth(
         child: MediaQuery.removePadding(
           removeTop: true,
@@ -709,7 +726,9 @@ class _InputDialogState extends State<_InputDialog> {
           autofocus: widget.selectInitialValue,
           decoration: InputDecoration(
             hintText: widget.hintText,
-            border: const OutlineInputBorder(),
+            border: context.modernTheme == null
+                ? const OutlineInputBorder()
+                : null,
             errorText: _error,
           ),
         ).paddingHorizontal(12),
@@ -721,7 +740,7 @@ class _InputDialogState extends State<_InputDialog> {
         child: Text(widget.cancelText.tl),
       ),
       FilledButton(
-        style: actionButtonStyle,
+        style: context.modernTheme == null ? actionButtonStyle : null,
         onPressed: _isLoading ? null : _confirm,
         child: ButtonLoadingContent(
           isLoading: _isLoading,
@@ -749,7 +768,7 @@ void showInfoDialog({
         content: Text(content).paddingHorizontal(16).paddingVertical(8),
         actions: [
           FilledButton(
-            style: actionButtonStyle,
+            style: context.modernTheme == null ? actionButtonStyle : null,
             onPressed: context.pop,
             child: Text(confirmText.tl),
           ),

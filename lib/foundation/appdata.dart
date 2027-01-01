@@ -1040,6 +1040,7 @@ class Settings with ChangeNotifier {
     'historyDisplayMode': 'list',
     'historyGalleryColumns': 0, // 自动或固定 2～6 列
     'color': 'system', // red, pink, purple, green, orange, blue
+    'interfaceStyle': 'classic',
     'navigationVisibility': <String, bool>{},
     'settingsNavigationPosition': 'normal',
     'showHistoryNavigationEntry': false,
@@ -1155,7 +1156,11 @@ class Settings with ChangeNotifier {
   };
 
   static dynamic _normalizeDisplayPreference(String key, dynamic value) =>
-      key == 'showChapterDividers' && value is! bool ? true : value;
+      switch (key) {
+        'interfaceStyle' => value == 'modern' ? 'modern' : 'classic',
+        'showChapterDividers' when value is! bool => true,
+        _ => value,
+      };
 
   static void validateValue(String key, Object? value) {
     if (!_defaults.containsKey(key)) {
@@ -1275,9 +1280,10 @@ class Settings with ChangeNotifier {
     if (_data.containsKey('initialPage')) {
       _data['initialPage'] = normalizeStartupPage(_data['initialPage']);
     }
-    const key = 'showChapterDividers';
-    if (_data.containsKey(key)) {
-      _data[key] = _normalizeDisplayPreference(key, _data[key]);
+    for (final key in const ['showChapterDividers', 'interfaceStyle']) {
+      if (_data.containsKey(key)) {
+        _data[key] = _normalizeDisplayPreference(key, _data[key]);
+      }
     }
     notifyListeners();
   }

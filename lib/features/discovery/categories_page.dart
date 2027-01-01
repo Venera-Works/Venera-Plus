@@ -91,9 +91,9 @@ class SourceCategoryViewState extends AutomaticGlobalState<SourceCategoryView>
               if (categoryData.enableRankingPage)
                 buildTag("Ranking".tl, () {
                   context.to(() => RankingPage(categoryKey: categoryData.key));
-                }),
+                }, featured: true),
               for (var buttonData in categoryData.buttons)
-                buildTag(buttonData.label.tl, buttonData.onTap),
+                buildTag(buttonData.label.tl, buttonData.onTap, featured: true),
             ],
           ),
         ),
@@ -109,7 +109,7 @@ class SourceCategoryViewState extends AutomaticGlobalState<SourceCategoryView>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  buildTitleWithRefresh(part.title, () => updater(() {})),
+                  buildTitle(part.title, onRefresh: () => updater(() {})),
                   buildTags(part.categories),
                 ],
               );
@@ -137,32 +137,38 @@ class SourceCategoryViewState extends AutomaticGlobalState<SourceCategoryView>
     );
   }
 
-  Widget buildTitle(String title) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 5, 10),
-      child: Text(
-        title.tl,
-        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
-      ),
-    );
-  }
-
-  Widget buildTitleWithRefresh(String title, void Function() onRefresh) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 5, 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              title.tl,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          IconButton(onPressed: onRefresh, icon: const Icon(Icons.refresh)),
-        ],
-      ),
+  Widget buildTitle(String title, {VoidCallback? onRefresh}) {
+    return Builder(
+      builder: (context) {
+        final modern = context.modernTheme != null;
+        final heading = Text(
+          title.tl,
+          style: modern
+              ? Theme.of(context).textTheme.titleMedium
+              : const TextStyle(fontSize: 20, fontWeight: FontWeight.w500),
+          maxLines: onRefresh == null ? null : (modern ? 2 : 1),
+          overflow: onRefresh == null ? null : TextOverflow.ellipsis,
+        );
+        return Padding(
+          padding: !modern
+              ? const EdgeInsets.fromLTRB(16, 10, 5, 10)
+              : onRefresh == null
+              ? const EdgeInsets.fromLTRB(16, 12, 16, 8)
+              : const EdgeInsets.symmetric(horizontal: 16),
+          child: onRefresh == null
+              ? heading
+              : Row(
+                  children: [
+                    Expanded(child: heading),
+                    IconButton(
+                      tooltip: modern ? 'Refresh'.tl : null,
+                      onPressed: onRefresh,
+                      icon: const Icon(Icons.refresh),
+                    ),
+                  ],
+                ),
+        );
+      },
     );
   }
 
@@ -185,25 +191,59 @@ class SourceCategoryViewState extends AutomaticGlobalState<SourceCategoryView>
     });
   }
 
-  Widget buildTag(String label, VoidCallback onClick) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      child: Builder(
-        builder: (context) {
-          return Material(
-            borderRadius: const BorderRadius.all(Radius.circular(8)),
-            color: context.colorScheme.primaryContainer.toOpacity(0.72),
+  Widget buildTag(String label, VoidCallback onClick, {bool featured = false}) {
+    return Builder(
+      builder: (context) {
+        final modern = context.modernTheme;
+        final colors = context.colorScheme;
+        final radius = BorderRadius.circular(modern?.controlRadius ?? 8);
+        final text = Theme.of(context).textTheme;
+        return Padding(
+          padding: modern == null
+              ? const EdgeInsets.fromLTRB(8, 6, 8, 6)
+              : const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Material(
+            borderRadius: radius,
+            color: modern == null
+                ? colors.primaryContainer.toOpacity(0.72)
+                : featured
+                ? colors.primaryContainer
+                : colors.surfaceContainer,
             child: ClickInkWell(
-              borderRadius: const BorderRadius.all(Radius.circular(8)),
+              borderRadius: radius,
               onTap: onClick,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Text(label),
-              ),
+              child: modern == null
+                  ? Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: Text(label),
+                    )
+                  : Container(
+                      constraints: const BoxConstraints(
+                        minHeight: 44,
+                        minWidth: 48,
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      child: Center(
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: Text(
+                          label,
+                          textAlign: TextAlign.center,
+                          style: featured
+                              ? text.labelLarge?.copyWith(
+                                  color: colors.onPrimaryContainer,
+                                )
+                              : text.bodyMedium,
+                        ),
+                      ),
+                    ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }

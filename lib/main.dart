@@ -29,6 +29,7 @@ import 'foundation/appdata.dart';
 import 'foundation/volume_navigation.dart';
 import 'foundation/context.dart';
 import 'foundation/js_engine.dart';
+import 'foundation/modern_theme.dart' show appInputBorder;
 import 'foundation/startup_timing.dart';
 import 'features/sync/sync.dart';
 
@@ -356,13 +357,15 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         'sans-serif',
       ];
     }
-    final colorScheme = SeedColorScheme.fromSeeds(
+    final modern = ModernTheme.forStyle(appdata.settings['interfaceStyle']);
+    final source = SeedColorScheme.fromSeeds(
       primaryKey: primary,
       secondaryKey: secondary,
       tertiaryKey: tertiary,
       brightness: brightness,
       tones: FlexTones.vividBackground(brightness),
     );
+    final colorScheme = modern?.colorScheme(source) ?? source;
     const clickableStyle = ButtonStyle(
       mouseCursor: WidgetStateMouseCursor.clickable,
     );
@@ -374,7 +377,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             ?.copyWith(fontFamily: font, fontFamilyFallback: fallback),
       ),
     );
-    return ThemeData(
+    final theme = ThemeData(
       colorScheme: colorScheme,
       fontFamily: font,
       fontFamilyFallback: fallback,
@@ -390,21 +393,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           horizontal: 12,
           vertical: 12,
         ),
-        // A stateful default border lets fields opt out with InputBorder.none.
-        border: WidgetStateInputBorder.resolveWith((states) {
-          final focused = states.contains(WidgetState.focused);
-          final color = switch (states) {
-            _ when states.contains(WidgetState.disabled) =>
-              colorScheme.onSurface.withValues(alpha: 0.12),
-            _ when states.contains(WidgetState.error) => colorScheme.error,
-            _ when focused => colorScheme.primary,
-            _ => colorScheme.outlineVariant,
-          };
-          return OutlineInputBorder(
-            borderRadius: const BorderRadius.all(Radius.circular(10)),
-            borderSide: BorderSide(color: color, width: focused ? 2 : 1),
-          );
-        }),
+        border: appInputBorder(colorScheme),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: colorScheme.surfaceContainerHigh,
@@ -442,6 +431,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       ),
       listTileTheme: ListTileThemeData(),
     );
+    return modern?.apply(theme) ?? theme;
   }
 
   @override

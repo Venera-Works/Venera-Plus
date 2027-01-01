@@ -9,7 +9,6 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 import 'navigation_visibility_settings.dart';
 
 class AppearanceSettings extends StatelessWidget {
@@ -17,10 +16,18 @@ class AppearanceSettings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final modern = context.modernTheme != null;
+
     return SmoothCustomScrollView(
-      slivers: [
+      slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('Appearance'.tl)),
         SettingPartTitle(title: "Theme".tl, icon: Icons.palette_outlined),
+        SelectSetting(
+          entry: SettingEntry.interfaceStyle,
+          settingKey: 'interfaceStyle',
+          optionTranslation: {'classic': 'Classic'.tl, 'modern': 'Modern'.tl},
+          onChanged: App.forceRebuild,
+        ),
         SelectSetting(
           entry: SettingEntry.themeMode,
           settingKey: "theme_mode",
@@ -32,7 +39,7 @@ class AppearanceSettings extends StatelessWidget {
           onChanged: () async {
             App.forceRebuild();
           },
-        ).toSliver(),
+        ),
         SelectSetting(
           entry: SettingEntry.themeColor,
           settingKey: "color",
@@ -49,16 +56,13 @@ class AppearanceSettings extends StatelessWidget {
             await App.init();
             App.forceRebuild();
           },
-        ).toSliver(),
+        ),
         ListTile(
-              key: const Key('navigation-visibility-settings'),
-              title: Text(SettingEntry.navigationEntryManagement.title),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () =>
-                  context.to(() => const NavigationVisibilitySettings()),
-            )
-            .markSetting(context, SettingEntry.navigationEntryManagement)
-            .toSliver(),
+          key: const Key('navigation-visibility-settings'),
+          title: Text(SettingEntry.navigationEntryManagement.title),
+          trailing: Icon(modern ? Icons.arrow_right : Icons.chevron_right),
+          onTap: () => context.to(() => const NavigationVisibilitySettings()),
+        ).markSetting(context, SettingEntry.navigationEntryManagement),
         SelectSetting(
           key: const Key('settings-navigation-position'),
           entry: SettingEntry.settingsNavigationPosition,
@@ -67,7 +71,7 @@ class AppearanceSettings extends StatelessWidget {
             SettingsNavigationPosition.normal.name: 'Normal position'.tl,
             SettingsNavigationPosition.bottomLeft.name: 'Bottom left'.tl,
           },
-        ).toSliver(),
+        ),
         ListenableBuilder(
           listenable: appdata.settings,
           builder: (context, _) => ListTile(
@@ -83,7 +87,7 @@ class AppearanceSettings extends StatelessWidget {
               },
             ),
           ),
-        ).markSetting(context, SettingEntry.showHistoryEntry).toSliver(),
+        ).markSetting(context, SettingEntry.showHistoryEntry),
         SettingPartTitle(
           title: 'Comic Cards'.tl,
           icon: Icons.grid_view_outlined,
@@ -92,14 +96,14 @@ class AppearanceSettings extends StatelessWidget {
           entry: SettingEntry.comicDisplayMode,
           settingKey: "comicDisplayMode",
           optionTranslation: {"detailed": "Detailed".tl, "brief": "Brief".tl},
-        ).toSliver(),
+        ),
         SliderSetting(
           entry: SettingEntry.comicTileScale,
           settingsIndex: "comicTileScale",
           interval: 0.05,
           min: 0.5,
           max: 1.5,
-        ).toSliver(),
+        ),
         SelectSetting(
           entry: SettingEntry.comicListDisplayMode,
           settingKey: "comicListDisplayMode",
@@ -107,25 +111,25 @@ class AppearanceSettings extends StatelessWidget {
             "paging": "Paging".tl,
             "Continuous": "Continuous".tl,
           },
-        ).toSliver(),
+        ),
         SettingPartTitle(title: "Status Badges".tl, icon: Icons.badge_outlined),
         SwitchSetting(
           entry: SettingEntry.showFavoriteStatusOnTile,
           settingKey: "showFavoriteStatusOnTile",
-        ).toSliver(),
+        ),
         SwitchSetting(
           entry: SettingEntry.showHistoryStatusOnTile,
           settingKey: "showHistoryStatusOnTile",
-        ).toSliver(),
+        ),
         SwitchSetting(
           entry: SettingEntry.showDetailedReadingProgress,
           settingKey: 'showDetailedReadingProgress',
-        ).toSliver(),
+        ),
         SwitchSetting(
           entry: SettingEntry.showUpdateStatusOnTile,
           settingKey: "showUpdateStatusOnTile",
-        ).toSliver(),
-      ],
+        ),
+      ]),
     );
   }
 }

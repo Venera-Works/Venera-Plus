@@ -33,26 +33,26 @@ class NetworkSettings extends StatelessWidget {
               })
             : 'Off'.tl;
         return SmoothCustomScrollView(
-          slivers: [
+          slivers: settingsSlivers(context, [
             SliverAppbar(title: Text('Network'.tl)),
             PopupWindowSetting(
               entry: SettingEntry.proxy,
               subtitle: proxy,
               builder: () => const _ProxySettingView(),
-            ).toSliver(),
+            ),
             PopupWindowSetting(
               entry: SettingEntry.dnsOverrides,
               subtitle: dns,
               builder: () => const _DNSOverrides(),
-            ).toSliver(),
+            ),
             SwitchSetting(
               entry: SettingEntry.ignoreBadCertificate,
               help:
                   'Skip HTTPS certificate verification. Enable only if needed.'
                       .tl,
               settingKey: 'ignoreBadCertificate',
-            ).toSliver(),
-          ],
+            ),
+          ]),
         );
       },
     );

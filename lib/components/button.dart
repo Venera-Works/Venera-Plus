@@ -243,7 +243,9 @@ class _ButtonState extends State<Button> {
       ButtonType.normal => colors.onSurface,
     };
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(
+        context.modernTheme?.controlRadius ?? 18,
+      ),
       side: widget.type == ButtonType.outlined
           ? BorderSide(color: widget.color ?? colors.outlineVariant)
           : BorderSide.none,

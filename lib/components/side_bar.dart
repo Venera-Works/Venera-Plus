@@ -134,8 +134,11 @@ class SideBarRoute<T> extends PopupRoute<T> {
 
     final sideBarWidth = math.min(width, mediaQuery.size.width);
     final colors = context.colorScheme;
+    final modern = context.modernTheme;
     final borderRadius = showSideBar
-        ? const BorderRadius.horizontal(left: Radius.circular(16))
+        ? BorderRadius.horizontal(
+            left: Radius.circular(modern?.panelRadius ?? 16),
+          )
         : BorderRadius.zero;
 
     body = Container(
@@ -154,7 +157,9 @@ class SideBarRoute<T> extends PopupRoute<T> {
       constraints: BoxConstraints(maxWidth: sideBarWidth),
       height: mediaQuery.size.height,
       child: Material(
-        color: useSurfaceTintColor
+        color: modern != null && !eInk
+            ? colors.surfaceContainerLow
+            : useSurfaceTintColor
             ? eInk
                   ? colors.surfaceContainer
                   : Color.alphaBlend(

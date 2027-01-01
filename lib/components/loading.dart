@@ -475,19 +475,26 @@ class _FiveDotLoadingAnimationState extends State<FiveDotLoadingAnimation>
 
   @override
   Widget build(BuildContext context) {
+    final dotColor = context.modernTheme == null
+        ? null
+        : AnimationPolicy.disabledOf(context)
+        ? context.colorScheme.onSurface
+        : context.colorScheme.primary;
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, child) {
         return SizedBox(
           width: _dotSize * 5 + _padding * 6,
           height: _height,
-          child: Stack(children: List.generate(5, (index) => buildDot(index))),
+          child: Stack(
+            children: List.generate(5, (index) => buildDot(index, dotColor)),
+          ),
         );
       },
     );
   }
 
-  Widget buildDot(int index) {
+  Widget buildDot(int index, Color? dotColor) {
     var value = _controller.value;
     var startValue = index * 0.8;
     return Positioned(
@@ -499,7 +506,7 @@ class _FiveDotLoadingAnimationState extends State<FiveDotLoadingAnimation>
         width: _dotSize,
         height: _dotSize,
         decoration: BoxDecoration(
-          color: _colors[index],
+          color: dotColor ?? _colors[index],
           shape: BoxShape.circle,
         ),
       ),
