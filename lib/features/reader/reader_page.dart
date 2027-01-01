@@ -39,7 +39,7 @@ import 'package:venera_plus/features/remote_library/remote_library.dart'
         epubStartId,
         rootChapterId;
 import 'package:venera_plus/features/reader/scaffold.dart';
-import 'package:venera_plus/features/reader/volume.dart';
+import 'package:venera_plus/foundation/volume_navigation.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
@@ -709,13 +709,6 @@ class ReaderState extends State<Reader>
       unawaited(_resolveInitialReadingProgress(catalog));
     }
     _readingSession = createReadingSessionTracker();
-    if (appdata.settings.getReaderSetting(
-      cid,
-      type.sourceKey,
-      'enableTurnPageByVolumeKey',
-    )) {
-      handleVolumeEvent();
-    }
     setImageCacheSize();
     Future.delayed(const Duration(milliseconds: 200), () {
       LocalFavoritesManager().onRead(cid, type);
@@ -1009,7 +1002,6 @@ class ReaderState extends State<Reader>
     );
     focusNode.dispose();
     unawaited(_systemBars.dispose());
-    stopVolumeEvent();
     PaintingBinding.instance.imageCache.maximumSizeBytes = 100 << 20;
     disposeReaderWindow();
     super.dispose();
@@ -1150,6 +1142,19 @@ class ReaderState extends State<Reader>
     }
     _checkImagesPerPageChange();
     _syncScreenAwake();
+    return ListenableBuilder(
+      listenable: appdata.settings,
+      builder: (context, child) => VolumePageScope(
+        enabled: readerSetting('enableTurnPageByVolumeKey') == true,
+        onPrevious: onUp,
+        onNext: onDown,
+        child: child!,
+      ),
+      child: _readerFocus(),
+    );
+  }
+
+  Widget _readerFocus() {
     return Focus(
       focusNode: focusNode,
       autofocus: true,
@@ -1850,8 +1855,6 @@ abstract mixin class ReaderVolumeListener {
     ReadingNavigationSource source = ReadingNavigationSource.userBackward,
   });
 
-  VolumeListener? volumeListener;
-
   void onDown() {
     if (!toNextPage(source: ReadingNavigationSource.userForward)) {
       toNextChapter(source: ReadingNavigationSource.userForward);
@@ -1864,24 +1867,6 @@ abstract mixin class ReaderVolumeListener {
         toLastPage: true,
         source: ReadingNavigationSource.userBackward,
       );
-    }
-  }
-
-  void handleVolumeEvent() {
-    if (!App.isAndroid) {
-      // Currently only support Android
-      return;
-    }
-    if (volumeListener != null) {
-      volumeListener?.cancel();
-    }
-    volumeListener = VolumeListener(onDown: onDown, onUp: onUp)..listen();
-  }
-
-  void stopVolumeEvent() {
-    if (volumeListener != null) {
-      volumeListener?.cancel();
-      volumeListener = null;
     }
   }
 }

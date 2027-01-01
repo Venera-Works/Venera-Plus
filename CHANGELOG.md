@@ -8,6 +8,7 @@
 
 - **导航**：可在外观设置中隐藏不常用的导航入口，将设置移至左下角，或在主导航中单独显示阅读记录。by [@sanshanhyo](https://github.com/sanshanhyo) in [#18](https://github.com/Venera-Works/Venera-Plus/pull/18)
 - **点击漫画直接阅读**可在「设置 → 阅读」中开启，点击漫画时直接续读，优先使用已完整下载的本地副本。默认关闭。by [@sanshanhyo](https://github.com/sanshanhyo) in [#19](https://github.com/Venera-Works/Venera-Plus/pull/19)
+- **Android 音量键**：可开启界面滚动和长按音量上键返回，阅读器仍使用独立的翻页设置。by [@sanshanhyo](https://github.com/sanshanhyo) in [#21](https://github.com/Venera-Works/Venera-Plus/pull/21)
 - **云端漫画库**可查看失败目录并单独重试。已记录失败子目录时优先重扫对应子树，跳过正常和已移除的根目录。感谢 [@sanshanhyo](https://github.com/sanshanhyo) 的贡献（[#16](https://github.com/Venera-Works/Venera-Plus/pull/16)）。
 - **漫画换源**可一次性带入续读位置和已读章节，支持纯数字和小数话数。无法自动匹配时可手动选章，两边进度不同时可选择保留哪份进度。
 - **应用更新**可在「设置 → 关于」选择 GitHub 或 Gitee 作为下载渠道。启动检查、手动检查、发布说明和安装包下载均使用所选渠道。Gitee 镜像同步主分支、版本标签和发布产物。

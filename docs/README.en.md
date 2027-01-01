@@ -31,6 +31,8 @@ By default, the main navigation shows **Home**, **Library**, **Explore**, and **
 
 The global **Tap comics to read directly** switch under **Settings → Reader** is off by default. Turn it on to resume reading from a comic card, using a fully downloaded local copy when available. This overrides **Settings → Library → Favorite tap action** until you turn the switch off.
 
+On Android, enable **Scroll interface with volume keys** under **Settings → Reader** to scroll the current page. You can then enable **Hold Volume Up to go back**. Both options are off by default. In the reader, **Turn page by volume keys** works independently. When it is off, the keys adjust the system volume.
+
 Enable **E-Ink display** under **Settings → Reader** for a grayscale interface and fewer animations in navigation, dialogs, and the reader toolbar. Comic images retain their original colors. Page flashes apply only in gallery modes.
 
 Under **Settings → About**, **Check for updates on startup** is on by default. Upgrades preserve your saved preference. Choose an update channel (Stable or Beta) and a download channel (GitHub by default, or Gitee) independently. Startup and manual checks, release notes and downloads all use the selected download channel. If the mirror is behind or unavailable, switch channels and check again. The app asks before downloading or installing updates.

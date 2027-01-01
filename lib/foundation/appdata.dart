@@ -1109,6 +1109,8 @@ class Settings with ChangeNotifier {
     'dataVersion': 0,
     'quickFavorite': null,
     'enableTurnPageByVolumeKey': true,
+    'interfaceVolumeKeys': false,
+    'volumeUpLongPressBack': false,
     'enableClockAndBatteryInfoInReader': true,
     'quickCollectImage': 'No', // No, DoubleTap, Swipe
     'authorizationRequired': false,

@@ -51,6 +51,8 @@ const appdataDefaultDisabledSyncFields = <String>{
   'backupWebdavPath',
   'disableSyncFields',
   'deviceId',
+  'interfaceVolumeKeys',
+  'volumeUpLongPressBack',
   'deviceSpecificSettings',
   'lastSyncTime',
   appdataPendingOpenListAccountsKey,
