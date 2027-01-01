@@ -292,7 +292,11 @@ class AppUpdateService {
       _checkCanceled(cancelToken);
       return await partial.rename(file.path);
     } catch (_) {
-      if (await partial.exists()) await partial.delete();
+      try {
+        if (await partial.exists()) await partial.delete();
+      } catch (error, stack) {
+        Log.error('App Update', '清理更新包临时文件失败：$error', stack);
+      }
       rethrow;
     }
   }
