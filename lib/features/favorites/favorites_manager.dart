@@ -1097,6 +1097,55 @@ class LocalFavoritesManager with ChangeNotifier {
     return true;
   }
 
+  /// 只在事务提交后更新缓存和通知页面，已收藏的作品保留原来的资料和位置。
+  void batchAddFavorites(String folder, Iterable<FavoriteItem> comics) {
+    if (!existsFolder(folder)) throw Exception('Folder does not exist');
+    final table = quoteSqlIdentifier(folder);
+    final append = appdata.settings['newFavoriteAddTo'] == 'end';
+    var order = append ? maxValue(folder) : minValue(folder);
+    final inserted = <(String, int)>[];
+    _db.execute('BEGIN TRANSACTION');
+    try {
+      final statement = _db.prepare('''
+        INSERT OR IGNORE INTO $table
+          (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''');
+      try {
+        for (final comic in comics) {
+          final next = order + (append ? 1 : -1);
+          statement.execute([
+            comic.id,
+            comic.name,
+            comic.author,
+            comic.type.value,
+            comic.tags.join(','),
+            comic.coverPath,
+            comic.time,
+            _translateTags(comic.tags),
+            next,
+          ]);
+          if (_db.updatedRows == 0) continue;
+          order = next;
+          inserted.add((comic.id, comic.type.value));
+        }
+      } finally {
+        statement.close();
+      }
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+    if (inserted.isEmpty) return;
+    _generation++;
+    counts[folder] = count(folder);
+    for (final key in inserted) {
+      _hashedIds[key] = (_hashedIds[key] ?? 0) + 1;
+    }
+    notifyListeners();
+  }
+
   void moveFavorite(
     String sourceFolder,
     String targetFolder,

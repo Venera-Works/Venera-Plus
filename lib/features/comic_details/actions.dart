@@ -753,12 +753,14 @@ abstract mixin class ComicPageActions {
     final source = comicSource;
     if (source == null) return;
     final pageContext = context;
-    if (isRemoteLibraryComic) {
+    final task = LocalManager().downloadFor(comic.id, comic.comicType);
+    if (isRemoteLibraryComic ||
+        task is ImagesDownloadTask && task.canAppendChapters) {
       await downloadComicChapters(App.rootContext, comic);
       if (pageContext.mounted) update();
       return;
     }
-    if (LocalManager().isDownloading(comic.id, comic.comicType)) {
+    if (task != null) {
       App.rootContext.showMessage(message: "The comic is downloading".tl);
       return;
     }
@@ -910,6 +912,15 @@ abstract mixin class ComicPageActions {
                             message: (res.errorMessage ?? "Error").tl,
                           );
                         } else {
+                          if (LocalManager().isDownloading(
+                            comic.id,
+                            comic.comicType,
+                          )) {
+                            context.showMessage(
+                              message: "The comic is downloading".tl,
+                            );
+                            return;
+                          }
                           LocalManager().addTask(
                             ArchiveDownloadTask(res.data, comic),
                           );

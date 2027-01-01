@@ -7,6 +7,7 @@ import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/reader/brightness.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -32,6 +33,16 @@ class ReaderSettings extends StatefulWidget {
 class _ReaderSettingsState extends State<ReaderSettings> {
   @override
   Widget build(BuildContext context) {
+    void openImageProcessing() {
+      final request = SettingSearchScope.of(context);
+      context.to(
+        () => SettingSearchScope(
+          request: request,
+          child: const _CustomImageProcessing(),
+        ),
+      );
+    }
+
     final comicId = widget.comicId;
     final sourceKey = widget.comicSource;
     final key = "$comicId@$sourceKey";
@@ -127,7 +138,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             slivers: [
               SettingPartTitle(title: 'Scope'.tl, icon: Icons.devices_outlined),
               SwitchListTile(
-                title: Text("Enable device specific settings".tl),
+                title: Text(SettingEntry.deviceSettings.title),
                 value: useDeviceSpecificSettings,
                 onChanged: (b) {
                   setState(() {
@@ -135,7 +146,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                   });
                   appdata.saveData();
                 },
-              ).toSliver(),
+              ).markSetting(context, SettingEntry.deviceSettings).toSliver(),
               if (useDeviceSpecificSettings)
                 Center(
                   child: TextButton(
@@ -155,7 +166,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           ),
         SettingPartTitle(title: 'Layout'.tl, icon: Icons.menu_book_outlined),
         SelectSetting(
-          title: "Reading mode".tl,
+          entry: SettingEntry.readerMode,
           settingKey: "readerMode",
           optionTranslation: {
             if (useComicReaderMode) 'default': 'Follow default'.tl,
@@ -178,7 +189,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         SliverAnimatedVisibility(
           visible: isGalleryMode,
           child: SliderSetting(
-            title: 'Landscape images per screen'.tl,
+            entry: SettingEntry.readerScreenPicNumberForLandscape,
             settingsIndex: "readerScreenPicNumberForLandscape",
             interval: 1,
             min: 1,
@@ -195,7 +206,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         SliverAnimatedVisibility(
           visible: isGalleryMode,
           child: SliderSetting(
-            title: 'Portrait images per screen'.tl,
+            entry: SettingEntry.readerScreenPicNumberForPortrait,
             settingsIndex: "readerScreenPicNumberForPortrait",
             interval: 1,
             min: 1,
@@ -215,7 +226,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
               (settingValue('readerScreenPicNumberForLandscape') > 1 ||
                   settingValue('readerScreenPicNumberForPortrait') > 1),
           child: SwitchSetting(
-            title: 'Single image on first page'.tl,
+            entry: SettingEntry.showSingleImageOnFirstPage,
             settingKey: "showSingleImageOnFirstPage",
             onChanged: () {
               widget.onChanged?.call("showSingleImageOnFirstPage");
@@ -226,7 +237,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           ),
         ),
         SwitchSetting(
-          title: 'Split dual pages'.tl,
+          entry: SettingEntry.splitDualPage,
           help:
               'Splits dual pages into separate pages in Gallery single-image mode and vertical flow modes. Does not split when displaying multiple images per screen.'
                   .tl,
@@ -242,7 +253,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         SliverAnimatedVisibility(
           visible: settingValue('splitDualPage') == true,
           child: SwitchSetting(
-            title: 'Swap split dual page order'.tl,
+            entry: SettingEntry.splitDualPageInvert,
             help:
                 'Turn this on when the split page order does not match the reading direction'
                     .tl,
@@ -256,7 +267,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           ),
         ),
         SwitchSetting(
-          title: 'Limit image width'.tl,
+          entry: SettingEntry.limitImageWidth,
           help: 'Only applies to Continuous (Top to Bottom) mode'.tl,
           settingKey: 'limitImageWidth',
           onChanged: () {
@@ -269,7 +280,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         SliverAnimatedVisibility(
           visible: isVerticalFlowMode,
           child: SliderSetting(
-            title: 'Side margins (each side)'.tl,
+            entry: SettingEntry.readerSideMargin,
             settingsIndex: 'readerSideMargin',
             interval: 1,
             min: 0,
@@ -290,7 +301,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             return SliverMainAxisGroup(
               slivers: [
                 SwitchSetting(
-                  title: "Tap to turn Pages".tl,
+                  entry: SettingEntry.enableTapToTurnPages,
                   settingKey: "enableTapToTurnPages",
                   onChanged: () =>
                       widget.onChanged?.call('enableTapToTurnPages'),
@@ -299,7 +310,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                   useDeviceSettings: useDeviceSpecificSettings,
                 ).toSliver(),
                 SwitchSetting(
-                  title: "Reverse tap to turn Pages".tl,
+                  entry: SettingEntry.reverseTapToTurnPages,
                   settingKey: "reverseTapToTurnPages",
                   enabled: tapToTurnPages && !oneHandedMode,
                   onChanged: () =>
@@ -309,7 +320,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                   useDeviceSettings: useDeviceSpecificSettings,
                 ).toSliver(),
                 SwitchSetting(
-                  title: "One-handed mode".tl,
+                  entry: SettingEntry.oneHandedMode,
                   help:
                       'Tap the edges to go to the next page. Tap the center to toggle the toolbar.'
                           .tl,
@@ -326,11 +337,11 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         ),
         if (comicId == null)
           SwitchSetting(
-            title: 'Tap comics to read directly'.tl,
+            entry: SettingEntry.directOpenComic,
             settingKey: 'directOpenComic',
           ).toSliver(),
         SwitchSetting(
-          title: "Page animation".tl,
+          entry: SettingEntry.enablePageAnimation,
           settingKey: "enablePageAnimation",
           onChanged: () {
             widget.onChanged?.call("enablePageAnimation");
@@ -340,7 +351,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SwitchSetting(
-          title: 'Double tap to zoom'.tl,
+          entry: SettingEntry.enableDoubleTapToZoom,
           settingKey: 'enableDoubleTapToZoom',
           onChanged: () {
             setState(() {});
@@ -352,19 +363,19 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         ).toSliver(),
         if (App.isAndroid && widget.comicId == null) ...[
           SwitchSetting(
-            title: 'Scroll interface with volume keys'.tl,
+            entry: SettingEntry.interfaceVolumeKeys,
             settingKey: 'interfaceVolumeKeys',
             onChangedImmediately: () => setState(() {}),
           ).toSliver(),
           if (appdata.settings['interfaceVolumeKeys'] == true)
             SwitchSetting(
-              title: 'Hold Volume Up to go back'.tl,
+              entry: SettingEntry.volumeUpLongPressBack,
               settingKey: 'volumeUpLongPressBack',
             ).toSliver(),
         ],
         if (App.isAndroid)
           SwitchSetting(
-            title: 'Turn page by volume keys'.tl,
+            entry: SettingEntry.enableTurnPageByVolumeKey,
             settingKey: 'enableTurnPageByVolumeKey',
             onChanged: () {
               widget.onChanged?.call('enableTurnPageByVolumeKey');
@@ -376,7 +387,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         SliverAnimatedVisibility(
           visible: isContinuousMode,
           child: SliderSetting(
-            title: "Mouse scroll speed".tl,
+            entry: SettingEntry.readerScrollSpeed,
             settingsIndex: "readerScrollSpeed",
             interval: 0.1,
             min: 0.5,
@@ -394,7 +405,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           icon: Icons.play_circle_outline,
         ),
         SliderSetting(
-          title: "Auto page turning interval".tl,
+          entry: SettingEntry.autoPageTurningInterval,
           settingsIndex: "autoPageTurningInterval",
           interval: 1,
           min: 1,
@@ -410,7 +421,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SwitchSetting(
-          title: 'Skip unavailable images during automatic reading'.tl,
+          entry: SettingEntry.autoReadingSkipUnavailableImages,
           settingKey: 'autoReadingSkipUnavailableImages',
           onChanged: () {
             setState(() {});
@@ -422,7 +433,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         ).toSliver(),
         if (settingValue('autoReadingSkipUnavailableImages') == true)
           SliderSetting(
-            title: 'Unavailable image wait time'.tl,
+            entry: SettingEntry.autoReadingImageWaitSeconds,
             settingsIndex: 'autoReadingImageWaitSeconds',
             interval: 1,
             min: 1,
@@ -437,7 +448,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           ).toSliver(),
         if (App.isMobile)
           SwitchSetting(
-            title: 'Keep screen on during automatic reading'.tl,
+            entry: SettingEntry.autoReadingKeepScreenOn,
             settingKey: 'autoReadingKeepScreenOn',
             onChanged: () => widget.onChanged?.call('autoReadingKeepScreenOn'),
             comicId: isEnabledSpecificSettings ? widget.comicId : null,
@@ -446,7 +457,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           ).toSliver(),
         SettingPartTitle(title: 'Display'.tl, icon: Icons.monitor_outlined),
         SwitchSetting(
-          title: "Show Page Number".tl,
+          entry: SettingEntry.showPageNumberInReader,
           settingKey: "showPageNumberInReader",
           onChanged: () {
             widget.onChanged?.call("showPageNumberInReader");
@@ -456,7 +467,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SwitchSetting(
-          title: "Display time & battery info in reader".tl,
+          entry: SettingEntry.enableClockAndBatteryInfoInReader,
           settingKey: "enableClockAndBatteryInfoInReader",
           onChanged: () {
             widget.onChanged?.call("enableClockAndBatteryInfoInReader");
@@ -466,7 +477,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SwitchSetting(
-          title: "Show system status bar".tl,
+          entry: SettingEntry.showSystemStatusBar,
           settingKey: "showSystemStatusBar",
           onChangedImmediately: () {
             widget.onChanged?.call("showSystemStatusBar");
@@ -476,7 +487,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SwitchSetting(
-          title: 'Show image pixel dimensions'.tl,
+          entry: SettingEntry.showImagePixelDimensions,
           settingKey: 'showImagePixelDimensions',
           onChanged: () => widget.onChanged?.call('showImagePixelDimensions'),
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
@@ -510,9 +521,9 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           onBrightnessChangeEnd: (_) {
             appdata.saveData();
           },
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.readerBrightness).toSliver(),
         SwitchSetting(
-          title: "E-Ink display".tl,
+          entry: SettingEntry.eInkRefreshEnabled,
           help:
               "Use a grayscale interface and reduce animations. Page flashes apply only in gallery modes."
                   .tl,
@@ -530,7 +541,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           child: Column(
             children: [
               SliderSetting(
-                title: "Refresh flash duration".tl,
+                entry: SettingEntry.eInkRefreshDuration,
                 settingsIndex: "eInkRefreshDuration",
                 interval: 100,
                 min: 100,
@@ -546,7 +557,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                 useDeviceSettings: useDeviceSpecificSettings,
               ),
               SliderSetting(
-                title: "Refresh interval".tl,
+                entry: SettingEntry.eInkRefreshInterval,
                 settingsIndex: "eInkRefreshInterval",
                 interval: 1,
                 min: 1,
@@ -562,7 +573,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                 useDeviceSettings: useDeviceSpecificSettings,
               ),
               SelectSetting(
-                title: "Refresh flash style".tl,
+                entry: SettingEntry.eInkRefreshStyle,
                 settingKey: "eInkRefreshStyle",
                 optionTranslation: {
                   "black": "Black".tl,
@@ -583,7 +594,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         ),
         SettingPartTitle(title: 'Chapters'.tl, icon: Icons.comment_outlined),
         SwitchSetting(
-          title: 'Show chapter dividers'.tl,
+          entry: SettingEntry.showChapterDividers,
           settingKey: 'showChapterDividers',
           comicId: isEnabledSpecificSettings ? comicId : null,
           comicSource: isEnabledSpecificSettings ? sourceKey : null,
@@ -591,14 +602,14 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         ).toSliver(),
         if (comicId == null)
           SwitchSetting(
-            title: "Reverse default chapter order".tl,
+            entry: SettingEntry.reverseChapterOrder,
             settingKey: "reverseChapterOrder",
             onChanged: () {
               widget.onChanged?.call("reverseChapterOrder");
             },
           ).toSliver(),
         SwitchSetting(
-          title: "Show Chapter Comments".tl,
+          entry: SettingEntry.showChapterComments,
           settingKey: "showChapterComments",
           onChanged: () {
             if (settingValue('showChapterComments') != true) {
@@ -622,7 +633,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
               isHorizontalGalleryMode &&
               settingValue('showChapterComments') == true,
           child: SwitchSetting(
-            title: "Show Comments at Chapter End".tl,
+            entry: SettingEntry.showChapterCommentsAtEnd,
             settingKey: "showChapterCommentsAtEnd",
             onChanged: () {
               widget.onChanged?.call("showChapterCommentsAtEnd");
@@ -634,7 +645,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         ),
         SettingPartTitle(title: 'Image'.tl, icon: Icons.image_outlined),
         SliderSetting(
-          title: "Number of images preloaded".tl,
+          entry: SettingEntry.preloadImageCount,
           settingsIndex: "preloadImageCount",
           interval: 1,
           min: 1,
@@ -644,10 +655,16 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         CallbackSetting(
-          title: "Custom Image Processing".tl,
-          callback: () => context.to(() => _CustomImageProcessing()),
-          actionTitle: "Edit".tl,
-        ).toSliver(),
+              title: SettingEntry.customImageProcessing.title,
+              callback: openImageProcessing,
+              actionTitle: "Edit".tl,
+            )
+            .markSetting(
+              context,
+              SettingEntry.customImageProcessing,
+              open: openImageProcessing,
+            )
+            .toSliver(),
       ],
     );
   }
@@ -709,7 +726,7 @@ class __CustomImageProcessingState extends State<_CustomImageProcessing> {
       body: Column(
         children: [
           SwitchSetting(
-            title: "Enable".tl,
+            entry: SettingEntry.enableCustomImageProcessing,
             settingKey: "enableCustomImageProcessing",
           ),
           Expanded(

@@ -14,8 +14,9 @@ import '../local_comic_volume_work.dart';
 
 /// 各导出格式使用阅读器的章节顺序和正文页标识。
 Future<List<({String title, List<String> pages})>> localComicExportChapters(
-  LocalComic comic,
-) async {
+  LocalComic comic, {
+  void Function()? checkStop,
+}) async {
   if (comic.isIncomplete) {
     throw StateError('Retry missing images before exporting this comic.'.tl);
   }
@@ -33,19 +34,18 @@ Future<List<({String title, List<String> pages})>> localComicExportChapters(
               chapter.key: '${chapter.value} ($edition)',
         }
       : chapters.allChapters;
-  return [
-    for (final chapter in titles.entries)
-      if ((comic.isVolumeWork && comic.cloudOriginal == null) ||
-          downloaded.contains(chapter.key))
-        (
-          title: chapter.value,
-          pages: await manager.getImages(
-            comic.id,
-            comic.comicType,
-            chapter.key,
-          ),
-        ),
-  ];
+  final result = <({String title, List<String> pages})>[];
+  for (final chapter in titles.entries) {
+    if ((comic.isVolumeWork && comic.cloudOriginal == null) ||
+        downloaded.contains(chapter.key)) {
+      checkStop?.call();
+      result.add((
+        title: chapter.value,
+        pages: await manager.getImages(comic.id, comic.comicType, chapter.key),
+      ));
+    }
+  }
+  return result;
 }
 
 /// 漫画导出元信息

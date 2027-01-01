@@ -47,7 +47,7 @@ class SearchResultPage extends StatefulWidget {
 
 class _SearchResultPageState extends State<SearchResultPage> {
   late SearchBarController controller;
-  late String sourceKey;
+  String get sourceKey => widget.sourceKey;
   late List<String> options;
   late String text;
   late String _query;
@@ -113,8 +113,9 @@ class _SearchResultPageState extends State<SearchResultPage> {
   }
 
   void _visiblePage(SearchHistoryEntry entry, int revision, int page) {
-    if (!mounted || revision != _revision) return;
+    if (!mounted || revision != _revision || page == _initialPage) return;
     _initialPage = page;
+    if (ModalRoute.isCurrentOf(context) == false) return;
     _pendingHistory = entry.copyWith(page: page);
     _historyTimer?.cancel();
     _historyTimer = Timer(const Duration(milliseconds: 350), _flushHistory);
@@ -222,7 +223,6 @@ class _SearchResultPageState extends State<SearchResultPage> {
   @override
   void initState() {
     super.initState();
-    sourceKey = widget.sourceKey;
     text = widget.historyEntry?.keyword ?? widget.text;
     _query = _applyConfiguredLanguageFilter(text);
     controller = SearchBarController(currentText: text, onSearch: search);
@@ -299,7 +299,9 @@ class _SearchResultPageState extends State<SearchResultPage> {
                 suggestionsController.remove();
               }
             : null,
-        onAddSelectionToFavorites: canSelect ? addFavoriteSelection : null,
+        onAddSelectionToFavorites: canSelect
+            ? (resolve) => addFavoriteSelection(resolve, batch: true)
+            : null,
         onTap: onComicTap != null
             ? (comic, _) => onComicTap(comic)
             : source.key == localSearchTargetKey
@@ -309,9 +311,10 @@ class _SearchResultPageState extends State<SearchResultPage> {
         key: _listKey,
         initialPage: _initialPage,
         preserveScrollPosition: data.changeListenable != null,
-        onVisiblePageChanged: entry == null
-            ? null
-            : (page) => _visiblePage(entry, revision, page),
+        // 空关键词也需要保留连续模式下各页的边界，供区间选择定位。
+        onVisiblePageChanged: (page) {
+          if (entry != null) _visiblePage(entry, revision, page);
+        },
         errorLeading: AppSearchBar(
           controller: controller,
           action: buildAction(),
@@ -365,18 +368,30 @@ class _SearchResultPageState extends State<SearchResultPage> {
         return;
       }
 
-      _listKey.currentState?.cancelPendingLoads();
       _flushHistory();
+      final keyword = hadSource ? controller.text : text;
+      if (nextSourceKey != sourceKey) {
+        _searchFocusNode.unfocus();
+        controller.text = text;
+        controller.currentText = text;
+        await context.to<void>(
+          () => SearchResultPage(
+            text: keyword,
+            sourceKey: nextSourceKey,
+            options: nextOptions,
+            onComicTap: widget.onComicTap,
+          ),
+        );
+        return;
+      }
+      _listKey.currentState?.cancelPendingLoads();
       setState(() {
         _listKey = GlobalKey<ComicListState>();
-        sourceKey = nextSourceKey;
         options = nextOptions;
-        if (hadSource) text = controller.text;
+        text = keyword;
         _query = _applyConfiguredLanguageFilter(text);
         controller.currentText = text;
-        suggestionsController = _SuggestionsController(controller, sourceKey);
         validateOptions();
-        _listenForContentChanges(_target?.searchPageData);
         _initialPage = 1;
         _revision++;
       });

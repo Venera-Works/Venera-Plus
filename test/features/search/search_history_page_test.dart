@@ -303,110 +303,152 @@ void main() {
     },
   );
 
-  testSearchPage(
-    'paging selection collects visible comics once into a subfolder',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(320, 720));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      final previousManager = LocalFavoritesManager.cache;
-      LocalFavoritesManager.cache = null;
-      final manager = LocalFavoritesManager();
-      addTearDown(() async {
-        await manager.waitForPendingReads();
-        manager.close();
-        LocalFavoritesManager.cache = previousManager;
-      });
-      await runWidgetIo(tester, manager.init);
-      manager.createFolder('Parent folder');
-      final parentId = manager.getFolderId('Parent folder')!;
-      final subfolder = manager.createSubfolder('Search results', parentId);
+  testSearchPage('分页多选保留跨页勾选，屏蔽项不入选，同一漫画只收藏一次', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final previousManager = LocalFavoritesManager.cache;
+    LocalFavoritesManager.cache = null;
+    final manager = LocalFavoritesManager();
+    addTearDown(() async {
+      await manager.waitForPendingReads();
+      manager.close();
+      LocalFavoritesManager.cache = previousManager;
+    });
+    await runWidgetIo(tester, manager.init);
+    manager.createFolder('Parent folder');
+    final parentId = manager.getFolderId('Parent folder')!;
+    final subfolder = manager.createSubfolder('Search results', parentId);
 
-      install(
-        'alpha',
-        SearchPageData(const [], (word, page, options) async {
-          return Res(_comics('alpha', page, count: 3), subData: 2);
-        }, null),
-      );
-      manager.addComic(
-        subfolder,
-        FavoriteItem(
-          id: '1-0',
-          name: 'Already saved',
-          coverPath: '',
-          author: '',
-          type: ComicType.fromKey('alpha'),
-          tags: const [],
+    install(
+      'alpha',
+      SearchPageData(const [], (word, page, options) async {
+        final comics = _comics('alpha', page, count: 3);
+        if (page == 2) comics.add(_comics('alpha', 1, count: 1).single);
+        return Res(comics, subData: 2);
+      }, null),
+    );
+    manager.addComic(
+      subfolder,
+      FavoriteItem(
+        id: '1-0',
+        name: 'Already saved',
+        coverPath: '',
+        author: '',
+        type: ComicType.fromKey('alpha'),
+        tags: const [],
+      ),
+    );
+    appdata.settings['blockedWords'] = ['comic 1'];
+    await mount(
+      tester,
+      const SearchResultPage(text: 'original', sourceKey: 'alpha'),
+    );
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'original draft');
+    await tester.tap(find.byTooltip('Multi-Select'));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Selected 2 comics'), findsOneWidget);
+    expect(find.text('alpha page 1 comic 1'), findsNothing);
+    expect(
+      find.ancestor(
+        of: find.text('alpha page 1 comic 0'),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Semantics && widget.properties.selected == true,
         ),
-      );
-      appdata.settings['blockedWords'] = ['comic 1'];
-      await mount(
-        tester,
-        const SearchResultPage(text: 'original', sourceKey: 'alpha'),
-      );
-      final field = find.byType(TextField);
-      await tester.enterText(field, 'original draft');
-      await tester.tap(find.byTooltip('Multi-Select'));
-      await tester.pumpAndSettle();
-      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.pumpAndSettle();
-      expect(find.text('Selected 2 comics'), findsOneWidget);
-      expect(find.text('alpha page 1 comic 1'), findsNothing);
-      expect(
-        find.ancestor(
-          of: find.text('alpha page 1 comic 0'),
-          matching: find.byWidgetPredicate(
-            (widget) =>
-                widget is Semantics && widget.properties.selected == true,
-          ),
-        ),
-        findsOneWidget,
-      );
+      ),
+      findsOneWidget,
+    );
 
-      for (var attempt = 0; attempt < 2; attempt++) {
-        await tester.tap(find.byTooltip('Add to local favorites'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Parent folder / Search results'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
-        await tester.pumpAndSettle();
-      }
-      expect(manager.getFolderComics('Parent folder'), isEmpty);
-      final saved = manager.getFolderComics(subfolder);
-      expect(saved.map((comic) => comic.id), unorderedEquals(['1-0', '1-2']));
-      expect(
-        saved.singleWhere((comic) => comic.id == '1-0').name,
-        'Already saved',
-      );
+    for (var attempt = 0; attempt < 2; attempt++) {
+      await tester.tap(find.byTooltip('Add to local favorites'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Parent folder / Search results'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+      await tester.pumpAndSettle();
+    }
+    expect(manager.getFolderComics('Parent folder'), isEmpty);
+    final saved = manager.getFolderComics(subfolder);
+    expect(saved.map((comic) => comic.id), unorderedEquals(['1-0', '1-2']));
+    expect(
+      saved.singleWhere((comic) => comic.id == '1-0').name,
+      'Already saved',
+    );
 
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'original draft');
+    await tester.tap(find.byTooltip('Multi-Select'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Select All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await _frames(tester);
+    expect(find.byTooltip('Exit Multi-Select'), findsOneWidget);
+    expect(find.text('Selected 2 comics'), findsOneWidget);
+    expect(find.text('alpha page 2 comic 0'), findsOneWidget);
+    await tester.tap(find.byTooltip('Select All'));
+    await tester.pumpAndSettle();
+    expect(find.text('Selected 4 comics'), findsOneWidget);
+    expect(find.text('alpha page 2 comic 1'), findsNothing);
+    await tester.tap(find.byTooltip('Add to local favorites'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Parent folder / Search results'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+    await tester.pumpAndSettle();
+    expect(
+      manager.getFolderComics(subfolder).map((comic) => comic.id),
+      unorderedEquals(['1-0', '1-2', '2-0', '2-2']),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'original draft');
+    expect(tester.takeException(), isNull);
+  });
+
+  testSearchPage('区间支持倒序选择，翻页重置起点，取消当页保留其余页面', (tester) async {
+    install(
+      'alpha',
+      SearchPageData(const [], (word, page, options) async {
+        return Res(_comics('alpha', page, count: 4), subData: 2);
+      }, null),
+    );
+    await mount(
+      tester,
+      const SearchResultPage(text: 'story', sourceKey: 'alpha'),
+    );
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
       await tester.pumpAndSettle();
-      expect(
-        tester.widget<TextField>(field).controller!.text,
-        'original draft',
-      );
-      await tester.tap(find.byTooltip('Multi-Select'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Select All'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
-      await _frames(tester);
-      expect(find.byTooltip('Exit Multi-Select'), findsNothing);
-      expect(
-        tester.widget<TextField>(field).controller!.text,
-        'original draft',
-      );
-      expect(find.text('alpha page 2 comic 0'), findsOneWidget);
-      await tester.tap(find.byTooltip('Multi-Select'));
-      await tester.pumpAndSettle();
-      expect(find.text('Selected 0 comics'), findsOneWidget);
-      await tester.tap(find.byTooltip('Select All'));
-      await tester.pumpAndSettle();
-      expect(find.text('Selected 2 comics'), findsOneWidget);
-      expect(find.text('alpha page 2 comic 1'), findsNothing);
-      expect(tester.takeException(), isNull);
-    },
-  );
+    }
+
+    await tap(find.byTooltip('Multi-Select'));
+    await tap(find.byTooltip('more'));
+    await tap(find.text('Select range'));
+    await tap(find.text('alpha page 1 comic 2'));
+    expect(find.text('Choose range end'), findsOneWidget);
+    await tap(find.text('alpha page 1 comic 0'));
+    expect(find.text('Selected 3 comics'), findsOneWidget);
+    await tap(find.byTooltip('more'));
+    await tap(find.text('Select range'));
+    await tap(find.text('alpha page 1 comic 3'));
+    await tap(find.widgetWithText(FilledButton, 'Next'));
+    expect(find.text('Choose range end'), findsNothing);
+    await tap(find.text('alpha page 2 comic 1'));
+    expect(find.text('Selected 4 comics'), findsOneWidget);
+    expect(find.text('2 pages'), findsOneWidget);
+    await tap(find.byTooltip('more'));
+    await tap(find.text('Deselect'));
+    expect(find.text('Selected 3 comics'), findsOneWidget);
+    expect(find.text('1 page'), findsOneWidget);
+    await tap(find.byTooltip('more'));
+    await tap(find.text('Clear all selections'));
+    expect(find.text('Selected 0 comics'), findsOneWidget);
+  });
 
   testSearchPage(
     'favorite confirm rechecks synchronized blocks after the picker opens',
@@ -613,6 +655,58 @@ void main() {
     await tester.tap(find.byTooltip('Deselect All'));
     await _frames(tester);
     expect(find.text('Selected 0 comics'), findsOneWidget);
+  });
+
+  testSearchPage('连续切源可逐级返回原结果、页码和筛选，不重复请求或写历史', (tester) async {
+    final requested = <(String, String, int, String)>[];
+    for (final key in ['alpha', 'beta', 'gamma']) {
+      install(
+        key,
+        SearchPageData(_options(), (word, page, options) async {
+          requested.add((key, word, page, options.single));
+          return Res(_comics(key, page, count: 2), subData: 2);
+        }, null),
+      );
+    }
+    await mount(
+      tester,
+      const SearchResultPage(text: 'story', sourceKey: 'alpha', options: ['b']),
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
+    expect(find.text('alpha page 2 comic 0'), findsOneWidget);
+    for (final key in ['beta', 'gamma']) {
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(OptionChip, key));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+      await tester.pumpAndSettle();
+      expect(find.text('$key page 1 comic 0'), findsOneWidget);
+    }
+    for (final result in ['beta page 1 comic 0', 'alpha page 2 comic 0']) {
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text(result), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'story',
+      );
+    }
+    expect(requested, [
+      ('alpha', 'story', 1, 'b'),
+      ('alpha', 'story', 2, 'b'),
+      ('beta', 'story', 1, 'a'),
+      ('gamma', 'story', 1, 'a'),
+    ]);
+    expect(appdata.searchHistory, ['story']);
+    expect(appdata.searchHistoryEntries.map((entry) => entry.sourceKey), [
+      'gamma',
+      'beta',
+      'alpha',
+    ]);
+    expect(appdata.searchHistoryEntries.last.page, 2);
+    expect(appdata.searchHistoryEntries.last.options, ['b']);
   });
 
   testSearchPage(

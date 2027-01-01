@@ -1,8 +1,16 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
+import 'package:venera_plus/features/favorites/favorites_manager.dart';
 import 'package:venera_plus/features/history/history.dart';
+import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+
+import '../../widget_test_io.dart';
 
 void main() {
   group('HistoryPage', () {
@@ -18,6 +26,100 @@ void main() {
     tearDown(() {
       HistoryManager.cache = previousHistory;
       manager.dispose();
+    });
+
+    testWidgets('历史画廊独立记忆列数，只收藏可见记录并保留同编号的原始来源', (tester) async {
+      final original = Map<String, dynamic>.from(appdata.toJson()['settings']);
+      final previous = LocalFavoritesManager.cache;
+      final root = Directory.systemTemp.createTempSync('history-gallery-');
+      String? previousPath;
+      try {
+        previousPath = App.dataPath;
+      } on Error {
+        // 本套件不启动应用，首次运行时还没有数据目录。
+      }
+      App.dataPath = root.path;
+      LocalFavoritesManager.cache = null;
+      final favorites = LocalFavoritesManager();
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await runWidgetIo(tester, () => appdata.saveData(false));
+        await favorites.waitForPendingReads();
+        favorites.close();
+        LocalFavoritesManager.cache = previous;
+        appdata.settings.replaceAll(original);
+        App.dataPath = previousPath ?? Directory.systemTemp.path;
+        root.deleteSync(recursive: true);
+      });
+      await runWidgetIo(tester, favorites.init);
+      favorites.createFolder('Saved');
+      appdata.settings['favoritesGalleryColumns'] = 2;
+      appdata.settings['blockedWords'] = ['hidden'];
+      appdata.settings['showDetailedReadingProgress'] = false;
+      for (final type in [0, 101, 202, 303]) {
+        manager.records.add(
+          History.fromMap({
+            'id': '42',
+            'title': type == 303 ? 'hidden' : 'Story $type',
+            'type': type,
+            'ep': 2,
+            'page': 7,
+            'time': 1234,
+          }),
+        );
+      }
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: App.rootNavigatorKey,
+          home: const HistoryPage(),
+        ),
+      );
+      Future<void> tap(Finder finder) async {
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.byTooltip('History display mode'));
+      await tap(find.text('Gallery'));
+      await tap(find.byTooltip('History display mode'));
+      await tap(find.text('4 columns'));
+      expect(appdata.settings['favoritesGalleryColumns'], 2);
+      expect(appdata.settings['historyGalleryColumns'], 4);
+      expect(find.text('Ch. 2 · P. 7'), findsNWidgets(3));
+      expect(find.text('hidden'), findsNothing);
+      int? columns() => tester
+          .widget<SliverGridComics>(find.byType(SliverGridComics))
+          .galleryColumns;
+      expect(columns(), 4);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(280, 640));
+      await tester.pumpAndSettle();
+      expect(columns(), lessThan(4));
+      await tester.binding.setSurfaceSize(const Size(800, 640));
+      await tester.pumpAndSettle();
+      expect(columns(), 4);
+      await tap(find.byTooltip('Multi-Select'));
+      await tap(find.byTooltip('Select All'));
+      await tap(find.byTooltip('Add to local favorites'));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(favorites.getFolderComics('Saved'), isEmpty);
+      await tap(find.byTooltip('Add to local favorites'));
+      await tap(find.text('Saved'));
+      var notifications = 0;
+      favorites.addListener(() => notifications++);
+      await tap(find.widgetWithText(FilledButton, 'Confirm'));
+      expect(notifications, 1);
+      expect(favorites.counts['Saved'], 3);
+      expect(favorites.isExist('42', const ComicType(101)), isTrue);
+      expect(
+        favorites
+            .getFolderComics('Saved')
+            .map((comic) => (comic.type.value, comic.id)),
+        unorderedEquals([(0, '42'), (101, '42'), (202, '42')]),
+      );
+      expect(find.byTooltip('Multi-Select'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets(
@@ -211,6 +313,7 @@ class _HistoryManager extends HistoryManager {
   _HistoryManager() : super.create();
 
   int queries = 0;
+  final records = <History>[];
   final statistics = <ReadingStats>[];
 
   @override
@@ -232,7 +335,7 @@ class _HistoryManager extends HistoryManager {
   @override
   List<History> getAll() {
     queries++;
-    return [];
+    return List.of(records);
   }
 
   void progressChanged() => notifyListeners();

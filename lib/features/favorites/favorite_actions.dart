@@ -130,10 +130,12 @@ String? validateFolderName(String newFolderName, {String? currentName}) {
 Future<void> addFavorite(List<Comic> comics) =>
     addFavoriteSelection(() => comics);
 
-Future<void> addFavoriteSelection(
-  Iterable<Comic> Function() resolveSelection,
-) async {
+Future<String?> selectLocalFavoriteFolder() async {
   final manager = LocalFavoritesManager();
+  if (manager.folders.isEmpty) {
+    App.rootContext.showMessage(message: 'No folders available'.tl);
+    return null;
+  }
   final selected = await showDialog<String>(
     context: App.rootContext,
     builder: (context) {
@@ -190,21 +192,32 @@ Future<void> addFavoriteSelection(
       );
     },
   );
-  if (selected == null) return;
-  final folder = manager.getFolderNameById(selected);
+  return selected == null ? null : manager.getFolderNameById(selected);
+}
+
+Future<void> addFavoriteSelection(
+  Iterable<Comic> Function() resolveSelection, {
+  bool batch = false,
+}) async {
+  final folder = await selectLocalFavoriteFolder();
   if (folder == null) return;
-  for (final comic in resolveSelection()) {
-    manager.addComic(
-      folder,
-      FavoriteItem(
-        id: comic.id,
-        name: comic.title,
-        coverPath: comic.cover,
-        author: comic.subtitle ?? '',
-        type: ComicType.fromKey(comic.sourceKey),
-        tags: comic.tags ?? [],
-      ),
-    );
+  final manager = LocalFavoritesManager();
+  final items = resolveSelection().map(
+    (comic) => FavoriteItem(
+      id: comic.id,
+      name: comic.title,
+      coverPath: comic.cover,
+      author: comic.subtitle ?? '',
+      type: ComicType.fromKey(comic.sourceKey),
+      tags: comic.tags ?? [],
+    ),
+  );
+  if (batch) {
+    manager.batchAddFavorites(folder, items);
+  } else {
+    for (final item in items) {
+      manager.addComic(folder, item);
+    }
   }
 }
 

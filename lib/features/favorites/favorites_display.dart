@@ -35,36 +35,30 @@ int favoriteGalleryColumns() {
   );
 }
 
-void setFavoriteDisplayMode(String mode) {
-  if (mode != favoriteDisplayList && mode != favoriteDisplayGallery) {
-    return;
+void showComicDisplayMenu(
+  BuildContext context, {
+  String modeKey = favoriteDisplayModeKey,
+  String columnsKey = favoriteGalleryColumnsKey,
+}) {
+  final gallery = appdata.settings[modeKey] == favoriteDisplayGallery;
+  final columns = normalizeFavoriteGalleryColumns(appdata.settings[columnsKey]);
+  void save(String key, Object value) {
+    appdata.settings[key] = value;
+    appdata.saveData();
   }
-  appdata.settings[favoriteDisplayModeKey] = mode;
-  appdata.saveData();
-}
 
-void setFavoriteGalleryColumns(int columns) {
-  appdata.settings[favoriteGalleryColumnsKey] = normalizeFavoriteGalleryColumns(
-    columns,
-  );
-  appdata.saveData();
-}
-
-void showFavoriteDisplayMenu(BuildContext context) {
-  final gallery = isFavoriteGalleryMode();
-  final columns = favoriteGalleryColumns();
   final renderBox = context.findRenderObject() as RenderBox;
   final offset = renderBox.localToGlobal(Offset.zero);
   showMenuX(context, offset, [
     MenuEntry(
       icon: gallery ? Icons.view_list : Icons.check,
       text: 'List'.tl,
-      onClick: () => setFavoriteDisplayMode(favoriteDisplayList),
+      onClick: () => save(modeKey, favoriteDisplayList),
     ),
     MenuEntry(
       icon: gallery ? Icons.check : Icons.grid_view,
       text: 'Gallery'.tl,
-      onClick: () => setFavoriteDisplayMode(favoriteDisplayGallery),
+      onClick: () => save(modeKey, favoriteDisplayGallery),
     ),
     if (gallery) ...[
       MenuEntry(
@@ -72,7 +66,7 @@ void showFavoriteDisplayMenu(BuildContext context) {
             ? Icons.check
             : Icons.auto_awesome_mosaic_outlined,
         text: 'Auto'.tl,
-        onClick: () => setFavoriteGalleryColumns(favoriteGalleryAutoColumns),
+        onClick: () => save(columnsKey, favoriteGalleryAutoColumns),
       ),
       for (
         var count = favoriteGalleryMinColumns;
@@ -82,7 +76,7 @@ void showFavoriteDisplayMenu(BuildContext context) {
         MenuEntry(
           icon: columns == count ? Icons.check : Icons.grid_view_outlined,
           text: '@c columns'.tlParams({'c': count}),
-          onClick: () => setFavoriteGalleryColumns(count),
+          onClick: () => save(columnsKey, count),
         ),
     ],
   ]);
@@ -120,7 +114,7 @@ class _FavoriteDisplayButtonState extends State<FavoriteDisplayButton> {
     return Button.icon(
       icon: Icon(gallery ? Icons.grid_view : Icons.view_list),
       tooltip: 'Favorite display mode'.tl,
-      onPressed: () => showFavoriteDisplayMenu(context),
+      onPressed: () => showComicDisplayMenu(context),
     );
   }
 }

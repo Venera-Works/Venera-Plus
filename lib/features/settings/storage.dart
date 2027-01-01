@@ -8,6 +8,7 @@ import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/local_comics/local_storage_guard.dart';
 import 'package:venera_plus/features/local_comics/local_storage_migration.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
@@ -357,7 +358,7 @@ class _StorageSettingsState extends State<StorageSettings> {
             return SliverMainAxisGroup(
               slivers: [
                 ListTile(
-                  title: Text('Storage Path'.tl),
+                  title: Text(SettingEntry.storagePath.title),
                   subtitle: Text(manager.path, softWrap: cleanup != null),
                   trailing: IconButton(
                     tooltip: 'Copy path'.tl,
@@ -369,7 +370,7 @@ class _StorageSettingsState extends State<StorageSettings> {
                       );
                     },
                   ),
-                ).toSliver(),
+                ).markSetting(context, SettingEntry.storagePath).toSliver(),
                 if (manager.storageNotWritable)
                   ListTile(
                     leading: const Icon(Icons.warning_amber_rounded),
@@ -380,11 +381,13 @@ class _StorageSettingsState extends State<StorageSettings> {
                   ).toSliver(),
                 if (cleanup == null)
                   CallbackSetting(
-                    title: 'Change Storage Path'.tl,
-                    actionTitle: 'Set'.tl,
-                    isLoading: busy,
-                    callback: _changeStoragePath,
-                  ).toSliver()
+                        title: SettingEntry.changeStoragePath.title,
+                        actionTitle: 'Set'.tl,
+                        isLoading: busy,
+                        callback: _changeStoragePath,
+                      )
+                      .markSetting(context, SettingEntry.changeStoragePath)
+                      .toSliver()
                 else ...[
                   ListTile(
                     title: Text(_cleanupTitle(cleanup)),
@@ -422,14 +425,14 @@ class _StorageSettingsState extends State<StorageSettings> {
         ),
         SettingPartTitle(title: 'Downloads'.tl, icon: Icons.download_outlined),
         SliderSetting(
-          title: 'Download Threads'.tl,
+          entry: SettingEntry.downloadThreads,
           settingsIndex: 'downloadThreads',
           interval: 1,
           min: 1,
           max: 16,
         ).toSliver(),
         SwitchSetting(
-          title: 'Skip unavailable images when downloading'.tl,
+          entry: SettingEntry.skipUnavailableDownloadImages,
           settingKey: 'skipUnavailableDownloadImages',
         ).toSliver(),
         SettingPartTitle(
@@ -437,11 +440,11 @@ class _StorageSettingsState extends State<StorageSettings> {
           icon: Icons.cleaning_services_outlined,
         ),
         ListTile(
-          title: Text('Cache Size'.tl),
+          title: Text(SettingEntry.cacheUsage.title),
           subtitle: Text(bytesToReadableString(CacheManager().currentSize)),
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.cacheUsage).toSliver(),
         CallbackSetting(
-          title: 'Clear Cache'.tl,
+          title: SettingEntry.clearCache.title,
           actionTitle: 'Clear'.tl,
           callback: () async {
             final loadingDialog = showLoadingDialog(
@@ -465,9 +468,9 @@ class _StorageSettingsState extends State<StorageSettings> {
             );
             setState(() {});
           },
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.clearCache).toSliver(),
         CallbackSetting(
-          title: 'Cache Limit'.tl,
+          title: SettingEntry.cacheLimit.title,
           subtitle: "${appdata.settings['cacheSize']} MB",
           callback: () {
             showInputDialog(
@@ -486,7 +489,7 @@ class _StorageSettingsState extends State<StorageSettings> {
             );
           },
           actionTitle: 'Set'.tl,
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.cacheLimit).toSliver(),
       ],
     );
   }

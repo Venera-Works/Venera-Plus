@@ -13,6 +13,7 @@ import 'package:venera_plus/features/local_comics/download.dart';
 import 'package:venera_plus/features/local_comics/local.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/context.dart';
+import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 typedef _ChapterOption = ({String id, String title, String? group});
@@ -31,9 +32,18 @@ Future<void> downloadComicChapters(
   if (source == null || source.loadComicPages == null) return;
   final manager = LocalManager();
   final type = comic.comicType;
-  if (manager.isDownloading(comic.id, type)) {
+  final task = manager.downloadFor(comic.id, type);
+  if (task != null &&
+      !(task is ImagesDownloadTask &&
+          task.canAppendChapters &&
+          task.source.key == source.key &&
+          comic.chapters != null)) {
     context.showMessage(message: "The comic is downloading".tl);
     return;
+  }
+  final appending = task is ImagesDownloadTask;
+  if (task is ImagesDownloadTask && comic.chapters?.isPending == true) {
+    comic = task.comic!;
   }
   final chapters = comic.chapters;
   final engine = RemoteLibraryEngines.forSearch(source.key);
@@ -67,6 +77,10 @@ Future<void> downloadComicChapters(
       isSingleArchive && (options == null || options.length == 1);
   final localComic = manager.find(comic.id, type);
   final cloudOriginal = localComic?.cloudOriginal;
+  if (appending && (cloudOriginal != null || hasSingleVolume)) {
+    context.showMessage(message: "The comic is downloading".tl);
+    return;
+  }
   if (!hasSingleVolume) {
     final complete = cloudOriginal != null
         ? (chapters == null || isSingleArchive) &&
@@ -112,29 +126,85 @@ Future<void> downloadComicChapters(
                 ];
               }
             : null,
-        isCloud: isCloud,
+        isCloud: isCloud && !appending,
+        queued: task is ImagesDownloadTask ? task.chapters!.toSet() : const {},
         isSingleArchive: isSingleArchive,
         singleVolume: singleVolume,
         existingAsImages: isCloud && localComic != null
             ? cloudOriginal == null
             : null,
         finishSelect: (value) => selection = value,
-        downloaded: localComic?.downloadedChapters.toSet() ?? const {},
+        downloaded: {
+          ...?localComic?.downloadedChapters,
+          if (appending) ...?localComic?.incompleteChapters.keys,
+        },
       ),
     );
     if (selection == null || !context.mounted) return;
-    if (manager.isDownloading(comic.id, type)) {
-      context.showMessage(message: "The comic is downloading".tl);
+  }
+  final chosen = selection!;
+  var selected = chosen.chapters;
+  // 选章期间可能跨过旧任务的写库和出队。等交接结束后重新核对队列和书库。
+  var current = manager.downloadFor(comic.id, type, includeFinishing: true);
+  if (current is ImagesDownloadTask && current.isPublishing) {
+    await current.pendingCleanup;
+    if (!context.mounted) return;
+    current = manager.downloadFor(comic.id, type);
+  }
+  if (current != null) {
+    if (current is ImagesDownloadTask &&
+        selected != null &&
+        (!isCloud || chosen.asImages)) {
+      try {
+        final count = await current.appendChapters(comic, selected);
+        if (!context.mounted) return;
+        if (count > 0) {
+          context.showMessage(
+            message: 'Added @count chapters to the download queue'.tlParams({
+              'count': count,
+            }),
+          );
+          return;
+        }
+      } catch (error, stack) {
+        Log.error('Download checkpoint', error, stack);
+        if (context.mounted) {
+          context.showMessage(message: 'Failed to save the download queue'.tl);
+        }
+        return;
+      }
+    }
+    context.showMessage(message: "The comic is downloading".tl);
+    return;
+  }
+  if (task is ImagesDownloadTask && !task.canAppendChapters) {
+    context.showMessage(message: "The comic is downloading".tl);
+    return;
+  }
+  if (selected != null) {
+    final saved = manager.find(comic.id, type);
+    if (saved != null &&
+        isCloud &&
+        chosen.asImages != (saved.cloudOriginal == null)) {
+      context.showMessage(message: "The comic is downloaded".tl);
+      return;
+    }
+    final unavailable = {
+      ...?saved?.downloadedChapters,
+      if (appending) ...?saved?.incompleteChapters.keys,
+    };
+    selected = selected.where((id) => !unavailable.contains(id)).toList();
+    if (selected.isEmpty) {
+      context.showMessage(message: "The comic is downloaded".tl);
       return;
     }
   }
-  final chosen = selection!;
   manager.addTask(
     createComicDownloadTask(
       source: source,
       comicId: comic.id,
       comic: comic,
-      chapters: chosen.chapters,
+      chapters: selected,
       asImages: chosen.asImages,
     ),
   );
@@ -189,6 +259,7 @@ class _SelectDownloadChapter extends StatefulWidget {
     required this.existingAsImages,
     required this.finishSelect,
     required this.downloaded,
+    required this.queued,
   });
 
   final List<_ChapterOption>? chapters;
@@ -199,6 +270,7 @@ class _SelectDownloadChapter extends StatefulWidget {
   final bool? existingAsImages;
   final void Function(_DownloadSelection) finishSelect;
   final Set<String> downloaded;
+  final Set<String> queued;
 
   @override
   State<_SelectDownloadChapter> createState() => _SelectDownloadChapterState();
@@ -216,7 +288,8 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
   Set<String>? _available;
   Set<String> get _downloadable => _available ??= {
     for (final chapter in _options ?? const <_ChapterOption>[])
-      if (!_isDownloaded(chapter.id)) chapter.id,
+      if (!_isDownloaded(chapter.id) && !widget.queued.contains(chapter.id))
+        chapter.id,
   };
   bool _asImages = false;
   bool? _dragSelecting;
@@ -227,6 +300,7 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
   @override
   void initState() {
     super.initState();
+    _asImages = widget.queued.isNotEmpty;
     _autoScrollTicker = createTicker(_scrollAtEdge);
   }
 
@@ -494,18 +568,24 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
                     final index = widget.isCloud ? i - 1 : i;
                     final chapter = chapters[index];
                     final downloaded = _isDownloaded(chapter.id);
+                    final queued = widget.queued.contains(chapter.id);
                     final group = chapter.group;
                     return MetaData(
                       metaData: (chapterIndex: index),
                       behavior: HitTestBehavior.translucent,
                       child: CheckboxListTile(
                         title: Text(chapter.title),
-                        subtitle: volume != null && downloaded
+                        subtitle: queued
+                            ? Text('Already queued'.tl)
+                            : volume != null && downloaded
                             ? Text('Downloaded'.tl)
                             : group == null
                             ? null
                             : Text(group),
-                        value: downloaded || selected.contains(chapter.id),
+                        value:
+                            downloaded ||
+                            queued ||
+                            selected.contains(chapter.id),
                         onChanged: !selectable.contains(chapter.id)
                             ? null
                             : (checked) {
@@ -527,7 +607,11 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
           if (volume == null && chapters != null && _downloadable.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text("All chapters downloaded".tl),
+              child: Text(
+                widget.queued.isEmpty
+                    ? "All chapters downloaded".tl
+                    : "All chapters downloaded or queued".tl,
+              ),
             ),
           Container(
             height: 50,

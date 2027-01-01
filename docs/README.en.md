@@ -20,6 +20,8 @@ This is the English index for `docs/`. Except for research notes under `experime
 
 ## Settings Pages
 
+Use **Search settings** to find an option by name or keyword, such as “preload” or “cache”. Select a result to open the relevant page or dialog, scroll to the option and briefly highlight it. Searching leaves your preferences unchanged.
+
 By default, the main navigation shows **Home**, **Library**, **Explore**, and **Settings**. Under **Settings → Appearance**, you can hide unused entries, move **Settings** to the bottom left, or add **Reading Records** to the main navigation. The 12 settings pages are organized into four groups.
 
 | Group | Pages | What You Configure Here |
@@ -39,6 +41,12 @@ Under **Settings → About**, **Check for updates on startup** is on by default.
 
 > [!TIP]
 > Open the active download queue directly via the **Downloading** button in **Library → Local Comics**.
+
+## Reading Records and Search Results
+
+- Use the toolbar in **Reading Records** to switch between the list and gallery. Choose automatic layout or 2–6 columns independently of Favorites. Multi-select visible records to save them to one local folder. Canceling the folder picker keeps your selection.
+- In single-source results, selections persist across pages. Each comic from the same source counts once. Under **More → Select range**, tap the two endpoints in either order. Changing pages resets an unfinished range. Select all, invert and deselect apply to the current page or the loaded results in continuous mode. Use **Clear all selections** to clear every page.
+- After switching sources, use Back to return through previous results with their filters and scroll positions intact. Submitting another query or changing filters clears the current selection.
 
 ## Developer API
 

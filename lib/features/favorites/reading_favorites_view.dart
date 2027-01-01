@@ -126,7 +126,7 @@ class _ReadingFavoritesMenuButtonState
       MenuEntry(
         icon: Icons.grid_view,
         text: 'Favorite display mode'.tl,
-        onClick: () => showFavoriteDisplayMenu(context),
+        onClick: () => showComicDisplayMenu(context),
       ),
       if (readingFolder != null)
         MenuEntry(

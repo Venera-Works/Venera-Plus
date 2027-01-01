@@ -3,6 +3,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -21,7 +22,7 @@ class AppearanceSettings extends StatelessWidget {
         SliverAppbar(title: Text('Appearance'.tl)),
         SettingPartTitle(title: "Theme".tl, icon: Icons.palette_outlined),
         SelectSetting(
-          title: "Theme Mode".tl,
+          entry: SettingEntry.themeMode,
           settingKey: "theme_mode",
           optionTranslation: {
             "system": "System".tl,
@@ -33,7 +34,7 @@ class AppearanceSettings extends StatelessWidget {
           },
         ).toSliver(),
         SelectSetting(
-          title: "Theme Color".tl,
+          entry: SettingEntry.themeColor,
           settingKey: "color",
           optionTranslation: {
             "system": "System".tl,
@@ -50,14 +51,17 @@ class AppearanceSettings extends StatelessWidget {
           },
         ).toSliver(),
         ListTile(
-          key: const Key('navigation-visibility-settings'),
-          title: Text('Navigation entry management'.tl),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => context.to(() => const NavigationVisibilitySettings()),
-        ).toSliver(),
+              key: const Key('navigation-visibility-settings'),
+              title: Text(SettingEntry.navigationEntryManagement.title),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () =>
+                  context.to(() => const NavigationVisibilitySettings()),
+            )
+            .markSetting(context, SettingEntry.navigationEntryManagement)
+            .toSliver(),
         SelectSetting(
           key: const Key('settings-navigation-position'),
-          title: 'Settings position'.tl,
+          entry: SettingEntry.settingsNavigationPosition,
           settingKey: 'settingsNavigationPosition',
           optionTranslation: {
             SettingsNavigationPosition.normal.name: 'Normal position'.tl,
@@ -68,7 +72,7 @@ class AppearanceSettings extends StatelessWidget {
           listenable: appdata.settings,
           builder: (context, _) => ListTile(
             key: const Key('show-history-navigation-entry'),
-            title: Text('Show history entry'.tl),
+            title: Text(SettingEntry.showHistoryEntry.title),
             trailing: Select(
               current: (showHistoryNavigationEntry ? 'Show' : 'Hide').tl,
               values: ['Hide'.tl, 'Show'.tl],
@@ -79,25 +83,25 @@ class AppearanceSettings extends StatelessWidget {
               },
             ),
           ),
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.showHistoryEntry).toSliver(),
         SettingPartTitle(
           title: 'Comic Cards'.tl,
           icon: Icons.grid_view_outlined,
         ),
         SelectSetting(
-          title: 'Card style'.tl,
+          entry: SettingEntry.comicDisplayMode,
           settingKey: "comicDisplayMode",
           optionTranslation: {"detailed": "Detailed".tl, "brief": "Brief".tl},
         ).toSliver(),
         SliderSetting(
-          title: 'Card scale'.tl,
+          entry: SettingEntry.comicTileScale,
           settingsIndex: "comicTileScale",
           interval: 0.05,
           min: 0.5,
           max: 1.5,
         ).toSliver(),
         SelectSetting(
-          title: 'List loading mode'.tl,
+          entry: SettingEntry.comicListDisplayMode,
           settingKey: "comicListDisplayMode",
           optionTranslation: {
             "paging": "Paging".tl,
@@ -106,19 +110,19 @@ class AppearanceSettings extends StatelessWidget {
         ).toSliver(),
         SettingPartTitle(title: "Status Badges".tl, icon: Icons.badge_outlined),
         SwitchSetting(
-          title: 'Show favorite status'.tl,
+          entry: SettingEntry.showFavoriteStatusOnTile,
           settingKey: "showFavoriteStatusOnTile",
         ).toSliver(),
         SwitchSetting(
-          title: 'Show reading history'.tl,
+          entry: SettingEntry.showHistoryStatusOnTile,
           settingKey: "showHistoryStatusOnTile",
         ).toSliver(),
         SwitchSetting(
-          title: 'Show detailed reading progress'.tl,
+          entry: SettingEntry.showDetailedReadingProgress,
           settingKey: 'showDetailedReadingProgress',
         ).toSliver(),
         SwitchSetting(
-          title: 'Show update status'.tl,
+          entry: SettingEntry.showUpdateStatusOnTile,
           settingKey: "showUpdateStatusOnTile",
         ).toSliver(),
       ],

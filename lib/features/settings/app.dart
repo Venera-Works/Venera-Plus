@@ -11,6 +11,7 @@ import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/features/bangumi/bangumi.dart';
 import 'package:venera_plus/features/storage/storage.dart';
 import 'package:venera_plus/features/sync/sync.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -53,6 +54,19 @@ class _SyncSettingsState extends State<SyncSettings> {
           context,
           _BackupWebdavSetting(initialAccount: account),
         );
+    }
+  }
+
+  Future<void> _showBackupSettings([SettingSearchRequest? request]) async {
+    await _storage.migrateLegacyWebDavLocations();
+    if (mounted) {
+      await showPopUpWidget(
+        context,
+        SettingSearchScope(
+          request: request,
+          child: const _BackupWebdavSetting(),
+        ),
+      );
     }
   }
 
@@ -163,53 +177,64 @@ class _SyncSettingsState extends State<SyncSettings> {
               ),
               trailing: const Icon(Icons.arrow_right),
               onTap: _manageAccounts,
-            ).toSliver(),
+            ).markSetting(context, SettingEntry.accounts).toSliver(),
             SettingPartTitle(
               title: 'Cloud Services'.tl,
               icon: Icons.cloud_sync_outlined,
             ),
             ListTile(
-              key: const Key('data-sync-entry'),
-              title: Text('App Data Sync'.tl),
-              subtitle: Text(
-                '${_locationSummary('syncRemoteLocation')}'
-                '${status.isConfigured ? '\n$mode · $syncStatus' : ''}',
-              ),
-              trailing: const Icon(Icons.arrow_right),
-              onTap: () => showDataSyncSettings(context),
-            ).toSliver(),
+                  key: const Key('data-sync-entry'),
+                  title: Text(SettingEntry.appDataSync.title),
+                  subtitle: Text(
+                    '${_locationSummary('syncRemoteLocation')}'
+                    '${status.isConfigured ? '\n$mode · $syncStatus' : ''}',
+                  ),
+                  trailing: const Icon(Icons.arrow_right),
+                  onTap: () => showDataSyncSettings(context),
+                )
+                .markSetting(
+                  context,
+                  SettingEntry.appDataSync,
+                  open: () => showDataSyncSettings(
+                    context,
+                    request: SettingSearchScope.of(context),
+                  ),
+                )
+                .toSliver(),
             ListTile(
-              key: const Key('comic-backup-entry'),
-              title: Text('Comic Archive Backup'.tl),
-              subtitle: Text(_locationSummary('backupRemoteLocation')),
-              trailing: const Icon(Icons.arrow_right),
-              onTap: () async {
-                await _storage.migrateLegacyWebDavLocations();
-                if (context.mounted) {
-                  await showPopUpWidget(context, const _BackupWebdavSetting());
-                }
-              },
-            ).toSliver(),
+                  key: const Key('comic-backup-entry'),
+                  title: Text(SettingEntry.comicArchiveBackup.title),
+                  subtitle: Text(_locationSummary('backupRemoteLocation')),
+                  trailing: const Icon(Icons.arrow_right),
+                  onTap: () => _showBackupSettings(),
+                )
+                .markSetting(
+                  context,
+                  SettingEntry.comicArchiveBackup,
+                  open: () =>
+                      _showBackupSettings(SettingSearchScope.of(context)),
+                )
+                .toSliver(),
             SettingPartTitle(
               title: 'Progress Tracking'.tl,
               icon: Icons.track_changes_outlined,
             ),
             CallbackSetting(
               key: const Key('bangumi-settings-entry'),
-              title: 'Bangumi',
+              title: SettingEntry.bangumi.title,
               subtitle: bangumiUsername.isEmpty
                   ? 'Not connected'.tl
                   : bangumiUsername,
               callback: () =>
                   showPopUpWidget(context, const BangumiSettingsPage()),
               actionTitle: 'Set'.tl,
-            ).toSliver(),
+            ).markSetting(context, SettingEntry.bangumi).toSliver(),
             SettingPartTitle(
               title: 'Local Backup'.tl,
               icon: Icons.save_alt_outlined,
             ),
             CallbackSetting(
-              title: 'Export App Data'.tl,
+              title: SettingEntry.exportAppData.title,
               subtitle:
                   'Backups can contain login credentials. Keep them private.'
                       .tl,
@@ -220,12 +245,12 @@ class _SyncSettingsState extends State<SyncSettings> {
                 controller.close();
               },
               actionTitle: 'Export'.tl,
-            ).toSliver(),
+            ).markSetting(context, SettingEntry.exportAppData).toSliver(),
             CallbackSetting(
-              title: 'Import App Data'.tl,
+              title: SettingEntry.importAppData.title,
               callback: _importData,
               actionTitle: 'Import'.tl,
-            ).toSliver(),
+            ).markSetting(context, SettingEntry.importAppData).toSliver(),
           ],
         );
       },
@@ -271,6 +296,7 @@ class _WebdavSetting extends StatefulWidget {
 Future<void> showDataSyncSettings(
   BuildContext context, {
   StorageAccount? initialAccount,
+  SettingSearchRequest? request,
 }) async {
   final sync = DataSync();
   if (sync.isSyncing) {
@@ -281,7 +307,10 @@ Future<void> showDataSyncSettings(
   if (context.mounted) {
     await showPopUpWidget(
       context,
-      _WebdavSetting(initialAccount: initialAccount),
+      SettingSearchScope(
+        request: request,
+        child: _WebdavSetting(initialAccount: initialAccount),
+      ),
     );
   }
 }
@@ -362,11 +391,11 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                 onModeChanged: (value) => setState(() => syncMode = value),
                 onIntervalChanged: (value) =>
                     setState(() => syncInterval = value),
-              ),
+              ).markSetting(context, SettingEntry.syncTiming),
               const SizedBox(height: 12),
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
-                title: Text('Advanced field exclusions'.tl),
+                title: Text(SettingEntry.exclusions.title),
                 children: [
                   TextField(
                     decoration: InputDecoration(
@@ -432,7 +461,7 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                     onChanged: (value) => disableSync = value,
                   ),
                 ],
-              ),
+              ).markSetting(context, SettingEntry.exclusions),
               if (syncMode == DataSyncMode.manual)
                 _cloudSettingsNotice(
                   context,
@@ -659,7 +688,7 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.archive_outlined),
                 title: SettingTitle(
-                  title: 'Browse Backed-up Comics'.tl,
+                  title: SettingEntry.browseBackups.title,
                   help: 'Use the saved backup location.'.tl,
                 ),
                 trailing: const Icon(Icons.arrow_right),
@@ -667,7 +696,7 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
                 onTap: canBrowseBackups
                     ? () => context.to(() => const ComicArchivePage())
                     : null,
-              ),
+              ).markSetting(context, SettingEntry.browseBackups),
               const SizedBox(height: 16),
               OutlinedButton(
                 style: actionButtonStyle,
