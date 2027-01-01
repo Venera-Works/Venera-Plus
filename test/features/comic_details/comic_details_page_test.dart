@@ -20,7 +20,6 @@ import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/window_frame.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
-import 'package:venera_plus/features/comic_details/chapters.dart';
 import 'package:venera_plus/features/comic_details/cover_viewer.dart';
 import 'package:venera_plus/features/comic_details/favorite.dart';
 import 'package:venera_plus/features/comic_details/thumbnails.dart';
@@ -491,19 +490,31 @@ void main() {
     ('reader', 'target'),
     ('details', 'cancel'),
     ('reader', 'back'),
+    ('details', 'number'),
+    ('details', 'manual'),
+    ('reader', 'manual-back'),
   ]) {
     final fromReader = entry != 'details';
     final directReader = entry == 'direct-reader';
     final matching = choice != null;
+    final manual = choice == 'manual' || choice == 'manual-back';
     final conflict = matching && choice != 'transfer';
     final originalPage = matching ? 2 : 3;
     final autoContinue = fromReader && (matching || directReader);
     testWidgets(
-      matching
-          ? '换源按同名章节续读（入口 $entry，选择 $choice）'
-          : 'source preview and confirmation replace the active page (entry=$entry)',
+      switch (choice) {
+        'number' => '换源将纯数字与话数匹配后可选择原来源的较早页码',
+        'manual' => '换源手选对应章节后仍可选择保留哪份进度',
+        'manual-back' => '换源手动选章时返回不修改历史和收藏',
+        null =>
+          'source preview and confirmation replace the active page (entry=$entry)',
+        _ => '换源按同名章节续读（入口 $entry，选择 $choice）',
+      },
       (tester) async {
         final fixture = await _createFixture(tester, grouped: false);
+        if (choice == 'number') {
+          fixture.details.chapters!.allChapters['c2'] = '47';
+        }
         final targetKey = '${fixture.sourceKey}_replacement';
         final target = ComicDetails.fromJson({
           'title': 'Alternate source',
@@ -514,7 +525,11 @@ void main() {
               ? {
                   'intro': 'Intro',
                   'alt-1': 'Chapter One',
-                  'alt-2': 'Chapter Two',
+                  'alt-2': switch (choice) {
+                    'number' => '第47話',
+                    'manual' || 'manual-back' => 'Other edition',
+                    _ => 'Chapter Two',
+                  },
                 }
               : {'different-chapter': 'Different chapter'},
           'sourceKey': targetKey,
@@ -656,16 +671,43 @@ void main() {
           await tester.pumpAndSettle();
         }
         await tester.tap(find.byKey(const Key('use-comic-source')));
-        if (conflict) {
-          await _waitForText(tester, 'Cancel');
+        if (manual || (!matching && fromReader)) {
+          await _waitForText(tester, 'Choose a matching chapter');
           await tester.pumpAndSettle();
-          final original = find.byKey(const Key('source-progress-original'));
-          final targetOption = find.byKey(const Key('source-progress-target'));
-          expect(original, findsOneWidget);
-          expect(targetOption, findsOneWidget);
           expect(favorites.replacements, isEmpty);
           expectTargetUnchanged();
-          if (choice == 'cancel' || choice == 'back') {
+          expect(find.text('Original reading position'), findsOneWidget);
+          if (!matching) {
+            await tester.tap(find.text('Switch without copying progress'));
+          } else if (choice == 'manual') {
+            expect(
+              find.descendant(
+                of: find.widgetWithText(ListTile, 'Original reading position'),
+                matching: find.textContaining('Chapter Two'),
+              ),
+              findsOneWidget,
+            );
+            await tester.tap(find.text('Other edition'));
+          }
+        }
+        if (conflict) {
+          final original = find.byKey(const Key('source-progress-original'));
+          final targetOption = find.byKey(const Key('source-progress-target'));
+          if (choice != 'manual-back') {
+            await _waitForText(tester, 'Choose where to continue');
+            await tester.pumpAndSettle();
+            expect(original, findsOneWidget);
+            expect(targetOption, findsOneWidget);
+            expect(favorites.replacements, isEmpty);
+            expectTargetUnchanged();
+            if (choice == 'number') {
+              expect(find.text('第47話 - Page 2'), findsOneWidget);
+              expect(find.text('第47話 - Page 3'), findsOneWidget);
+            }
+          }
+          if (choice == 'cancel' ||
+              choice == 'back' ||
+              choice == 'manual-back') {
             if (choice == 'cancel') {
               await tester.tap(find.text('Cancel'));
             } else {
@@ -694,7 +736,7 @@ void main() {
             }
             return;
           }
-          await tester.tap(choice == 'original' ? original : targetOption);
+          await tester.tap(choice == 'target' ? targetOption : original);
         }
         if (!autoContinue) {
           final label = matching ? 'Continue' : 'Read';

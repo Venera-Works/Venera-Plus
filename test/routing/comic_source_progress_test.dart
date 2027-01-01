@@ -248,6 +248,152 @@ void main() {
     }
   });
 
+  test('纯数字和小数话数双向匹配不同顺序的目录，保留已读并限制页码', () {
+    const flat = ComicChapters({
+      'volume': '卷01',
+      'half': '45.5',
+      'prev': '046',
+      'last': '47',
+    });
+    const grouped = ComicChapters.grouped({
+      '默認': {
+        'a': '第45话',
+        'b': '第45.05话',
+        'c': '第０４５．５０話',
+        'd': '第46话',
+        'e': '第47話',
+      },
+      '单行本': {'v': '第01卷'},
+    });
+    final original = History.fromModel(
+      model: _comic(flat, key: 'old'),
+      ep: 4,
+      page: 33,
+      readChapters: {'1', '2', '3', '4'},
+    );
+    final mapped = mapComicSourceProgress(
+      original: original,
+      originalChapters: flat,
+      target: _comic(grouped, counts: {'e': 34}),
+    )!;
+    expect(
+      mapped.resumePosition,
+      const ReadingPosition(
+        group: 1,
+        groupId: '默認',
+        ep: 5,
+        chapterId: 'e',
+        page: 33,
+      ),
+    );
+    expect(mapped.readEpisode, {'1-3', '1-4', '1-5', '2-1'});
+    final restored = mapComicSourceProgress(
+      original: mapped,
+      originalChapters: grouped,
+      target: _comic(flat, key: 'old', counts: {'last': 28}),
+    )!;
+    expect(
+      restored.resumePosition,
+      const ReadingPosition(ep: 4, chapterId: 'last', page: 28),
+    );
+    expect(restored.readEpisode, original.readEpisode);
+
+    final half = mapComicSourceProgress(
+      original: History.fromModel(
+        model: _comic(grouped),
+        ep: 3,
+        group: 1,
+        page: 9,
+      ),
+      originalChapters: grouped,
+      target: _comic(flat),
+    )!;
+    expect(half.resumePosition?.chapterId, 'half');
+    expect(half.page, 9);
+  });
+
+  test('无单位编号遇到同号卷、重复候选或分篇时不猜测，明确分组可区分话卷', () {
+    const bare = ComicChapters({'a': '047'});
+    History? match(ComicChapters from, ComicChapters to) =>
+        mapComicSourceProgress(
+          original: History.fromModel(
+            model: _comic(from),
+            ep: 1,
+            group: from.isGrouped ? 1 : null,
+            page: 2,
+          ),
+          originalChapters: from,
+          target: _comic(to),
+        );
+    expect(match(bare, const ComicChapters({'b': '47'}))?.chapterTitle, '47');
+    expect(
+      match(bare, const ComicChapters({'b': '第47话'}))?.chapterTitle,
+      '第47话',
+    );
+    for (final other in [
+      const ComicChapters({'x': '第47卷'}),
+      const ComicChapters({'x': '第47话', 'y': '第47卷'}),
+      const ComicChapters({'x': '47', 'y': '第047话'}),
+      const ComicChapters({'x': '第47话（上）', 'y': '第47话（下）'}),
+      const ComicChapters({'x': '第47.5话'}),
+      const ComicChapters({'x': '第47-48话'}),
+      const ComicChapters.grouped({
+        '单行本': {'x': '047'},
+      }),
+    ]) {
+      expect(match(bare, other), isNull, reason: '${other.toJson()}');
+      expect(match(other, bare), isNull, reason: '${other.toJson()}');
+    }
+    const mixed = ComicChapters({'ep': '第47话', 'vol': '第47卷'});
+    const volume = ComicChapters.grouped({
+      '單行本': {'a': '047'},
+    });
+    const episodes = ComicChapters.grouped({
+      '连载': {'a': '47'},
+    });
+    expect(match(volume, mixed)?.resumePosition?.chapterId, 'vol');
+    expect(match(episodes, mixed)?.resumePosition?.chapterId, 'ep');
+  });
+
+  test('手选按原始组号和组内序号定位，仅带入确认的已读章节', () {
+    const source = ComicChapters({'a': '46', 'b': '47'});
+    final target = _comic(
+      const ComicChapters.grouped({
+        '甲': {'same': '第47话'},
+        '乙': {'prev': '第46话', 'same': '第47话'},
+      }),
+      counts: {'same': 2},
+    );
+    final original = History.fromModel(
+      model: _comic(source),
+      ep: 2,
+      page: 12,
+      readChapters: {'1', '2'},
+    );
+    History? select(({int ep, int? group})? chapter) => mapComicSourceProgress(
+      original: original,
+      originalChapters: source,
+      target: target,
+      selectedChapter: chapter,
+    );
+    expect(select(null), isNull);
+    expect(select((ep: 2, group: 1)), isNull);
+    final result = select((ep: 2, group: 2))!;
+    expect(
+      result.resumePosition,
+      const ReadingPosition(
+        group: 2,
+        groupId: '乙',
+        ep: 2,
+        chapterId: 'same',
+        page: 12,
+      ),
+    );
+    expect(result.maxPage, isNull);
+    expect(result.readEpisode, {'2-1', '2-2'});
+    expect(original.readEpisode, {'1', '2'});
+  });
+
   test('双方均是无分章整本时按目标总页数限制进度', () {
     final original = History.fromModel(model: _comic(null), ep: 1, page: 26);
     final mapped = mapComicSourceProgress(

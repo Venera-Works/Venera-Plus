@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 import 'package:venera_plus/components/message.dart';
+import 'package:venera_plus/components/pop_up_widget.dart';
+import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/bangumi/bangumi.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -93,17 +95,40 @@ Future<bool> _transferReadingProgress(
   await histories.flushReadingProgress(id: id, type: type);
   final original = histories.find(id, type);
   if (original == null || !original.hasReadingProgress) return true;
-  final mapped = mapComicSourceProgress(
+  var mapped = mapComicSourceProgress(
     original: original,
     originalChapters: originalChapters,
     target: target,
   );
   if (!context.mounted) return false;
   if (mapped == null) {
-    context.showMessage(
-      message: 'No unique chapter match. Reading progress was not copied.'.tl,
+    final chapters = target.chapters;
+    if (original.resumePosition == null ||
+        originalChapters?.isPending == true ||
+        chapters == null ||
+        chapters.isPending ||
+        chapters.ids.isEmpty) {
+      return _confirmSkip(
+        context,
+        'The reading position or chapter list is unavailable.'.tl,
+      );
+    }
+    final choice = await _chooseChapter(
+      context,
+      original,
+      originalChapters,
+      target,
     );
-    return true;
+    if (choice == null || !context.mounted) return false;
+    final ep = choice.ep;
+    if (ep == null) return true;
+    mapped = mapComicSourceProgress(
+      original: original,
+      originalChapters: originalChapters,
+      target: target,
+      selectedChapter: (ep: ep, group: choice.group),
+    );
+    if (mapped == null) return false;
   }
 
   final catalog = mapped.readingProgress!.catalog;
@@ -133,10 +158,11 @@ Future<bool> _transferReadingProgress(
   if (existing != null && existing.hasReadingProgress) {
     final saved = progress?.resumePosition;
     if (saved == null) {
-      context.showMessage(
-        message: 'No unique chapter match. Reading progress was not copied.'.tl,
+      return _confirmSkip(
+        context,
+        'The new source’s saved position cannot be located. Its progress will be kept.'
+            .tl,
       );
-      return true;
     }
     if (saved != position) {
       final useOriginal = await _chooseProgress(context, mapped, saved, target);
@@ -184,6 +210,88 @@ Future<bool> _transferReadingProgress(
         );
   await histories.addHistoryAsync(mapped);
   return true;
+}
+
+Future<bool> _confirmSkip(BuildContext context, String reason) async {
+  var confirmed = false;
+  await showConfirmDialog(
+    context: context,
+    title: 'Switch source'.tl,
+    content: reason,
+    confirmText: 'Switch without copying progress',
+    onConfirm: () => confirmed = true,
+  );
+  return confirmed;
+}
+
+// 关闭弹窗取消换源，明确跳过时才返回空章号。
+Future<({int? ep, int? group})?> _chooseChapter(
+  BuildContext context,
+  History original,
+  ComicChapters? originalChapters,
+  ComicDetails target,
+) {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  void choose(int? ep, int? group) => navigator.pop((ep: ep, group: group));
+
+  // 旧记录可能只有目录序号。能定位到原章节时展示实际标题，避免按序号选错话。
+  var description = original.progressDescription();
+  if (originalChapters != null &&
+      original.chapterTitle?.trim().isNotEmpty != true) {
+    final catalog = readingCatalogFromComicChapters(originalChapters)!;
+    final chapter = resolveSourceChapter(original, originalChapters, catalog);
+    if (chapter != null) {
+      final group = chapter.groupId;
+      final entries = group == null
+          ? originalChapters.allChapters
+          : originalChapters.getGroup(group);
+      final title = entries[chapter.id]!.trim();
+      if (title.isNotEmpty) description = '$title · $description';
+    }
+  }
+
+  return showPopUpWidget<({int? ep, int? group})?>(
+    context,
+    PopUpWidgetScaffold(
+      title: 'Choose a matching chapter'.tl,
+      body: Column(
+        children: [
+          Expanded(
+            child: SmoothCustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: ListTile(
+                    title: Text('Original reading position'.tl),
+                    subtitle: Text(description),
+                  ),
+                ),
+                ComicChaptersView(
+                  chapters: target.chapters!,
+                  chapterGroups: target.chapterGroups,
+                  pageCounts: target.chapterPageCounts,
+                  readChapter: choose,
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: OverflowBar(
+              alignment: MainAxisAlignment.end,
+              spacing: 8,
+              children: [
+                TextButton(onPressed: navigator.pop, child: Text('Cancel'.tl)),
+                TextButton(
+                  onPressed: () => choose(null, null),
+                  child: Text('Switch without copying progress'.tl),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 // 有些漫画源只在返回图片列表时提供页数。只查询当前章节，不请求图片内容。

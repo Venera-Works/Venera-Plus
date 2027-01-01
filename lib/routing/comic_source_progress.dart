@@ -57,6 +57,7 @@ History? mapComicSourceProgress({
   required History original,
   required ComicChapters? originalChapters,
   required ComicDetails target,
+  ({int ep, int? group})? selectedChapter,
 }) {
   final resume = original.resumePosition;
   final chapters = target.chapters;
@@ -70,7 +71,7 @@ History? mapComicSourceProgress({
   final read = <String>{};
   ReadingChapter? current;
   int? maxPage;
-  if (originalChapters == null && chapters == null) {
+  if (originalChapters == null && chapters == null && selectedChapter == null) {
     if (resume.ep != 1 ||
         resume.group != null ||
         resume.groupId != null ||
@@ -82,40 +83,43 @@ History? mapComicSourceProgress({
     read.add('1');
     maxPage = target.chapterPageCounts[''] ?? target.maxPage;
   } else {
-    if (originalChapters == null || chapters == null || catalog == null) {
-      return null;
+    if (chapters == null || catalog == null) return null;
+    if (selectedChapter != null) {
+      current = catalog.chapters
+          .where(
+            (c) =>
+                c.ep == selectedChapter.ep && c.group == selectedChapter.group,
+          )
+          .firstOrNull;
+      if (current == null) return null;
     }
-    final source = readingCatalogFromComicChapters(originalChapters)!;
-    final chapter = resolveSourceChapter(original, originalChapters, source);
-    if (chapter == null) return null;
+    if (originalChapters != null) {
+      final source = readingCatalogFromComicChapters(originalChapters)!;
+      final chapter = resolveSourceChapter(original, originalChapters, source);
+      if (chapter != null) {
+        final matches = _matchChapters(
+          originalChapters,
+          source,
+          chapters,
+          catalog,
+        );
+        current ??= matches[(chapter.groupId, chapter.id)];
+        if (current == null) return null;
 
-    final grouped = originalChapters.isGrouped && chapters.isGrouped;
-    final from = _uniqueChapters(originalChapters, source, grouped);
-    final to = _uniqueChapters(chapters, catalog, grouped);
-    final matches = <(String?, String), ReadingChapter>{};
-    for (final entry in from.entries) {
-      final old = entry.value;
-      final next = to[entry.key];
-      if (old == null || next == null) continue;
-      // 同名优先于话数、卷数。两边的索引均排除了重复键。
-      final key = (old.groupId, old.id);
-      if (entry.key.$2 is String || !matches.containsKey(key)) {
-        matches[key] = next;
+        // 手选只指定续读章节，其他已读标记仍须有唯一对应关系。
+        final saved = original.readingProgress?.catalog ?? source;
+        for (final (i, old) in saved.chapters.indexed) {
+          if (original.readEpisode.contains(_marker(old)) ||
+              original.readEpisode.contains('${i + 1}')) {
+            final next = matches[(old.groupId, old.id)];
+            if (next != null) read.add(_marker(next));
+          }
+        }
       }
     }
-    current = matches[(chapter.groupId, chapter.id)];
     if (current == null) return null;
     read.add(_marker(current));
 
-    // 已读编号属于保存时的目录，目录重排后按组和 ID 找回，兼容旧的全局章号。
-    final saved = original.readingProgress?.catalog ?? source;
-    for (final (i, old) in saved.chapters.indexed) {
-      if (original.readEpisode.contains(_marker(old)) ||
-          original.readEpisode.contains('${i + 1}')) {
-        final next = matches[(old.groupId, old.id)];
-        if (next != null) read.add(_marker(next));
-      }
-    }
     // 不同分组可能复用同一 ID，此时不能用该 ID 断定页数。
     final id = current.id;
     if (!chapters.isGrouped ||
@@ -167,9 +171,38 @@ String _normalize(String title) => title
     .replaceAll('話', '话')
     .toLowerCase();
 
-// 编号回退只接受开头的单一话、卷标记，避免把范围末端当作单章。
-// 限制数字长度，防止异常标题在解析时溢出。
-final _numbered = RegExp(r'^第?[0-9零〇一二两兩三四五六七八九十百千万萬]{1,18}[话卷]');
+Map<(String?, String), ReadingChapter> _matchChapters(
+  ComicChapters original,
+  ReadingCatalog source,
+  ComicChapters target,
+  ReadingCatalog catalog,
+) {
+  final grouped = original.isGrouped && target.isGrouped;
+  final from = _uniqueChapters(original, source, grouped);
+  final to = _uniqueChapters(target, catalog, grouped);
+  final matches = <(String?, String), ReadingChapter>{};
+  for (final entry in from.entries) {
+    final old = entry.value;
+    final next = to[entry.key];
+    if (old == null || next == null) continue;
+    // 同名优先于话数、卷数。两边的索引均排除了重复键。
+    final key = (old.groupId, old.id);
+    if (entry.key.$2 is String || !matches.containsKey(key)) {
+      matches[key] = next;
+    }
+  }
+  return matches;
+}
+
+final _bareNumber = RegExp(r'^(\d{1,18})(?:\.(\d{1,18}))?$');
+final _numbered = RegExp(
+  r'^第?[0-9零〇一二两兩三四五六七八九十百千万萬]{1,18}(?:\.(\d{1,18}))?[话卷]|^卷\d{1,18}$',
+);
+final _trailingZeros = RegExp(r'0+$');
+final _volumeGroup = RegExp(r'^(?:[单單]行本|合[订訂]本|分?卷|卷[数數]|vol\.?|volumes?)$');
+final _episodeGroup = RegExp(
+  r'^(?:[连連][载載]|[单單]话|话|话[数數]|chapters?|episodes?)$',
+);
 final _special = RegExp(
   r'番外|外[传傳]|特[别別]篇|特典|extra|special|omake|[话卷][上中下]|'
   r'[上中下前后後](?:篇|部|半|$|[)】」\]])|[~至、/—]|\d{19}',
@@ -182,17 +215,48 @@ Map<(String?, Object), ReadingChapter?> _uniqueChapters(
 ) {
   final result = <(String?, Object), ReadingChapter?>{};
   for (final chapter in catalog.chapters) {
-    final group = grouped ? _normalize(chapter.groupId!) : null;
+    final groupName = _normalize(chapter.groupId ?? '');
+    final group = grouped ? groupName : null;
     final title = _normalize(_entries(chapters, chapter)[chapter.id]!);
     if (title.isEmpty) continue;
-    result.update((group, title), (_) => null, ifAbsent: () => chapter);
-    if (!_numbered.hasMatch(title) || _special.hasMatch(title)) continue;
-    final number = BangumiTitleProgressParser.parse(
-      title,
-      BangumiProgressMode.auto,
-    ).progress;
-    if (number != null) {
-      result.update((group, number), (_) => null, ifAbsent: () => chapter);
+    void add(Object key) {
+      result.update((group, key), (_) => null, ifAbsent: () => chapter);
+    }
+
+    final bare = _bareNumber.firstMatch(title);
+    BangumiProgressField? unit;
+    final int whole;
+    final String fraction;
+    if (bare != null) {
+      // 纯数字也要按单位和规范化后的编号判重，不能靠字面相同跨话、卷匹配。
+      if (_volumeGroup.hasMatch(groupName)) {
+        unit = BangumiProgressField.volume;
+      } else if (_episodeGroup.hasMatch(groupName)) {
+        unit = BangumiProgressField.episode;
+      }
+      whole = int.parse(bare[1]!);
+      fraction = bare[2] ?? '';
+    } else {
+      add(title);
+      final marked = _numbered.firstMatch(title);
+      if (marked == null || _special.hasMatch(title)) continue;
+      // Bangumi 只接受整数，换源单独保留小数部分，避免舍入或截断话数。
+      fraction = marked[1] ?? '';
+      final number = BangumiTitleProgressParser.parse(
+        fraction.isEmpty ? title : title.replaceFirst('.$fraction', ''),
+        BangumiProgressMode.auto,
+      ).progress;
+      if (number == null) continue;
+      unit = number.field;
+      whole = number.value;
+    }
+    final number = (whole, fraction.replaceFirst(_trailingZeros, ''));
+    if (unit != null) add((unit, number));
+    // 只有两边都没有同号卷、没有重复候选时，才允许无单位的数字与话数互认。
+    if (unit == BangumiProgressField.volume) {
+      result[(group, number)] = null;
+    } else {
+      add(number);
     }
   }
   return result;
