@@ -11,6 +11,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
+import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
@@ -19,19 +20,53 @@ import 'package:venera_plus/network/cache.dart';
 /// 由当前详情页持有。面板重开后，前一个面板的请求仍更新同一份收藏状态。
 class NetworkFavoriteState extends ChangeNotifier {
   NetworkFavoriteState(this.cid, this.type, this.isFavorite, this.source)
-    : _loginToken = source?.loginToken;
+    : _session = source?.readingSession;
 
   final String cid;
   final ComicType type;
   final ComicSource? source;
-  final Object? _loginToken;
+  final ComicSourceSession? _session;
   bool get isCurrent =>
-      identical(source, type.comicSource) &&
-      identical(_loginToken, source?.loginToken);
+      identical(source, type.comicSource) && _session == source?.readingSession;
   bool? isFavorite;
   final _pending = <String?>{};
   final _selected = <String>{};
   int revision = 0;
+  bool get hasPendingChanges => _pending.isNotEmpty;
+  Future<Res<Map<String, String>>>? _loadingFolders;
+
+  /// 详情与面板只共享同一次收藏变更后的查询。迟到的旧查询不能清掉新请求。
+  Future<Res<Map<String, String>>> loadFolders() {
+    final before = revision;
+    return _loadingFolders ??= _loadFolders(before).whenComplete(() {
+      if (revision == before) _loadingFolders = null;
+    });
+  }
+
+  Future<Res<Map<String, String>>> _loadFolders(int before) async {
+    try {
+      final result = await source!.favoriteData!.loadFolders!(cid);
+      final added = result.subData;
+      if (result.success && added is List && revision == before && isCurrent) {
+        final selected = List<String>.from(added);
+        _selected
+          ..clear()
+          ..addAll(selected);
+        isFavorite = _selected.isNotEmpty;
+        notifyListeners();
+      }
+      return result;
+    } catch (error, stack) {
+      Log.warning('Comic favorites', '$error\n$stack');
+      return Res.error(error.toString());
+    }
+  }
+
+  void updateFavorite(bool value) {
+    if (isFavorite == value) return;
+    isFavorite = value;
+    notifyListeners();
+  }
 
   bool _begin(String? folder) {
     if (!_pending.add(folder)) return false;
@@ -43,10 +78,14 @@ class NetworkFavoriteState extends ChangeNotifier {
     _pending.remove(folder);
     if (success) {
       revision++;
+      _loadingFolders = null;
       if (folder == null) {
         isFavorite = adding;
       } else {
         if (adding) {
+          if (source!.favoriteData!.singleFolderForSingleComic) {
+            _selected.clear();
+          }
           _selected.add(folder);
         } else {
           _selected.remove(folder);
@@ -272,6 +311,14 @@ class _NetworkSectionState extends State<_NetworkSection> {
     if (mounted && _route?.isActive == true) setState(() {});
   }
 
+  void _closeStalePanel() {
+    if (!mounted || _route?.isCurrent != true || !context.canPop()) return;
+    context.pop();
+    App.rootContext.showMessage(
+      message: 'Comic source changed during loading.'.tl,
+    );
+  }
+
   @override
   void dispose() {
     widget.networkState.removeListener(_onChanged);
@@ -280,14 +327,24 @@ class _NetworkSectionState extends State<_NetworkSection> {
 
   void loadFolders() async {
     if (!mounted || isLoadingFolders) return;
+    final state = widget.networkState;
+    if (!state.isCurrent) {
+      _closeStalePanel();
+      return;
+    }
+    // 重开的面板可能只是在等待上一次查询，旧请求不能替它关闭路由。
+    final startedHere = state._loadingFolders == null;
     setState(() {
       isLoadingFolders = true;
       folderLoadError = null;
     });
-    final state = widget.networkState;
-    final revision = state.revision;
-    final res = await widget.comicSource.favoriteData!.loadFolders!(widget.cid);
-    if (!mounted || !state.isCurrent || _route?.isActive != true) return;
+    final res = await state.loadFolders();
+    if (!mounted || _route?.isActive != true) return;
+    if (!state.isCurrent) {
+      setState(() => isLoadingFolders = false);
+      if (startedHere) _closeStalePanel();
+      return;
+    }
     setState(() {
       isLoadingFolders = false;
       if (res.error) {
@@ -295,11 +352,6 @@ class _NetworkSectionState extends State<_NetworkSection> {
         return;
       }
       folders = res.data;
-      if (revision != state.revision || state._pending.isNotEmpty) return;
-      final added = res.subData;
-      addedFolders.clear();
-      if (added is List) addedFolders.addAll(added.cast<String>());
-      state.isFavorite = addedFolders.isNotEmpty;
     });
   }
 
@@ -359,6 +411,16 @@ class _NetworkSectionState extends State<_NetworkSection> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.networkState.isCurrent) {
+      return ListTile(
+        title: Text('Network Favorites'.tl),
+        subtitle: Text('Comic source changed during loading.'.tl),
+        trailing: TextButton(
+          onPressed: _closeStalePanel,
+          child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+        ),
+      );
+    }
     if (isLoadingFolders) {
       return _buildLoadingSkeleton();
     }
@@ -390,13 +452,16 @@ class _NetworkSectionState extends State<_NetworkSection> {
     if (!mounted) return;
     final state = widget.networkState;
     final route = _route;
+    if (!state.isCurrent) {
+      _closeStalePanel();
+      return;
+    }
     // 请求可能在下一帧前完成，旧按钮或行不能反向提交刚完成的操作。
     final isAdded = folderId == null
         ? state.isFavorite ?? false
         : addedFolders.contains(folderId);
     if (route == null ||
         !route.isCurrent ||
-        !state.isCurrent ||
         isAdded != expectedAdded ||
         !_canToggle(folderId) ||
         !state._begin(folderId)) {
@@ -415,7 +480,12 @@ class _NetworkSectionState extends State<_NetworkSection> {
       res = Res.error(error.toString());
     }
 
-    if (!state.isCurrent) return;
+    if (!state.isCurrent) {
+      // 即使发起操作的面板已关闭，也要清掉同一状态上共享的等待标记。
+      state._finish(folderId, !isAdded, false);
+      _closeStalePanel();
+      return;
+    }
     state._finish(folderId, !isAdded, res.success);
     if (res.success) {
       NetworkCacheManager().clear();

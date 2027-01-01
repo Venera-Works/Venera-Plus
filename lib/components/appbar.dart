@@ -360,36 +360,24 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
         style == AppbarStyle.blur && (shrinkOffset > 0 || overlapsContent);
     final surface = context.colorScheme.surface;
     if (context.modernTheme != null && !AnimationPolicy.disabledOf(context)) {
-      // 标题栏上方可以是覆盖在同一滚动视口上的主导航，保持该区域透明。
-      final fade = topPadding.clamp(0.0, 12.0);
+      // 顶部可能包含状态栏或主导航占位，从视口顶端连续淡出，避免在标题处重新加深。
+      final titleCenter = (topPadding + toolbarHeight / 2) / maxExtent;
       return Stack(
         fit: StackFit.expand,
         children: [
-          Positioned(
-            top: topPadding - fade,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(radius),
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      if (fade > 0) surface.withValues(alpha: 0),
-                      surface,
-                      surface.withValues(alpha: .94),
-                      surface.withValues(alpha: 0),
-                    ],
-                    stops: [
-                      if (fade > 0) 0,
-                      fade / (maxExtent - topPadding + fade),
-                      .78,
-                      1,
-                    ],
-                  ),
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(radius),
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    surface.withValues(alpha: .99),
+                    surface.withValues(alpha: .82),
+                    surface.withValues(alpha: 0),
+                  ],
+                  stops: [0, titleCenter, 1],
                 ),
               ),
             ),

@@ -18,6 +18,8 @@ typedef LoginFunction = Future<Res<bool>> Function(String, String);
 
 typedef LoadComicFunc = Future<Res<ComicDetails>> Function(String id);
 
+typedef LoadRecommendationsFunc = Future<Res<List<Comic>>> Function(String id);
+
 typedef LoadComicPagesFunc =
     Future<Res<List<String>>> Function(String id, String? ep);
 

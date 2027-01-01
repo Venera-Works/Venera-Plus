@@ -2,9 +2,14 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show ExternalLibrary;
 import 'package:flutter_test/flutter_test.dart';
+// ignore: implementation_imports
+import 'package:rhttp/src/rust/frb_generated.dart' show RustLib;
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/js_engine.dart';
 
 const bool _ciRequireQuickJs = bool.fromEnvironment(
@@ -58,7 +63,7 @@ void main() {
   );
 
   group(
-    'ComicSourceParser.probeKey metadata sandboxing',
+    'ComicSourceParser',
     () {
       setUpAll(() async {
         if (_ciRequireQuickJs && !nativeAvailable) {
@@ -73,6 +78,128 @@ void main() {
           JsEngine.cacheJsInit(await initJs.readAsBytes());
         }
       });
+
+      test('旧源继续内嵌推荐，可选推荐独立调用且失败不破坏详情', () async {
+        await JsEngine.reset();
+        addTearDown(() => JsEngine().dispose());
+        final legacy = await ComicSourceParser().parse(
+          '''
+class Legacy extends ComicSource {
+  name = "Legacy";
+  key = "legacy_recommend";
+  version = "1.0.0";
+  minAppVersion = "1.0.0";
+  comic = {
+    loadInfo: id => ({title: id, cover: "a", tags: {},
+      recommend: [{id: "next", title: "Next", cover: "b"}]})
+  };
+}
+''',
+          'legacy.js',
+          expectedKey: 'legacy_recommend',
+          currentData: const {},
+        );
+        expect(legacy.loadRecommendations, isNull);
+        expect(
+          (await legacy.loadComicInfo!('book')).data.recommend!.single.id,
+          'next',
+        );
+
+        final source = await ComicSourceParser().parse(
+          '''
+class Deferred extends ComicSource {
+  name = "Deferred";
+  key = "deferred_recommend";
+  version = "1.0.0";
+  minAppVersion = "1.0.0";
+  comic = {
+    loadInfo: id => ({title: id, cover: "a", tags: {}, chapters: {one: "First"}}),
+    loadRecommendations: async id => {
+      if (id === "bad") throw Error("recommend unavailable");
+      return [{id, title: "Next", cover: "b"}];
+    }
+  };
+}
+''',
+          'deferred.js',
+          expectedKey: 'deferred_recommend',
+          currentData: const {},
+        );
+        final details = (await source.loadComicInfo!('bad')).data;
+        expect(details.recommend, isNull);
+        expect((await source.loadRecommendations!('bad')).error, isTrue);
+        expect(details.chapters?['one'], 'First');
+        final related = (await source.loadRecommendations!(
+          'id"quoted',
+        )).data.single;
+        expect(related.id, 'id"quoted');
+        expect(related.sourceKey, source.key);
+      });
+
+      final library = Platform.environment['RHTTP_TEST_LIBRARY'];
+      test(
+        '详情和延后推荐复用同站 POST 连接，重置后不复用，独立传递请求头',
+        () async {
+          await RustLib.init(externalLibrary: ExternalLibrary.open(library!));
+          addTearDown(RustLib.dispose);
+          final proxy = appdata.settings['proxy'];
+          appdata.settings['proxy'] = 'direct';
+          addTearDown(() => appdata.settings['proxy'] = proxy);
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => server.close(force: true));
+          final requests = <(int, String?)>[];
+          server.listen((request) async {
+            final body = await utf8.decoder.bind(request).join();
+            requests.add((
+              request.connectionInfo!.remotePort,
+              request.headers.value('x-detail'),
+            ));
+            request.response.write(body);
+            await request.response.close();
+          });
+          await JsEngine.reset();
+          addTearDown(() => JsEngine().dispose());
+          final source = await ComicSourceParser().parse(
+            '''
+class LocalSource extends ComicSource {
+  name = "Local";
+  key = "loopback_details";
+  version = "1.0.0";
+  minAppVersion = "1.0.0";
+  url = "http://127.0.0.1:${server.port}/";
+  comic = {
+    loadInfo: async id => {
+      const res = await Network.post(this.url, {"x-detail":"only"}, id);
+      return {title:res.body, cover:"a", tags:{}};
+    },
+    loadRecommendations: async id => {
+      const res = await Network.post(this.url, {}, id);
+      return [{id:res.body, title:"Next", cover:"b"}];
+    }
+  };
+}
+''',
+            'local.js',
+            expectedKey: 'loopback_details',
+            currentData: const {},
+          );
+          expect((await source.loadComicInfo!('book')).data.title, 'book');
+          expect(requests, hasLength(1));
+          expect(
+            (await source.loadRecommendations!('other')).data.single.id,
+            'other',
+          );
+          expect(requests[0].$1, requests[1].$1);
+          expect(requests[0].$2, 'only');
+          expect(requests[1].$2, isNull);
+          JsEngine().resetDio();
+          expect((await source.loadComicInfo!('next')).data.title, 'next');
+          expect(requests[2].$1, isNot(requests[1].$1));
+        },
+        skip: library == null || library.isEmpty
+            ? '需要 RHTTP_TEST_LIBRARY 原生库'
+            : false,
+      );
 
       test('empty script returns emptyScript failure', () async {
         final result = await ComicSourceParser.probeKey('   \n\t  ');

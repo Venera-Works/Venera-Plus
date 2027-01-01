@@ -76,18 +76,16 @@ class AppearanceSettings extends StatelessWidget {
         ),
         ListenableBuilder(
           listenable: appdata.settings,
-          builder: (context, _) => ListTile(
+          builder: (context, _) => Select(
             key: const Key('show-history-navigation-entry'),
             title: Text(SettingEntry.showHistoryEntry.title),
-            trailing: Select(
-              current: (showHistoryNavigationEntry ? 'Show' : 'Hide').tl,
-              values: ['Hide'.tl, 'Show'.tl],
-              minWidth: 64,
-              onTap: (index) {
-                appdata.settings['showHistoryNavigationEntry'] = index == 1;
-                appdata.saveData();
-              },
-            ),
+            current: (showHistoryNavigationEntry ? 'Show' : 'Hide').tl,
+            values: ['Hide'.tl, 'Show'.tl],
+            minWidth: 64,
+            onTap: (index) {
+              appdata.settings['showHistoryNavigationEntry'] = index == 1;
+              appdata.saveData();
+            },
           ),
         ).markSetting(context, SettingEntry.showHistoryEntry),
         SettingPartTitle(

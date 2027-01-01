@@ -21,12 +21,140 @@ import 'package:venera_plus/foundation/eink_theme.dart';
 import '../../widget_test_io.dart';
 
 void main() {
+  setUpAll(() async {
+    // 让多个 Widget 测试的设置写入使用同一个真实异步队列。
+    await appdata.waitForQueuedDataSaves();
+  });
+
+  testWidgets('现代设置整行打开行尾菜单，手机和分栏可切换并保存历史记录入口', (tester) async {
+    final directory = Directory.systemTemp.createTempSync(
+      'venera-select-tile-',
+    );
+    final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
+    App.dataPath = App.cachePath = directory.path;
+    appdata.settings.replaceAll({
+      'language': 'en-US',
+      'interfaceStyle': 'modern',
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 960);
+    addTearDown(tester.view.reset);
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      // 在真实异步区排空队列，后续用例不会依赖本用例已结束的模拟时钟。
+      await runWidgetIo(tester, appdata.writeImplicitData);
+      appdata.settings.replaceAll(previous);
+      directory.deleteSync(recursive: true);
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: const ModernTheme().apply(ThemeData()),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Row(
+              children: [
+                SizedBox(
+                  width: MediaQuery.sizeOf(context).width > 700 ? 280 : 0,
+                ),
+                Expanded(
+                  child: Navigator(
+                    onGenerateRoute: (_) => MaterialPageRoute<void>(
+                      builder: (_) =>
+                          const Material(child: AppearanceSettings()),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final position = find.byKey(const Key('settings-navigation-position'));
+    final history = find.byKey(const Key('show-history-navigation-entry'));
+    final options = find.byType(PopupMenuItem<int>);
+    Finder arrow(Finder row) => find.descendant(
+      of: row,
+      matching: find.byIcon(Icons.keyboard_arrow_down),
+    );
+    void checkAnchor(Finder row) {
+      expect(options, findsNWidgets(2));
+      final anchor = tester.getRect(arrow(row));
+      final first = tester.getRect(options.first);
+      expect(first.right, closeTo(anchor.right, 4));
+      expect(first.top, greaterThanOrEqualTo(anchor.bottom));
+      expect(
+        find.descendant(of: options, matching: find.byIcon(Icons.check)),
+        findsOneWidget,
+      );
+    }
+
+    for (final wide in [false, true]) {
+      tester.view.physicalSize = Size(wide ? 1240 : 390, 960);
+      await tester.pumpAndSettle();
+      for (final row in [position, history]) {
+        final title = row == position
+            ? 'Settings position'
+            : 'Show history entry';
+        await tester.tap(find.text(title));
+        await tester.pumpAndSettle();
+        checkAnchor(row);
+        await tester.tapAt(const Offset(5, 5));
+        await tester.pumpAndSettle();
+        expect(options, findsNothing);
+        final rect = tester.getRect(row);
+        await tester.tapAt(Offset(rect.left + 8, rect.center.dy));
+        await tester.pumpAndSettle();
+        checkAnchor(row);
+        await tester.tapAt(const Offset(5, 5));
+        await tester.pumpAndSettle();
+        await tester.tap(arrow(row));
+        await tester.pumpAndSettle();
+        checkAnchor(row);
+        if (row == history) {
+          await tester.tap(wide ? options.first : options.last);
+          await tester.pumpAndSettle();
+          late bool success;
+          await runWidgetIo(tester, () async {
+            success = await appdata.waitForQueuedDataSaves();
+          });
+          expect(success, isTrue);
+          final saved = jsonDecode(
+            File('${directory.path}/appdata.json').readAsStringSync(),
+          );
+          expect(saved['settings']['showHistoryNavigationEntry'], !wide);
+          expect(
+            find.descendant(
+              of: history,
+              matching: find.text(wide ? 'Hide' : 'Show'),
+            ),
+            findsOneWidget,
+          );
+        } else {
+          await tester.tapAt(const Offset(5, 5));
+          await tester.pumpAndSettle();
+        }
+      }
+    }
+    await tester.tap(find.text('Settings position'));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(390, 960);
+    await tester.pumpAndSettle();
+    checkAnchor(position);
+    await tester.tap(options.last);
+    await tester.pumpAndSettle();
+    expect(appdata.settings['settingsNavigationPosition'], 'bottomLeft');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('旧版设置默认经典，切换风格只保存到本机并可恢复原主题', (tester) async {
     final directory = Directory.systemTemp.createTempSync('venera-style-');
     App.dataPath = App.cachePath = directory.path;
     final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
-    addTearDown(() {
+    addTearDown(() async {
       App.registerForceRebuild(() {});
+      await runWidgetIo(tester, appdata.writeImplicitData);
       appdata.settings.replaceAll(previous);
       directory.deleteSync(recursive: true);
     });

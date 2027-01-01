@@ -82,7 +82,8 @@ class JsEngine with _JSEngineApi, Init {
 
   bool _closed = true;
 
-  Dio? _dio;
+  AppDio? _dio;
+  final _activeRequests = <AppDio, int>{};
   final JsWebSocketBridge _webSocketBridge;
 
   static JsSourceDataBridge? _sourceDataBridge;
@@ -130,12 +131,12 @@ class JsEngine with _JSEngineApi, Init {
   }
 
   void resetDio() {
-    _dio = AppDio(
-      BaseOptions(
-        responseType: ResponseType.plain,
-        validateStatus: (status) => true,
-      ),
-    );
+    final previous = _dio;
+    _dio = AppDio.forJs();
+    // 已排队或等待拦截器的请求也需要旧 Dio，等最后一个请求结束再关闭。
+    if (previous != null && !_activeRequests.containsKey(previous)) {
+      previous.close();
+    }
   }
 
   static Uint8List? _jsInitCache;
@@ -162,12 +163,7 @@ class JsEngine with _JSEngineApi, Init {
       if (App.isInitialized) {
         await SingleInstanceCookieJar.createInstance();
       }
-      _dio ??= AppDio(
-        BaseOptions(
-          responseType: ResponseType.plain,
-          validateStatus: (status) => true,
-        ),
-      );
+      _dio ??= AppDio.forJs();
       _closed = false;
       _engine = FlutterQjs();
       _engine!.dispatch();
@@ -289,6 +285,7 @@ class JsEngine with _JSEngineApi, Init {
   Future<Map<String, dynamic>> _http(Map<String, dynamic> req) async {
     Response? response;
     String? error;
+    AppDio? shared;
 
     try {
       final scope = RequestScope.current;
@@ -298,7 +295,7 @@ class JsEngine with _JSEngineApi, Init {
       if (headers["user-agent"] == null && headers["User-Agent"] == null) {
         headers["User-Agent"] = webUA;
       }
-      var dio = _dio;
+      final Dio dio;
       if (headers['http_client'] == "dart:io") {
         dio = Dio(
           BaseOptions(
@@ -317,8 +314,12 @@ class JsEngine with _JSEngineApi, Init {
           CookieManagerSql.dynamic(() => SingleInstanceCookieJar.instance),
         );
         dio.interceptors.add(LogInterceptor());
+      } else {
+        shared = _dio!;
+        _activeRequests[shared] = (_activeRequests[shared] ?? 0) + 1;
+        dio = shared;
       }
-      response = await dio!.request(
+      response = await dio.request(
         req["url"],
         cancelToken: scope?.cancelToken,
         data: req["data"],
@@ -333,6 +334,16 @@ class JsEngine with _JSEngineApi, Init {
       );
     } catch (e) {
       error = e.toString();
+    } finally {
+      if (shared != null) {
+        final remaining = _activeRequests[shared]! - 1;
+        if (remaining == 0) {
+          _activeRequests.remove(shared);
+          if (!identical(shared, _dio)) shared.close();
+        } else {
+          _activeRequests[shared] = remaining;
+        }
+      }
     }
 
     Map<String, String> headers = {};
@@ -401,6 +412,10 @@ class JsEngine with _JSEngineApi, Init {
   Future<void> dispose() async {
     _cache = null;
     _closed = true;
+    for (final dio in {..._activeRequests.keys, ?_dio}) {
+      dio.close(force: true);
+    }
+    _dio = null;
     await _webSocketBridge.dispose();
     _engine?.close();
     _engine?.port.close();

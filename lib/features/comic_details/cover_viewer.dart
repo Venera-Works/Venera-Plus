@@ -14,13 +14,16 @@ import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/foundation/file_type.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
 import 'package:venera_plus/foundation/image_provider/cover_image_cache.dart';
+import 'package:venera_plus/foundation/image_provider/thumbnail_cache_version.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
+
+enum ComicCoverUpdateKind { confirmed, uncertain, rolledBack }
 
 typedef ComicCoverUpdate = ({
   ImageProvider? imageProvider,
   bool hasCustomCover,
-  bool uncertain,
+  ComicCoverUpdateKind kind,
 });
 
 ImageProvider _unwrapImageProvider(ImageProvider imageProvider) {
@@ -307,24 +310,7 @@ class _ComicCoverViewerState extends State<ComicCoverViewer> {
           children: [
             Positioned.fill(
               child: imageProvider == null
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.image_not_supported_outlined),
-                          if (_coverUncertain &&
-                              widget.onRefreshCover != null) ...[
-                            const SizedBox(height: 12),
-                            FilledButton.tonal(
-                              onPressed: _isUpdatingCover
-                                  ? null
-                                  : () => _updateCover(widget.onRefreshCover!),
-                              child: Text('Retry'.tl),
-                            ),
-                          ],
-                        ],
-                      ),
-                    )
+                  ? _buildUnavailable(canRefresh: _coverUncertain)
                   : PhotoView(
                       key: ValueKey(_coverRevision),
                       imageProvider: imageProvider,
@@ -335,6 +321,16 @@ class _ComicCoverViewerState extends State<ComicCoverViewer> {
                       ),
                       loadingBuilder: (context, event) =>
                           _buildLoading(context, imageProvider, event),
+                      errorBuilder: widget.onRefreshCover == null
+                          ? null
+                          : (_, error, _, _) {
+                              // 缩略图可见时原图可能仍在加载。换图结果决定下一版封面。
+                              if (_isUpdatingCover &&
+                                  error is StaleThumbnailRequest) {
+                                return const SizedBox.shrink();
+                              }
+                              return _buildUnavailable(canRefresh: true);
+                            },
                       onTapUp: (context, details, controllerValue) {
                         setState(() {
                           isAppBarShow = !isAppBarShow;
@@ -354,6 +350,25 @@ class _ComicCoverViewerState extends State<ComicCoverViewer> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildUnavailable({required bool canRefresh}) {
+    final refresh = widget.onRefreshCover;
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.image_not_supported_outlined),
+          if (canRefresh && refresh != null) ...[
+            const SizedBox(height: 12),
+            FilledButton.tonal(
+              onPressed: _isUpdatingCover ? null : () => _updateCover(refresh),
+              child: Text('Retry'.tl),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -467,10 +482,23 @@ class _ComicCoverViewerState extends State<ComicCoverViewer> {
     try {
       final result = await action();
       if (!mounted || result == null) return;
+      if (result.kind == ComicCoverUpdateKind.rolledBack) {
+        // 本次回滚不能确认上一次超时的结果，查看器没有原图时保留重试入口。
+        final current = _imageProvider;
+        if (current is! CachedImageProvider) return;
+        // 旧请求出错后会异步移出缓存。两种时序都要重绑，已显示的图保留缩放状态。
+        final status = PaintingBinding.instance.imageCache.statusForKey(
+          current,
+        );
+        if (status.pending || status.untracked) {
+          setState(() => _coverRevision++);
+        }
+        return;
+      }
       setState(() {
         _imageProvider = result.imageProvider;
         _canRestoreDefaultCover = result.hasCustomCover;
-        _coverUncertain = result.uncertain;
+        _coverUncertain = result.kind == ComicCoverUpdateKind.uncertain;
         _coverRevision++;
       });
       _bindLocalCover(_imageProvider, allowSetState: false);

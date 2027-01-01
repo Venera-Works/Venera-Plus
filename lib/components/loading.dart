@@ -212,7 +212,14 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
       return;
     }
     if (!mounted || generation != _loadGeneration) return;
+    showLoadedData();
+  }
 
+  /// 缓存和最终结果复用同一转场时机，避免 Hero 飞行中替换页面内容。
+  @protected
+  void showLoadedData() {
+    _removePendingTransitionListener();
+    final generation = _loadGeneration;
     final route = ModalRoute.of(context);
     if (route != null && !route.isActive) return;
     final animation = route?.animation;

@@ -20,6 +20,7 @@ import 'package:venera_plus/features/comic_details/chapters.dart';
 import 'package:venera_plus/features/comic_details/comments_preview.dart';
 import 'package:venera_plus/features/comic_details/cover_viewer.dart';
 import 'package:venera_plus/features/comic_details/last_reading.dart';
+import 'package:venera_plus/features/comic_details/recommendations.dart';
 import 'package:venera_plus/features/comic_details/thumbnails.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
@@ -40,6 +41,8 @@ import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
+import 'package:venera_plus/network/cloudflare.dart';
+import 'package:venera_plus/routing/cloudflare.dart';
 
 bool _isReadOnlyComicInfoNamespace(String namespace) {
   final key = namespace.trim().toLowerCase();
@@ -78,6 +81,7 @@ class ComicPage extends StatefulWidget {
     this.cover,
     this.loadingCover,
     this.preferListCover = true,
+    this.listPreview,
     this.title,
     this.heroID,
     this.selectSource = false,
@@ -97,6 +101,9 @@ class ComicPage extends StatefulWidget {
 
   /// 只有列表传入的图片会继续作为详情封面。
   final bool preferListCover;
+
+  /// 列表摘要仅供加载时展示，不能作为阅读或收藏的详情数据。
+  final Comic? listPreview;
 
   final String? title;
 
@@ -145,6 +152,10 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   RemoteLibraryEngine? _remoteDetailsEngine;
   ({Object snapshot, ComicDetails details})? _cachedRemoteDetails;
   String? _sourceLoadError;
+  bool _showingCached = false;
+
+  @override
+  bool get showingCachedDetails => _showingCached;
 
   bool showAppbarTitle = false;
 
@@ -203,6 +214,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     return _ComicPageLoadingPlaceHolder(
       cover: image,
       title: widget.title,
+      preview: widget.listPreview,
       heroID: widget.heroID,
     );
   }
@@ -222,10 +234,27 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     super.didUpdateWidget(oldWidget);
     if (widget.sourceKey != oldWidget.sourceKey ||
         widget.id != oldWidget.id ||
+        widget.comicType != oldWidget.comicType ||
         widget.selectSource != oldWidget.selectSource) {
+      _openedLinkPage = false;
       _cachedRemoteDetails = null;
+      _resetDetails();
       _onComicSourcesChanged();
     }
+  }
+
+  void _resetDetails() {
+    resetSourceActions();
+    _scriptSession = null;
+    data = null;
+    _sourceLoadError = null;
+    _showingCached = false;
+    if (_watchingLocalDetails) {
+      LocalManager().coverChanges.removeListener(_onLocalDetailsChanged);
+      _watchingLocalDetails = false;
+    }
+    _startedLocalRefresh = false;
+    retry();
   }
 
   @override
@@ -234,6 +263,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     _route = ModalRoute.of(context);
     // The root reader can cover a details page on the nested main navigator.
     _tickerModeEnabled = TickerMode.valuesOf(context).enabled;
+    if (_isVisible && _scriptSessionChanged) _resetDetails();
     if (_isVisible && _needsHistoryRefresh) _refreshHistory();
     _openInitialReaderPage();
   }
@@ -276,26 +306,25 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     // 刷新封面时跳过收藏元数据刷新与阅读进度校正。
     final source = comicSource;
     if (coverOnly && source == null) return;
+    final generation = loadGeneration;
     final favorites = networkFavorites;
     final favoriteRevision = favorites.revision;
     final res = coverOnly
         ? await source!.loadComicInfoForReading(comic.id, refresh: true)
         : await loadData();
-    if (!mounted) return;
+    if (!mounted || generation != loadGeneration) return;
     if (res.success) {
       data = res.data;
       if (!coverOnly) {
-        await onDataLoaded(
+        onDataLoaded(
           refreshFavorite:
               identical(favorites, networkFavorites) &&
               favoriteRevision == favorites.revision,
         );
       }
-      if (mounted) {
-        setState(() {
-          if (coverOnly) _coverRevision++;
-        });
-      }
+      setState(() {
+        if (coverOnly) _coverRevision++;
+      });
     } else {
       context.showMessage(message: (res.errorMessage ?? 'Error').tl);
     }
@@ -380,7 +409,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     buildDescription(),
     buildInfo(),
     buildChapters(),
-    if (!widget.selectSource && localComic == null) ...[
+    if (!widget.selectSource && localComic == null && !_showingCached) ...[
       buildComments(),
       buildThumbnails(),
       buildRecommend(),
@@ -443,7 +472,13 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   Widget _modernBody(ImageProvider? image, {required bool loading}) {
     final modern = context.modernTheme!;
     final colors = context.colorScheme;
-    final title = loading ? widget.title : comic.title;
+    final preview = loading ? widget.listPreview : null;
+    final title = loading ? widget.title?.trim() : comic.title;
+    final subtitle = loading ? preview?.subtitle?.trim() : comic.subTitle;
+    final previewSource = preview == null
+        ? null
+        : ComicSource.find(preview.sourceKey);
+    final sourceLabel = loading ? previewSource?.name ?? '' : _sourceLabel;
     final showActions = !widget.selectSource;
     final reduced = AnimationPolicy.reduceMotionOf(context);
     final eInk = AnimationPolicy.disabledOf(context);
@@ -549,21 +584,21 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       final heading = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (title != null)
+          if (title != null && (!loading || title.isNotEmpty))
             SelectableText(title, style: _comicTitleStyle(context))
           else
             placeholder(200, 26),
-          if (!loading && comic.subTitle?.isNotEmpty == true)
+          if (subtitle != null && subtitle.isNotEmpty)
             SelectableText(
-              comic.subTitle!,
+              subtitle,
               style: ts.s14.copyWith(color: colors.onSurfaceVariant),
             ).paddingTop(6),
           const SizedBox(height: 10),
-          if (loading)
+          if (loading && sourceLabel.isEmpty)
             placeholder(84, 20)
           else
             Text(
-              _sourceLabel,
+              sourceLabel,
               style: ts.s12.copyWith(
                 color: colors.primary,
                 fontWeight: FontWeight.w600,
@@ -658,6 +693,10 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
               controller: scrollController,
               slivers: [
                 header,
+                if (preview != null)
+                  SliverToBoxAdapter(
+                    child: _ComicListSummary(preview, previewSource),
+                  ),
                 if (loading)
                   SliverToBoxAdapter(
                     child: Center(
@@ -718,43 +757,98 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       : (ComicSource.find(comic.sourceKey)?.name ?? '');
 
   Object? _detailsLoginToken;
+  ComicSourceSession? _scriptSession;
+  bool _retryingSession = false;
+  int _likeRevisionAtLoad = 0;
+  int _favoriteRevisionAtLoad = 0;
+
+  bool get _scriptSessionChanged {
+    final session = _scriptSession;
+    return session != null && session != session.source.readingSession;
+  }
 
   @override
   Future<Res<ComicDetails>> loadData() async {
+    _showingCached = false;
     _rememberHistory(_historyManager.find(widget.id, _historyType));
     if (_historyType == ComicType.local) {
       return _loadLocalDetails();
     }
-    final comicSource = ComicSource.find(widget.sourceKey);
-    final loginToken = comicSource?.loginToken;
-    if (comicSource?.loadComicInfo == null) {
+    final source = ComicSource.find(widget.sourceKey);
+    if (source == null || source.loadComicInfo == null) {
       return _loadLocalDetails(sourceError: 'Comic source not found');
     }
+    final generation = loadGeneration;
+    final loginToken = source.loginToken;
+    _scriptSession = source.filePath.isEmpty ? null : source.readingSession;
+    bool isCurrent() =>
+        mounted && generation == loadGeneration && !_scriptSessionChanged;
     final favorites = LocalFavoritesManager();
     isAddToLocalFav = favorites.isExist(widget.id, _historyType);
-    final Res<ComicDetails> result;
+    _likeRevisionAtLoad = likeRevision;
+    _favoriteRevisionAtLoad = data == null ? 0 : networkFavorites.revision;
+
+    // 换源确认和外链定位依赖最新目录，不让缓存触发自动跳转或进度校正。
+    final allowPreview =
+        !widget.selectSource &&
+        !widget.continueReading &&
+        widget.initialReaderPage == null;
+    void showCache(ComicDetails cached) {
+      if (!isCurrent()) return;
+      _showingCached = true;
+      _sourceLoadError = null;
+      data = cached;
+      _rememberHistory(_historyManager.find(widget.id, _historyType));
+      if (likeRevision == 0 && !isLiking) isLiked = cached.isLiked ?? false;
+      final state = networkFavorites;
+      if (state.revision == 0 && !state.hasPendingChanges) {
+        isFavorite = cached.isFavorite ?? false;
+        state.updateFavorite(isFavorite);
+      }
+      showLoadedData();
+    }
+
+    final onCached = allowPreview ? showCache : null;
+    Res<ComicDetails> result;
     try {
       if (widget.selectSource ||
           (!isAddToLocalFav &&
               favorites.getUpdateState(widget.id, _historyType).isEmpty)) {
-        result = await comicSource!.loadComicInfoForReading(
+        result = await source.loadComicInfoForReading(
           widget.id,
           refresh: true,
+          onCached: onCached,
         );
       } else {
-        final refreshed = await refreshComic(widget.id, _historyType);
-        if (refreshed.errorMessage case final error?) {
-          return _loadLocalDetails(sourceError: error);
-        }
-        result = Res(refreshed.details!);
+        final refreshed = await refreshComic(
+          widget.id,
+          _historyType,
+          onCached: onCached,
+        );
+        result = refreshed.details != null
+            ? Res(refreshed.details)
+            : Res.error(refreshed.errorMessage!);
       }
     } catch (error) {
-      return _loadLocalDetails(sourceError: error.toString());
+      result = Res.error(error.toString());
     }
+    if (!isCurrent()) {
+      // 自动重新登录也可能更换会话，且不经过源管理页面。仅允许一次接续加载。
+      if (mounted && generation == loadGeneration && !_retryingSession) {
+        _retryingSession = true;
+        _resetDetails();
+      }
+      return const Res.error('Comic source changed during loading.');
+    }
+    _retryingSession = false;
     if (result.error) {
-      return _loadLocalDetails(sourceError: result.errorMessage!);
+      final fallback = _loadLocalDetails(sourceError: result.errorMessage!);
+      if (fallback.error && _showingCached) {
+        _sourceLoadError = result.errorMessage;
+        return Res(comic);
+      }
+      return fallback;
     }
-    _sourceLoadError = null;
     if (widget.selectSource) return result;
     final catalog = readingCatalogFromComicChapters(result.data.chapters);
     if (catalog != null) {
@@ -767,6 +861,11 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         return Res.error(error.toString());
       }
     }
+    if (!isCurrent()) {
+      return const Res.error('Comic source changed during loading.');
+    }
+    _showingCached = false;
+    _sourceLoadError = null;
     _rememberHistory(_historyManager.find(widget.id, _historyType));
     _detailsLoginToken = loginToken;
     return result;
@@ -776,6 +875,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     if (!widget.selectSource) {
       final local = LocalManager().find(widget.id, _historyType);
       if (local != null) {
+        _showingCached = false;
         _sourceLoadError = sourceError;
         return Res(_LocalComicDetails(local));
       }
@@ -801,6 +901,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   void _onComicSourcesChanged() {
+    if (_scriptSessionChanged) _resetDetails();
     invalidateStaleFavorites();
     final engine = widget.selectSource
         ? null
@@ -861,8 +962,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   @override
-  Future<void> onDataLoaded({bool refreshFavorite = true}) async {
-    if (widget.selectSource) return;
+  void onDataLoaded({bool refreshFavorite = true}) {
+    if (widget.selectSource || _showingCached) return;
     refreshCachedRemoteDetails();
     final local = localComic;
     if (local != null) {
@@ -882,35 +983,23 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       LocalManager().coverChanges.removeListener(_onLocalDetailsChanged);
       _watchingLocalDetails = false;
     }
-    isLiked = comic.isLiked ?? false;
+    if (likeRevision == _likeRevisionAtLoad) {
+      isLiked = comic.isLiked ?? false;
+    }
     final favorites = networkFavorites;
-    final revision = favorites.revision;
     if (refreshFavorite &&
+        favorites.revision == _favoriteRevisionAtLoad &&
         identical(_detailsLoginToken, comicSource?.loginToken)) {
       isFavorite = comic.isFavorite ?? false;
-      favorites.isFavorite = isFavorite;
-    }
-    // For sources with multi-folder favorites, prefer querying folders to get accurate favorite status
-    // Some sources may not set isFavorite reliably when multi-folder is enabled
-    final source = comicSource;
-    final loadFolders = source?.favoriteData?.loadFolders;
-    if (refreshFavorite && loadFolders != null && source!.isLogged) {
-      final generation = loadGeneration;
-      try {
-        final res = await loadFolders(comic.id);
-        if (!mounted || generation != loadGeneration) return;
-        if (identical(favorites, networkFavorites) &&
-            revision == favorites.revision &&
-            !res.error &&
-            res.subData is List) {
-          isFavorite = List<String>.from(res.subData).isNotEmpty;
-          favorites.isFavorite = isFavorite;
-        }
-      } catch (error, stack) {
-        if (!mounted || generation != loadGeneration) return;
-        Log.warning('Comic favorites', '$error\n$stack');
+      favorites.updateFavorite(isFavorite);
+      final source = comicSource;
+      if (source != null &&
+          source.isLogged &&
+          source.favoriteData?.loadFolders != null) {
+        unawaited(_refreshNetworkFavorite());
       }
     }
+    if (local == null) resolveFavoriteSnapshot();
     if (widget.initialReaderPage case final page? when page > 0) {
       _openInitialReaderPage();
     } else if (widget.continueReading && history?.hasReadingProgress == true) {
@@ -918,6 +1007,25 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         if (mounted) read();
       });
     }
+  }
+
+  Future<void> _refreshNetworkFavorite() async {
+    final generation = loadGeneration;
+    final favorites = networkFavorites;
+    final revision = favorites.revision;
+    final result = await favorites.loadFolders();
+    if (!mounted ||
+        generation != loadGeneration ||
+        !favorites.isCurrent ||
+        !identical(favorites, networkFavorites) ||
+        favorites.revision != revision ||
+        result.error ||
+        result.subData is! List) {
+      return;
+    }
+    final selected = favorites.isFavorite == true;
+    if (selected == isFavorite) return;
+    setState(() => isFavorite = selected);
   }
 
   void _openInitialReaderPage() {
@@ -1098,9 +1206,11 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         Tooltip(
           message: sourceError.tl,
           child: _StatusPill(
-            icon: Icons.download_done_rounded,
+            icon: _showingCached ? Icons.cached : Icons.download_done_rounded,
             iconColor: context.colorScheme.secondary,
-            text: 'Showing downloaded details'.tl,
+            text: _showingCached
+                ? 'Refresh failed. Showing cached details.'.tl
+                : 'Showing downloaded details'.tl,
           ),
         ).toAlign(Alignment.centerLeft),
       if (hasUpdate)
@@ -1166,18 +1276,32 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         hasHistory ? 'Continue'.tl : 'Read'.tl,
       ),
     );
-    final canDownload = comicSource != null;
+    final canDownload = comicSource != null && _sourceLoadError == null;
     final canRetry =
         !canDownload &&
         _sourceLoadError != null &&
         ComicSource.find(widget.sourceKey)?.loadComicInfo != null;
+    final challenge = canRetry
+        ? CloudflareException.fromString(_sourceLoadError!)
+        : null;
+    final generation = loadGeneration;
     final secondary = canDownload || canRetry
         ? FilledButton.tonal(
             style: secondaryStyle,
-            onPressed: canDownload ? download : retry,
+            onPressed: canDownload
+                ? download
+                : challenge == null
+                ? retry
+                : () => passCloudflare(challenge, () {
+                    if (mounted && generation == loadGeneration) retry();
+                  }),
             child: buildMainButtonChild(
               canDownload ? Icons.download : Icons.refresh,
-              canDownload ? 'Download'.tl : 'Retry'.tl,
+              canDownload
+                  ? 'Download'.tl
+                  : challenge == null
+                  ? 'Retry'.tl
+                  : 'Verify'.tl,
             ),
           )
         : null;
@@ -1507,14 +1631,14 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
   }
 
   Widget buildRecommend() {
-    if (comic.recommend == null || comic.recommend!.isEmpty) {
+    final source = comicSource;
+    if (comic.recommend == null && source?.loadRecommendations == null) {
       return const SliverPadding(padding: EdgeInsets.zero);
     }
-    return SliverMainAxisGroup(
-      slivers: [
-        SliverToBoxAdapter(child: ListTile(title: Text("Related".tl))),
-        SliverGridComics(comics: comic.recommend!),
-      ],
+    return ComicRecommendations(
+      comicId: comic.id,
+      source: source,
+      initialComics: comic.recommend,
     );
   }
 
@@ -1800,15 +1924,96 @@ class _StatusPill extends StatelessWidget {
   }
 }
 
+class _ComicListSummary extends StatelessWidget {
+  const _ComicListSummary(this.preview, this.source);
+
+  final Comic preview;
+  final ComicSource? source;
+
+  @override
+  Widget build(BuildContext context) {
+    final description = preview.description.trim();
+    final translate =
+        source?.enableTagsTranslate == true && App.locale.languageCode == 'zh';
+    final tags = <String>{};
+    for (final raw in preview.tags ?? const <String>[]) {
+      final tag = raw.trim();
+      if (tag.isEmpty) continue;
+      final label = translate
+          ? TagsTranslation.translateTag(tag).trim()
+          : tag.split(':').last.trim();
+      if (label.isNotEmpty) tags.add(label);
+      if (tags.length == 6) break;
+    }
+    final modern = context.modernTheme != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (description.isNotEmpty)
+          if (modern)
+            _ModernDescription(text: description)
+          else ...[
+            ListTile(title: Text('Description'.tl)),
+            Text(
+              description,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+            ).paddingHorizontal(16),
+          ],
+        if (tags.isNotEmpty)
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final tag in tags)
+                Container(
+                  decoration: BoxDecoration(
+                    color: context.colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(modern ? 8 : 12),
+                  ),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: modern ? 12 : 16,
+                    vertical: 6,
+                  ),
+                  child: Text(
+                    tag,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: modern
+                        ? TextStyle(
+                            color: context.colorScheme.onSurfaceVariant,
+                            fontSize: 13,
+                          )
+                        : null,
+                  ),
+                ),
+            ],
+          ).paddingHorizontal(16).paddingVertical(12),
+      ],
+    );
+  }
+}
+
 class _ComicPageLoadingPlaceHolder extends StatelessWidget {
-  const _ComicPageLoadingPlaceHolder({this.cover, this.title, this.heroID});
+  const _ComicPageLoadingPlaceHolder({
+    this.cover,
+    this.title,
+    this.preview,
+    this.heroID,
+  });
 
   final ImageProvider? cover;
   final String? title;
+  final Comic? preview;
   final int? heroID;
 
   @override
   Widget build(BuildContext context) {
+    final preview = this.preview;
+    final subtitle = preview?.subtitle?.trim();
+    final source = preview == null ? null : ComicSource.find(preview.sourceKey);
+    final sourceLabel = source?.name;
+
     Widget buildContainer(double? width, double height, {double radius = 4}) {
       return Container(
         height: height,
@@ -1841,7 +2046,8 @@ class _ComicPageLoadingPlaceHolder extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if (title case final text?)
+                          if (title?.trim() case final text?
+                              when text.isNotEmpty)
                             Text(
                               text,
                               maxLines: 3,
@@ -1850,8 +2056,14 @@ class _ComicPageLoadingPlaceHolder extends StatelessWidget {
                             )
                           else
                             buildContainer(200, 25),
-                          const SizedBox(height: 8),
-                          buildContainer(80, 20),
+                          if (subtitle != null && subtitle.isNotEmpty)
+                            Text(subtitle, style: ts.s14).paddingVertical(4)
+                          else
+                            const SizedBox(height: 8),
+                          if (sourceLabel != null && sourceLabel.isNotEmpty)
+                            Text(sourceLabel, style: ts.s12)
+                          else
+                            buildContainer(80, 20),
                         ],
                       ),
                     ),
@@ -1867,6 +2079,7 @@ class _ComicPageLoadingPlaceHolder extends StatelessWidget {
                     ],
                   ).paddingHorizontal(16),
                 const Divider(),
+                if (preview != null) _ComicListSummary(preview, source),
                 const SizedBox(height: 8),
                 Center(
                   child: CircularProgressIndicator(

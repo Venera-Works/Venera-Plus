@@ -37,8 +37,15 @@ class ComicRefreshResult extends ComicUpdateResult {
   });
 }
 
-final _activeComics =
-    <(LocalFavoritesManager, int, int, String), Future<ComicRefreshResult>>{};
+typedef _RefreshKey = (
+  LocalFavoritesManager,
+  int,
+  int,
+  String,
+  ComicSourceSession?,
+);
+
+final _activeComics = <_RefreshKey, Future<ComicRefreshResult>>{};
 
 /// Loads fresh details once across overlapping local, automatic and remote
 /// refreshes. Only memberships existing at request start are eligible for writes.
@@ -46,12 +53,33 @@ Future<ComicRefreshResult> refreshComic(
   String id,
   ComicType type, {
   String? fallbackAuthor,
+  void Function(ComicDetails)? onCached,
 }) {
   final manager = LocalFavoritesManager();
-  final key = (manager, manager.generation, type.value, id);
+  final source = type.comicSource;
+  final script = source?.filePath.isNotEmpty == true ? source : null;
+  final key = (
+    manager,
+    manager.generation,
+    type.value,
+    id,
+    script?.readingSession,
+  );
   final active = _activeComics[key];
-  if (active != null) return active;
-  final future = _refreshComic(id, type, manager, fallbackAuthor);
+  if (active != null) {
+    // 详情页可能在自动追更开始后才打开，复用该请求已读取的缓存。
+    if (onCached != null && script != null) {
+      unawaited(
+        script.readCachedComicInfo(id).then((cached) {
+          if (cached != null && identical(_activeComics[key], active)) {
+            onCached(cached);
+          }
+        }),
+      );
+    }
+    return active;
+  }
+  final future = _refreshComic(id, type, manager, fallbackAuthor, onCached);
   _activeComics[key] = future;
   return future.whenComplete(() {
     if (identical(_activeComics[key], future)) _activeComics.remove(key);
@@ -63,6 +91,7 @@ Future<ComicRefreshResult> _refreshComic(
   ComicType type,
   LocalFavoritesManager manager,
   String? fallbackAuthor,
+  void Function(ComicDetails)? onCached,
 ) async {
   if (type == ComicType.local) {
     return ComicRefreshResult(ComicUpdateCheckStatus.unchanged, null);
@@ -92,7 +121,11 @@ Future<ComicRefreshResult> _refreshComic(
   final ComicDetails info;
   try {
     // Source loaders already handle transient read failures.
-    info = (await source.loadComicInfoForReading(id, refresh: true)).data;
+    info = (await source.loadComicInfoForReading(
+      id,
+      refresh: true,
+      onCached: onCached,
+    )).data;
   } catch (e, s) {
     Log.error('Check Updates', e, s);
     return ComicRefreshResult(ComicUpdateCheckStatus.unknown, e.toString());
@@ -118,10 +151,18 @@ Future<ComicRefreshResult> _refreshComic(
   );
   final updateTime = info.findUpdateTime();
   final snapshot = ComicUpdateSnapshot.fromDetails(info);
+  if (source.filePath.isNotEmpty && !identical(source, type.comicSource)) {
+    return ComicRefreshResult(
+      ComicUpdateCheckStatus.unknown,
+      'Comic source changed during loading.',
+    );
+  }
   if (!manager.isCurrentGeneration(generation)) {
     return ComicRefreshResult(
       ComicUpdateCheckStatus.unknown,
       'Favorites changed during refresh. Refresh again.',
+      // 收藏关系变化只阻止旧任务回写，页面仍可使用已加载的漫画详情。
+      details: info,
     );
   }
   final memberships = folders

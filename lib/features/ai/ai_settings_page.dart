@@ -72,8 +72,8 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     final profiles = settings?.profiles ?? const <AiProfile>[];
     final selected = profiles.indexWhere((p) => p.id == settings?.activeId);
     final modern = context.modernTheme;
-    final title = Text('Cloud file organization'.tl);
     final selector = Select(
+      title: Text('Cloud file organization'.tl),
       current: selected < 0 ? 'Off'.tl : profiles[selected].name,
       values: profiles.isEmpty || _busy
           ? const []
@@ -99,17 +99,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
             child: Text('Retry'.tl),
           ),
         ),
-      ListTile(
-        title: modern == null
-            ? title
-            : OverflowBar(
-                alignment: MainAxisAlignment.spaceBetween,
-                overflowAlignment: OverflowBarAlignment.end,
-                spacing: 12,
-                children: [title, selector],
-              ),
-        trailing: modern == null ? selector : null,
-      ),
+      selector,
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
         child: Text(
