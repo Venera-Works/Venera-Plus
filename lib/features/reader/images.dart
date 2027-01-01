@@ -32,6 +32,7 @@ import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/image_provider/reader_image.dart';
 import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/foundation/missing_download_page.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/network/images.dart';
@@ -2032,6 +2033,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   var itemScrollController = ItemScrollController();
   var itemPositionsListener = ItemPositionsListener.create();
   var photoViewController = PhotoViewController();
+  late final StreamSubscription<PhotoViewControllerValue> _zoomSubscription;
   ScrollController? _scrollController;
 
   ScrollController get scrollController => _scrollController!;
@@ -2210,6 +2212,13 @@ class ContinuousModeState extends State<_ContinuousMode>
 
   WaterfallChapterSegment? _segmentOfChapter(int chapter) {
     return _waterfallFlow.segmentOfChapter(chapter);
+  }
+
+  List<String>? imagesForSelection(ReaderImageReference selection) {
+    final chapter = selection.chapter;
+    if (!crossChapter || chapter == null) return null;
+    final segment = _segmentOfChapter(chapter);
+    return segment?.eid == selection.eid ? segment?.images : null;
   }
 
   WaterfallImageRef? _imageRefAt(int index) {
@@ -2694,6 +2703,12 @@ class ContinuousModeState extends State<_ContinuousMode>
       _reserveResumeSpace = _resumeImage != null;
     }
     itemPositionsListener.itemPositions.addListener(onPositionChanged);
+    _zoomSubscription = photoViewController.outputStateStream.listen((_) {
+      if (!mounted || !context.readerScaffold.isOpen) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) context.readerScaffold.updateCenterFavorite();
+      });
+    });
     super.initState();
   }
 
@@ -2705,6 +2720,7 @@ class ContinuousModeState extends State<_ContinuousMode>
       reader.imageViewController = null;
     }
     itemPositionsListener.itemPositions.removeListener(onPositionChanged);
+    _zoomSubscription.cancel();
     _endUserScroll();
     _preloader.dispose();
     super.dispose();
@@ -2723,6 +2739,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   }
 
   void onPositionChanged() {
+    context.readerScaffold.updateCenterFavorite();
     _promoteVisibleImages();
     final positions = itemPositionsListener.itemPositions.value;
     if (positions.isEmpty ||
@@ -3479,7 +3496,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   @override
   void handleDoubleTap(Offset location) {
     if (appdata.settings['quickCollectImage'] == 'DoubleTap') {
-      context.readerScaffold.addImageFavorite();
+      context.readerScaffold.addImageFavorite(location: location);
       return;
     }
     double target;
@@ -3795,7 +3812,7 @@ class ContinuousModeState extends State<_ContinuousMode>
   @override
   bool handleOnTap(Offset location) => false;
 
-  ReaderImageProvider? _findProviderByOffset(Offset offset) {
+  ReaderImageProvider? _findProviderByOffset(Offset? offset) {
     final readerBox = context.findRenderObject();
     if (readerBox is! RenderBox || !readerBox.attached || !readerBox.hasSize) {
       return null;
@@ -3828,6 +3845,10 @@ class ContinuousModeState extends State<_ContinuousMode>
       if (state is! ComicImageState || !state.mounted) continue;
       final image = state.widget.image;
       if (image is! ReaderImageProvider) continue;
+      if (offset == null &&
+          image.imageKey.startsWith(missingDownloadPagePrefix)) {
+        continue;
+      }
       if (activeScrollable != null &&
           Scrollable.maybeOf(state.context) != activeScrollable) {
         continue;
@@ -3850,15 +3871,22 @@ class ContinuousModeState extends State<_ContinuousMode>
     );
   }
 
+  ReaderImageReference? get centerImage => _referenceAt(null);
+
   @override
-  ReaderImageReference? getImageReferenceByOffset(Offset offset) {
+  ReaderImageReference? getImageReferenceByOffset(Offset offset) =>
+      _referenceAt(offset);
+
+  ReaderImageReference? _referenceAt(Offset? offset) {
     final provider = _findProviderByOffset(offset);
     if (provider == null) return null;
     return createReaderImageReferenceFromProvider(
       provider,
       fallbackSourceKey: reader.type.comicSource?.key,
       fallbackChapter: reader.chapter,
-      segments: crossChapter ? _waterfallFlow.segments : null,
+      segments: crossChapter && provider.chapter == null
+          ? _waterfallFlow.segments
+          : null,
     );
   }
 
@@ -3933,42 +3961,45 @@ typedef ContinuousImageHitCandidate<T> = ({T value, Rect bounds});
 
 @visibleForTesting
 T? resolveContinuousImageHit<T>({
-  required Offset offset,
+  required Offset? offset,
   required Rect readerBounds,
   required Rect viewportBounds,
   required bool isVertical,
   required Iterable<ContinuousImageHitCandidate<T>> candidates,
 }) {
-  if (!readerBounds.contains(offset)) return null;
   final activeViewport = readerBounds.intersect(viewportBounds);
   if (activeViewport.isEmpty) return null;
-  if (isVertical) {
-    if (offset.dy < activeViewport.top || offset.dy >= activeViewport.bottom) {
-      return null;
-    }
-  } else {
-    if (offset.dx < activeViewport.left || offset.dx >= activeViewport.right) {
-      return null;
-    }
+  final point = offset ?? activeViewport.center;
+  if (!readerBounds.contains(point)) return null;
+  final axis = isVertical ? point.dy : point.dx;
+  if (axis < (isVertical ? activeViewport.top : activeViewport.left) ||
+      axis >= (isVertical ? activeViewport.bottom : activeViewport.right)) {
+    return null;
   }
 
   T? bandMatch;
+  T? nearest;
+  var nearestDistance = double.infinity;
   for (final candidate in candidates) {
     final visible = candidate.bounds.intersect(activeViewport);
     if (visible.isEmpty) continue;
-    if (visible.contains(offset)) {
+    if (visible.contains(point)) {
       return candidate.value;
     }
-    if (bandMatch == null) {
-      final inBand = isVertical
-          ? offset.dy >= visible.top && offset.dy < visible.bottom
-          : offset.dx >= visible.left && offset.dx < visible.right;
-      if (inBand) {
-        bandMatch = candidate.value;
+    final start = isVertical ? visible.top : visible.left;
+    final end = isVertical ? visible.bottom : visible.right;
+    if (axis >= start && axis < end) {
+      bandMatch ??= candidate.value;
+    } else if (offset == null) {
+      // 仅工具栏在中心落入分隔条或章末留白时取最近的可见图，触点仍需命中。
+      final distance = axis < start ? start - axis : axis - end;
+      if (distance < nearestDistance) {
+        nearest = candidate.value;
+        nearestDistance = distance;
       }
     }
   }
-  return bandMatch;
+  return bandMatch ?? nearest;
 }
 
 /// Pure calculation helper for reader content size.
