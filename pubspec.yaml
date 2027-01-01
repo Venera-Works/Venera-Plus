@@ -91,7 +91,7 @@ dependencies:
   ffi: ^2.2.0
   pdfium_dart: ^0.2.5
   xml: ^6.6.1
-  flutter_markdown_plus: ^1.0.12
+  flutter_markdown_plus: ^1.2.0
 
 dev_dependencies:
   flutter_test:
