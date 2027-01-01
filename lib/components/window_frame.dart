@@ -698,7 +698,6 @@ class VirtualWindowFrame extends StatefulWidget {
 
 class _VirtualWindowFrameState extends State<VirtualWindowFrame>
     with WindowListener {
-  bool _isFocused = true;
   bool _isMaximized = false;
   bool _isFullScreen = false;
 
@@ -714,46 +713,16 @@ class _VirtualWindowFrameState extends State<VirtualWindowFrame>
     super.dispose();
   }
 
-  Widget _buildVirtualWindowFrame(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(_isMaximized ? 0 : 8),
-        color: Colors.transparent,
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.toOpacity(_isFocused ? 0.4 : 0.2),
-            blurRadius: 4,
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: widget.child,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return DragToResizeArea(
       enableResizeEdges: (_isMaximized || _isFullScreen) ? [] : null,
-      child: Padding(
-        padding: EdgeInsets.all(_isMaximized ? 0 : 4),
-        child: _buildVirtualWindowFrame(context),
+      // Linux 的 FlView 可能将透明区域显示为黑色，主题背景需铺满整个窗口。
+      child: ColoredBox(
+        color: context.colorScheme.surface,
+        child: widget.child,
       ),
     );
-  }
-
-  @override
-  void onWindowFocus() {
-    setState(() {
-      _isFocused = true;
-    });
-  }
-
-  @override
-  void onWindowBlur() {
-    setState(() {
-      _isFocused = false;
-    });
   }
 
   @override

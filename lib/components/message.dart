@@ -62,7 +62,10 @@ class _ToastStack extends StatelessWidget {
           Padding(
             key: toasts[i].key,
             padding: EdgeInsets.only(bottom: i == toasts.length - 1 ? 0 : 8),
-            child: _ToastOverlay(toast: toasts[i]),
+            child: IgnorePointer(
+              ignoring: toasts[i].trailing == null,
+              child: _ToastOverlay(toast: toasts[i]),
+            ),
           ),
       ],
     );
@@ -76,6 +79,7 @@ class _ToastStack extends StatelessWidget {
         math.max(0.0, mediaQuery.size.height - top),
       );
       stack = SingleChildScrollView(
+        hitTestBehavior: HitTestBehavior.deferToChild,
         reverse: true,
         primary: false,
         child: stack,

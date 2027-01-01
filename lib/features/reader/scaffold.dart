@@ -57,6 +57,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
 
   bool _isOnChapterCommentsPage = false;
   final _pageChanges = ValueNotifier(0);
+  final _centerImage = ValueNotifier<ReaderImageReference?>(null);
 
   final _imageFavorites = <(String, int, int), ImageFavorite>{};
   final _pendingFavorites = <(List<String>, int, int), Object>{};
@@ -119,6 +120,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     _pendingFavorites.clear();
     ImageFavoriteManager().removeListener(_reloadImageFavorites);
     _pageChanges.dispose();
+    _centerImage.dispose();
     _eInkRefreshController.dispose();
     sliderFocus.dispose();
     _topBarFocus.dispose();
@@ -146,6 +148,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     setState(() {
       _isOpen = !_isOpen;
     });
+    updateCenterFavorite();
     context.reader.autoReading.pause('menu', _isOpen);
     _applySystemUiMode();
   }
@@ -161,6 +164,21 @@ class ReaderScaffoldState extends State<ReaderScaffold>
       update();
     } else {
       _pageChanges.value++;
+    }
+  }
+
+  void updateCenterFavorite() {
+    if (!_isOpen) return;
+    final controller = context.reader.imageViewController;
+    final image = controller is ContinuousModeState
+        ? controller.centerImage
+        : null;
+    final previous = _centerImage.value;
+    if (image?.chapter != previous?.chapter ||
+        image?.eid != previous?.eid ||
+        image?.page != previous?.page ||
+        image?.imageKey != previous?.imageKey) {
+      _centerImage.value = image;
     }
   }
 
@@ -317,8 +335,14 @@ class ReaderScaffoldState extends State<ReaderScaffold>
 
   Widget buildTop() {
     final epName = context.reader.chapterTitle;
-    final liked = isLiked();
     final padding = MediaQuery.paddingOf(context);
+    Widget favoriteButton(bool? liked) => IconButton(
+      icon: Icon(liked == true ? Icons.favorite : Icons.favorite_border),
+      color: liked == true ? context.colorScheme.primary : null,
+      onPressed: liked == null || context.reader.isOnChapterCommentsPage
+          ? null
+          : addImageFavorite,
+    );
     final actions = <Widget>[
       if (shouldShowChapterComments())
         Tooltip(
@@ -330,13 +354,16 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         ),
       Tooltip(
         message: 'Collect the image'.tl,
-        child: IconButton(
-          icon: Icon(liked ? Icons.favorite : Icons.favorite_border),
-          color: liked ? context.colorScheme.primary : null,
-          onPressed: context.reader.isOnChapterCommentsPage
-              ? null
-              : addImageFavorite,
-        ),
+        child: context.reader.mode.isContinuous
+            ? ValueListenableBuilder<ReaderImageReference?>(
+                valueListenable: _centerImage,
+                builder: (_, image, _) => favoriteButton(
+                  image == null || context.reader.imageViewController == null
+                      ? null
+                      : isLiked(image),
+                ),
+              )
+            : favoriteButton(isLiked()),
       ),
       MenuButton(
         entries: [
@@ -416,6 +443,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
 
   bool isLiked([ReaderImageReference? image]) {
     final reader = context.reader;
+    if (image == null && reader.mode.isContinuous) {
+      final controller = reader.imageViewController;
+      if (controller is! ContinuousModeState) return false;
+      image = controller.centerImage;
+      if (image == null) return false;
+    }
     final chapter = image?.chapter ?? reader.chapter;
     final page = image?.page ?? reader.sourceImagePageForCurrentReaderPage();
     final images = reader.images;
@@ -424,7 +457,9 @@ class ReaderScaffoldState extends State<ReaderScaffold>
       return true;
     }
     final id =
-        reader.widget.chapters?.isPending == true && image?.eid == epubStartId
+        chapter == reader.chapter &&
+            reader.widget.chapters?.isPending == true &&
+            image?.eid == epubStartId
         ? reader.eid
         : image?.eid ?? reader.eid;
     return canUncollectImageFavorite(_imageFavorites[(id, chapter, page)]);
@@ -445,27 +480,36 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     update();
   }
 
-  void addImageFavorite() async {
-    final selection = await _selectImageReference();
+  void addImageFavorite({Offset? location}) async {
+    final selection = location == null
+        ? await _selectImageReference()
+        : context.reader.imageViewController?.getImageReferenceByOffset(
+            location,
+          );
     if (!mounted || selection == null) return;
     await toggleImageFavorite(selection);
   }
 
   FutureOr<bool?> toggleImageFavorite(ReaderImageReference selection) {
     final reader = context.reader;
-    final images = reader.images;
     final page = selection.page;
     final chapter = selection.chapter ?? reader.chapter;
-    if (images == null ||
-        images.isEmpty ||
-        page == null ||
-        chapter != reader.chapter) {
+    final current = chapter == reader.chapter;
+    final pending = reader.widget.chapters?.isPending == true;
+    final controller = reader.imageViewController;
+    final images = current
+        ? reader.images
+        : controller is ContinuousModeState
+        ? controller.imagesForSelection(selection)
+        : null;
+    if (images == null || images.isEmpty || page == null) return null;
+    if ((pending || !current) &&
+        (selection.cid != reader.cid ||
+            images.elementAtOrNull(page - 1) != selection.imageKey)) {
       return null;
     }
-    if (reader.widget.chapters?.isPending == true) {
-      if (selection.cid != reader.cid ||
-          reader.isLoading ||
-          images.elementAtOrNull(page - 1) != selection.imageKey) {
+    if (pending) {
+      if (reader.isLoading || (!current && selection.eid == epubStartId)) {
         return null;
       }
       final key = (images, chapter, page);
@@ -473,7 +517,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         update();
         return false;
       }
-      if (reader.resolvingEpubIdentity) {
+      if (current && reader.resolvingEpubIdentity) {
         final operation = Object();
         _pendingFavorites[key] = operation;
         update();
@@ -495,14 +539,20 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         });
       }
     }
-    final eid = reader.eid;
-    if (selection.eid != eid &&
-        !(reader.widget.chapters?.isPending == true &&
-            selection.eid == epubStartId)) {
+    final eid = current
+        ? reader.eid
+        : reader.currentChapters?.ids.elementAtOrNull(chapter - 1);
+    if (eid == null ||
+        (selection.eid != eid &&
+            !(current && pending && selection.eid == epubStartId))) {
       return null;
     }
     final sourceKey = reader.sourceKey;
-    final chapterTitle = reader.chapterTitle ?? 'Full comic'.tl;
+    final chapterTitle =
+        (current
+            ? reader.chapterTitle
+            : reader.currentChapters?.titles.elementAtOrNull(chapter - 1)) ??
+        'Full comic'.tl;
     final coordinates = (eid, chapter, page);
     bool save(String imageKey, String? firstImageKey) {
       final manager = ImageFavoriteManager();
@@ -1253,8 +1303,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         }
       }
     } else if (imageViewController is ContinuousModeState) {
-      needsSelection = false;
-      singleImageIndex = reader.page - 1;
+      return imageViewController.centerImage;
     }
 
     if (!needsSelection && singleImageIndex != null) {
