@@ -11,8 +11,19 @@ import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/network/app_dio.dart';
 
 import 'backend.dart';
-import 'model_archive.dart';
 import 'managed_install.dart';
+import 'model_archive.dart';
+
+typedef _ModelSelection = ({
+  String base,
+  String engine,
+  String exe,
+  String models,
+  ComicPreset preset,
+  String? family,
+});
+
+typedef _ResolvedFiles = ({String executable, String models, String identity});
 
 class EnhancementModels {
   EnhancementModels(this.root);
@@ -275,12 +286,11 @@ class EnhancementModels {
       final folder = Directory(p.join(tmp.path, archive.family));
       archive.extract(folder);
       checkWeights(engine, folder.path, preset);
-      final fingerprints = _fingerprints(folder, strict: true);
+      final fingerprints = _fingerprints(folder);
       if (target.existsSync()) {
         if (FileSystemEntity.typeSync(finalDir.path, followLinks: false) !=
                 FileSystemEntityType.directory ||
-            jsonEncode(_fingerprints(finalDir, strict: true)) !=
-                jsonEncode(fingerprints)) {
+            jsonEncode(_fingerprints(finalDir)) != jsonEncode(fingerprints)) {
           throw const FormatException('Existing model changed');
         }
       } else {
@@ -292,10 +302,7 @@ class EnhancementModels {
     }
   }
 
-  static Map<String, String> _fingerprints(
-    Directory dir, {
-    bool strict = false,
-  }) {
+  static Map<String, String> _fingerprints(Directory dir) {
     final result = <String, String>{};
     final entries = dir.listSync(followLinks: false)
       ..sort((a, b) => a.path.compareTo(b.path));
@@ -306,8 +313,7 @@ class EnhancementModels {
             '.bin',
             '.param',
           ].contains(p.extension(file.path).toLowerCase())) {
-        if (strict) throw EnhancementIssue.missingModel;
-        continue;
+        throw EnhancementIssue.missingModel;
       }
       final length = file.lengthSync();
       total += length;
@@ -316,14 +322,13 @@ class EnhancementModels {
       }
       final name = p.basename(file.path).toLowerCase();
       if (result.containsKey(name)) throw EnhancementIssue.missingModel;
-      result[name] = sha256.convert(file.readAsBytesSync()).toString();
+      result[name] = hashModelFile(file);
     }
-    if (strict &&
-        result.keys.any(
-          (name) => !result.containsKey(
-            p.setExtension(name, name.endsWith('.bin') ? '.param' : '.bin'),
-          ),
-        )) {
+    if (result.keys.any(
+      (name) => !result.containsKey(
+        p.setExtension(name, name.endsWith('.bin') ? '.param' : '.bin'),
+      ),
+    )) {
       throw EnhancementIssue.missingModel;
     }
     return result;
@@ -334,37 +339,88 @@ class EnhancementModels {
   static String modelsKey(String engine) =>
       engine == 'waifu2x' ? 'srWaifu2xModels' : 'srRealcuganModels';
 
+  final _resolving =
+      <(_ModelSelection, int), Future<ExternalCliImageEnhancer>>{};
+
   Future<ExternalCliImageEnhancer> resolve(
     ComicPreset preset, {
     int sharpness = 0,
     String? family,
   }) {
     final engine = appdata.settings['srEngine'] as String;
-    final exe = appdata.settings[executableKey(engine)] as String;
-    final models = appdata.settings[modelsKey(engine)] as String;
-    final base = root.path;
-    return Isolate.run(() {
-      final (program, folder) = _locate(
-        base,
-        engine,
-        exe,
-        models,
-        preset,
-        family,
-      );
-      final managed = ManagedInstall.open(Directory(base), program, engine);
-      final identity = _identity(program, folder, managed: managed);
-      final programPath = program.path;
-      final folderPath = folder.path;
-      return ExternalCliImageEnhancer(
-        engine: engine,
-        executable: programPath,
-        models: folderPath,
-        modelId: identity,
-        sharpness: sharpness,
-        isCurrent: () => _matches(programPath, folderPath, identity),
+    final selection = (
+      base: root.path,
+      engine: engine,
+      exe: appdata.settings[executableKey(engine)] as String,
+      models: appdata.settings[modelsKey(engine)] as String,
+      preset: preset,
+      family: family,
+    );
+    final key = (selection, sharpness);
+    return _resolving.putIfAbsent(key, () {
+      scheduleMicrotask(() => _resolving.remove(key));
+      return _checkFiles(selection).then(
+        (files) => ExternalCliImageEnhancer(
+          engine: engine,
+          executable: files.executable,
+          models: files.models,
+          modelId: files.identity,
+          sharpness: sharpness,
+          isCurrent: () => _matches(selection, files),
+        ),
       );
     });
+  }
+
+  // 只合并尚未开始读取的同批请求。后到的启动、缓存交付或完成校验
+  // 必须重新读文件，不能沿用可能早于文件替换的摘要。
+  static final _pending = <_ModelSelection, Future<_ResolvedFiles>>{};
+
+  static Future<_ResolvedFiles> _checkFiles(_ModelSelection selection) =>
+      _pending.putIfAbsent(
+        selection,
+        () => Future.microtask(() {
+          _pending.remove(selection);
+          return Isolate.run(() {
+            final (program, folder) = _locate(
+              selection.base,
+              selection.engine,
+              selection.exe,
+              selection.models,
+              selection.preset,
+              selection.family,
+            );
+            final managed = ManagedInstall.open(
+              Directory(selection.base),
+              program,
+              selection.engine,
+            );
+            return (
+              executable: program.path,
+              models: folder.path,
+              identity: _identity(
+                program,
+                folder,
+                selection.engine,
+                selection.preset,
+                managed,
+              ),
+            );
+          });
+        }),
+      );
+
+  static Future<bool> _matches(
+    _ModelSelection selection,
+    _ResolvedFiles expected,
+  ) async {
+    try {
+      return await _checkFiles(selection) == expected;
+    } on FileSystemException {
+      return false;
+    } on EnhancementIssue {
+      return false;
+    }
   }
 
   Future<EnhancementIssue?> inspect(
@@ -389,7 +445,7 @@ class EnhancementModels {
         if (managed != null) {
           if (!managed.intact()) return EnhancementIssue.missingModel;
         } else {
-          _identity(program, folder);
+          _identity(program, folder, engine, preset, null);
         }
         return null;
       } on EnhancementIssue catch (issue) {
@@ -442,44 +498,62 @@ class EnhancementModels {
     return (program, folder);
   }
 
-  static Future<bool> _matches(
-    String program,
-    String folder,
-    String identity,
-  ) => Isolate.run(
-    () => _identity(File(program), Directory(folder)) == identity,
-  );
-
   static String _identity(
     File program,
-    Directory folder, {
+    Directory folder,
+    String engine,
+    ComicPreset preset,
     ManagedInstall? managed,
-  }) {
+  ) {
     if (program.lengthSync() > modelPackageLimit) {
       throw EnhancementIssue.missingTool;
     }
-    final executable = sha256.convert(program.readAsBytesSync()).toString();
-    final weights = _fingerprints(folder);
-    // 推理只核对当前工具和正在使用的权重，完整安装清单由管理页检查。
-    if (managed != null) {
-      if (managed.hashes[p.basename(program.path)] != executable ||
-          !managed.runtimeIntact()) {
+    final executable = hashModelFile(program);
+    final dll = File(p.join(program.parent.path, 'vcomp140.dll'));
+    String? runtime;
+    if (managed != null || dll.existsSync()) {
+      if (FileSystemEntity.typeSync(dll.path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          dll.lengthSync() > modelPackageLimit) {
         throw EnhancementIssue.missingTool;
       }
-      if (p.equals(folder.parent.path, managed.directory.path)) {
-        final prefix = '${p.basename(folder.path)}/';
-        for (final entry in managed.hashes.entries) {
-          if (entry.key.startsWith(prefix) &&
-              weights[entry.key.substring(prefix.length)] != entry.value) {
-            throw EnhancementIssue.missingModel;
-          }
+      runtime = hashModelFile(dll);
+    }
+    if (managed != null &&
+        (managed.hashes[p.basename(program.path)] != executable ||
+            managed.hashes['vcomp140.dll'] != runtime)) {
+      throw EnhancementIssue.missingTool;
+    }
+
+    // CLI 只加载本预设对应的一对权重。其他预设仍由安装、导入和管理页完整校验。
+    final family = p.basename(folder.path);
+    final stem = modelWeight(engine, family, preset).stem;
+    final weights = <String, String>{};
+    var total = 0;
+    for (final name in ['$stem.bin', '$stem.param']) {
+      final file = File(p.join(folder.path, name));
+      total += file.lengthSync();
+      if (total > modelPackageLimit) throw EnhancementIssue.missingModel;
+      final hash = hashModelFile(file);
+      if (managed != null &&
+          p.equals(folder.parent.path, managed.directory.path)) {
+        final expected = managed.hashes['$family/$name'];
+        if (expected != null && expected != hash) {
+          throw EnhancementIssue.missingModel;
         }
       }
+      weights[name] = hash;
     }
     return sha256
         .convert(
           utf8.encode(
-            jsonEncode([program.path, executable, folder.path, weights]),
+            jsonEncode([
+              program.path,
+              executable,
+              folder.path,
+              weights,
+              ?runtime,
+            ]),
           ),
         )
         .toString();

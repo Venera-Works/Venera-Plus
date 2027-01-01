@@ -14,6 +14,8 @@ On Windows x64, enable **Settings → Reader → Compare page enhancements → A
 
 **Balanced** uses your denoising preset and adds mild sharpening. **Original detail** preserves screen tones, **Enhanced clarity** emphasizes text and lines, and **Scan restoration** targets noisy scans. **Custom** lets you adjust denoising, sharpening and the Real-CUGAN model family. A manually selected model folder takes priority. Engine paths, models and the cache limit stay on this device.
 
+**Upscale high-resolution pages on demand** is enabled by default. When the original has enough pixels for the current view, the comparison panel explains why the reader keeps it on screen. Zoom in until the view needs more pixels or select **AI 2×** to start processing. Turn this option off to process high-resolution pages even when they fit. Fast page turns, slower processing or memory pressure reduce or pause background work to prioritize the current page.
+
 Each page displays the original first. Open the reader toolbar to see the engine, quality, input and output dimensions, processing time or cache status. If the original remains visible, check the reason, retry or configure an engine. Once the AI image appears, select a page or half-page and use **Hold to view original**, **Slide to compare** or **Compare details**. Drag inside the detail view to inspect the same region on both sides. Saving and sharing use the original. Other platforms support manual, same-size **Crisp** enhancement.
 
 Use **Repair or reinstall** to replace an installation. Uninstalling removes only verified app-managed files. Files referenced by a settings backup remain until the backup is replaced. **Remove configuration** keeps files from older installations and manual paths.

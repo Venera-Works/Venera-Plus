@@ -209,6 +209,7 @@ class ReaderState extends State<Reader>
   bool _foreground = true;
   final diagnostics = ReaderDiagnostics();
   late final automaticEnhancement = AutomaticEnhancement(this);
+  bool get enhancementOnDemand => _configuration.onDemand;
   bool _routeActive = true;
   bool get automaticEnhancementActive =>
       _configuration.enabled && _foreground && _routeActive && !isLoading;
@@ -341,6 +342,7 @@ class ReaderState extends State<Reader>
       _enhancements ??= ImageEnhancementScheduler(sources: enhancementSources);
   late ({
     bool enabled,
+    bool onDemand,
     Object? preset,
     SrQuality quality,
     String engine,
@@ -351,6 +353,7 @@ class ReaderState extends State<Reader>
 
   ({
     bool enabled,
+    bool onDemand,
     Object? preset,
     SrQuality quality,
     String engine,
@@ -361,6 +364,7 @@ class ReaderState extends State<Reader>
     final engine = appdata.settings['srEngine'] as String;
     return (
       enabled: readerSetting('srEnabled') == true,
+      onDemand: readerSetting('srOnDemand') != false,
       preset: readerSetting('srPreset'),
       quality: automaticEnhancement.quality,
       engine: engine,
@@ -372,7 +376,10 @@ class ReaderState extends State<Reader>
   void _configurationChanged() {
     final next = _readEnhancementConfiguration();
     final old = _configuration;
-    if (next == old) return;
+    if (next == old) {
+      if (next.enabled) automaticEnhancement.updatePreloadCount();
+      return;
+    }
     _configuration = next;
     invalidateEnhancements(
       configurationChanged:
@@ -491,6 +498,7 @@ class ReaderState extends State<Reader>
 
   @override
   void didHaveMemoryPressure() {
+    automaticEnhancement.memoryPressure();
     enhancementSources.trim();
     enhancementTextures.trim(pressure: true);
   }

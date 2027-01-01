@@ -111,7 +111,7 @@ int checkWeights(String engine, String models, ComicPreset preset) {
 class EnhancementCancellation {
   void Function()? onHung;
   void Function()? onInference;
-  Uint8List? _preparedWaifuPng;
+  Uint8List? _preparedPng;
   final _done = Completer<void>();
   bool get canceled => _done.isCompleted;
   Future<void> get signal => _done.future;
@@ -135,22 +135,48 @@ abstract interface class ImageEnhancerBackend {
 }
 
 class EnhancementLimits {
-  const EnhancementLimits({required this.lowMemory, required this.desktop});
+  const EnhancementLimits({required this.lowMemory, required this.desktop})
+    : _cliTextureBudget = null;
+  const EnhancementLimits._cli(this._cliTextureBudget)
+    : desktop = true,
+      lowMemory = false;
+
   final bool lowMemory;
   final bool desktop;
+  final int? _cliTextureBudget;
+  static const maxOutputBytes = 96 << 20;
   int get maxPixels => (lowMemory ? 8 : 16) << 20;
+
+  /// 仅供桌面 CLI 的 2× 输出使用，原图解码和普通 1× 检查保持原上限。
+  EnhancementLimits forCliOutput(int? textureBudget) {
+    if (!desktop || lowMemory || textureBudget == _cliTextureBudget) {
+      return this;
+    }
+    return EnhancementLimits._cli(textureBudget);
+  }
 
   EnhancementIssue? check(int width, int height, int frames, int scale) {
     if (frames > 1) return EnhancementIssue.animated;
     if (width <= 0 || height <= 0) return EnhancementIssue.invalid;
     final side = desktop ? 16384 : 8192;
-    if (width * scale > side ||
-        height * scale > side ||
-        width * height * scale * scale > maxPixels) {
+    if (width * scale > side || height * scale > side) {
+      return EnhancementIssue.tooLarge;
+    }
+    final pixels = width * height * scale * scale;
+    final budget = _cliTextureBudget;
+    if (scale == 2 && budget != null) {
+      if (pixels * 4 > maxOutputBytes) return EnhancementIssue.tooLarge;
+      if (pixels * 4 > budget) return EnhancementIssue.texture;
+    } else if (pixels > maxPixels) {
       return EnhancementIssue.tooLarge;
     }
     return null;
   }
+
+  EnhancementIssue? checkOutput(int width, int height, int frames) =>
+      _cliTextureBudget != null && width.isEven && height.isEven
+      ? check(width ~/ 2, height ~/ 2, frames, 2)
+      : check(width, height, frames, 1);
 }
 
 typedef Dimensions = ({int width, int height});
@@ -162,23 +188,40 @@ img.Image _oriented(img.Image frame) =>
 
 /// A header check precedes even the full source decode. Validate the encoded
 /// payload too, so a damaged file never reaches an external program.
-img.Image decodeStill(Uint8List bytes, EnhancementLimits limits, int scale) {
+img.Image decodeStill(
+  Uint8List bytes,
+  EnhancementLimits limits,
+  int scale, {
+  Dimensions? expectedOutput,
+}) {
   try {
-    img.Decoder.defaultMaxPixels = limits.maxPixels;
+    var maxPixels = limits.maxPixels;
+    if (expectedOutput != null) {
+      final (:width, :height) = expectedOutput;
+      final issue = limits.checkOutput(width, height, 1);
+      if (issue != null) throw issue;
+      // 缓存和新结果的解码器只需容纳已核准的整页，旋转不改变像素数量。
+      maxPixels = width * height;
+    }
+    img.Decoder.defaultMaxPixels = maxPixels;
     final decoder = img.findDecoderForData(bytes);
     final info = decoder?.startDecode(bytes);
     if (decoder == null || info == null) throw EnhancementIssue.invalid;
-    final issue = limits.check(info.width, info.height, info.numFrames, scale);
+    // 超出普通像素预算的输出只接收 8 位以内的 PNG，避免高位深扩大整帧开销。
+    if (maxPixels > limits.maxPixels &&
+        (info is! img.PngInfo || info.bits > 8)) {
+      throw EnhancementIssue.output;
+    }
+    EnhancementIssue? check(int width, int height, int frames) =>
+        expectedOutput == null
+        ? limits.check(width, height, frames, scale)
+        : limits.checkOutput(width, height, frames);
+    final issue = check(info.width, info.height, info.numFrames);
     if (issue != null) throw issue;
     final frame = decoder.decodeFrame(0);
     if (frame == null) throw EnhancementIssue.invalid;
     final decoded = _oriented(frame);
-    final actual = limits.check(
-      decoded.width,
-      decoded.height,
-      decoded.numFrames,
-      scale,
-    );
+    final actual = check(decoded.width, decoded.height, decoded.numFrames);
     if (actual != null) throw actual;
     return decoded;
   } on EnhancementIssue {
@@ -239,7 +282,11 @@ Future<({Dimensions size, bool requireOpaque, Uint8List? png})> inspectSource(
   return (
     size: size,
     requireOpaque: opaque,
-    png: preparePng ? _waifuPng(frame, opaque) : null,
+    png: !preparePng
+        ? null
+        : waifu
+        ? _waifuPng(frame, opaque)
+        : img.encodePng(frame, level: 2),
   );
 });
 
@@ -484,19 +531,18 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
         : img.encodePng(frame, level: 2);
   });
 
-  // The job owns the prepared input. Dispatch through enhance so overrides
-  // still receive the original source and decide whether to run a CLI.
+  // 预编码只归当前任务使用，覆写 enhance 的后端仍会收到原始字节。
   Future<Uint8List> enhancePrepared(
     Uint8List source,
     ComicPreset preset,
     EnhancementCancellation token,
     Uint8List png,
   ) async {
-    token._preparedWaifuPng = png;
+    token._preparedPng = png;
     try {
       return await enhance(source, preset, token);
     } finally {
-      token._preparedWaifuPng = null;
+      token._preparedPng = null;
     }
   }
 
@@ -506,7 +552,7 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
     ComicPreset preset,
     EnhancementCancellation token,
   ) async {
-    final preparedPng = engine == 'waifu2x' ? token._preparedWaifuPng : null;
+    final preparedPng = token._preparedPng;
     if (draining) throw EnhancementIssue.hung;
     if (!supported && startProcess == null) throw EnhancementIssue.unsupported;
     if (!validExecutablePath(executable) || !await File(executable).exists()) {
@@ -529,6 +575,7 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
         preparedPng ?? await _png(source, engine == 'waifu2x'),
       );
       token.check();
+      // 两个引擎默认按 Vulkan 可用显存分块。固定 -t 会覆盖设备侧的自适应策略。
       final args = [
         '-i',
         input.path,
@@ -572,7 +619,9 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
         ]).timeout(timeout, onTimeout: () => throw EnhancementIssue.timeout);
         token.check();
         if (exit != 0 || !await output.exists()) throw EnhancementIssue.process;
-        if (await output.length() > (96 << 20)) throw EnhancementIssue.output;
+        if (await output.length() > EnhancementLimits.maxOutputBytes) {
+          throw EnhancementIssue.output;
+        }
         return await output.readAsBytes();
       } finally {
         if (exit == null) {

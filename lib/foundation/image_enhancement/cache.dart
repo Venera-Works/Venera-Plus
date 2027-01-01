@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 
+import 'backend.dart';
+
 /// All readers and the storage panel share the same serial file operations.
 class ImageEnhancementCache {
   ImageEnhancementCache(this.directory, {required this.limitBytes});
@@ -53,7 +55,8 @@ class ImageEnhancementCache {
       _accessOrder.remove(file.path);
       return null;
     }
-    if (await file.length() > limitBytes()) {
+    final length = await file.length();
+    if (length > limitBytes() || length > EnhancementLimits.maxOutputBytes) {
       await file.delete();
       _accessOrder.remove(file.path);
       return null;
@@ -70,7 +73,11 @@ class ImageEnhancementCache {
     bool Function()? canceled,
   }) => _serial(() async {
     bool stale() => epoch != _epoch || canceled?.call() == true;
-    if (stale() || bytes.length > limitBytes()) return;
+    if (stale() ||
+        bytes.length > limitBytes() ||
+        bytes.length > EnhancementLimits.maxOutputBytes) {
+      return;
+    }
     await directory.create(recursive: true);
     final file = _file(key);
     final tmp = File('${file.path}.tmp');

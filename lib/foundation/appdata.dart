@@ -1068,6 +1068,7 @@ class Settings with ChangeNotifier {
     'autoReadingKeepScreenOn': true,
     'showImagePixelDimensions': false,
     'srEnabled': false,
+    'srOnDemand': true,
     'srPreset': 'mangaLine',
     'srQuality': 'balanced',
     'srSharpness': 30,
@@ -1168,6 +1169,7 @@ class Settings with ChangeNotifier {
   static const _scopes = {'deviceSpecificSettings', 'comicSpecificSettings'};
   static const _readerEnhancement = {
     'srEnabled',
+    'srOnDemand',
     'srPreset',
     'srQuality',
     'srSharpness',

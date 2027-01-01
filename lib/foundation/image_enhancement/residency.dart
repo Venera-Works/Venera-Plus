@@ -18,6 +18,7 @@ typedef CachedAi = ({
 /// Metadata belongs to one processed stream, never a URL or a page number.
 /// It may survive source eviction without retaining the stream or its pixels.
 class SourceFrame {
+  ui.Size? sourceSize;
   CachedAi? cached;
   WeakReference<Uint8List>? input;
 }

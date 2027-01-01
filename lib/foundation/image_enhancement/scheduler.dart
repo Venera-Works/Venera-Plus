@@ -190,6 +190,25 @@ class ImageEnhancementScheduler {
   static Future<String> _digest(Uint8List bytes) =>
       Isolate.run(() => sha256.convert(bytes).toString());
 
+  EnhancementLimits _limitsFor(
+    ImageEnhancerBackend? backend,
+    int? textureBudget,
+  ) {
+    final base =
+        limits ??
+        EnhancementLimits(
+          desktop: App.isDesktop,
+          lowMemory:
+              PaintingBinding.instance.imageCache.maximumSizeBytes <=
+              (100 << 20),
+        );
+    final cli =
+        backend is ExternalCliImageEnhancer &&
+        ExternalCliImageEnhancer.supported &&
+        modelFamilies.containsKey(backend.engine);
+    return base.forCliOutput(cli ? textureBudget : null);
+  }
+
   EnhancementSubscription request(
     Uint8List bytes,
     EnhancementMode mode,
@@ -207,14 +226,10 @@ class ImageEnhancementScheduler {
       return sub;
     }
     final epoch = writeEpoch ?? cache.writeEpoch;
-    final budget =
-        limits ??
-        EnhancementLimits(
-          desktop: App.isDesktop,
-          lowMemory:
-              PaintingBinding.instance.imageCache.maximumSizeBytes <=
-              (100 << 20),
-        );
+    final budget = _limitsFor(
+      mode == EnhancementMode.ai2x ? backend : null,
+      textureBudget,
+    );
     if (backend is ExternalCliImageEnhancer &&
         (ExternalCliImageEnhancer.draining || _hung.contains(backend.engine))) {
       sub._finish(
@@ -233,8 +248,10 @@ class ImageEnhancementScheduler {
       preset.name,
       backend.engine == 'waifu2x' ? 3 : 2,
     ]);
+    // 分块只限制工具工作集，成品仍为同一模型的整页。不同预算分别排队和验图。
     final suffix =
-        ':${budget.maxPixels}:${budget.desktop}:$epoch:$textureBudget';
+        ':${budget.maxPixels}:${budget.desktop}:$epoch:$textureBudget:'
+        '${backend is ExternalCliImageEnhancer}';
     void attach(String id, _Job job) {
       job.listeners.add(sub);
       sub._detach = () {
@@ -356,21 +373,29 @@ class ImageEnhancementScheduler {
     required bool requireOpaque,
     int sharpness = 0,
     SendPort? worker,
-  }) => Isolate.run(() {
-    worker?.send(Isolate.current);
-    try {
-      final image = decodeStill(bytes, limits, 1);
-      if (image.width != expected.width ||
-          image.height != expected.height ||
-          (requireOpaque && !isOpaqueFrame(image))) {
+  }) {
+    if (bytes.length > EnhancementLimits.maxOutputBytes) {
+      return Future.value(null);
+    }
+    return Isolate.run(() {
+      worker?.send(Isolate.current);
+      try {
+        final image = decodeStill(bytes, limits, 1, expectedOutput: expected);
+        if (image.width != expected.width ||
+            image.height != expected.height ||
+            (requireOpaque && !isOpaqueFrame(image))) {
+          return null;
+        }
+        if (sharpness == 0) return bytes;
+        final result = sharpenAiOutput(image, sharpness) ?? bytes;
+        return result.length <= EnhancementLimits.maxOutputBytes
+            ? result
+            : null;
+      } catch (_) {
         return null;
       }
-      if (sharpness == 0) return bytes;
-      return sharpenAiOutput(image, sharpness) ?? bytes;
-    } catch (_) {
-      return null;
-    }
-  });
+    });
+  }
 
   // A still-cached base completer may outlive its source pool across reader
   // sessions. Only reuse the result previously associated with that exact frame.
@@ -382,14 +407,7 @@ class ImageEnhancementScheduler {
     bool? requireOpaque,
   }) {
     final sub = EnhancementSubscription();
-    final budget =
-        limits ??
-        EnhancementLimits(
-          desktop: App.isDesktop,
-          lowMemory:
-              PaintingBinding.instance.imageCache.maximumSizeBytes <=
-              (100 << 20),
-        );
+    final budget = _limitsFor(backend, textureBudget);
     final epoch = cache.writeEpoch;
     final opaque = requireOpaque ?? (backend?.engine == 'waifu2x');
     final identity = jsonEncode([
@@ -426,7 +444,7 @@ class ImageEnhancementScheduler {
 
   Future<EnhancementResult> _restore(_Job job) async {
     final size = job.restoreSize!;
-    final issue = job.limits.check(size.width, size.height, 1, 1);
+    final issue = job.limits.checkOutput(size.width, size.height, 1);
     if (issue != null || size.width * size.height * 4 > job.textureBudget!) {
       return EnhancementResult(
         EnhancementStatus.skipped,
@@ -499,20 +517,19 @@ class ImageEnhancementScheduler {
         }
       }
 
-      // On a waifu2x miss, encode during source inspection so we only decode
-      // the page once. Hits still validate against the processed source.
-      Uint8List? cached = waifu ? await readCache() : null;
+      // 两种 CLI 未命中时随原图检查一次编码，命中时仍对照原图验尺寸及透明度。
+      final cli =
+          job.scale == 2 &&
+          backend is ExternalCliImageEnhancer &&
+          modelFamilies.containsKey(backend.engine);
+      Uint8List? cached = cli ? await readCache() : null;
       token.check();
       final (size: dimensions, :requireOpaque, :png) = await inspectSource(
         job.source,
         job.limits,
         job.scale,
         waifu: waifu,
-        preparePng:
-            waifu &&
-            backend is ExternalCliImageEnhancer &&
-            cached == null &&
-            (_failures[identity] ?? 0) < 3,
+        preparePng: cli && cached == null && (_failures[identity] ?? 0) < 3,
         textureBudget: job.textureBudget,
       );
       token.check();
@@ -525,7 +542,7 @@ class ImageEnhancementScheduler {
         requireOpaque: requireOpaque,
         elapsedMs: watch.elapsedMilliseconds,
       );
-      if (!waifu) cached = await readCache();
+      if (!cli) cached = await readCache();
       token.check();
       if (cached != null &&
           await _validateOutput(

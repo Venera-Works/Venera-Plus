@@ -212,6 +212,64 @@ void main() {
       await tester.pump();
     }
 
+    for (final manual in [false, true]) {
+      testWidgets(
+        '高清页适屏时保留原图，${manual ? "手动选择" : "放大到超过原图尺寸"}后仅处理一次',
+        (tester) async {
+          tester.view.physicalSize = const Size(800, 600);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          appdata.settings['srEnabled'] = true;
+          appdata.settings['srOnDemand'] = true;
+          final file = File('${directory.path}/large.png')
+            ..writeAsBytesSync(
+              image.encodePng(image.Image(width: 1000, height: 1600), level: 1),
+            );
+          images = ['file://${file.path}'];
+          final ai = _GalleryAi();
+          final reader = await openReader(tester, ai: ai);
+          final pages = reader.visibleEnhancements.values;
+          await waitForAuto(
+            tester,
+            () => pages.length == 1 && pages.single.enhancementDeferred.value,
+          );
+          await tester.pump(const Duration(milliseconds: 600));
+          expect(ai.inputs, isEmpty);
+          expect(pages.single.enhancementStatus.value.issue, isNull);
+          expect(pages.single.sourceFrame?.sourceSize, const Size(1000, 1600));
+          final zoom = pages.single.widget.zoomController!;
+          final base = zoom.getInitialScale!.call()!;
+          if (manual) {
+            await openPanel(tester);
+            expect(
+              find.textContaining('Original fits the screen'),
+              findsWidgets,
+            );
+            await tester.tap(find.widgetWithText(ChoiceChip, 'AI 2×'));
+          } else {
+            zoom.scale = base * 1.5;
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 250));
+            expect(ai.inputs, isEmpty);
+            zoom.scale = base * 4;
+          }
+          await waitForAuto(tester, () => pages.any((page) => page.showingAi));
+          expect(pages.single.enhancementDeferred.value, isFalse);
+          expect(pages.single.enhancementStatus.value.size, (
+            width: 2000,
+            height: 3200,
+          ));
+          zoom.scale = base;
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 650));
+          expect(pages.single.showingAi, isTrue);
+          expect(ai.inputs, [1000]);
+        },
+        skip: !ExternalCliImageEnhancer.supported,
+      );
+    }
+
     testWidgets(
       'cached frames without tools prompt once for the spread and retain setup on retry',
       (tester) async {

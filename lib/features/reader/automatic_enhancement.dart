@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/image_enhancement/models.dart';
@@ -30,11 +31,17 @@ class AutomaticEnhancement {
   Timer? _settle;
   Timer? _idle;
   Timer? _handoffExpiry;
+  Timer? _memoryCooldown;
+  Timer? _recentTurn;
+  Object? _lastSource;
+  bool _rapidTurns = false;
+  int _processingMs = 0;
   EnhancementSubscription? _prefetch;
   Object? _next;
-  final _backgroundTargets = <Object>[];
+  final _backgroundTargets = <Object>{};
   final _attemptedBackground = <Object>{};
-  int? _backgroundPreloadCount;
+  Object? _windowStart;
+  int _backgroundPreloadCount = 0;
   int _revision = 0;
   bool _disposed = false;
 
@@ -101,6 +108,8 @@ class AutomaticEnhancement {
     final frame = page.sourceFrame;
     if (frame != null) _halves.remove(frame)?.$2.cancel();
     if (page.sourceIdentity == _next && _prefetch != null) _cancelPrefetch();
+    final result = page.enhancementStatus.value;
+    if (page.showingAi && !result.cached) _recordProcessing(result.ms);
     // The last conflicting lease may have ended while a disk-only lookup
     // was still busy. Its capacity notification then preceded this status.
     if (page.enhancementStatus.value.issue == EnhancementIssue.sourceBudget &&
@@ -125,8 +134,10 @@ class AutomaticEnhancement {
       _manual[slot] = mode;
     }
     _seen[page] = (slot, page.sourceIdentity);
-    if (mode != EnhancementMode.ai2x) {
+    if (mode != EnhancementMode.ai2x || _next != page.sourceIdentity) {
       _cancelPrefetch();
+    }
+    if (mode != EnhancementMode.ai2x) {
       _halves.remove(page.sourceFrame)?.$2.cancel();
     }
     unawaited(
@@ -137,9 +148,13 @@ class AutomaticEnhancement {
   }
 
   void invalidate({bool keepChoices = false}) {
-    _revision++;
     _settle?.cancel();
     _settle = null;
+    _lastSource = null;
+    _recentTurn?.cancel();
+    _recentTurn = null;
+    _rapidTurns = false;
+    _processingMs = 0;
     _cancelPrefetch();
     _releaseHalves();
     _seen.clear();
@@ -149,15 +164,36 @@ class AutomaticEnhancement {
 
   void dispose() {
     _disposed = true;
+    _memoryCooldown?.cancel();
     invalidate();
   }
 
+  void memoryPressure() {
+    if (!enabled) return;
+    _cancelPrefetch();
+    _memoryCooldown?.cancel();
+    _memoryCooldown = Timer(const Duration(seconds: 5), () {
+      _memoryCooldown = null;
+      _scheduleIdle();
+    });
+  }
+
+  void updatePreloadCount() {
+    final count = _preloadImageCount(reader.readerSetting('preloadImageCount'));
+    if (count == _backgroundPreloadCount) return;
+    _backgroundPreloadCount = count;
+    _cancelPrefetch();
+    if (count > 0) _scheduleIdle();
+  }
+
   void _cancelPrefetch() {
+    _revision++;
     _idle?.cancel();
     _idle = null;
     _prefetch?.cancel();
     _prefetch = null;
     _next = null;
+    _windowStart = null;
     _backgroundTargets.clear();
     _attemptedBackground.clear();
   }
@@ -168,6 +204,7 @@ class AutomaticEnhancement {
 
   void sync({required bool moving}) {
     if (!enabled) return;
+    updatePreloadCount();
     final visible = reader.visibleEnhancements;
     _manual.removeWhere(
       (slot, _) =>
@@ -201,6 +238,18 @@ class AutomaticEnhancement {
     }
     _handoffExpiry?.cancel();
     _handoffExpiry = null;
+    final current = visible.values.first.sourceIdentity;
+    if (_lastSource != current) {
+      if (_lastSource != null) {
+        _rapidTurns = _recentTurn != null;
+        _recentTurn?.cancel();
+        _recentTurn = Timer(const Duration(milliseconds: 900), () {
+          _recentTurn = null;
+          _rapidTurns = false;
+        });
+      }
+      _lastSource = current;
+    }
     _halves.removeWhere((frame, entry) {
       if (visible.values.any(
         (page) =>
@@ -219,7 +268,9 @@ class AutomaticEnhancement {
           (page) =>
               page.sourceIdentity == _next && !_manual.containsKey(page.slot),
         );
-    if (_next != null && !handingOff && _target() != _next) {
+    if (!handingOff &&
+        (_windowStart != null && _target() != _windowStart ||
+            _rapidTurns && moving)) {
       _cancelPrefetch();
     }
     for (final page in visible.values) {
@@ -228,12 +279,16 @@ class AutomaticEnhancement {
           _manual.containsKey(page.slot)) {
         continue;
       }
+      if (page.enhancementDeferred.value) {
+        if (page.shouldDeferEnhancement) continue;
+        _seen.remove(page);
+      }
       final issue = page.enhancementStatus.value.issue;
       final retrySource =
           issue == EnhancementIssue.sourceBudget ||
           issue == EnhancementIssue.unavailable;
       if (!handingOff &&
-          _prefetch != null &&
+          _next != null &&
           (!_seen.containsKey(page) || retrySource || page.canRestoreTexture)) {
         _cancelPrefetch();
       }
@@ -270,6 +325,12 @@ class AutomaticEnhancement {
           page.enhancementStatus.value.size != null) {
         continue;
       }
+      if (choice == EnhancementMode.ai2x && page.shouldDeferEnhancement) {
+        page.enhancementDeferred.value = true;
+        _halves.remove(page.sourceFrame)?.$2.cancel();
+        if (_next == page.sourceIdentity) _cancelPrefetch();
+        continue;
+      }
       unawaited(
         page
             .enhance(choice, preset, reader.enhancements, automatic: true)
@@ -287,7 +348,8 @@ class AutomaticEnhancement {
   }
 
   void sourceReady(Object key) {
-    if (key == _next || _backgroundTargets.contains(key)) {
+    if (_backgroundTargets.contains(key)) {
+      if (key == _next) _cancelPrefetch();
       _attemptedBackground.remove(key);
       _scheduleIdle();
     }
@@ -305,15 +367,27 @@ class AutomaticEnhancement {
 
   bool get _idleAllowed =>
       enabled &&
+      _backgroundPreloadCount > 0 &&
+      _memoryCooldown == null &&
       _settle == null &&
       reader.visibleEnhancements.isNotEmpty &&
       reader.visibleEnhancements.values.every(
-        (page) => _seen.containsKey(page) && page.showingAi && !page.comparing,
+        (page) =>
+            _seen.containsKey(page) &&
+            (page.showingAi || page.enhancementDeferred.value) &&
+            !page.comparing &&
+            !page.holdingOriginal,
       );
 
+  void _recordProcessing(int ms) {
+    if (ms <= 0) return;
+    _processingMs = _processingMs == 0 ? ms : (_processingMs * 2 + ms) ~/ 3;
+  }
+
   void _scheduleIdle() {
-    if (!_idleAllowed || _idle != null || _prefetch != null) return;
-    _idle = Timer(const Duration(milliseconds: 400), () {
+    if (!_idleAllowed || _idle != null || _next != null) return;
+    final delay = (_processingMs ~/ 2).clamp(_rapidTurns ? 1000 : 400, 1500);
+    _idle = Timer(Duration(milliseconds: delay), () {
       _idle = null;
       if (_idleAllowed) unawaited(_warmNext());
     });
@@ -332,58 +406,101 @@ class AutomaticEnhancement {
     };
   }
 
-  Future<void> _warmNext() async {
-    final revision = _revision;
-    final count = _preloadImageCount(reader.readerSetting('preloadImageCount'));
-    if (_backgroundPreloadCount != count) {
-      _backgroundPreloadCount = count;
-      _cancelPrefetch();
-      if (count <= 0) return;
+  int get _windowBudget {
+    final sources = reader.enhancementSources;
+    final textures = reader.enhancementTextures;
+    if (textures.bytes >= textures.maxBytes || sources.pinnedCount > 0) {
+      return 0;
     }
-    if (count <= 0) return;
-    if (_backgroundTargets.isEmpty) {
+    final remaining = sources.maxCount - sources.visible.length;
+    if (remaining <= 0) return 0;
+    // 预热仅写磁盘，不占用新纹理。资源紧张或推理较慢时只尝试最近一张。
+    final limited =
+        _rapidTurns ||
+        _processingMs >= 1200 ||
+        sources.bytes * 4 >= sources.maxBytes * 3 ||
+        textures.bytes * 4 >= textures.maxBytes * 3;
+    return math.min(_backgroundPreloadCount, limited ? 1 : remaining);
+  }
+
+  bool _canWarm(Object key) {
+    final sources = reader.enhancementSources;
+    final size = sources.frameOf(key)?.sourceSize;
+    // 未显示的高分辨率页尚无实际绘制区域，等它进入视口再判断。
+    if (reader.enhancementOnDemand &&
+        (size == null || isHighResolutionPage(size))) {
+      return false;
+    }
+    final textures = reader.enhancementTextures;
+    if (size != null &&
+        size.width * size.height * 16 > textures.maxBytes - textures.bytes) {
+      return false;
+    }
+    final bytes = sources.read(key);
+    return bytes != null && sources.canPin(bytes);
+  }
+
+  Future<void> _warmNext() async {
+    final count = _windowBudget;
+    if (count == 0) return;
+    final start = _target();
+    if (start == null) return;
+    if (_windowStart != start) {
+      _windowStart = start;
+      _backgroundTargets.clear();
+      _attemptedBackground.clear();
       final slots = reader.visibleEnhancements.keys;
       final view = reader.imageViewController;
-      try {
-        final candidates = switch (view) {
-          GalleryModeState gallery when gallery.mounted =>
-            (gallery as dynamic).nextEnhancementSources(slots, count)
-                as Iterable<Object>,
-          ContinuousModeState flow when flow.mounted =>
-            (flow as dynamic).nextEnhancementSources(slots, count)
-                as Iterable<Object>,
-          _ => const <Object>[],
-        };
-        _backgroundTargets.addAll(candidates);
-      } on Object {
-        // Older or test-only view controllers expose only the single-target
-        // contract. They remain on the original idle behavior.
-        final fallback = _target();
-        if (fallback != null) _backgroundTargets.add(fallback);
-      }
+      final limit = math.min(
+        _backgroundPreloadCount,
+        reader.enhancementSources.maxCount,
+      );
+      final candidates = switch (view) {
+        GalleryModeState gallery when gallery.mounted =>
+          gallery.nextEnhancementSources(slots, limit),
+        ContinuousModeState flow when flow.mounted =>
+          flow.nextEnhancementSources(slots, limit),
+        _ => const <Object>[],
+      };
+      _backgroundTargets.addAll(candidates);
+      _backgroundTargets.removeAll(reader.enhancementSources.visible);
     }
-    Object? key;
-    for (final candidate in _backgroundTargets) {
-      if (!_attemptedBackground.contains(candidate) &&
-          reader.enhancementSources.read(candidate) != null) {
-        key = candidate;
-        break;
-      }
-    }
+    final key = _backgroundTargets
+        .take(count)
+        .where(
+          (candidate) =>
+              !_attemptedBackground.contains(candidate) && _canWarm(candidate),
+        )
+        .firstOrNull;
+    if (key == null) return;
+    final revision = _revision;
     _next = key;
-    if (key == null) {
-      return;
-    }
     _attemptedBackground.add(key);
+    var more = false;
     try {
       final choice = preset;
       final backend = await resolve();
-      if (revision != _revision || !_idleAllowed || _next != key) return;
-      final bytes = reader.enhancementSources.read(key);
-      if (bytes == null) return;
+      if (revision != _revision ||
+          !_idleAllowed ||
+          _target() != start ||
+          !_backgroundTargets.take(_windowBudget).contains(key) ||
+          !_canWarm(key)) {
+        return;
+      }
       final frame = reader.enhancementSources.frameOf(key);
+      final identity = (
+        EnhancementMode.ai2x,
+        backend.engine,
+        backend.modelId,
+        2,
+        choice,
+      );
+      if (frame?.cached?.identity == identity) {
+        more = true;
+        return;
+      }
       final sub = _prefetch = reader.enhancements.request(
-        bytes,
+        reader.enhancementSources.read(key)!,
         EnhancementMode.ai2x,
         choice,
         backend,
@@ -392,30 +509,27 @@ class AutomaticEnhancement {
         textureBudget: reader.enhancementTextures.maxBytes,
       );
       final result = await sub.result;
-      if (identical(sub, _prefetch)) {
-        if (revision == _revision &&
-            enabled &&
-            frame != null &&
-            result.status == EnhancementStatus.ready) {
-          frame.cached = (
-            identity: (
-              EnhancementMode.ai2x,
-              backend.engine,
-              backend.modelId,
-              2,
-              choice,
-            ),
-            key: result.key!,
-            size: result.dimensions!,
-            requireOpaque: result.requireOpaque,
-          );
-        }
-        _prefetch = null;
-        _backgroundTargets.remove(key);
-        _scheduleIdle();
+      if (revision != _revision || !enabled) return;
+      if (result.status == EnhancementStatus.ready) {
+        if (!result.cached) _recordProcessing(result.elapsedMs);
+        frame?.cached = (
+          identity: identity,
+          key: result.key!,
+          size: result.dimensions!,
+          requireOpaque: result.requireOpaque,
+        );
       }
+      more =
+          result.status == EnhancementStatus.ready ||
+          result.status == EnhancementStatus.skipped;
     } catch (_) {
-      // A speculative failure never changes the status of a displayed page.
+      // 后台探测失败不改变阅读中的页面状态。
+    } finally {
+      if (revision == _revision) {
+        _prefetch = null;
+        _next = null;
+        if (more) _scheduleIdle();
+      }
     }
   }
 }

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -30,16 +31,13 @@ class ManagedInstall {
           ? FileSystemEntityType.directory
           : FileSystemEntityType.file);
 
-  static String _hash(File file) =>
-      sha256.convert(file.readAsBytesSync()).toString();
-
   static void record(Directory dir, String name, String engine) {
     _file(dir, _receipt).writeAsStringSync(
       jsonEncode({
         'directory': name,
         'files': {
           for (final path in ModelArchive.releaseFiles(engine))
-            path: _hash(_file(dir, path)),
+            path: hashModelFile(_file(dir, path)),
         },
       }),
       flush: true,
@@ -85,20 +83,13 @@ class ManagedInstall {
     }
   }
 
-  bool runtimeIntact() {
-    final dll = _file(directory, 'vcomp140.dll');
-    return _regular(dll) &&
-        dll.lengthSync() <= modelPackageLimit &&
-        _hash(dll) == hashes['vcomp140.dll'];
-  }
-
   bool intact() {
     var size = 0;
     for (final entry in hashes.entries) {
       final file = _file(directory, entry.key);
       if (!_regular(file.parent) || !_regular(file)) return false;
       size += file.lengthSync();
-      if (size > modelPackageLimit || _hash(file) != entry.value) {
+      if (size > modelPackageLimit || hashModelFile(file) != entry.value) {
         return false;
       }
     }
@@ -177,7 +168,7 @@ class ManagedInstall {
           final stat = file.statSync();
           size += stat.size;
           if (size > modelPackageLimit) break;
-          if (_hash(file) == entry.value) files[entry.key] = stat;
+          if (hashModelFile(file) == entry.value) files[entry.key] = stat;
         }
         return files;
       });
@@ -235,4 +226,41 @@ class ManagedInstall {
       Log.error('AI tool cleanup', error, stack);
     }
   }
+}
+
+/// 同一 isolate 内同步逐块读取，复用缓冲区，避免为每份模型分配等大的字节数组。
+String hashModelFile(File file) {
+  final input = file.openSync();
+  try {
+    final length = input.lengthSync();
+    if (length > modelPackageLimit) throw EnhancementIssue.missingModel;
+    final result = _ModelDigest();
+    final sink = sha256.startChunkedConversion(result);
+    final buffer = _ModelDigest.buffer;
+    var remaining = length;
+    while (remaining > 0) {
+      final count = input.readIntoSync(
+        buffer,
+        0,
+        remaining.clamp(0, buffer.length),
+      );
+      if (count == 0) throw EnhancementIssue.missingModel;
+      sink.addSlice(buffer, 0, count, false);
+      remaining -= count;
+    }
+    if (input.lengthSync() != length) throw EnhancementIssue.missingModel;
+    sink.close();
+    return result.digest.toString();
+  } finally {
+    input.closeSync();
+  }
+}
+
+class _ModelDigest implements Sink<Digest> {
+  static final buffer = Uint8List(64 << 10);
+  late final Digest digest;
+  @override
+  void add(Digest data) => digest = data;
+  @override
+  void close() {}
 }

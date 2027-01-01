@@ -39,6 +39,9 @@ String _reason(EnhancementIssue issue) => switch (issue) {
 
 String enhancementStatusText(ComicImageState page) {
   final state = page.enhancementStatus.value;
+  if (page.enhancementDeferred.value && state.issue == null) {
+    return 'Original fits the screen. Zoom in or choose AI 2×.'.tl;
+  }
   final size = state.size;
   if (state.busy) {
     if (state.mode == EnhancementMode.crisp) return 'Enhancing page…'.tl;
@@ -100,6 +103,7 @@ class EnhancementSummary extends StatelessWidget {
         return ListenableBuilder(
           listenable: Listenable.merge([
             page.enhancementStatus,
+            page.enhancementDeferred,
             page.inferring,
           ]),
           builder: (context, _) => FilledButton.tonalIcon(
@@ -170,6 +174,7 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
           return ListenableBuilder(
             listenable: Listenable.merge([
               page.enhancementStatus,
+              page.enhancementDeferred,
               page.inferring,
               page.comparison,
             ]),

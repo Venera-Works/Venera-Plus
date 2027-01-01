@@ -153,6 +153,9 @@ class ComicImage extends StatefulWidget {
 
 bool shouldSplitWideImage(Size imageSize) => imageSize.width > imageSize.height;
 
+bool isHighResolutionPage(Size source) =>
+    source.longestSide >= 1600 && source.width * source.height >= 1500000;
+
 @visibleForTesting
 Size splitWideImageDisplaySize(Size imageSize) {
   if (!shouldSplitWideImage(imageSize)) {
@@ -399,6 +402,47 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   final inferring = FrameValue(false);
+  final enhancementDeferred = FrameValue(false);
+
+  bool get shouldDeferEnhancement {
+    final source = _sourceSize;
+    if (source == null ||
+        !isHighResolutionPage(source) ||
+        _reader?.enhancementOnDemand != true ||
+        !activeForEnhancement ||
+        !hasSettledBase) {
+      return false;
+    }
+    final box = context.findRenderObject();
+    if (box is! RenderBox ||
+        !box.attached ||
+        !box.hasSize ||
+        box.size.isEmpty) {
+      return false;
+    }
+    final part = widget.wideImagePart;
+    final display = part != null && part != GalleryImagePart.full
+        ? wideImagePartDisplaySize(source, part)
+        : widget.splitWideImage
+        ? splitWideImageDisplaySize(source)
+        : source;
+    // 使用完整绘制区域，不能把条漫当前可见的一小段或解码缩略图当作原图。
+    // 视图变换已包含 PhotoView 的缩放，不再乘一次控制器倍率。
+    final fitted = applyBoxFit(
+      widget.fit ?? BoxFit.scaleDown,
+      display,
+      box.size,
+    );
+    final pixels =
+        MatrixUtils.transformRect(
+          box.getTransformTo(null),
+          Offset.zero & fitted.destination,
+        ).size *
+        View.of(context).devicePixelRatio;
+    return pixels.width <= fitted.source.width + 0.5 &&
+        pixels.height <= fitted.source.height + 0.5;
+  }
+
   final comparison = FrameValue<double?>(null);
   bool get showingAi =>
       _showEnhanced && enhancementStatus.value.mode == EnhancementMode.ai2x;
@@ -460,6 +504,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   void _cancelEnhancement() {
     _requestId++;
+    enhancementDeferred.value = false;
     _holdingOriginal = false;
     comparison.value = null;
     inferring.value = false;
@@ -472,6 +517,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void resetEnhancement({bool restoreZoom = true}) {
+    enhancementDeferred.value = false;
     if (_enhanced == null &&
         !_passiveRestore &&
         _subscription == null &&
@@ -1157,6 +1203,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     _fallbackSources.dispose();
     _fallbackTextures.dispose();
     comparison.dispose();
+    enhancementDeferred.dispose();
     inferring.dispose();
     enhancementStatus.dispose();
     assert(_imageStream != null);

@@ -670,6 +670,17 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           ).toSliver(),
         if (ExternalCliImageEnhancer.supported && aiEnabled) ...[
           tools.toSliver(),
+          SwitchSetting(
+            title: 'Upscale high-resolution pages on demand'.tl,
+            help:
+                'Keep the original when it already fits the screen. Zoom in or select AI 2× to upscale it. Smaller pages are still processed automatically.'
+                    .tl,
+            settingKey: 'srOnDemand',
+            comicId: isEnabledSpecificSettings ? comicId : null,
+            comicSource: isEnabledSpecificSettings ? sourceKey : null,
+            useDeviceSettings: useDeviceSpecificSettings,
+            onChangedImmediately: () => enhancementChanged('srOnDemand'),
+          ).toSliver(),
           SelectSetting(
             title: 'Upscaling quality'.tl,
             settingKey: 'srQuality',

@@ -1,5 +1,8 @@
 {
   "zh_CN": {
+    "Upscale high-resolution pages on demand": "高清页按需超分",
+    "Keep the original when it already fits the screen. Zoom in or select AI 2× to upscale it. Smaller pages are still processed automatically.": "高清页在当前显示尺寸下足够清晰时保留原图，放大到需要更多像素时再自动超分。也可手动点 AI 2×。小图仍自动处理。",
+    "Original fits the screen. Zoom in or choose AI 2×.": "原图分辨率已足够，放大或选择 AI 2× 可超分。",
     "Auto for this preset": "此预设自动选择",
     "CUNet · Line art and screen tones · 35.5 MB": "CUNet · 黑白线稿与网点 · 35.5 MB",
     "SE, Pro, Nose · Color comics and scans · 46.0 MB": "SE、Pro、Nose · 彩漫与扫描图 · 46.0 MB",
@@ -1806,6 +1809,9 @@
     "Restored the old storage path. No files were deleted.": "已恢复旧存储路径，未删除文件。"
   },
   "zh_TW": {
+    "Upscale high-resolution pages on demand": "高解析度頁面按需超解析度處理",
+    "Keep the original when it already fits the screen. Zoom in or select AI 2× to upscale it. Smaller pages are still processed automatically.": "高解析度頁面在目前顯示尺寸下足夠清晰時保留原圖，放大到需要更多像素時再自動處理。也可手動點選 AI 2×。小圖仍會自動處理。",
+    "Original fits the screen. Zoom in or choose AI 2×.": "原圖解析度已足夠，放大或選擇 AI 2× 即可進行超解析度處理。",
     "Auto for this preset": "此預設自動選擇",
     "CUNet · Line art and screen tones · 35.5 MB": "CUNet · 黑白線稿與網點 · 35.5 MB",
     "SE, Pro, Nose · Color comics and scans · 46.0 MB": "SE、Pro、Nose · 彩漫與掃描圖 · 46.0 MB",

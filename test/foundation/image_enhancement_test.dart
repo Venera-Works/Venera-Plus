@@ -131,13 +131,17 @@ class _IdleGallery extends Fake implements GalleryModeState {
 }
 
 class _IdleReader extends Fake implements ReaderState {
-  _IdleReader(this.enhancements);
+  _IdleReader(this.enhancements, {int textureBudget = 1 << 20})
+    : enhancementTextures = ReaderTextures(budget: () => textureBudget);
+  @override
+  bool enhancementOnDemand = false;
+  int preloadCount = 1;
   @override
   final ImageEnhancementScheduler enhancements;
   @override
   ReaderSources get enhancementSources => enhancements.sources;
   @override
-  final enhancementTextures = ReaderTextures(budget: () => 1 << 20);
+  final ReaderTextures enhancementTextures;
   @override
   final visibleEnhancements = <EnhancementSlot, ComicImageState>{
     _current: _Displayed(),
@@ -151,7 +155,7 @@ class _IdleReader extends Fake implements ReaderState {
   Object readerSetting(String key) => switch (key) {
     'srPreset' => ComicPreset.mangaLine.name,
     'srQuality' => 'balanced',
-    'preloadImageCount' => 1,
+    'preloadImageCount' => preloadCount,
     _ => throw ArgumentError.value(key, 'key'),
   };
   @override
@@ -167,12 +171,16 @@ class _IdleBackend extends ExternalCliImageEnhancer {
         models: '',
       );
   final _Backend inner;
+  Uint8List? lastInput;
   @override
   Future<Uint8List> enhance(
     Uint8List source,
     ComicPreset preset,
     EnhancementCancellation token,
-  ) => inner.enhance(source, preset, token);
+  ) {
+    lastInput = source;
+    return inner.enhance(source, preset, token);
+  }
 }
 
 class _IdlePolicy extends AutomaticEnhancement {
@@ -423,6 +431,80 @@ void main() {
       }
     },
   );
+
+  testWidgets('内存压力取消后台预热，冷却期间仍可手动处理', (tester) async {
+    final reader = _IdleReader(scheduler);
+    final policy = _IdlePolicy(reader, _IdleBackend(backend));
+    final pool = reader.enhancementSources;
+    final frame = SourceFrame()..sourceSize = const Size(16, 24);
+    try {
+      pool.put('next', source, frame: frame);
+      policy.sync(moving: false);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump(const Duration(milliseconds: 400));
+      late EnhancementCancellation running;
+      await runWidgetIo(tester, () async {
+        running = await backend.started.future;
+      });
+      policy.memoryPressure();
+      expect(running.canceled, isTrue);
+      expect(pool.pinnedCount, 0);
+      backend.gate.complete();
+      policy.sync(moving: false);
+      await tester.pump(const Duration(seconds: 4));
+      expect(pool.pinnedCount, 0);
+      expect(frame.cached, isNull);
+      await runWidgetIo(tester, () async {
+        final result = await submit(_png(12, 14)).result;
+        expect(result.status, EnhancementStatus.ready);
+      });
+      expect(backend.calls, 2);
+      expect(frame.cached, isNull);
+    } finally {
+      policy.dispose();
+      pool.dispose();
+      reader.enhancementTextures.dispose();
+    }
+  });
+
+  testWidgets('按需预热跳过高清页，缩减预加载数时取消窗口外的任务', (tester) async {
+    final reader = _IdleReader(scheduler, textureBudget: 96 << 20)
+      ..enhancementOnDemand = true
+      ..preloadCount = 2;
+    final cli = _IdleBackend(backend);
+    final policy = _IdlePolicy(reader, cli);
+    final pool = reader.enhancementSources;
+    final large = SourceFrame()..sourceSize = const Size(1200, 1800);
+    final small = SourceFrame()..sourceSize = const Size(16, 24);
+    try {
+      pool.put('next', _png(20, 21), frame: large);
+      pool.put('later', source, frame: small);
+      policy.sync(moving: false);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.pump(const Duration(milliseconds: 400));
+      late EnhancementCancellation running;
+      await runWidgetIo(tester, () async {
+        running = await backend.started.future.timeout(
+          const Duration(seconds: 5),
+        );
+      });
+      expect(backend.calls, 1);
+      expect(cli.lastInput, orderedEquals(source));
+      reader.preloadCount = 1;
+      policy.updatePreloadCount();
+      expect(running.canceled, isTrue);
+      expect(pool.pinnedCount, 0);
+      backend.gate.complete();
+      await tester.pump(const Duration(milliseconds: 850));
+      expect(pool.pinnedCount, 0);
+      expect(large.cached, isNull);
+      expect(small.cached, isNull);
+    } finally {
+      policy.dispose();
+      pool.dispose();
+      reader.enhancementTextures.dispose();
+    }
+  });
 
   test(
     'source-free restoration is serial, coalesced and independently cancelable',
@@ -678,6 +760,136 @@ void main() {
       EnhancementIssue.tooLarge,
     );
   });
+
+  test('仅有明确纹理预算的桌面分块输出可超过 16 Mi 像素', () {
+    final tiled = normal.forCliOutput(96 << 20);
+    expect(tiled.check(2048, 2049, 1, 2), isNull);
+    expect(tiled.check(2048, 3072, 1, 2), isNull);
+    expect(tiled.checkOutput(4096, 6144, 1), isNull);
+    expect(tiled.check(4096, 6144, 1, 1), EnhancementIssue.tooLarge);
+    expect(tiled.check(2048, 3073, 1, 2), EnhancementIssue.tooLarge);
+    expect(tiled.check(10, 8193, 1, 2), EnhancementIssue.tooLarge);
+    expect(tiled.check(2048, 2049, 2, 2), EnhancementIssue.animated);
+    expect(
+      normal.forCliOutput(64 << 20).checkOutput(4096, 4098, 1),
+      EnhancementIssue.texture,
+    );
+    expect(
+      tiled.forCliOutput(null).check(2048, 2049, 1, 2),
+      EnhancementIssue.tooLarge,
+    );
+    expect(
+      low.forCliOutput(96 << 20).check(2048, 1025, 1, 2),
+      EnhancementIssue.tooLarge,
+    );
+    const mobile = EnhancementLimits(lowMemory: false, desktop: false);
+    expect(
+      mobile.forCliOutput(96 << 20).check(2048, 2049, 1, 2),
+      EnhancementIssue.tooLarge,
+    );
+  });
+
+  test('分块大图缓存只在当前纹理预算足够时恢复，预算下降后跳过', () async {
+    const size = (width: 4096, height: 4098);
+    final bytes = size.width * size.height * 4;
+    final key = sha256.convert(source).toString();
+    final page = img.Image(
+      width: size.width,
+      height: size.height,
+      numChannels: 1,
+    );
+    final png = img.encodePng(page, level: 1);
+    await cache.write(key, png, cache.writeEpoch);
+    final cli = ExternalCliImageEnhancer(
+      engine: 'realcugan',
+      executable: '',
+      models: '',
+      modelId: 'restored',
+    );
+    final ready = await scheduler
+        .restore(key, size, bytes, backend: cli)
+        .result;
+    expect(ready.status, EnhancementStatus.ready);
+    expect(ready.cached, isTrue);
+    expect(ready.dimensions, size);
+    expect(ready.bytes, orderedEquals(png));
+    final rejected = await scheduler
+        .restore(key, size, bytes - 1, backend: cli)
+        .result;
+    expect(rejected.issue, EnhancementIssue.texture);
+    expect(rejected.bytes, isNull);
+    final unbounded = await scheduler.restore(key, size, bytes).result;
+    expect(unbounded.issue, EnhancementIssue.tooLarge);
+  }, skip: !ExternalCliImageEnhancer.supported);
+
+  for (final engine in ['waifu2x', 'realcugan']) {
+    test('$engine 按预算分块并保留透明输入，缓存恢复重新检查纹理上限', () async {
+      final family = modelFamilies[engine]!.first;
+      const preset = ComicPreset.mangaLine;
+      final stem = modelWeight(engine, family, preset).stem;
+      final folder = Directory(p.join(temp.path, family))..createSync();
+      final exe = File(p.join(temp.path, '$engine.exe'))..createSync();
+      for (final ext in ['bin', 'param']) {
+        File(p.join(folder.path, '$stem.$ext')).writeAsBytesSync([1]);
+      }
+      final input = img.Image(width: 160, height: 160, numChannels: 4)
+        ..setPixelRgba(4, 8, 21, 34, 55, 128);
+      final original = img.encodePng(input);
+      final expected = _png(320, 320);
+      final commands = <List<String>>[];
+      final prepared = <Uint8List>[];
+      final cli = ExternalCliImageEnhancer(
+        engine: engine,
+        executable: exe.path,
+        models: folder.path,
+        modelId: 'tiles',
+        temporaryRoot: Directory(p.join(temp.path, 'tmp')),
+        startProcess: (_, args) async {
+          commands.add(args);
+          prepared.add(await File(args[args.indexOf('-i') + 1]).readAsBytes());
+          await File(args[args.indexOf('-o') + 1]).writeAsBytes(expected);
+          return _Process()..exit.complete(0);
+        },
+      );
+      const budget = 320 * 320 * 4;
+      Future<EnhancementResult> request(int bytes) => scheduler
+          .request(
+            original,
+            EnhancementMode.ai2x,
+            preset,
+            cli,
+            textureBudget: bytes,
+          )
+          .result;
+      expect((await request(budget - 1)).issue, EnhancementIssue.texture);
+      expect(commands, isEmpty);
+      final result = await request(budget);
+      expect(result.status, EnhancementStatus.ready);
+      expect(result.bytes, orderedEquals(expected));
+      expect(
+        commands.single,
+        containsAllInOrder(['-s', '2', '-m', folder.path]),
+      );
+      // 未指定 -t 时使用引擎的显存自适应分块，整页只启动一次。
+      expect(commands.single, isNot(contains('-t')));
+      final png = img.decodePng(prepared.single)!;
+      final pixel = png.getPixel(4, 8);
+      expect((pixel.r, pixel.g, pixel.b, pixel.a), (21, 34, 55, 128));
+      expect((await request(budget)).cached, isTrue);
+      Future<EnhancementResult> restore(int bytes) => scheduler
+          .restore(
+            result.key!,
+            result.dimensions!,
+            bytes,
+            backend: cli,
+            requireOpaque: result.requireOpaque,
+          )
+          .result;
+      expect((await restore(budget - 1)).issue, EnhancementIssue.texture);
+      expect((await restore(budget)).cached, isTrue);
+      expect(commands, hasLength(1));
+    });
+  }
 
   test('animated GIF/WebP/APNG and malformed sources skip inference', () async {
     final frames = img.Image(width: 12, height: 12);

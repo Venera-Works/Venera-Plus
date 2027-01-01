@@ -151,7 +151,6 @@ class ReaderImageProvider
 
   static final _diskCacheKeys = Expando<String>();
   static final _pendingCacheBytes = Expando<Uint8List>();
-  static final _sourceSizes = Expando<Size>();
   static final _frames = Expando<SourceFrame>();
   static SourceFrame frameOf(ImageStreamCompleter stream) =>
       _frames[stream] ??= SourceFrame();
@@ -226,7 +225,7 @@ class ReaderImageProvider
 
   /// The encoded size after source and user processing, shared by cache hits.
   static Size? sourceSizeOf(ImageStreamCompleter? completer) =>
-      completer == null ? null : _sourceSizes[completer];
+      completer == null ? null : _frames[completer]?.sourceSize;
 
   final String imageKey;
 
@@ -287,7 +286,11 @@ class ReaderImageProvider
       return decode(
         buffer,
         getTargetSize: (width, height) {
-          _sourceSizes[completer] = Size(width.toDouble(), height.toDouble());
+          // 与阅读器、后台预处理共用一次解码获得的原图尺寸。
+          frameOf(completer).sourceSize = Size(
+            width.toDouble(),
+            height.toDouble(),
+          );
           return getTargetSize?.call(width, height) ??
               _limitReaderImagePixels(width, height, maxDecodePixels);
         },

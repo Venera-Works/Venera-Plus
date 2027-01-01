@@ -644,6 +644,59 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  test('同批解析合并读取，校验只跟随实际权重和运行依赖变化', () async {
+    final folder = Directory(p.join(temp.path, 'models-cunet'))..createSync();
+    final exe = File(p.join(temp.path, 'tool.exe'))..writeAsBytesSync([1]);
+    final dll = File(p.join(temp.path, 'vcomp140.dll'))..writeAsBytesSync([2]);
+    appdata.settings['srEngine'] = 'waifu2x';
+    appdata.settings['srWaifu2xExecutable'] = exe.path;
+    appdata.settings['srWaifu2xModels'] = folder.path;
+    final weights = Uint8List((64 << 10) + 1)..last = 3;
+    for (final stem in ['scale2.0x_model', 'noise0_scale2.0x_model']) {
+      File(p.join(folder.path, '$stem.param')).writeAsBytesSync([4]);
+      File(p.join(folder.path, '$stem.bin')).writeAsBytesSync(weights);
+    }
+
+    final line = models.resolve(ComicPreset.mangaLine);
+    final same = models.resolve(ComicPreset.mangaLine);
+    final color = models.resolve(ComicPreset.colorWebtoon);
+    final sharper = models.resolve(ComicPreset.mangaLine, sharpness: 60);
+    expect(identical(line, same), isTrue);
+    final first = await line;
+    final second = await color;
+    expect(second.modelId, isNot(first.modelId));
+    expect((await sharper).modelId, isNot(first.modelId));
+
+    final changed = File(p.join(folder.path, 'noise0_scale2.0x_model.bin'));
+    final stamp = changed.lastModifiedSync();
+    changed.writeAsBytesSync(weights..last = 5);
+    changed.setLastModifiedSync(stamp);
+    await first.verifyIdentity();
+    await expectLater(
+      second.verifyIdentity(),
+      throwsA(EnhancementIssue.missingModel),
+    );
+    expect(
+      (await models.resolve(ComicPreset.mangaLine)).modelId,
+      first.modelId,
+    );
+    expect(
+      (await models.resolve(ComicPreset.colorWebtoon)).modelId,
+      isNot(second.modelId),
+    );
+
+    final runtimeStamp = dll.lastModifiedSync();
+    dll.writeAsBytesSync([6]);
+    dll.setLastModifiedSync(runtimeStamp);
+    await expectLater(
+      first.verifyIdentity(),
+      throwsA(EnhancementIssue.missingModel),
+    );
+    final rebound = await models.resolve(ComicPreset.mangaLine);
+    expect(rebound.modelId, isNot(first.modelId));
+    await rebound.verifyIdentity();
+  });
+
   test(
     'Windows fingerprints case-insensitive weight extensions',
     () async {
