@@ -57,9 +57,12 @@ class _RemoteLocationFieldsState extends State<RemoteLocationFields> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final modern = context.modernTheme;
     final errorStyle = theme.textTheme.bodySmall?.copyWith(color: colors.error);
     final accountError = widget.accountErrorText;
-    final border = OutlineInputBorder(borderRadius: BorderRadius.circular(10));
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(modern?.controlRadius ?? 10),
+    );
     final account = widget.accountId == null
         ? null
         : _storage.account(widget.accountId!);
@@ -106,8 +109,12 @@ class _RemoteLocationFieldsState extends State<RemoteLocationFields> {
                   child: DropdownButton<String>(
                     isExpanded: true,
                     isDense: true,
-                    borderRadius: BorderRadius.circular(12),
-                    dropdownColor: colors.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(
+                      modern?.controlRadius ?? 12,
+                    ),
+                    dropdownColor: modern == null
+                        ? colors.surfaceContainerHigh
+                        : colors.surfaceContainerLow,
                     menuMaxHeight: 320,
                     padding: const EdgeInsetsDirectional.fromSTEB(0, 6, 8, 6),
                     value: account?.id ?? (widget.allowNone ? '' : null),
@@ -172,13 +179,25 @@ class _RemoteLocationFieldsState extends State<RemoteLocationFields> {
           ),
         if (account?.statusMessage case final message?) ...[
           const SizedBox(height: 8),
-          Text(message.tl, style: errorStyle),
+          if (modern != null)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.error_outline, size: 17, color: colors.error),
+                const SizedBox(width: 6),
+                Expanded(child: Text(message.tl, style: errorStyle)),
+              ],
+            )
+          else
+            Text(message.tl, style: errorStyle),
         ],
         const SizedBox(height: 12),
         Material(
-          color: colors.surfaceContainerLow,
+          color: modern == null
+              ? colors.surfaceContainerLow
+              : colors.surfaceContainer,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: border.borderRadius,
             side: BorderSide(
               color: widget.directoryErrorText == null
                   ? colors.outlineVariant
@@ -188,7 +207,14 @@ class _RemoteLocationFieldsState extends State<RemoteLocationFields> {
           clipBehavior: Clip.antiAlias,
           child: ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-            leading: const Icon(Icons.folder_outlined),
+            leading: Icon(
+              modern == null || widget.directories.isEmpty
+                  ? Icons.folder_outlined
+                  : Icons.folder_open,
+              color: modern != null && account != null && !_adding
+                  ? colors.primary
+                  : null,
+            ),
             title: Text(
               widget.multiSelect
                   ? 'Recognition Directories'.tl

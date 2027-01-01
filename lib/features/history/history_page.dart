@@ -461,6 +461,7 @@ class _HistoryPageState extends State<HistoryPage> {
     }
 
     final canPopScope = widget.isActive ? !multiSelectMode : true;
+    final covered = NavigationInsets.of(context);
     return PopScope(
       canPop: canPopScope,
       onPopInvokedWithResult: (didPop, result) {
@@ -473,109 +474,122 @@ class _HistoryPageState extends State<HistoryPage> {
         }
       },
       child: Scaffold(
-        body: SmoothCustomScrollView(
-          slivers: [
-            if (modern)
-              SliverAppbar.adaptive(
-                context,
-                title: title,
-                hasLeading: multiSelectMode || showBack,
-                builder: buildHeader,
-              )
-            else
-              SliverLayoutBuilder(
-                builder: (context, constraints) => buildHeader(
-                  5,
-                  belowTitle:
-                      constraints.crossAxisExtent <
-                      320 + MediaQuery.textScalerOf(context).scale(160),
-                ),
+        body: NavigationInsets(
+          insets: EdgeInsets.only(bottom: covered.bottom),
+          child: MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              padding: context.padding.copyWith(
+                top: context.padding.top + covered.top,
               ),
-            if (comics.length > visibleComics.length)
-              SliverToBoxAdapter(
-                child: KeywordHiddenNotice(
-                  count: comics.length - visibleComics.length,
-                  comics: () => comics,
-                ),
-              ),
-            if (comics.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(child: Text('No reading records'.tl)),
-              )
-            else
-              SliverLayoutBuilder(
-                builder: (context, constraints) {
-                  final minWidth =
-                      56 + MediaQuery.textScalerOf(context).scale(18);
-                  // 列数只在本次布局中收窄，放宽窗口时恢复已保存的选择。
-                  final columns = galleryColumns == null || galleryColumns == 0
-                      ? galleryColumns
-                      : (constraints.crossAxisExtent ~/ minWidth).clamp(
-                          1,
-                          galleryColumns,
-                        );
-                  return SliverGridComics(
-                    comics: visibleComics,
-                    galleryColumns: columns,
-                    galleryProgressBuilder: galleryColumns == null
-                        ? null
-                        : (comic) => (comic as History).progressDescription(
-                            showTotals:
-                                appdata
-                                    .settings['showDetailedReadingProgress'] ==
-                                true,
-                            compact: true,
-                          ),
-                    selections: selectedComics,
-                    onLongPressed: null,
-                    onTap: (c, heroID) {
-                      final group = c as History;
-                      if (!multiSelectMode) {
-                        openComicFromEntry(context, group, heroID: heroID);
-                        return;
-                      }
-                      setState(() {
-                        if (selectedComics.containsKey(group)) {
-                          selectedComics.remove(group);
-                        } else {
-                          selectedComics[group] = true;
-                        }
-                        if (selectedComics.isEmpty) {
-                          multiSelectMode = false;
-                        }
-                      });
+            ),
+            child: SmoothCustomScrollView(
+              slivers: [
+                if (modern)
+                  SliverAppbar.adaptive(
+                    context,
+                    title: title,
+                    hasLeading: multiSelectMode || showBack,
+                    builder: buildHeader,
+                  )
+                else
+                  SliverLayoutBuilder(
+                    builder: (context, constraints) => buildHeader(
+                      5,
+                      belowTitle:
+                          constraints.crossAxisExtent <
+                          320 + MediaQuery.textScalerOf(context).scale(160),
+                    ),
+                  ),
+                if (comics.length > visibleComics.length)
+                  SliverToBoxAdapter(
+                    child: KeywordHiddenNotice(
+                      count: comics.length - visibleComics.length,
+                      comics: () => comics,
+                    ),
+                  ),
+                if (comics.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(child: Text('No reading records'.tl)),
+                  )
+                else
+                  SliverLayoutBuilder(
+                    builder: (context, constraints) {
+                      final minWidth =
+                          56 + MediaQuery.textScalerOf(context).scale(18);
+                      // 列数只在本次布局中收窄，放宽窗口时恢复已保存的选择。
+                      final columns =
+                          galleryColumns == null || galleryColumns == 0
+                          ? galleryColumns
+                          : (constraints.crossAxisExtent ~/ minWidth).clamp(
+                              1,
+                              galleryColumns,
+                            );
+                      return SliverGridComics(
+                        comics: visibleComics,
+                        galleryColumns: columns,
+                        galleryProgressBuilder: galleryColumns == null
+                            ? null
+                            : (comic) => (comic as History).progressDescription(
+                                showTotals:
+                                    appdata
+                                        .settings['showDetailedReadingProgress'] ==
+                                    true,
+                                compact: true,
+                              ),
+                        selections: selectedComics,
+                        onLongPressed: null,
+                        onTap: (c, heroID) {
+                          final group = c as History;
+                          if (!multiSelectMode) {
+                            openComicFromEntry(context, group, heroID: heroID);
+                            return;
+                          }
+                          setState(() {
+                            if (selectedComics.containsKey(group)) {
+                              selectedComics.remove(group);
+                            } else {
+                              selectedComics[group] = true;
+                            }
+                            if (selectedComics.isEmpty) {
+                              multiSelectMode = false;
+                            }
+                          });
+                        },
+                        badgeBuilder: (c) {
+                          return c.sourceKey == 'local'
+                              ? 'Local'.tl
+                              : ComicSource.find(c.sourceKey)?.name ??
+                                    c.sourceKey;
+                        },
+                        menuBuilder: (c) {
+                          final group = c as History;
+                          return [
+                            MenuEntry(
+                              icon: Icons.play_arrow,
+                              text: 'Continue'.tl,
+                              onClick: () =>
+                                  openComic(context, group, read: true),
+                            ),
+                            MenuEntry(
+                              icon: Icons.refresh,
+                              text: 'Refresh Info'.tl,
+                              onClick: () => _refreshHistory(group),
+                            ),
+                            MenuEntry(
+                              icon: Icons.remove,
+                              text: 'Remove'.tl,
+                              color: context.colorScheme.error,
+                              onClick: () => _confirmRemoveHistories([group]),
+                            ),
+                          ];
+                        },
+                      );
                     },
-                    badgeBuilder: (c) {
-                      return c.sourceKey == 'local'
-                          ? 'Local'.tl
-                          : ComicSource.find(c.sourceKey)?.name ?? c.sourceKey;
-                    },
-                    menuBuilder: (c) {
-                      final group = c as History;
-                      return [
-                        MenuEntry(
-                          icon: Icons.play_arrow,
-                          text: 'Continue'.tl,
-                          onClick: () => openComic(context, group, read: true),
-                        ),
-                        MenuEntry(
-                          icon: Icons.refresh,
-                          text: 'Refresh Info'.tl,
-                          onClick: () => _refreshHistory(group),
-                        ),
-                        MenuEntry(
-                          icon: Icons.remove,
-                          text: 'Remove'.tl,
-                          color: context.colorScheme.error,
-                          onClick: () => _confirmRemoveHistories([group]),
-                        ),
-                      ];
-                    },
-                  );
-                },
-              ),
-          ],
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );

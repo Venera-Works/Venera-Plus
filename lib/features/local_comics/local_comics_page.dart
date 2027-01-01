@@ -715,6 +715,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
 
     var body = Scaffold(
       body: RefreshIndicator(
+        edgeOffset: NavigationInsets.overlayTopOf(context),
         onRefresh: () async => update(),
         child: SmoothCustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),

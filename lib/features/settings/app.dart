@@ -252,6 +252,118 @@ class _SyncSettingsState extends State<SyncSettings> {
   }
 }
 
+Widget _cloudSettingsForm(
+  BuildContext context, {
+  required String title,
+  required Widget location,
+  required List<Widget> children,
+  required bool testing,
+  required VoidCallback onTest,
+  required VoidCallback onSave,
+  Key? saveKey,
+  bool archive = false,
+}) {
+  final modern = context.modernTheme != null;
+  final test = OutlinedButton(
+    style: modern ? null : actionButtonStyle,
+    onPressed: testing ? null : onTest,
+    child: ButtonLoadingContent(
+      isLoading: testing,
+      child: Text('Test Connection'.tl),
+    ),
+  );
+  final save = FilledButton(
+    key: saveKey,
+    style: modern ? null : actionButtonStyle,
+    onPressed: testing ? null : onSave,
+    child: ButtonLoadingContent(isLoading: testing, child: Text('Save'.tl)),
+  );
+  final actions = Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [test, const SizedBox(height: 8), save],
+  );
+  final content = modern
+      ? ColoredBox(
+          color: context.colorScheme.surface,
+          child: SmoothCustomScrollView(
+            slivers: [
+              SettingPartTitle(
+                title: archive
+                    ? 'Backup destination'.tl
+                    : 'Sync destination'.tl,
+                icon: archive
+                    ? Icons.drive_folder_upload_outlined
+                    : Icons.cloud_sync_outlined,
+              ),
+              SliverToBoxAdapter(
+                child: SettingsPanel(
+                  children: [
+                    Padding(padding: const EdgeInsets.all(16), child: location),
+                  ],
+                ),
+              ),
+              SettingPartTitle(
+                title: archive ? 'Comic Archive'.tl : 'Sync mode'.tl,
+                icon: archive
+                    ? Icons.inventory_2_outlined
+                    : Icons.schedule_outlined,
+              ),
+              SliverToBoxAdapter(
+                child: SettingsPanel(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: children,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) =>
+                        constraints.maxWidth <
+                            344 *
+                                MediaQuery.textScalerOf(context).scale(16) /
+                                16
+                        ? actions
+                        : Row(
+                            children: [
+                              Expanded(child: test),
+                              const SizedBox(width: 12),
+                              Expanded(child: save),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        )
+      : SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            crossAxisAlignment: archive
+                ? CrossAxisAlignment.stretch
+                : CrossAxisAlignment.center,
+            children: [
+              location,
+              ...children,
+              const SizedBox(height: 16),
+              actions,
+            ],
+          ),
+        );
+  return PopUpWidgetScaffold(
+    title: title,
+    body: AbsorbPointer(absorbing: testing, child: content),
+  );
+}
+
 Widget _cloudSettingsNotice(BuildContext context, String message, {Key? key}) {
   final theme = Theme.of(context);
   final colors = theme.colorScheme;
@@ -260,7 +372,9 @@ Widget _cloudSettingsNotice(BuildContext context, String message, {Key? key}) {
     padding: const EdgeInsets.all(12),
     decoration: BoxDecoration(
       color: colors.primaryContainer,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(
+        context.modernTheme?.controlRadius ?? 8,
+      ),
     ),
     child: Row(
       children: [
@@ -357,143 +471,116 @@ class _WebdavSettingState extends State<_WebdavSetting> {
 
   @override
   Widget build(BuildContext context) {
-    return PopUpWidgetScaffold(
-      title: "App Data Sync".tl,
-      body: AbsorbPointer(
-        absorbing: isTesting,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            children: [
-              RemoteLocationFields(
-                accountId: remoteAccount?.id,
-                directories: remoteAccount == null
-                    ? const []
-                    : [remoteDirectory],
-                allowNone: true,
-                onChanged: (account, directories) => setState(() {
-                  remoteAccount = account;
-                  remoteDirectory = directories.isEmpty
-                      ? '/VeneraPlus/'
-                      : directories.single;
-                }),
+    final modern = context.modernTheme != null;
+    final location = RemoteLocationFields(
+      accountId: remoteAccount?.id,
+      directories: remoteAccount == null ? const [] : [remoteDirectory],
+      allowNone: true,
+      onChanged: (account, directories) => setState(() {
+        remoteAccount = account;
+        remoteDirectory = directories.isEmpty
+            ? '/VeneraPlus/'
+            : directories.single;
+      }),
+    );
+    final schedule = DataSyncScheduleFields(
+      mode: syncMode,
+      minutes: syncInterval,
+      onModeChanged: (value) => setState(() => syncMode = value),
+      onIntervalChanged: (value) => setState(() => syncInterval = value),
+    ).markSetting(context, SettingEntry.syncTiming);
+    final exclusions = ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      shape: modern ? const Border() : null,
+      childrenPadding: modern ? const EdgeInsets.only(top: 6, bottom: 8) : null,
+      title: Text(SettingEntry.exclusions.title),
+      children: [
+        TextField(
+          decoration: InputDecoration(
+            labelText: "Skip Setting Fields (Optional)".tl,
+            hintText: "field0, field1, field2, ...",
+            hintStyle: TextStyle(color: Theme.of(context).hintColor),
+            isDense: true,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(
+                context.modernTheme?.controlRadius ?? 10,
               ),
-              const SizedBox(height: 12),
-              DataSyncScheduleFields(
-                mode: syncMode,
-                minutes: syncInterval,
-                onModeChanged: (value) => setState(() => syncMode = value),
-                onIntervalChanged: (value) =>
-                    setState(() => syncInterval = value),
-              ).markSetting(context, SettingEntry.syncTiming),
-              const SizedBox(height: 12),
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: Text(SettingEntry.exclusions.title),
-                children: [
-                  TextField(
-                    decoration: InputDecoration(
-                      labelText: "Skip Setting Fields (Optional)".tl,
-                      hintText: "field0, field1, field2, ...",
-                      hintStyle: TextStyle(color: Theme.of(context).hintColor),
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      suffixIcon: IconButton(
-                        tooltip: 'Help'.tl,
-                        icon: const Icon(Icons.help_outline),
-                        onPressed: () {
-                          showDialog(
-                            context: context,
-                            builder: (_) => ContentDialog(
-                              title: "Skip Setting Fields".tl,
-                              content: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      "When sync data, skip certain setting fields, which means these won't be uploaded / override."
-                                          .tl,
-                                    ),
-                                    const SizedBox(height: 12),
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            "See source code for available fields."
-                                                .tl,
-                                          ),
-                                        ),
-                                        Align(
-                                          alignment: Alignment.centerRight,
-                                          child: IconButton(
-                                            tooltip: 'Open in Browser'.tl,
-                                            icon: const Icon(Icons.open_in_new),
-                                            onPressed: () {
-                                              launchUrlString(
-                                                "https://github.com/Venera-Works/Venera-Plus/blob/main/lib/foundation/appdata.dart#L335",
-                                              );
-                                            },
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
+            ),
+            suffixIcon: IconButton(
+              tooltip: 'Help'.tl,
+              icon: const Icon(Icons.help_outline),
+              onPressed: () {
+                showDialog(
+                  context: context,
+                  builder: (_) => ContentDialog(
+                    title: "Skip Setting Fields".tl,
+                    content: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "When sync data, skip certain setting fields, which means these won't be uploaded / override."
+                                .tl,
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  "See source code for available fields.".tl,
                                 ),
                               ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    controller: fieldsController,
-                    onChanged: (value) => disableSync = value,
-                  ),
-                ],
-              ).markSetting(context, SettingEntry.exclusions),
-              if (syncMode == DataSyncMode.manual)
-                _cloudSettingsNotice(
-                  context,
-                  'Sync only when you choose upload or download.'.tl,
-                  key: const Key('data-sync-mode-notice'),
-                ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      style: actionButtonStyle,
-                      onPressed: isTesting ? null : testConnection,
-                      child: ButtonLoadingContent(
-                        isLoading: isTesting,
-                        child: Text("Test Connection".tl),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: IconButton(
+                                  tooltip: 'Open in Browser'.tl,
+                                  icon: const Icon(Icons.open_in_new),
+                                  onPressed: () {
+                                    launchUrlString(
+                                      "https://github.com/Venera-Works/Venera-Plus/blob/main/lib/foundation/appdata.dart#L335",
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  style: actionButtonStyle,
-                  key: const Key('data-sync-save'),
-                  onPressed: isTesting ? null : _save,
-                  child: ButtonLoadingContent(
-                    isLoading: isTesting,
-                    child: Text("Save".tl),
-                  ),
-                ),
-              ),
-            ],
+                );
+              },
+            ),
           ),
+          controller: fieldsController,
+          onChanged: (value) => disableSync = value,
         ),
-      ),
+      ],
+    ).markSetting(context, SettingEntry.exclusions);
+    final manualNotice = syncMode == DataSyncMode.manual
+        ? _cloudSettingsNotice(
+            context,
+            'Sync only when you choose upload or download.'.tl,
+            key: const Key('data-sync-mode-notice'),
+          )
+        : null;
+    return _cloudSettingsForm(
+      context,
+      title: 'App Data Sync'.tl,
+      location: location,
+      testing: isTesting,
+      onTest: testConnection,
+      onSave: _save,
+      saveKey: const Key('data-sync-save'),
+      children: [
+        if (!modern) const SizedBox(height: 12),
+        schedule,
+        const SizedBox(height: 12),
+        exclusions,
+        ?manualNotice,
+      ],
     );
   }
 
@@ -650,69 +737,60 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
 
   @override
   Widget build(BuildContext context) {
-    final canBrowseBackups = BackupConfig.fromSettings().isValid;
-    return PopUpWidgetScaffold(
-      title: "Comic Archive Backup".tl,
-      body: AbsorbPointer(
-        absorbing: isTesting,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              RemoteLocationFields(
-                accountId: remoteAccount?.id,
-                directories: remoteAccount == null
-                    ? const []
-                    : [remoteDirectory],
-                allowNone: true,
-                onChanged: (account, directories) => setState(() {
-                  remoteAccount = account;
-                  remoteDirectory = directories.isEmpty
-                      ? '/venera_backup/'
-                      : directories.single;
-                }),
-              ),
-              const SizedBox(height: 16),
-              _cloudSettingsNotice(
-                context,
-                'This is only used for CBZ archive backup and restore.'.tl,
-              ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.archive_outlined),
-                title: SettingTitle(
-                  title: SettingEntry.browseBackups.title,
-                  help: 'Use the saved backup location.'.tl,
-                ),
-                trailing: const Icon(Icons.arrow_right),
-                enabled: canBrowseBackups,
-                onTap: canBrowseBackups
-                    ? () => context.to(() => const ComicArchivePage())
-                    : null,
-              ).markSetting(context, SettingEntry.browseBackups),
-              const SizedBox(height: 16),
-              OutlinedButton(
-                style: actionButtonStyle,
-                onPressed: isTesting ? null : testConnection,
-                child: ButtonLoadingContent(
-                  isLoading: isTesting,
-                  child: Text("Test Connection".tl),
-                ),
-              ),
-              const SizedBox(height: 8),
-              FilledButton(
-                style: actionButtonStyle,
-                onPressed: isTesting ? null : save,
-                child: ButtonLoadingContent(
-                  isLoading: isTesting,
-                  child: Text("Save".tl),
-                ),
-              ),
-            ],
-          ),
-        ),
+    final config = BackupConfig.fromSettings();
+    final modern = context.modernTheme != null;
+    final saved = config.location;
+    final savedAccount = saved == null
+        ? null
+        : RemoteStorageAccounts.instance.account(saved.accountId);
+    return _cloudSettingsForm(
+      context,
+      title: 'Comic Archive Backup'.tl,
+      location: RemoteLocationFields(
+        accountId: remoteAccount?.id,
+        directories: remoteAccount == null ? const [] : [remoteDirectory],
+        allowNone: true,
+        onChanged: (account, directories) => setState(() {
+          remoteAccount = account;
+          remoteDirectory = directories.isEmpty
+              ? '/venera_backup/'
+              : directories.single;
+        }),
       ),
+      testing: isTesting,
+      onTest: testConnection,
+      onSave: save,
+      archive: true,
+      children: [
+        if (!modern) const SizedBox(height: 16),
+        _cloudSettingsNotice(
+          context,
+          'This is only used for CBZ archive backup and restore.'.tl,
+        ),
+        if (modern) const SizedBox(height: 8),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.archive_outlined),
+          title: SettingTitle(
+            title: SettingEntry.browseBackups.title,
+            help: 'Use the saved backup location.'.tl,
+          ),
+          subtitle: !modern
+              ? null
+              : Text(
+                  saved != null
+                      ? '${savedAccount?.name ?? 'Account unavailable'.tl} · ${saved.directory}'
+                      : config.isValid
+                      ? config.remotePath
+                      : 'Not Configured'.tl,
+                ),
+          trailing: const Icon(Icons.arrow_right),
+          enabled: config.isValid,
+          onTap: config.isValid
+              ? () => context.to(() => const ComicArchivePage())
+              : null,
+        ).markSetting(context, SettingEntry.browseBackups),
+      ],
     );
   }
 

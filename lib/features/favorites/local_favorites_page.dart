@@ -1161,7 +1161,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
       return SliverAppbar(
         toolbarHeight: toolbarHeight,
         actionsBelowTitle: !modern && context.width <= 360,
-        style: context.width < changePoint
+        style: !modern && context.width < changePoint
             ? AppbarStyle.shadow
             : AppbarStyle.blur,
         leading: narrow
@@ -1219,7 +1219,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
         else if (multiSelectMode)
           SliverAppbar(
             toolbarHeight: modern ? toolbarHeight : 52,
-            style: context.width < changePoint
+            style: !modern && context.width < changePoint
                 ? AppbarStyle.shadow
                 : AppbarStyle.blur,
             leading: Tooltip(
@@ -1338,7 +1338,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
           )
         else if (searchMode)
           SliverAppbar(
-            style: context.width < changePoint
+            style: !modern && context.width < changePoint
                 ? AppbarStyle.shadow
                 : AppbarStyle.blur,
             leading: Tooltip(
@@ -1540,17 +1540,17 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
       children: [
         body,
         if (snapshot.isNotEmpty && _busy)
-          const Positioned(
-            top: 0,
+          Positioned(
+            top: NavigationInsets.overlayTopOf(context),
             left: 0,
             right: 0,
-            child: LinearProgressIndicator(),
+            child: const LinearProgressIndicator(),
           )
         else if (snapshot.isNotEmpty && error != null)
           Positioned(
             left: 0,
             right: 0,
-            bottom: 0,
+            bottom: NavigationInsets.of(context).bottom,
             child: Material(
               color: context.colorScheme.errorContainer,
               child: SafeArea(

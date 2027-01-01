@@ -359,6 +359,45 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
     final useBlur =
         style == AppbarStyle.blur && (shrinkOffset > 0 || overlapsContent);
     final surface = context.colorScheme.surface;
+    if (context.modernTheme != null && !AnimationPolicy.disabledOf(context)) {
+      // 标题栏上方可以是覆盖在同一滚动视口上的主导航，保持该区域透明。
+      final fade = topPadding.clamp(0.0, 12.0);
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            top: topPadding - fade,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(radius),
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      if (fade > 0) surface.withValues(alpha: 0),
+                      surface,
+                      surface.withValues(alpha: .94),
+                      surface.withValues(alpha: 0),
+                    ],
+                    stops: [
+                      if (fade > 0) 0,
+                      fade / (maxExtent - topPadding + fade),
+                      .78,
+                      1,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Material(color: Colors.transparent, child: body),
+        ],
+      );
+    }
     return SizedBox.expand(
       child: _AppbarSurface(
         color: surface,

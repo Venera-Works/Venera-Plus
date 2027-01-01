@@ -328,7 +328,8 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
               );
             }, childCount: comics.length),
           ),
-        SliverPadding(padding: EdgeInsets.only(top: context.padding.bottom)),
+        if (context.modernTheme == null)
+          SliverPadding(padding: EdgeInsets.only(top: context.padding.bottom)),
       ],
     );
     Widget body = Scrollbar(

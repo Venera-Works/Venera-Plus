@@ -393,6 +393,32 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
   @override
   Widget build(BuildContext context) {
     final onOpenHistory = widget.onOpenHistory;
+    final modern = context.modernTheme != null;
+    Widget stateMessage(Widget child) {
+      if (!modern) {
+        return SliverFillRemaining(hasScrollBody: false, child: child);
+      }
+      // SmoothCustomScrollView 会在末尾补齐底栏和系统安全区。只用其余高度居中，
+      // 长错误消息或放大字体仍可自然撑开并滚动。
+      return SliverLayoutBuilder(
+        builder: (context, constraints) {
+          final available =
+              constraints.viewportMainAxisExtent -
+              constraints.precedingScrollExtent -
+              NavigationInsets.of(context).bottom -
+              context.padding.bottom;
+          return SliverToBoxAdapter(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: available > 0 ? available : 0,
+              ),
+              child: child,
+            ),
+          );
+        },
+      );
+    }
+
     final canAutoHide =
         onOpenHistory != null &&
         !isLoading &&
@@ -407,9 +433,8 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
         ),
       );
     } else if (loadError != null) {
-      sliverContent = SliverFillRemaining(
-        hasScrollBody: false,
-        child: Center(
+      sliverContent = stateMessage(
+        Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -434,9 +459,8 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
       );
     } else if (comics.isEmpty) {
       final isFolderUnbound = manager.readingFolder == null;
-      sliverContent = SliverFillRemaining(
-        hasScrollBody: false,
-        child: Center(
+      sliverContent = stateMessage(
+        Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -494,7 +518,7 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
                 controller: _scrollController,
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
-                  if (context.modernTheme != null &&
+                  if (modern &&
                       !isLoading &&
                       loadError == null &&
                       comics.isNotEmpty &&
@@ -507,13 +531,16 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
                       ),
                     ),
                   sliverContent,
-                  SliverPadding(
-                    padding: EdgeInsets.only(
-                      bottom:
-                          context.padding.bottom +
-                          (onOpenHistory == null ? 16 : 96),
+                  if (!modern ||
+                      isLoading ||
+                      (loadError == null && comics.isNotEmpty))
+                    SliverPadding(
+                      padding: EdgeInsets.only(
+                        bottom:
+                            (modern ? 0 : context.padding.bottom) +
+                            (onOpenHistory == null ? 16 : 96),
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -524,8 +551,12 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
           ? null
           : ValueListenableBuilder<bool>(
               valueListenable: _historyFabController,
-              builder: (_, visible, child) =>
-                  AnimatedScrollFab(visible: visible, child: child!),
+              builder: (context, visible, child) => Padding(
+                padding: EdgeInsets.only(
+                  bottom: NavigationInsets.of(context).bottom,
+                ),
+                child: AnimatedScrollFab(visible: visible, child: child!),
+              ),
               child: FloatingActionButton(
                 tooltip: "Reading Records".tl,
                 heroTag: 'home_history_fab',

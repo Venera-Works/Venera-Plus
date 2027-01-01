@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -17,6 +18,98 @@ import 'openlist_login.dart';
 import 'quark_login.dart';
 
 enum StorageAccountPurpose { library, sync, archive }
+
+class _ProviderIcon extends StatelessWidget {
+  const _ProviderIcon(this.driver);
+
+  final String driver;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colorScheme;
+    final icon = switch (driver) {
+      'WebDAV' => Icons.dns_outlined,
+      'GoogleDrive' => Icons.add_to_drive_outlined,
+      'Onedrive' => Icons.cloud_outlined,
+      'BaiduNetdisk' => Icons.cloud_circle_outlined,
+      'Quark' => Icons.travel_explore,
+      _ => Icons.cloud_queue,
+    };
+    return ExcludeSemantics(
+      child: Container(
+        width: 42,
+        height: 42,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: colors.primaryContainer,
+          borderRadius: BorderRadius.circular(
+            context.modernTheme!.controlRadius,
+          ),
+        ),
+        child: driver == '115 Open' || driver == '123 Open'
+            ? FittedBox(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Text(
+                    driver.substring(0, 3),
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      color: colors.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+              )
+            : Icon(icon, color: colors.onPrimaryContainer, size: 22),
+      ),
+    );
+  }
+}
+
+class _AccountStatus extends StatelessWidget {
+  const _AccountStatus(this.account, {this.testing = false});
+
+  final StorageAccount account;
+  final bool testing;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colorScheme;
+    final error = account.statusMessage;
+    final (label, icon, color) = switch (account.status) {
+      _ when testing => ('Testing…'.tl, Icons.sync, colors.primary),
+      _ when error != null => (error.tl, Icons.error_outline, colors.error),
+      StorageAuthorizationStatus.valid => (
+        'Connected'.tl,
+        Icons.check_circle_outline,
+        colors.primary,
+      ),
+      StorageAuthorizationStatus.invalid => (
+        'Authorization invalid'.tl,
+        Icons.error_outline,
+        colors.error,
+      ),
+      StorageAuthorizationStatus.unknown => (
+        'Connection not verified'.tl,
+        Icons.help_outline,
+        colors.onSurfaceVariant,
+      ),
+    };
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, color: color, size: 16),
+        const SizedBox(width: 5),
+        Flexible(
+          child: Text(
+            label,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: color),
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 typedef _AccountDraft = ({
   StorageAccount account,
@@ -249,37 +342,229 @@ class _StorageAccountsPageState extends State<StorageAccountsPage> {
       builder: (context) => SimpleDialog(
         title: Text('Use this account for'.tl),
         children: [
-          for (final (value, label) in [
-            (StorageAccountPurpose.library, 'Online Comic Libraries'),
-            (StorageAccountPurpose.sync, 'App Data Sync'),
-            (StorageAccountPurpose.archive, 'Comic Archive Backup'),
-          ])
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, value),
-              child: Text(label.tl),
+          for (final (value, label, icon, detail) in [
+            (
+              StorageAccountPurpose.library,
+              'Online Comic Libraries',
+              Icons.collections_bookmark_outlined,
+              'Read comic images directly from cloud folders.',
             ),
+            (
+              StorageAccountPurpose.sync,
+              'App Data Sync',
+              Icons.cloud_sync_outlined,
+              'Sync settings, favorites and reading records; comic images are excluded.',
+            ),
+            (
+              StorageAccountPurpose.archive,
+              'Comic Archive Backup',
+              Icons.archive_outlined,
+              'Back up and restore CBZ comic files.',
+            ),
+          ])
+            if (context.modernTheme != null)
+              ListTile(
+                leading: Icon(icon, color: context.colorScheme.primary),
+                title: Text(label.tl),
+                subtitle: Text(detail.tl),
+                trailing: const Icon(Icons.arrow_right),
+                onTap: () => Navigator.pop(context, value),
+              )
+            else
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, value),
+                child: Text(label.tl),
+              ),
         ],
       ),
     );
     if (mounted && purpose != null) Navigator.pop(context, (saved, purpose));
   }
 
+  Widget _accountCard(StorageAccount account) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final testing = _testingIds.contains(account.id);
+    final driver = account.backend == StorageBackend.webdav
+        ? 'WebDAV'
+        : account.driver == 'QuarkOpen'
+        ? 'Quark'
+        : account.driver;
+    return Card(
+      key: ValueKey(account.id),
+      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 8,
+            ),
+            leading: _ProviderIcon(driver),
+            title: Text(account.name, style: theme.textTheme.titleMedium),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (account.name != driver.tl) Text(driver.tl),
+                const SizedBox(height: 4),
+                _AccountStatus(account, testing: testing),
+              ],
+            ),
+            trailing: const Icon(Icons.arrow_right),
+            onTap: testing ? null : () => _edit(account),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Text(
+              _usage(account),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+          const Divider(indent: 16, endIndent: 16, height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton.icon(
+                      icon: testing
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh, size: 18),
+                      label: Text(
+                        (testing ? 'Testing…' : 'Test connection').tl,
+                      ),
+                      onPressed: testing ? null : () => _test(account),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: 'Delete'.tl,
+                  icon: const Icon(Icons.delete_outline),
+                  color: colors.error,
+                  onPressed: testing ? null : () => _remove(account),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _accountList(List<StorageAccount> accounts) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final add = FilledButton.icon(
+      onPressed: _edit,
+      icon: const Icon(Icons.add),
+      label: Text('Add Cloud Storage Account'.tl),
+    );
+    return SafeArea(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: ListView.builder(
+            padding: const EdgeInsets.all(16),
+            itemCount: accounts.length + 1,
+            itemBuilder: (context, index) {
+              if (index > 0) return _accountCard(accounts[index - 1]);
+              if (accounts.isNotEmpty) {
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: OverflowBar(
+                    alignment: MainAxisAlignment.spaceBetween,
+                    spacing: 12,
+                    overflowSpacing: 8,
+                    children: [
+                      Text(
+                        '@count accounts'.tlParams({'count': accounts.length}),
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      add,
+                    ],
+                  ),
+                );
+              }
+              return Card(
+                margin: EdgeInsets.zero,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 32,
+                  ),
+                  child: Column(
+                    children: [
+                      CircleAvatar(
+                        radius: 30,
+                        backgroundColor: colors.primaryContainer,
+                        child: Icon(
+                          Icons.cloud_outlined,
+                          size: 30,
+                          color: colors.onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'No cloud storage accounts'.tl,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 360),
+                        child: Text(
+                          'Add an account to browse cloud comics, sync app data or back up archives.'
+                              .tl,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      add,
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final modern = context.modernTheme != null;
     return Scaffold(
       appBar: Appbar(title: Text('Cloud Storage Accounts'.tl)),
-      floatingActionButton: FloatingActionButton(
-        tooltip: 'Add Cloud Storage Account'.tl,
-        heroTag: 'storage_accounts_fab',
-        onPressed: _edit,
-        child: const Icon(Icons.add),
-      ),
+      floatingActionButton: modern
+          ? null
+          : FloatingActionButton(
+              tooltip: 'Add Cloud Storage Account'.tl,
+              heroTag: 'storage_accounts_fab',
+              onPressed: _edit,
+              child: const Icon(Icons.add),
+            ),
       body: ListenableBuilder(
         listenable: widget.accounts,
         builder: (context, _) {
           final accounts = widget.accounts.accounts;
+          if (modern) return _accountList(accounts);
           return accounts.isEmpty
               ? Center(
                   child: Padding(
@@ -369,6 +654,80 @@ class _StorageProviderPage extends StatelessWidget {
 
   final RemoteStorageAccounts accounts;
 
+  Widget _provider(BuildContext context, String driver, {bool modern = false}) {
+    final tile = ListTile(
+      leading: modern ? _ProviderIcon(driver) : null,
+      title: Text(driver.tl),
+      minTileHeight: modern ? 76 : null,
+      subtitle: !modern
+          ? null
+          : Text(switch (driver) {
+              'WebDAV' => ['URL', 'Username'.tl, 'Password'.tl].join(' · '),
+              'GoogleDrive' => ['Client ID'.tl, 'Client Secret'.tl].join(' · '),
+              _ => 'Log in and authorize'.tl,
+            }),
+      trailing: const Icon(Icons.arrow_right),
+      onTap: () async {
+        final result = await context.to<_AccountDraft>(
+          () => _StorageAccountPage(accounts: accounts, driver: driver),
+          animatePreviousPage: false,
+        );
+        if (context.mounted && result != null) Navigator.pop(context, result);
+      },
+    );
+    if (!modern) return tile;
+    return ModernPress(
+      child: Card(
+        margin: EdgeInsets.zero,
+        clipBehavior: Clip.antiAlias,
+        child: tile,
+      ),
+    );
+  }
+
+  Widget _providers(BuildContext context) {
+    final theme = Theme.of(context);
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              'Choose a provider'.tl,
+              style: theme.textTheme.titleMedium,
+            ),
+          ),
+          const SizedBox(height: 12),
+          LayoutBuilder(
+            builder: (context, box) {
+              final wide =
+                  box.maxWidth >= 580 &&
+                  MediaQuery.textScalerOf(context).scale(15) <= 19;
+              final width = wide ? (box.maxWidth - 12) / 2 : box.maxWidth;
+              return Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  for (final driver in openListSupportedDrivers)
+                    SizedBox(
+                      width: width,
+                      child: _provider(context, driver, modern: true),
+                    ),
+                  SizedBox(
+                    width: box.maxWidth,
+                    child: _provider(context, 'WebDAV', modern: true),
+                  ),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: Appbar(title: Text('Add Cloud Storage Account'.tl)),
@@ -376,28 +735,20 @@ class _StorageProviderPage extends StatelessWidget {
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
-          child: ListView(
-            children: [
-              for (final driver in [...openListSupportedDrivers, 'WebDAV'])
-                ListTile(
-                  title: Text(driver.tl),
-                  trailing: const Icon(Icons.arrow_right),
-                  onTap: () async {
-                    final result = await context.to<_AccountDraft>(
-                      () => _StorageAccountPage(
-                        accounts: accounts,
-                        driver: driver,
-                      ),
-                      animatePreviousPage: false,
-                    );
-                    if (context.mounted && result != null) {
-                      Navigator.pop(context, result);
-                    }
-                  },
-                ),
-            ],
+          constraints: BoxConstraints(
+            maxWidth: context.modernTheme == null ? 640 : 760,
           ),
+          child: context.modernTheme != null
+              ? _providers(context)
+              : ListView(
+                  children: [
+                    for (final driver in [
+                      ...openListSupportedDrivers,
+                      'WebDAV',
+                    ])
+                      _provider(context, driver),
+                  ],
+                ),
         ),
       ),
     ),
@@ -498,7 +849,19 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
       InputDecoration(
         labelText: label.tl,
         isDense: true,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+        border: context.modernTheme == null
+            ? OutlineInputBorder(borderRadius: BorderRadius.circular(10))
+            : null,
+        prefixIcon: context.modernTheme == null
+            ? null
+            : Icon(switch (label) {
+                'Name' => Icons.badge_outlined,
+                'URL' => Icons.link,
+                'Username' => Icons.person_outline,
+                'Client ID' => Icons.apps_outlined,
+                'Password' => Icons.lock_outline,
+                _ => Icons.key_outlined,
+              }, size: 20),
         suffixIcon: suffixIcon,
       );
 
@@ -552,6 +915,108 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
   Widget build(BuildContext context) {
     final webdav = _driver == 'WebDAV';
     final quark = _driver == 'Quark';
+    final modern = context.modernTheme != null;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final name = TextField(
+      controller: _name,
+      readOnly: (_isGoogleDrive && _loggingIn) || _testingConnection,
+      decoration: _fieldDecoration('Name').copyWith(
+        helperText: modern ? 'Leave blank to use the provider name.'.tl : null,
+        helperMaxLines: modern ? 3 : null,
+      ),
+    );
+    final login = _isGoogleDrive ? _loginGoogleDrive : _login;
+    final fields = <Widget>[
+      if (webdav) ...[
+        TextField(
+          controller: _url,
+          readOnly: _testingConnection,
+          decoration: _fieldDecoration('URL').copyWith(errorText: _urlError),
+          onChanged: (_) {
+            if (_urlError != null) setState(() => _urlError = null);
+          },
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _user,
+          readOnly: _testingConnection,
+          decoration: _fieldDecoration('Username'),
+        ),
+        const SizedBox(height: 16),
+        _secretField(_password, 'Password', readOnly: _testingConnection),
+      ] else ...[
+        if (_isGoogleDrive) ...[
+          TextField(
+            controller: _clientId,
+            readOnly: _loggingIn,
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (_) => setState(() {}),
+            decoration: _fieldDecoration('Client ID'),
+          ),
+          const SizedBox(height: 16),
+          _secretField(
+            _clientSecret,
+            'Client Secret',
+            readOnly: _loggingIn,
+            onChanged: (_) => setState(() {}),
+          ),
+        ],
+        if (_hasProviderLogin) ...[
+          if (!modern || _isGoogleDrive) const SizedBox(height: 16),
+          if (modern && _autoSaveAfterLogin && _googleLogin == null) ...[
+            Text(
+              'Signing in saves this account and tests the connection.'.tl,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (_googleLogin != null) ...[
+            Text(
+              'Finish Google authorization in the browser, then return here.'
+                  .tl,
+            ),
+            TextButton(
+              onPressed: () => _googleLogin?.cancel(),
+              child: Text('Cancel'.tl),
+            ),
+          ] else if (modern && _autoSaveAfterLogin)
+            FilledButton.icon(
+              onPressed: _loggingIn ? null : login,
+              icon: const Icon(Icons.login, size: 20),
+              label: Text('Log in and authorize'.tl),
+            )
+          else
+            OutlinedButton.icon(
+              style: modern ? null : actionButtonStyle,
+              onPressed: _loggingIn ? null : login,
+              icon: const Icon(Icons.login),
+              label: Text('Log in and authorize'.tl),
+            ),
+          if (!modern || !_autoSaveAfterLogin) const SizedBox(height: 16),
+        ],
+        if (!_autoSaveAfterLogin) ...[
+          if (quark)
+            _secretField(_cookie, 'Cookie')
+          else ...[
+            if (_driver == '115 Open') ...[
+              _secretField(_accessToken, 'Access Token'),
+              const SizedBox(height: 16),
+            ],
+            _secretField(
+              _refreshToken,
+              'Refresh Token',
+              onChanged: _driver == '115 Open'
+                  ? null
+                  : (_) => _accessToken.clear(),
+            ),
+          ],
+        ],
+      ],
+    ];
     return Scaffold(
       appBar: Appbar(
         title: Text(
@@ -571,111 +1036,93 @@ class _StorageAccountPageState extends State<_StorageAccountPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TextField(
-                    controller: _name,
-                    readOnly:
-                        (_isGoogleDrive && _loggingIn) || _testingConnection,
-                    decoration: _fieldDecoration('Name'),
-                  ),
-                  const SizedBox(height: 16),
-                  if (webdav) ...[
-                    TextField(
-                      controller: _url,
-                      readOnly: _testingConnection,
-                      decoration: _fieldDecoration(
-                        'URL',
-                      ).copyWith(errorText: _urlError),
-                      onChanged: (_) {
-                        if (_urlError != null) setState(() => _urlError = null);
-                      },
+                  if (modern) ...[
+                    Card(
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          children: [
+                            Row(
+                              children: [
+                                _ProviderIcon(_driver),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    _driver.tl,
+                                    style: theme.textTheme.titleMedium,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 18),
+                            name,
+                          ],
+                        ),
+                      ),
                     ),
-                    const SizedBox(height: 16),
-                    TextField(
-                      controller: _user,
-                      readOnly: _testingConnection,
-                      decoration: _fieldDecoration('Username'),
-                    ),
-                    const SizedBox(height: 16),
-                    _secretField(
-                      _password,
-                      'Password',
-                      readOnly: _testingConnection,
+                    const SizedBox(height: 14),
+                    Card(
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Semantics(
+                              header: true,
+                              child: Text(
+                                (webdav
+                                        ? 'Server and credentials'
+                                        : 'Authorization')
+                                    .tl,
+                                style: theme.textTheme.titleMedium,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            ...fields,
+                          ],
+                        ),
+                      ),
                     ),
                   ] else ...[
-                    if (_isGoogleDrive) ...[
-                      TextField(
-                        controller: _clientId,
-                        readOnly: _loggingIn,
-                        autocorrect: false,
-                        enableSuggestions: false,
-                        onChanged: (_) => setState(() {}),
-                        decoration: _fieldDecoration('Client ID'),
-                      ),
-                      const SizedBox(height: 16),
-                      _secretField(
-                        _clientSecret,
-                        'Client Secret',
-                        readOnly: _loggingIn,
-                        onChanged: (_) => setState(() {}),
-                      ),
-                    ],
-                    if (_hasProviderLogin) ...[
-                      const SizedBox(height: 16),
-                      if (_googleLogin != null) ...[
-                        Text(
-                          'Finish Google authorization in the browser, then return here.'
-                              .tl,
-                        ),
-                        TextButton(
-                          onPressed: () => _googleLogin?.cancel(),
-                          child: Text('Cancel'.tl),
-                        ),
-                      ] else
-                        OutlinedButton.icon(
-                          style: actionButtonStyle,
-                          onPressed: _loggingIn
-                              ? null
-                              : _isGoogleDrive
-                              ? _loginGoogleDrive
-                              : _login,
-                          icon: const Icon(Icons.login),
-                          label: Text('Log in and authorize'.tl),
-                        ),
-                      const SizedBox(height: 16),
-                    ],
-                    if (!_autoSaveAfterLogin) ...[
-                      if (quark)
-                        _secretField(_cookie, 'Cookie')
-                      else ...[
-                        if (_driver == '115 Open') ...[
-                          _secretField(_accessToken, 'Access Token'),
-                          const SizedBox(height: 16),
-                        ],
-                        _secretField(
-                          _refreshToken,
-                          'Refresh Token',
-                          onChanged: _driver == '115 Open'
-                              ? null
-                              : (_) => _accessToken.clear(),
-                        ),
-                      ],
-                    ],
+                    name,
+                    const SizedBox(height: 16),
+                    ...fields,
                   ],
                   if (_error != null) ...[
                     const SizedBox(height: 16),
-                    Text(
-                      _error!.tl,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+                    if (modern)
+                      Semantics(
+                        liveRegion: true,
+                        child: ListTile(
+                          tileColor: colors.errorContainer,
+                          leading: Icon(
+                            Icons.error_outline,
+                            color: colors.onErrorContainer,
+                          ),
+                          title: Text(
+                            _error!.tl,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colors.onErrorContainer,
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      Text(
+                        _error!.tl,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
                       ),
-                    ),
                   ],
                   if (!_autoSaveAfterLogin || _canRenameGoogleDrive) ...[
                     const SizedBox(height: 16),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton(
-                        style: actionButtonStyle,
+                        style: modern ? null : actionButtonStyle,
                         onPressed: _loggingIn || _testingConnection
                             ? null
                             : _save,

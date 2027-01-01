@@ -35,6 +35,8 @@ Choose **Classic** or **Modern** under **Settings → Appearance → Interface s
 
 With **Modern** enabled, tap the navigation icons in the Appearance preview to try the current colors and transitions. On phones, drag the handle at the top of the folder, search filter, reader settings, or chapter panel to adjust its height. On wide screens these panels open from the side. When space allows, comic details keep the cover and reading controls on the left while the right pane scrolls independently. System reduced motion and E-Ink display settings limit interface animations.
 
+In **Modern**, content on Home and Explore scrolls behind the floating navigation controls. Drag the slim scrollbar on the right of Home or local favorites to move through a long list. In Explore, **Browse** and **Categories** share a row with the comic source selector and switch to icons when space is tight. On desktop, the source list opens next to the selector.
+
 If Home has a linked folder and Reading Records is accessible, open the top-right menu on Home and choose **Show continue reading**. This device-only option is off by default. The card shows the most recently read comic among the last 20 records that belongs to the linked folder, has reading progress, and passes your keyword filters. If none qualify, the card stays hidden. Tap the card to resume reading.
 
 The global **Tap comics to read directly** switch under **Settings → Reader** is off by default. Turn it on to resume reading from a comic card, using a fully downloaded local copy when available. This overrides **Settings → Library → Favorite tap action** until you turn the switch off.

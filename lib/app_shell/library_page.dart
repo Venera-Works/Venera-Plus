@@ -264,35 +264,36 @@ class LibraryPageState extends State<LibraryPage>
 
   @override
   Widget build(BuildContext context) {
+    final insets = NavigationInsets.of(context);
     if (_sections.isEmpty) {
-      return Center(
-        child: Text('All navigation entries in this section are hidden'.tl),
+      return Padding(
+        padding: insets,
+        child: Center(
+          child: Text('All navigation entries in this section are hidden'.tl),
+        ),
       );
     }
+    final modern = context.modernTheme != null;
+    final tabsHeader = AppTabBar(
+      key: ValueKey(_sections.map((section) => section.name).join(',')),
+      controller: _tabController,
+      tabs: _sections
+          .map((section) => Tab(text: _sectionTitle(section)))
+          .toList(),
+    );
     final libraryView = NestedScrollView(
       floatHeaderSlivers: true,
       headerSliverBuilder: (context, innerBoxIsScrolled) => [
-        SliverToBoxAdapter(
-          child: Material(
-            color: context.modernTheme != null
-                ? context.colorScheme.surface
-                : null,
-            child: Padding(
-              padding: context.modernTheme == null
-                  ? EdgeInsets.zero
-                  : const EdgeInsets.fromLTRB(12, 2, 12, 8),
-              child: AppTabBar(
-                key: ValueKey(
-                  _sections.map((section) => section.name).join(','),
-                ),
-                controller: _tabController,
-                tabs: _sections
-                    .map((section) => Tab(text: _sectionTitle(section)))
-                    .toList(),
-              ),
+        if (modern)
+          SliverOverlapAbsorber(
+            handle: NestedScrollView.sliverOverlapAbsorberHandleFor(context),
+            sliver: SliverPersistentHeader(
+              pinned: true,
+              delegate: _LibraryTabsHeader(top: insets.top, child: tabsHeader),
             ),
-          ),
-        ),
+          )
+        else
+          SliverToBoxAdapter(child: Material(child: tabsHeader)),
       ],
       body: Builder(
         builder: (context) {
@@ -322,33 +323,90 @@ class LibraryPageState extends State<LibraryPage>
             ],
           );
           final direction = Directionality.of(context);
-          return RawGestureDetector(
-            gestures: {
-              if (widget.isActive && ModalRoute.isCurrentOf(context) != false)
-                _LibrarySwipeRecognizer:
-                    GestureRecognizerFactoryWithHandlers<
-                      _LibrarySwipeRecognizer
-                    >(() => _LibrarySwipeRecognizer(_tabController), (
-                      recognizer,
-                    ) {
-                      recognizer.updateController(_tabController);
-                      recognizer.direction = direction;
-                    }),
-            },
-            // 仅移除分页器的触屏拖动，分栏内的列表仍使用原有滚动配置。
-            child: ScrollConfiguration(
-              behavior: behavior.copyWith(
-                dragDevices: {...behavior.dragDevices}
-                  ..remove(PointerDeviceKind.touch),
+          // 透明的主标题区域由内层吸顶栏占位，不再给列表叠加顶部滚动间距。
+          final media = MediaQuery.of(context);
+          return MediaQuery(
+            data: insets.top > 0
+                ? media.copyWith(
+                    padding: media.padding.copyWith(top: insets.top),
+                  )
+                : media,
+            child: RawGestureDetector(
+              gestures: {
+                if (widget.isActive && ModalRoute.isCurrentOf(context) != false)
+                  _LibrarySwipeRecognizer:
+                      GestureRecognizerFactoryWithHandlers<
+                        _LibrarySwipeRecognizer
+                      >(() => _LibrarySwipeRecognizer(_tabController), (
+                        recognizer,
+                      ) {
+                        recognizer.updateController(_tabController);
+                        recognizer.direction = direction;
+                      }),
+              },
+              // 仅移除分页器的触屏拖动，分栏内的列表仍使用原有滚动配置。
+              child: ScrollConfiguration(
+                behavior: behavior.copyWith(
+                  dragDevices: {...behavior.dragDevices}
+                    ..remove(PointerDeviceKind.touch),
+                ),
+                child: tabs,
               ),
-              child: tabs,
             ),
           );
         },
       ),
     );
-    return MouseDragScrollRegion(child: libraryView);
+    return NavigationInsets(
+      insets: EdgeInsets.only(bottom: insets.bottom),
+      child: MouseDragScrollRegion(child: libraryView),
+    );
   }
+}
+
+class _LibraryTabsHeader extends SliverPersistentHeaderDelegate {
+  const _LibraryTabsHeader({required this.top, required this.child});
+
+  final double top;
+  final Widget child;
+
+  static const _padding = EdgeInsets.fromLTRB(12, 2, 12, 8);
+
+  @override
+  double get minExtent => top;
+
+  @override
+  double get maxExtent => top + kMinInteractiveDimension + _padding.vertical;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    // 收起时只裁剪滑出可见区域的部分，保持标签高度和横向滚动位置。
+    return Padding(
+      padding: EdgeInsets.only(top: top),
+      child: Stack(
+        children: [
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: maxExtent - minExtent,
+            child: Material(
+              type: MaterialType.transparency,
+              child: Padding(padding: _padding, child: child),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(_LibraryTabsHeader oldDelegate) =>
+      oldDelegate.top != top || oldDelegate.child != child;
 }
 
 class _LibrarySwipeRecognizer extends PrimaryPointerGestureRecognizer {

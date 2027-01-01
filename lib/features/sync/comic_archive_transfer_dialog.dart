@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/features/sync/comic_archive_batch.dart';
 import 'package:venera_plus/features/sync/comic_backup.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 Future<BackupResult> showComicArchiveTransferDialog(
@@ -66,6 +67,39 @@ class _TransferDialogState extends State<ComicArchiveTransferDialog> {
     ArchiveItemState.cancelled => 'Cancelled',
   };
 
+  Widget _statusCount(ArchiveItemState state) {
+    final count = batch.count(state);
+    final text = '${_status(state).tl}: $count';
+    if (context.modernTheme == null) return Text(text);
+    final colors = context.colorScheme;
+    final (background, foreground) = switch (state) {
+      ArchiveItemState.failed when count > 0 => (
+        colors.errorContainer,
+        colors.onErrorContainer,
+      ),
+      ArchiveItemState.success || ArchiveItemState.working when count > 0 => (
+        colors.primaryContainer,
+        colors.onPrimaryContainer,
+      ),
+      _ => (colors.surfaceContainer, colors.onSurfaceVariant),
+    };
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: background,
+        shape: const StadiumBorder(),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        child: Text(
+          text,
+          style: Theme.of(
+            context,
+          ).textTheme.labelMedium?.copyWith(color: foreground),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -108,9 +142,7 @@ class _TransferDialogState extends State<ComicArchiveTransferDialog> {
                                 runSpacing: 8,
                                 children: [
                                   for (final state in ArchiveItemState.values)
-                                    Text(
-                                      '${_status(state).tl}: ${batch.count(state)}',
-                                    ),
+                                    _statusCount(state),
                                 ],
                               ),
                             ),

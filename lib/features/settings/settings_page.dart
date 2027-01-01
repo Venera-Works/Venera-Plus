@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/gesture.dart';
@@ -114,6 +116,12 @@ class _SettingsPageState extends State<SettingsPage> {
 
   bool get enableTwoViews => SettingsPage.useTwoViews(context);
 
+  // 根设置页没有 Scaffold 代为缩小视口，键盘与悬浮底栏占用的区域重叠。
+  double get _listBottomInset => math.max(
+    NavigationInsets.of(context).bottom + context.padding.bottom,
+    MediaQuery.viewInsetsOf(context).bottom,
+  );
+
   @override
   void initState() {
     super.initState();
@@ -185,6 +193,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final covered = NavigationInsets.of(context);
     return PopScope(
       canPop:
           !widget.isActive ||
@@ -198,12 +207,21 @@ class _SettingsPageState extends State<SettingsPage> {
         if (didPop || !widget.isActive) return;
         _handleBack();
       },
-      child: Material(child: buildBody()),
+      child: Material(
+        child: Padding(
+          padding: EdgeInsets.only(top: covered.top),
+          child: NavigationInsets(
+            insets: EdgeInsets.only(bottom: covered.bottom),
+            child: buildBody(),
+          ),
+        ),
+      ),
     );
   }
 
   Widget buildBody() {
     if (!enableTwoViews && currentPage == null) return buildLeft();
+    final covered = NavigationInsets.of(context);
     return Row(
       children: [
         if (enableTwoViews) ...[
@@ -222,32 +240,38 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
         Expanded(
           key: const ValueKey('settings-detail'),
-          child: enableTwoViews && context.modernTheme != null
-              ? Align(
-                  alignment: Alignment.topCenter,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 960),
-                    // 每次只挂载当前分类的导航器，旧页面不会继续接收返回和搜索通知。
-                    child: TweenAnimationBuilder<double>(
-                      key: ValueKey(_detailNavKey),
-                      tween: Tween(begin: 0.0, end: 1.0),
-                      duration: AnimationPolicy.durationOf(
-                        context,
-                        ModernTheme.switchPage,
-                      ),
-                      curve: ModernTheme.ease,
-                      builder: (context, value, child) => Opacity(
-                        opacity: value,
-                        child: Transform.translate(
-                          offset: Offset(12 * (1 - value), 0),
-                          child: child,
+          child: Padding(
+            padding: EdgeInsets.only(bottom: covered.bottom),
+            child: NavigationInsets(
+              insets: EdgeInsets.zero,
+              child: enableTwoViews && context.modernTheme != null
+                  ? Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 960),
+                        // 每次只挂载当前分类的导航器，旧页面不会继续接收返回和搜索通知。
+                        child: TweenAnimationBuilder<double>(
+                          key: ValueKey(_detailNavKey),
+                          tween: Tween(begin: 0.0, end: 1.0),
+                          duration: AnimationPolicy.durationOf(
+                            context,
+                            ModernTheme.switchPage,
+                          ),
+                          curve: ModernTheme.ease,
+                          builder: (context, value, child) => Opacity(
+                            opacity: value,
+                            child: Transform.translate(
+                              offset: Offset(12 * (1 - value), 0),
+                              child: child,
+                            ),
+                          ),
+                          child: buildRight(),
                         ),
                       ),
-                      child: buildRight(),
-                    ),
-                  ),
-                )
-              : buildRight(),
+                    )
+                  : buildRight(),
+            ),
+          ),
         ),
       ],
     );
@@ -553,7 +577,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (modern != null) {
       return MouseDragScrollRegion(
         child: ListView(
-          padding: const EdgeInsets.only(bottom: 20),
+          padding: EdgeInsets.only(bottom: 20 + _listBottomInset),
           children: [
             for (final group in groups) ...[
               Padding(
@@ -668,12 +692,20 @@ class _SettingsPageState extends State<SettingsPage> {
       }
     }
     if (results.isEmpty && related.isEmpty) {
-      return Center(child: Text('No matching settings'.tl));
+      final empty = Center(child: Text('No matching settings'.tl));
+      return context.modernTheme == null
+          ? empty
+          : Padding(
+              padding: EdgeInsets.only(bottom: _listBottomInset),
+              child: empty,
+            );
     }
     return MouseDragScrollRegion(
       child: ListView(
         key: ValueKey(query),
-        padding: EdgeInsets.zero,
+        padding: context.modernTheme == null
+            ? EdgeInsets.zero
+            : EdgeInsets.only(bottom: _listBottomInset),
         children: [...results, ...related],
       ),
     );

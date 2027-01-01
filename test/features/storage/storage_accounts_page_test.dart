@@ -9,10 +9,77 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/features/storage/storage.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 import 'package:venera_plus/routing/webview.dart';
 
 void main() {
+  testWidgets('现代账号页面窄屏大字号可添加 WebDAV，宽屏能复查和编辑账号', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final accounts = _Accounts();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: const ModernTheme().apply(ThemeData()),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.6)),
+          child: child!,
+        ),
+        home: StorageAccountsPage(accounts: accounts),
+      ),
+    );
+    Future<void> press(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+
+    expect(find.text('No cloud storage accounts'), findsOneWidget);
+    await press(find.byIcon(Icons.add));
+    expect(find.text('Choose a provider'), findsOneWidget);
+    await press(find.widgetWithText(ListTile, 'WebDAV'));
+    expect(find.text('Server and credentials'), findsOneWidget);
+    for (final (name, value) in [
+      ('Name', 'My library'),
+      ('URL', 'https://example.com/dav/'),
+      ('Username', 'reader'),
+      ('Password', 'example secret'),
+    ]) {
+      final field = find.widgetWithText(TextField, name);
+      await tester.ensureVisible(field);
+      await tester.enterText(field, value);
+      await tester.pump();
+    }
+    await press(find.text('Save and test connection'));
+    expect(accounts.saveCalls, 1);
+    expect(accounts.rpc.testCalls, 1);
+    expect(find.text('example secret'), findsNothing);
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpAndSettle();
+    final card = find.ancestor(
+      of: find.text('My library'),
+      matching: find.byType(Card),
+    );
+    expect(tester.getSize(card).width, lessThanOrEqualTo(760));
+    await press(find.text('My library'));
+    expect(find.text('Server and credentials'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Password'))
+          .obscureText,
+      isTrue,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(accounts.saveCalls, 1);
+  });
+
   testWidgets('provider pages show matching fields and return without saving', (
     tester,
   ) async {

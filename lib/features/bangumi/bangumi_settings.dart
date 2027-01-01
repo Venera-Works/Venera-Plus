@@ -11,7 +11,6 @@ import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 
 Future<void> _saveBangumiSettings() => appdata.saveData();
 
@@ -76,160 +75,201 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
   Widget build(BuildContext context) {
     final username = _settingString('bangumiUsername');
     final errorStyle = TextStyle(color: Theme.of(context).colorScheme.error);
+    final modern = context.modernTheme != null;
+    final colors = context.colorScheme;
+    final credentials = <Widget>[
+      BangumiServerSetting(
+        saveSettings: widget.saveSettings,
+        enabled: !_isConnecting,
+        probe: widget.probeServer,
+        onChanged: () {
+          if (!mounted) return;
+          setState(() {
+            _savedConnectionInvalid = _service.isAuthenticationPaused;
+            _tokenError = null;
+            _errorMessage = null;
+          });
+        },
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        key: const Key('bangumi-token-field'),
+        controller: _tokenController,
+        enabled: !_isConnecting,
+        obscureText: !_tokenVisible,
+        autocorrect: false,
+        enableSuggestions: false,
+        onChanged: (_) {
+          if (_tokenError != null) setState(() => _tokenError = null);
+        },
+        decoration: InputDecoration(
+          labelText: 'Bangumi Access Token'.tl,
+          errorText: _tokenError,
+          errorMaxLines: 3,
+          isDense: true,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(
+              context.modernTheme?.controlRadius ?? 10,
+            ),
+          ),
+          suffixIcon: IconButton(
+            tooltip: (_tokenVisible ? 'Hide token' : 'Show token').tl,
+            icon: Icon(_tokenVisible ? Icons.visibility_off : Icons.visibility),
+            onPressed: () => setState(() => _tokenVisible = !_tokenVisible),
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      OutlinedButton(
+        style: modern ? null : actionButtonStyle,
+        key: const Key('bangumi-apply-token'),
+        onPressed: _applyForToken,
+        child: Text('Apply for Access Token'.tl),
+      ),
+    ];
+    final preferences = <Widget>[
+      SwitchListTile(
+        key: const Key('bangumi-auto-sync'),
+        contentPadding: modern
+            ? const EdgeInsets.symmetric(horizontal: 16)
+            : EdgeInsets.zero,
+        title: Text('Automatically sync after completing a chapter'.tl),
+        value: _autoSyncEnabled,
+        onChanged: _isSavingAutoSync ? null : _setAutoSyncEnabled,
+      ),
+      SettingSwitchTile(
+        key: const Key('bangumi-auto-metadata-scrape'),
+        contentPadding: modern
+            ? const EdgeInsets.symmetric(horizontal: 16)
+            : EdgeInsets.zero,
+        title: 'Automatic metadata scraping'.tl,
+        help: 'When enabled, Bangumi will be used to scrape comic metadata.'.tl,
+        value: _autoMetadataScrapeEnabled,
+        onChanged: _isSavingAutoMetadataScrape
+            ? null
+            : _setAutoMetadataScrapeEnabled,
+      ),
+    ];
+    final connection = <Widget>[
+      if (!modern && _savedConnectionInvalid) ...[
+        const SizedBox(height: 4),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Text(
+            'Bangumi connection is invalid. Please check your Access Token.'.tl,
+            style: errorStyle,
+          ),
+        ),
+      ],
+      if (_errorMessage != null) ...[
+        const SizedBox(height: 4),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Text(_errorMessage!, style: errorStyle),
+        ),
+      ],
+      if (!modern && username.isNotEmpty && !_savedConnectionInvalid) ...[
+        const SizedBox(height: 4),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Row(
+            children: [
+              Text('${'Connected as'.tl}: '),
+              Expanded(child: Text(username, overflow: TextOverflow.ellipsis)),
+            ],
+          ),
+        ),
+      ],
+      SizedBox(height: modern ? 8 : 16),
+      FilledButton(
+        style: modern ? null : actionButtonStyle,
+        key: const Key('bangumi-connect'),
+        onPressed: _isConnecting ? null : _connect,
+        child: ButtonLoadingContent(
+          isLoading: _isConnecting,
+          child: Text(username.isEmpty ? 'Connect'.tl : 'Verify connection'.tl),
+        ),
+      ),
+      if (username.isNotEmpty) ...[
+        SizedBox(height: modern ? 8 : 12),
+        OutlinedButton(
+          style: modern ? null : actionButtonStyle,
+          key: const Key('bangumi-disconnect'),
+          onPressed: _isConnecting ? null : _disconnect,
+          child: ButtonLoadingContent(
+            isLoading: _isConnecting,
+            child: Text('Disconnect'.tl),
+          ),
+        ),
+      ],
+    ];
     return PopUpWidgetScaffold(
       title: 'Bangumi',
       body: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SizedBox(height: 12),
-            BangumiServerSetting(
-              saveSettings: widget.saveSettings,
-              enabled: !_isConnecting,
-              probe: widget.probeServer,
-              onChanged: () {
-                if (!mounted) return;
-                setState(() {
-                  _savedConnectionInvalid = _service.isAuthenticationPaused;
-                  _tokenError = null;
-                  _errorMessage = null;
-                });
-              },
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('bangumi-token-field'),
-              controller: _tokenController,
-              enabled: !_isConnecting,
-              obscureText: !_tokenVisible,
-              autocorrect: false,
-              enableSuggestions: false,
-              onChanged: (_) {
-                if (_tokenError != null) setState(() => _tokenError = null);
-              },
-              decoration: InputDecoration(
-                labelText: 'Bangumi Access Token'.tl,
-                errorText: _tokenError,
-                errorMaxLines: 3,
-                isDense: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                suffixIcon: IconButton(
-                  tooltip: (_tokenVisible ? 'Hide token' : 'Show token').tl,
-                  icon: Icon(
-                    _tokenVisible ? Icons.visibility_off : Icons.visibility,
+            if (modern) ...[
+              Card(
+                margin: EdgeInsets.zero,
+                color: _savedConnectionInvalid
+                    ? colors.errorContainer
+                    : colors.primaryContainer,
+                child: ListTile(
+                  leading: Icon(
+                    _savedConnectionInvalid
+                        ? Icons.link_off_rounded
+                        : username.isEmpty
+                        ? Icons.person_outline
+                        : Icons.person_rounded,
                   ),
-                  onPressed: () =>
-                      setState(() => _tokenVisible = !_tokenVisible),
+                  textColor: _savedConnectionInvalid
+                      ? colors.onErrorContainer
+                      : colors.onPrimaryContainer,
+                  iconColor: _savedConnectionInvalid
+                      ? colors.onErrorContainer
+                      : colors.onPrimaryContainer,
+                  title: Text(
+                    _savedConnectionInvalid
+                        ? 'Bangumi connection is invalid. Please check your Access Token.'
+                              .tl
+                        : username.isEmpty
+                        ? 'Not connected'.tl
+                        : 'Connected as'.tl,
+                  ),
+                  subtitle: username.isEmpty || _savedConnectionInvalid
+                      ? null
+                      : Text(username, overflow: TextOverflow.ellipsis),
                 ),
               ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    style: actionButtonStyle,
-                    key: const Key('bangumi-apply-token'),
-                    onPressed: _applyForToken,
-                    child: Text('Apply for Access Token'.tl),
+              const SizedBox(height: 16),
+              Card(
+                color: colors.surface,
+                margin: EdgeInsets.zero,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [...credentials, ...connection],
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SwitchListTile(
-              key: const Key('bangumi-auto-sync'),
-              contentPadding: EdgeInsets.zero,
-              title: Text('Automatically sync after completing a chapter'.tl),
-              value: _autoSyncEnabled,
-              onChanged: _isSavingAutoSync ? null : _setAutoSyncEnabled,
-            ),
-            SettingSwitchTile(
-              key: const Key('bangumi-auto-metadata-scrape'),
-              contentPadding: EdgeInsets.zero,
-              title: 'Automatic metadata scraping'.tl,
-              help:
-                  'When enabled, Bangumi will be used to scrape comic metadata.'
-                      .tl,
-              value: _autoMetadataScrapeEnabled,
-              onChanged: _isSavingAutoMetadataScrape
-                  ? null
-                  : _setAutoMetadataScrapeEnabled,
-            ),
-            if (_savedConnectionInvalid) ...[
-              const SizedBox(height: 4),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: Text(
-                  'Bangumi connection is invalid. Please check your Access Token.'
-                      .tl,
-                  style: errorStyle,
-                ),
               ),
-            ],
-            if (_errorMessage != null) ...[
-              const SizedBox(height: 4),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: Text(_errorMessage!, style: errorStyle),
+              const SizedBox(height: 16),
+              Card(
+                color: colors.surface,
+                clipBehavior: Clip.antiAlias,
+                margin: EdgeInsets.zero,
+                child: Column(children: preferences),
               ),
-            ],
-            if (username.isNotEmpty && !_savedConnectionInvalid) ...[
-              const SizedBox(height: 4),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  children: [
-                    Text('${'Connected as'.tl}: '),
-                    Expanded(
-                      child: Text(username, overflow: TextOverflow.ellipsis),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton(
-                    style: actionButtonStyle,
-                    key: const Key('bangumi-connect'),
-                    onPressed: _isConnecting ? null : _connect,
-                    child: ButtonLoadingContent(
-                      isLoading: _isConnecting,
-                      child: Text(
-                        username.isEmpty
-                            ? 'Connect'.tl
-                            : 'Verify connection'.tl,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (username.isNotEmpty) ...[
+            ] else ...[
+              ...credentials,
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      style: actionButtonStyle,
-                      key: const Key('bangumi-disconnect'),
-                      onPressed: _isConnecting ? null : _disconnect,
-                      child: ButtonLoadingContent(
-                        isLoading: _isConnecting,
-                        child: Text('Disconnect'.tl),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+              ...preferences,
+              ...connection,
             ],
-            const SizedBox(height: 16),
           ],
-        ).paddingHorizontal(16),
+        ),
       ),
     );
   }
@@ -294,6 +334,17 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
     }
   }
 
+  void _preferenceSaveFailed(Object error, VoidCallback revert) {
+    if (!mounted) return;
+    final modern = context.modernTheme != null;
+    final message = '${'Failed to save Bangumi settings'.tl}: $error';
+    setState(() {
+      revert();
+      if (!modern) _errorMessage = message;
+    });
+    if (modern) context.showMessage(message: message);
+  }
+
   Future<void> _setAutoSyncEnabled(bool value) async {
     if (_isSavingAutoSync) return;
     final previous = _autoSyncEnabled;
@@ -304,15 +355,12 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
     appdata.settings['bangumiAutoSyncEnabled'] = value;
     try {
       await widget.saveSettings();
-      if (mounted) setState(() => _errorMessage = null);
+      if (mounted && context.modernTheme == null) {
+        setState(() => _errorMessage = null);
+      }
     } catch (error) {
       appdata.settings['bangumiAutoSyncEnabled'] = previous;
-      if (mounted) {
-        setState(() {
-          _autoSyncEnabled = previous;
-          _errorMessage = '${'Failed to save Bangumi settings'.tl}: $error';
-        });
-      }
+      _preferenceSaveFailed(error, () => _autoSyncEnabled = previous);
     } finally {
       if (mounted) setState(() => _isSavingAutoSync = false);
     }
@@ -331,15 +379,12 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
       if (value && _service.isConnected) {
         RemoteLibraryEngines.processAllCachedMetadata();
       }
-      if (mounted) setState(() => _errorMessage = null);
+      if (mounted && context.modernTheme == null) {
+        setState(() => _errorMessage = null);
+      }
     } catch (error) {
       appdata.settings['bangumiAutoMetadataScrapeEnabled'] = previous;
-      if (mounted) {
-        setState(() {
-          _autoMetadataScrapeEnabled = previous;
-          _errorMessage = '${'Failed to save Bangumi settings'.tl}: $error';
-        });
-      }
+      _preferenceSaveFailed(error, () => _autoMetadataScrapeEnabled = previous);
     } finally {
       if (mounted) setState(() => _isSavingAutoMetadataScrape = false);
     }

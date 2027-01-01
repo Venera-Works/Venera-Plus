@@ -3,6 +3,7 @@ import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
+import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorite_actions.dart';
 import 'package:venera_plus/features/favorites/favorite_folder_title.dart';
@@ -151,7 +152,13 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
                   : const AlwaysScrollableScrollPhysics(),
               padding: widget.withAppbar
                   ? EdgeInsets.zero
-                  : EdgeInsets.only(top: context.padding.top),
+                  : EdgeInsets.only(
+                      top: context.padding.top,
+                      bottom: modern
+                          ? NavigationInsets.of(context).bottom +
+                                context.padding.bottom
+                          : 0,
+                    ),
               itemCount:
                   visibleFolders.length +
                   networkFolders.length +

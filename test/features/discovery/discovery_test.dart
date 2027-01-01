@@ -8,6 +8,7 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/discovery/discovery.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 import 'package:venera_plus/foundation/navigation_settings.dart';
 import 'package:venera_plus/foundation/res.dart';
 
@@ -21,6 +22,7 @@ ComicSource _createTestSource({
   bool emptyBrowsePages = false,
   bool showCategoryTitle = false,
   Future<Res<List<Comic>>> Function(int page)? loadPage,
+  Future<Res<List<ExplorePagePart>>> Function()? loadMultiPart,
   Future<void> Function()? onRefresh,
   Listenable? changeListenable,
   String? Function()? statusMessage,
@@ -43,12 +45,14 @@ ComicSource _createTestSource({
         .map(
           (title) => ExplorePageData(
             title,
-            ExplorePageType.multiPageComicList,
-            emptyBrowsePages
+            loadMultiPart == null
+                ? ExplorePageType.multiPageComicList
+                : ExplorePageType.singlePageWithMultiPart,
+            emptyBrowsePages || loadMultiPart != null
                 ? null
                 : loadPage ?? (_) async => const Res<List<Comic>>(<Comic>[]),
             null,
-            null,
+            loadMultiPart,
             null,
             onRefresh: onRefresh,
             changeListenable: changeListenable,
@@ -209,6 +213,170 @@ void main() {
   );
 
   group('Discovery section swipe navigation', () {
+    testWidgets('现代发现页在窄屏大字号下单行切换，宽屏菜单贴近源按钮并可切源', (tester) async {
+      final directory = Directory.systemTemp.createTempSync(
+        'venera-discovery-modern-',
+      );
+      final previousSettings = Map<String, dynamic>.from(
+        appdata.toJson()['settings'],
+      );
+      final previousImplicit = Map<String, dynamic>.from(appdata.implicitData);
+      String? path;
+      try {
+        path = App.dataPath;
+      } on Error {
+        // 可以单独运行，尚未设置测试目录。
+      }
+      App.dataPath = directory.path;
+      final manager = ComicSourceManager();
+      const first = 'modern_source_dual';
+      const second = 'modern_source_sections';
+      const category = 'modern_category';
+      Completer<Res<List<ExplorePagePart>>>? refresh;
+      const sections = Res<List<ExplorePagePart>>([
+        ExplorePagePart('Latest comics', [], null),
+      ]);
+      manager.add(
+        _createTestSource(
+          key: first,
+          name: 'Source with a long display name',
+          explorePageTitles: const ['First Browse', 'Other Browse'],
+          categoryKey: category,
+          emptyBrowsePages: true,
+          showCategoryTitle: true,
+        ),
+      );
+      manager.add(
+        _createTestSource(
+          key: second,
+          name: 'Second Source',
+          explorePageTitles: const ['Second Browse', 'Second Updates'],
+          loadMultiPart: () => refresh?.future ?? Future.value(sections),
+        ),
+      );
+      appdata.settings['language'] = 'en-US';
+      appdata.settings['explore_pages'] = const [
+        'First Browse',
+        'Other Browse',
+        'Second Browse',
+        'Second Updates',
+      ];
+      appdata.settings['categories'] = const [category];
+      appdata.implicitData['discovery_source'] = first;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 720);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await runWidgetIo(tester, appdata.writeImplicitData);
+        manager.remove(first);
+        manager.remove(second);
+        appdata.settings.replaceAll(previousSettings);
+        appdata.implicitData = previousImplicit;
+        App.dataPath = path ?? Directory.systemTemp.path;
+        directory.deleteSync(recursive: true);
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: const ModernTheme().apply(ThemeData()),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: NaviPane(
+            paneItems: [
+              PaneItemEntry(
+                label: 'Explore',
+                icon: Icons.explore_outlined,
+                activeIcon: Icons.explore,
+              ),
+            ],
+            paneActions: const [],
+            pageBuilder: (_) =>
+                const ExplorePage(key: PageStorageKey('main_explore')),
+            observer: NaviObserver(),
+            navigatorKey: GlobalKey<NavigatorState>(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final source = find.byKey(const ValueKey('discovery_source_selector'));
+      final manage = find.byType(PopupMenuButton<String>);
+      final segments = find.descendant(
+        of: find.byType(ExplorePage),
+        matching: find.byType(TextButton),
+      );
+      final row = tester.getRect(source);
+      expect(segments, findsNWidgets(2));
+      for (final target in [segments.first, segments.last, manage]) {
+        final rect = tester.getRect(target);
+        expect(rect.center.dy, closeTo(row.center.dy, 1));
+        expect(rect.height, greaterThanOrEqualTo(48));
+        expect(rect.right, lessThanOrEqualTo(320));
+      }
+      expect(
+        tester.getTopLeft(find.text('First Browse')).dy,
+        greaterThanOrEqualTo(row.bottom),
+      );
+      await tester.tap(segments.last);
+      await tester.pumpAndSettle();
+      expect(appdata.implicitData['discovery_section_$first'], 'categories');
+      final categoryTitle = find.text(
+        'Source with a long display name Categories',
+      );
+      expect(
+        tester.getTopLeft(categoryTitle).dy,
+        greaterThanOrEqualTo(row.bottom),
+      );
+      await tester.tap(segments.first);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1500, 850);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other Browse'));
+      await tester.pumpAndSettle();
+      expect(appdata.implicitData['discovery_page_$first'], 'Other Browse');
+      final anchor = tester.getRect(source);
+      await tester.tap(source);
+      await tester.pumpAndSettle();
+      final option = find.widgetWithText(MenuItemButton, 'Second Source');
+      final menu = tester.getRect(option);
+      expect(menu.left, closeTo(anchor.left, 16));
+      expect(menu.top, greaterThanOrEqualTo(anchor.bottom));
+      await tester.tap(option);
+      await tester.pumpAndSettle();
+      expect(appdata.implicitData['discovery_source'], second);
+      expect(find.byType(MenuItemButton), findsNothing);
+      expect(find.text('Second Source'), findsOneWidget);
+      expect(appdata.implicitData['discovery_page_$second'], 'Second Browse');
+      final tabs = tester.getRect(find.text('Second Browse'));
+      expect(
+        tester.getTopLeft(find.text('Latest comics')).dy,
+        greaterThan(tabs.bottom),
+      );
+      refresh = Completer<Res<List<ExplorePagePart>>>();
+      await tester.tap(find.byKey(const Key('FAB')));
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      refresh.complete(sections);
+      await tester.pumpAndSettle();
+      expect(find.text('Latest comics').hitTestable(), findsOneWidget);
+      await tester.tap(source);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(MenuItemButton, 'Source with a long display name'),
+      );
+      await tester.pumpAndSettle();
+      expect(appdata.implicitData['discovery_source'], first);
+      expect(
+        tester.widget<TabBarView>(find.byType(TabBarView)).controller!.index,
+        1,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
       'swipes switch the active view and remembered section without stealing '
       'vertical or single-capability gestures',

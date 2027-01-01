@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/features/sync/sync.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 class DataSyncScheduleFields extends StatelessWidget {
@@ -33,7 +34,11 @@ class DataSyncScheduleFields extends StatelessWidget {
             labelText: label,
             isDense: true,
             contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(
+                context.modernTheme?.controlRadius ?? 10,
+              ),
+            ),
           ),
           child: const SizedBox.shrink(),
         ),
@@ -44,8 +49,12 @@ class DataSyncScheduleFields extends StatelessWidget {
           child: DropdownButton<T>(
             isExpanded: true,
             isDense: true,
-            borderRadius: BorderRadius.circular(12),
-            dropdownColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(
+              context.modernTheme?.controlRadius ?? 12,
+            ),
+            dropdownColor: context.modernTheme == null
+                ? context.colorScheme.surfaceContainerHigh
+                : context.colorScheme.surfaceContainerLow,
             menuMaxHeight: 320,
             padding: const EdgeInsetsDirectional.fromSTEB(0, 6, 8, 6),
             value: value,
