@@ -9,7 +9,7 @@
 - **导航**：可在外观设置中隐藏不常用的导航入口，将设置移至左下角，或在主导航中单独显示阅读记录。by [@sanshanhyo](https://github.com/sanshanhyo) in [#18](https://github.com/Venera-Works/Venera-Plus/pull/18)
 - **点击漫画直接阅读**可在「设置 → 阅读」中开启，点击漫画时直接续读，优先使用已完整下载的本地副本。默认关闭。by [@sanshanhyo](https://github.com/sanshanhyo) in [#19](https://github.com/Venera-Works/Venera-Plus/pull/19)
 - **Android 音量键**：可开启界面滚动和长按音量上键返回，阅读器仍使用独立的翻页设置。by [@sanshanhyo](https://github.com/sanshanhyo) in [#21](https://github.com/Venera-Works/Venera-Plus/pull/21)
-- **云端漫画库**可查看失败目录并单独重试。已记录失败子目录时优先重扫对应子树，跳过正常和已移除的根目录。感谢 [@sanshanhyo](https://github.com/sanshanhyo) 的贡献（[#16](https://github.com/Venera-Works/Venera-Plus/pull/16)）。
+- **云端漫画库**可查看失败目录并单独重试。已记录失败子目录时优先重扫对应子树，跳过正常和已移除的根目录。by [@sanshanhyo](https://github.com/sanshanhyo) in [#16](https://github.com/Venera-Works/Venera-Plus/pull/16)
 - **漫画换源**可一次性带入续读位置和已读章节，支持纯数字和小数话数。无法自动匹配时可手动选章，两边进度不同时可选择保留哪份进度。
 - **应用更新**可在「设置 → 关于」选择 GitHub 或 Gitee 作为下载渠道。启动检查、手动检查、发布说明和安装包下载均使用所选渠道。Gitee 镜像同步主分支、版本标签和发布产物。
 - **本地漫画筛选**支持按已收藏或未收藏状态筛选漫画。
@@ -28,9 +28,9 @@
 ### 修复
 
 - **115 网盘**修复访问令牌过期后刷新失败、重启应用又要重新登录的问题。无法确认刷新结果时，账号页会提示授权状态待确认。
-- **Android 端 115 网盘**在设备唤醒后短暂等待网络恢复，减少 Wi-Fi 重连期间的请求失败。感谢 [@sanshanhyo](https://github.com/sanshanhyo) 的贡献（[#17](https://github.com/Venera-Works/Venera-Plus/pull/17)）。
-- **云端漫画库**个别配置损坏时，其他漫画库仍可正常显示和编辑，损坏的记录会原样保留。感谢 [@sanshanhyo](https://github.com/sanshanhyo) 的贡献（[#14](https://github.com/Venera-Works/Venera-Plus/pull/14)）。
-- **云端漫画库**部分子目录读取失败时保留其旧索引，其他目录仍可正常更新。首次扫描失败后不再反复重扫，已发现的作品仍可浏览。感谢 [@sanshanhyo](https://github.com/sanshanhyo) 的贡献（[#15](https://github.com/Venera-Works/Venera-Plus/pull/15)）。
+- **Android 端 115 网盘**在设备唤醒后短暂等待网络恢复，减少 Wi-Fi 重连期间的请求失败。by [@sanshanhyo](https://github.com/sanshanhyo) in [#17](https://github.com/Venera-Works/Venera-Plus/pull/17)
+- **云端漫画库**个别配置损坏时，其他漫画库仍可正常显示和编辑，损坏的记录会原样保留。by [@sanshanhyo](https://github.com/sanshanhyo) in [#14](https://github.com/Venera-Works/Venera-Plus/pull/14)
+- **云端漫画库**部分子目录读取失败时保留其旧索引，其他目录仍可正常更新。首次扫描失败后不再反复重扫，已发现的作品仍可浏览。by [@sanshanhyo](https://github.com/sanshanhyo) in [#15](https://github.com/Venera-Works/Venera-Plus/pull/15)
 - **阅读器**修复进入漫画时加载圈偏下的问题，返回按钮独立显示在顶部。
 - **本地漫画导入**修复保留阅读历史后，新导入的漫画可能沿用旧漫画阅读进度的问题。
 - **下载漫画恢复**按图片下载的分章漫画会保存章节索引，重新导入目录时可还原章名、分组和顺序。
