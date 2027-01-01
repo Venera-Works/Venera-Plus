@@ -4,10 +4,13 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:venera_plus/components/message.dart';
+import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/select.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/file_system.dart'
     show bytesToReadableString;
+import 'package:venera_plus/foundation/image_enhancement/engines.dart';
 import 'package:venera_plus/foundation/image_enhancement/managed_install.dart';
 import 'package:venera_plus/foundation/image_enhancement/model_archive.dart';
 import 'package:venera_plus/foundation/log.dart';
@@ -22,11 +25,10 @@ import 'package:venera_plus/foundation/image_enhancement/models.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
-String get _selected => appdata.settings['srEngine'] as String;
-String _name(String engine) => engine == 'waifu2x' ? 'waifu2x' : 'Real-CUGAN';
-int _size(String engine) => engine == 'waifu2x'
-    ? ModelArchive.windowsLength
-    : ModelArchive.realcuganLength;
+String get _selected => SrEngines.selected;
+
+String _packageSize(String engine) =>
+    '${(ModelRelease.current(engine).length / 1000000).toStringAsFixed(1)} MB';
 
 typedef _Selection = ({String engine, String exe, String models});
 _Selection _selection(String engine) => (
@@ -65,9 +67,9 @@ Future<void> _saveSettings(
       final data = jsonDecode(primary.readAsStringSync())['settings'];
       if (data is Map &&
           updates.entries.every((e) {
-            final value = data.containsKey(e.key)
-                ? data[e.key]
-                : (e.key == 'srEngine' ? 'waifu2x' : '');
+            final value =
+                data[e.key] ??
+                (e.key == 'srEngine' ? SrEngines.defaultEngine : '');
             return value == e.value;
           })) {
         Log.error('AI settings projection', error, stack);
@@ -148,7 +150,9 @@ class _SetupTransfer extends ChangeNotifier {
     var last = 0;
     void progress(int bytes) {
       final now = watch.elapsedMilliseconds;
-      if (now - last < 250 && bytes != _size(target)) return;
+      if (now - last < 250 && bytes != ModelRelease.current(target).length) {
+        return;
+      }
       speed = (bytes - received) * 1000 ~/ (now - last).clamp(1, now + 1);
       received = bytes;
       last = now;
@@ -158,7 +162,7 @@ class _SetupTransfer extends ChangeNotifier {
     File? published;
     var saved = false;
     try {
-      if (target == 'realcugan' && family != null) {
+      if (family != null) {
         modelWeight(target, family, preset);
       }
       final exe = await (completion != null
@@ -216,10 +220,11 @@ class _SetupTransfer extends ChangeNotifier {
     bool remove = false,
   }) async {
     if (busy) return;
-    final before = _selection(target);
-    final old = before.models.isEmpty ? _managed(target, before) : null;
-    final params = {'engine': _name(target)};
+    ManagedInstall? old;
     if (remove) {
+      final before = _selection(target);
+      if (before.models.isEmpty) old = _managed(target, before);
+      final params = {'engine': SrEngines.name(target)};
       var confirmed = false;
       await showConfirmDialog(
         context: context,
@@ -275,7 +280,7 @@ class _Progress extends StatelessWidget {
   Widget build(BuildContext context) {
     final token = _transfer.token;
     if (token == null) return const LinearProgressIndicator();
-    final fraction = _transfer.received / _size(engine);
+    final fraction = _transfer.received / ModelRelease.current(engine).length;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -295,11 +300,65 @@ class _Progress extends StatelessWidget {
   }
 }
 
+class BuiltInModelPicker extends StatelessWidget {
+  const BuiltInModelPicker({super.key});
+
+  @override
+  Widget build(BuildContext context) => PopUpWidgetScaffold(
+    title: SettingEntry.srEngine.title,
+    body: SingleChildScrollView(
+      child: ListenableBuilder(
+        listenable: Listenable.merge([appdata.settings, _transfer]),
+        builder: (context, _) {
+          final selectedEngine = _selected;
+          return RadioGroup<String>(
+            groupValue: selectedEngine,
+            onChanged: (id) {
+              if (id != null && id != selectedEngine) {
+                unawaited(_transfer.change(context, id));
+              }
+            },
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                  child: Text(
+                    'No download needed. One model applies to all comics on this device. Choose Scan restoration to reduce noise with any model.'
+                        .tl,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                if (_transfer.token != null) _Progress(_transfer.engine!),
+                for (final id in SrEngines.builtIn)
+                  RadioListTile<String>(
+                    value: id,
+                    enabled: !_transfer.busy,
+                    selected: id == selectedEngine,
+                    title: Text(SrEngines.name(id)),
+                    subtitle: Text(switch (id) {
+                      'anime4k' => 'Lightweight and fast'.tl,
+                      'anime4kL' => 'RGB processing for color detail'.tl,
+                      'acnet4' => 'Luminance processing for line art'.tl,
+                      'acnet8' => 'Deeper network for fine detail'.tl,
+                      _ => throw ArgumentError.value(id),
+                    }),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    ),
+  );
+}
+
 class WaifuSetup extends StatelessWidget {
   const WaifuSetup({
     super.key,
     this.preset = ComicPreset.mangaLine,
     this.family,
+    this.waifuFamily,
   }) : _completion = null;
   @visibleForTesting
   const WaifuSetup.withCompletion(
@@ -307,10 +366,12 @@ class WaifuSetup extends StatelessWidget {
     super.key,
   }) : _completion = completion,
        preset = ComicPreset.mangaLine,
-       family = null;
+       family = null,
+       waifuFamily = null;
   final Future<File> Function(CancelToken)? _completion;
   final ComicPreset preset;
   final String? family;
+  final String? waifuFamily;
 
   @override
   Widget build(BuildContext context) {
@@ -319,13 +380,15 @@ class WaifuSetup extends StatelessWidget {
       listenable: Listenable.merge([appdata.settings, _transfer]),
       builder: (context, _) {
         final target = _selected;
+        if (!modelFamilies.containsKey(target)) return const SizedBox.shrink();
         final selection = _selection(target);
         final other = target == 'waifu2x' ? 'realcugan' : 'waifu2x';
+        final targetFamily = target == 'waifu2x' ? waifuFamily : family;
         final active = _transfer.engine;
         if (active != null) {
           return Column(
             mainAxisSize: MainAxisSize.min,
-            children: [Text(_name(active)), _Progress(active)],
+            children: [Text(SrEngines.name(active)), _Progress(active)],
           );
         }
         return Column(
@@ -336,9 +399,9 @@ class WaifuSetup extends StatelessWidget {
             if (selection.exe.isEmpty && selection.models.isEmpty) ...[
               Text(
                 (target == 'realcugan'
-                        ? 'Official GitHub ZIP · 46.0 MB · Real-CUGAN 20220728 with SE, Pro and Nose models. Runs locally when enabled.'
-                        : 'Official GitHub ZIP · 35.5 MB · waifu2x 20250915 + CUNet. Runs locally when enabled.')
-                    .tl,
+                        ? 'Official GitHub ZIP · @size · Real-CUGAN 20220728 with SE, Pro and Nose models. Runs locally when enabled.'
+                        : 'Official GitHub ZIP · @size · waifu2x 20250915 with CUNet, UpConv Anime and UpConv Photo. Runs locally when enabled.')
+                    .tlParams({'size': _packageSize(target)}),
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
@@ -353,7 +416,7 @@ class WaifuSetup extends StatelessWidget {
                   context,
                   target,
                   preset,
-                  family,
+                  targetFamily,
                   completion: _completion,
                 ),
               ),
@@ -365,21 +428,32 @@ class WaifuSetup extends StatelessWidget {
                   context,
                   target,
                   preset,
-                  family,
+                  targetFamily,
                   completion: _completion,
                 ),
               ),
             ],
+            TextButton(
+              onPressed: () =>
+                  _transfer.change(context, SrEngines.defaultEngine),
+              child: Text(
+                'Use @engine'.tlParams({
+                  'engine': SrEngines.name(SrEngines.defaultEngine),
+                }),
+              ),
+            ),
             _ToolStatus(
               engine: other,
               preset: preset,
-              family: family,
+              family: other == 'waifu2x' ? waifuFamily : family,
               selection: _selection(other),
               builder: (context, issue) => issue == null
                   ? TextButton(
                       onPressed: () => _transfer.change(context, other),
                       child: Text(
-                        'Use @engine'.tlParams({'engine': _name(other)}),
+                        'Use @engine'.tlParams({
+                          'engine': SrEngines.name(other),
+                        }),
                       ),
                     )
                   : const SizedBox.shrink(),
@@ -391,7 +465,7 @@ class WaifuSetup extends StatelessWidget {
   }
 }
 
-/// 仅在路径或预设变化时重新检查，避免下载进度刷新导致重复读取模型。
+/// 仅在路径、模型族或预设变化时重新检查，避免下载进度刷新导致重复读取模型。
 class _ToolStatus extends StatefulWidget {
   const _ToolStatus({
     required this.engine,
@@ -451,12 +525,14 @@ class EnhancementToolSettings extends StatefulWidget {
     required this.changed,
     required this.preset,
     this.family,
+    this.waifuFamily,
     this.enabled = true,
     this.importPackage,
   });
   final bool enabled;
   final ComicPreset preset;
   final String? family;
+  final String? waifuFamily;
   final Future<Directory?> Function(String engine, ComicPreset preset)?
   importPackage;
   final ValueChanged<String>? changed;
@@ -468,7 +544,9 @@ class EnhancementToolSettings extends StatefulWidget {
 
 class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
   bool _importing = false;
-  late String _editing = _selected;
+  late String _editing = modelFamilies.containsKey(_selected)
+      ? _selected
+      : modelFamilies.keys.first;
   late Map<String, String> _observed;
   final _owned = <String, bool>{};
 
@@ -612,10 +690,11 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
 
   Widget _tool(String engine) {
     final selection = _selection(engine);
+    final family = engine == 'waifu2x' ? widget.waifuFamily : widget.family;
     return _ToolStatus(
       engine: engine,
       preset: widget.preset,
-      family: widget.family,
+      family: family,
       selection: selection,
       builder: (context, issue) {
         final checking = issue == EnhancementIssue.unavailable;
@@ -625,7 +704,7 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
         final managed = selection.models.isEmpty && _isManaged(engine);
         final ready = issue == null;
         final incompatible = issue == EnhancementIssue.preset;
-        final name = _name(engine);
+        final name = SrEngines.name(engine);
         final status = checking
             ? 'Checking AI tools…'.tl
             : ready
@@ -659,9 +738,10 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
                 ],
               ),
               Text(
-                engine == 'waifu2x'
-                    ? 'CUNet · Line art and screen tones · 35.5 MB'.tl
-                    : 'SE, Pro, Nose · Color comics and scans · 46.0 MB'.tl,
+                (engine == 'waifu2x'
+                        ? 'Official package · CUNet, UpConv Anime and UpConv Photo · @size'
+                        : 'SE, Pro, Nose · Color comics and scans · @size')
+                    .tlParams({'size': _packageSize(engine)}),
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               if (!ready && !checking && engine == _selected && widget.enabled)
@@ -699,7 +779,7 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
                                 context,
                                 engine,
                                 widget.preset,
-                                widget.family,
+                                family,
                               ),
                         label: Text(
                           failed
@@ -718,7 +798,7 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
                                 context,
                                 engine,
                                 widget.preset,
-                                widget.family,
+                                family,
                               ),
                         label: Text(
                           failed ? 'Retry'.tl : 'Repair or reinstall'.tl,
@@ -798,8 +878,8 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
             ListTile(
               title: Text('Edit paths for'.tl),
               trailing: Select(
-                current: _name(engine),
-                values: modelFamilies.keys.map(_name).toList(),
+                current: SrEngines.name(engine),
+                values: modelFamilies.keys.map(SrEngines.name).toList(),
                 onTap: (index) {
                   _advance(modelKey);
                   setState(
@@ -809,7 +889,9 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
               ),
             ),
             pathTile(
-              'Trusted executable (.exe)'.tl,
+              App.isWindows
+                  ? 'Trusted executable (.exe)'.tl
+                  : 'Trusted executable'.tl,
               EnhancementModels.executableKey(engine),
               false,
             ),
@@ -874,7 +956,10 @@ class _PathDialogState extends State<_PathDialog> {
                   onPressed: () async {
                     final path = widget.folder!
                         ? await selectDirectory()
-                        : (await selectFile(ext: ['exe']))?.path;
+                        : (await selectFile(
+                            ext: App.isWindows ? const ['exe'] : const [],
+                            allowUnknownExtension: !App.isWindows,
+                          ))?.path;
                     if (mounted && path != null) controller.text = path;
                   },
                 ),

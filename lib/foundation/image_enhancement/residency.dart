@@ -83,11 +83,20 @@ class ReaderSources {
         mandatory.fold<int>(0, (n, b) => n + b.lengthInBytes) <= maxBytes;
   }
 
-  bool _admit(Uint8List value, {bool protectVisible = false}) {
-    if (!canPin(value)) return false;
+  bool _admit(
+    Uint8List value, {
+    bool protectVisible = false,
+    bool standby = false,
+  }) {
+    // 阅读途中首次开启增强时需要当前原图。关闭时只保留小额压缩数据，
+    // 不为预加载扩大预算，也不复制底层缓冲区。
+    final budget = standby ? maxBytes.clamp(0, 4 << 20) : maxBytes;
+    if (value.buffer.lengthInBytes > budget || !canPin(value)) return false;
     final buffer = value.buffer;
     while (!_buffers.contains(buffer) &&
-        (count >= maxCount || bytes + buffer.lengthInBytes > maxBytes)) {
+        (count >= maxCount || bytes + buffer.lengthInBytes > budget)) {
+      // 关闭增强时预加载只能占用余量，由实际显示的页面决定淘汰顺序。
+      if (standby && protectVisible) return false;
       final candidates = _data.keys.where(
         (key) => !_pins.containsKey(_data[key]!.buffer),
       );
@@ -112,18 +121,23 @@ class ReaderSources {
     Object key,
     Uint8List value, {
     bool speculative = false,
+    bool standby = false,
     SourceFrame? frame,
   }) {
     final previous = _data[key];
     if (identical(previous, value) &&
         (frame == null || identical(frame, _frames[key]))) {
+      if (standby && !speculative) read(key);
       return true;
     }
     _remove(key);
     final protectVisible = speculative;
-    if (!_admit(value, protectVisible: protectVisible)) return false;
+    if (!_admit(value, protectVisible: protectVisible, standby: standby)) {
+      return false;
+    }
     // Aliases cost no extra buffer, but must not grow the key map forever.
     if (_data.length >= maxCount) {
+      if (standby && speculative) return false;
       final victim =
           _data.keys.where((k) => !visible.contains(k)).firstOrNull ??
           (protectVisible ? null : _data.keys.first);

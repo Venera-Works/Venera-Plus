@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'package:venera_plus/foundation/image_enhancement/engines.dart';
 import 'package:venera_plus/foundation/image_enhancement/quality.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
@@ -38,6 +39,27 @@ class ReaderSettings extends StatefulWidget {
 }
 
 class _ReaderSettingsState extends State<ReaderSettings> {
+  String _engine = SrEngines.selected;
+
+  @override
+  void initState() {
+    super.initState();
+    appdata.settings.addListener(_engineChanged);
+  }
+
+  void _engineChanged() {
+    final engine = SrEngines.selected;
+    if (_engine == engine) return;
+    setState(() => _engine = engine);
+    widget.onChanged?.call('srEngine');
+  }
+
+  @override
+  void dispose() {
+    appdata.settings.removeListener(_engineChanged);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     void openImageProcessing() {
@@ -84,15 +106,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
 
     final quality = SrQuality.fromSettings(settingValue);
     final aiEnabled = settingValue('srEnabled') == true;
-    final enhancementEntry = ExternalCliImageEnhancer.supported
-        ? SettingEntry.srEnabled
-        : SettingEntry.manualPageEnhancement;
-    final tools = EnhancementToolSettings(
-      changed: enhancementChanged,
-      preset: quality.preset,
-      family: quality.packageFamily,
-      enabled: aiEnabled,
-    );
+    final builtIn = SrEngines.builtIn.contains(_engine);
 
     final effectiveReaderMode = comicId != null && sourceKey != null
         ? appdata.settings.resolveReaderMode(comicId, sourceKey)
@@ -693,12 +707,10 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           icon: Icons.auto_fix_high_outlined,
         ),
         SwitchListTile(
-          title: Text(enhancementEntry.title),
+          title: Text(SettingEntry.srEnabled.title),
           subtitle: Text(
-            ExternalCliImageEnhancer.supported
-                ? 'Automatically upscale visible pages. Use the reader toolbar to compare or turn it off.'
-                      .tl
-                : 'Crisp is available. AI 2× requires Windows x64.'.tl,
+            'Automatically upscale visible pages. Use the reader toolbar to compare or turn it off.'
+                .tl,
           ),
           value: aiEnabled,
           onChanged: (value) {
@@ -711,14 +723,36 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             appdata.saveData();
             enhancementChanged('srEnabled');
           },
-        ).markSetting(context, enhancementEntry).toSliver(),
-        if (ExternalCliImageEnhancer.supported && !aiEnabled)
+        ).markSetting(context, SettingEntry.srEnabled).toSliver(),
+        PopupWindowSetting(
+          entry: SettingEntry.srEngine,
+          subtitle: builtIn
+              ? '@engine · No download needed'.tlParams({
+                  'engine': SrEngines.name(_engine),
+                })
+              : 'Switch to a built-in model'.tl,
+          builder: () => const BuiltInModelPicker(),
+        ).toSliver(),
+        if (ExternalCliImageEnhancer.supported)
           ExpansionTile(
-            title: Text('Manage AI engines'.tl),
-            children: [tools],
-          ).toSliver(),
-        if (ExternalCliImageEnhancer.supported && aiEnabled) ...[
-          tools.toSliver(),
+            title: Text(SettingEntry.srExternalTools.title),
+            subtitle: Text(
+              builtIn ? 'waifu2x · Real-CUGAN' : SrEngines.name(_engine),
+            ),
+            initiallyExpanded: !builtIn,
+            children: [
+              EnhancementToolSettings(
+                changed: (key) {
+                  if (key != 'srEngine') enhancementChanged(key);
+                },
+                preset: quality.preset,
+                family: quality.packageFamily,
+                waifuFamily: quality.waifuPackageFamily,
+                enabled: aiEnabled,
+              ),
+            ],
+          ).markSetting(context, SettingEntry.srExternalTools).toSliver(),
+        if (aiEnabled) ...[
           SwitchSetting(
             entry: SettingEntry.srOnDemand,
             help:
@@ -759,7 +793,24 @@ class _ReaderSettingsState extends State<ReaderSettings> {
               onChanged: () => enhancementChanged('srPreset'),
             ).toSliver(),
           if (quality.name == 'custom') ...[
-            if (appdata.settings['srRealcuganModels'] == '')
+            if (_engine == 'waifu2x' &&
+                appdata.settings['srWaifu2xModels'] == '')
+              SelectSetting(
+                entry: SettingEntry.srWaifu2xFamily,
+                settingKey: 'srWaifu2xFamily',
+                help:
+                    'Auto prefers CUNet. Choose UpConv Anime for illustrations or UpConv Photo for photographs. Applies to this device.'
+                        .tl,
+                optionTranslation: {
+                  'auto': 'Auto'.tl,
+                  'models-cunet': 'CUNet',
+                  'models-upconv_7_anime_style_art_rgb': 'UpConv Anime'.tl,
+                  'models-upconv_7_photo': 'UpConv Photo'.tl,
+                },
+                onChanged: () => enhancementChanged('srWaifu2xFamily'),
+              ).toSliver(),
+            if (_engine == 'realcugan' &&
+                appdata.settings['srRealcuganModels'] == '')
               SelectSetting(
                 entry: SettingEntry.srModelFamily,
                 settingKey: 'srModelFamily',

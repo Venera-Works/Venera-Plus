@@ -10,69 +10,96 @@ import 'backend.dart';
 
 const modelPackageLimit = 256 << 20;
 
+/// 固定发行版的下载、提取和卸载共用同一份文件清单。
+enum ModelRelease {
+  waifuWindows(
+    'waifu2x',
+    '20250915',
+    'windows',
+    35497352,
+    '7425be94b94e4c8f37a1e433ac0e0100c43790e2c37418f4b65d8235adfbdc87',
+  ),
+  realcuganWindows(
+    'realcugan',
+    '20220728',
+    'windows',
+    45977449,
+    'c6e08d46c11704b1e3a1ada9ddd591cb5005f52f132136c8633ba25def400e01',
+  ),
+  waifuLinux(
+    'waifu2x',
+    '20250915',
+    'linux',
+    36658685,
+    '848e0fba55657d34da90b775b8139e9806dc754798b029f95e106ba8850a731f',
+  ),
+  realcuganLinux(
+    'realcugan',
+    '20220728',
+    'ubuntu',
+    46704187,
+    'd745174bd04c0232c89d935b74799311008fda06bea4195f61be5f0f3cc087cb',
+  );
+
+  const ModelRelease(
+    this.engine,
+    this.version,
+    this.platform,
+    this.length,
+    this.digest,
+  );
+
+  final String engine;
+  final String version;
+  final String platform;
+  final int length;
+  final String digest;
+
+  bool get windows => platform == 'windows';
+  String get package => '$engine-ncnn-vulkan-$version-$platform';
+  String get executable => '$engine-ncnn-vulkan${windows ? '.exe' : ''}';
+  Uri get uri => Uri.https(
+    'github.com',
+    '/nihui/$engine-ncnn-vulkan/releases/download/$version/$package.zip',
+  );
+
+  Set<String> get files => {
+    executable,
+    if (windows) 'vcomp140.dll',
+    'LICENSE',
+    for (final family in modelFamilies[engine]!)
+      for (final preset
+          in engine == 'waifu2x'
+              ? ComicPreset.values
+              : realcuganPresets[family]!)
+        for (final extension in ['param', 'bin'])
+          '$family/${modelWeight(engine, family, preset).stem}.$extension',
+  };
+
+  static ModelRelease current(String engine) => switch (engine) {
+    'waifu2x' => Platform.isLinux ? waifuLinux : waifuWindows,
+    'realcugan' => Platform.isLinux ? realcuganLinux : realcuganWindows,
+    _ => throw EnhancementIssue.unsupported,
+  };
+}
+
 // Read the raw central records before any decoder can collapse duplicate
 // filenames or inflate data (including the bodies of symbolic links).
 class ModelArchive {
-  ModelArchive(Uint8List bytes, String engine)
-    : this._(bytes, engine, false, officialRoot: '');
+  ModelArchive(Uint8List bytes, String engine) : this._(bytes, engine);
 
-  // Only the pinned upstream release can enter the executable extraction path.
-  static const windowsPackage = 'waifu2x-ncnn-vulkan-20250915-windows';
-  static const windowsLength = 35497352;
-  static const windowsDigest =
-      '7425be94b94e4c8f37a1e433ac0e0100c43790e2c37418f4b65d8235adfbdc87';
-  static const realcuganPackage = 'realcugan-ncnn-vulkan-20220728-windows';
-  static const realcuganLength = 45977449;
-  static const realcuganDigest =
-      'c6e08d46c11704b1e3a1ada9ddd591cb5005f52f132136c8633ba25def400e01';
-  static const program = 'waifu2x-ncnn-vulkan.exe';
-  static const _cunet = 'models-cunet';
-
-  factory ModelArchive.windowsRelease(Uint8List bytes) {
-    if (bytes.length != windowsLength ||
-        sha256.convert(bytes).toString() != windowsDigest) {
-      throw const FormatException('Invalid waifu2x release');
+  // 只有校验通过的固定发行版才允许提取可执行文件。
+  factory ModelArchive.official(Uint8List bytes, ModelRelease release) {
+    if (bytes.length != release.length ||
+        sha256.convert(bytes).toString() != release.digest) {
+      throw FormatException('Invalid ${release.engine} release');
     }
-    return ModelArchive._(bytes, 'waifu2x', true, officialRoot: windowsPackage);
+    return ModelArchive._(bytes, release.engine, release: release);
   }
 
-  factory ModelArchive.realcuganWindowsRelease(Uint8List bytes) {
-    if (bytes.length != realcuganLength ||
-        sha256.convert(bytes).toString() != realcuganDigest) {
-      throw const FormatException('Invalid Real-CUGAN release');
-    }
-    return ModelArchive._(
-      bytes,
-      'realcugan',
-      true,
-      officialRoot: realcuganPackage,
-    );
-  }
-
-  static Set<String> releaseFiles(String engine) => {
-    '$engine-ncnn-vulkan.exe',
-    'vcomp140.dll',
-    'LICENSE',
-    if (engine == 'waifu2x') ...[
-      for (final preset in ComicPreset.values)
-        for (final extension in ['param', 'bin'])
-          '$_cunet/${modelWeight(engine, _cunet, preset).stem}.$extension',
-    ],
-    if (engine == 'realcugan') ...[
-      for (final family in realcuganPresets.keys)
-        for (final preset in realcuganPresets[family]!)
-          for (final extension in ['param', 'bin'])
-            '$family/${modelWeight(engine, family, preset).stem}.$extension',
-    ],
-  };
-
-  ModelArchive._(
-    this.bytes,
-    String engine,
-    bool official, {
-    required String officialRoot,
-  }) : data = ByteData.sublistView(bytes) {
-    final requiredFiles = official ? releaseFiles(engine) : <String>{};
+  ModelArchive._(this.bytes, String engine, {ModelRelease? release})
+    : data = ByteData.sublistView(bytes) {
+    final requiredFiles = release?.files ?? <String>{};
     if (!modelFamilies.containsKey(engine)) throw EnhancementIssue.family;
     if (bytes.length > modelPackageLimit) _invalid();
     var end = bytes.length - 22;
@@ -153,8 +180,8 @@ class ModelArchive {
           )) {
         _invalid();
       }
-      if (official) {
-        if (parts.first != officialRoot) _invalid();
+      if (release != null) {
+        if (parts.first != release.package) _invalid();
         final relative = parts.skip(1).join('/');
         if (!dir && requiredFiles.remove(relative)) {
           if (length == 0) _invalid();
@@ -208,9 +235,9 @@ class ModelArchive {
       }
       at = next;
     }
-    if (official) {
+    if (release != null) {
       if (at != end || requiredFiles.isNotEmpty) _invalid();
-      family = engine == 'waifu2x' ? _cunet : 'models-se';
+      family = modelFamilies[engine]!.first;
       return;
     }
     if (at != end || _files.isEmpty || folder == null) _invalid();

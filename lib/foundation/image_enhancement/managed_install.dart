@@ -31,12 +31,12 @@ class ManagedInstall {
           ? FileSystemEntityType.directory
           : FileSystemEntityType.file);
 
-  static void record(Directory dir, String name, String engine) {
+  static void record(Directory dir, String name, ModelRelease release) {
     _file(dir, _receipt).writeAsStringSync(
       jsonEncode({
         'directory': name,
         'files': {
-          for (final path in ModelArchive.releaseFiles(engine))
+          for (final path in release.files)
             path: hashModelFile(_file(dir, path)),
         },
       }),
@@ -45,27 +45,53 @@ class ManagedInstall {
   }
 
   static ManagedInstall? open(Directory root, File exe, String engine) {
+    try {
+      return openForUse(root, exe, engine);
+    } on EnhancementIssue {
+      // 不能确认所有权时，管理页只允许解除关联，不删除任何文件。
+      return null;
+    }
+  }
+
+  /// 手动配置没有回执。受管目录已有回执时，损坏的回执必须阻止使用。
+  static ManagedInstall? openForUse(Directory root, File exe, String engine) {
     final dir = exe.parent;
-    if (!p.equals(dir.parent.path, root.path) ||
-        p.basename(exe.path) != '$engine-ncnn-vulkan.exe' ||
+    final name = p.basename(exe.path);
+    final release = ModelRelease.values
+        .where(
+          (item) => item.engine == engine && p.equals(item.executable, name),
+        )
+        .firstOrNull;
+    if (release == null ||
+        !p.equals(dir.parent.path, root.path) ||
         !RegExp(
           '^${RegExp.escape(engine)}-[0-9]+-[a-zA-Z0-9_]+\$',
         ).hasMatch(p.basename(dir.path))) {
       return null;
     }
     try {
-      if (!_regular(root) || !_regular(dir)) return null;
-      final receipt = [
-        _file(dir, _receipt),
-        _file(dir, _pending),
-      ].where(_regular).firstOrNull;
-      if (receipt == null || receipt.lengthSync() > 16384) return null;
+      final receipts = [_file(dir, _receipt), _file(dir, _pending)]
+          .where(
+            (file) =>
+                FileSystemEntity.typeSync(file.path, followLinks: false) !=
+                FileSystemEntityType.notFound,
+          )
+          .toList();
+      if (receipts.isEmpty) return null;
+      if (receipts.length != 1 ||
+          !_regular(root) ||
+          !_regular(dir) ||
+          !_regular(receipts.single) ||
+          receipts.single.lengthSync() > 16384) {
+        throw EnhancementIssue.missingModel;
+      }
+      final receipt = receipts.single;
       final data = jsonDecode(receipt.readAsStringSync());
       if (data is! Map || data['directory'] != p.basename(dir.path)) {
-        return null;
+        throw EnhancementIssue.missingModel;
       }
       final files = data['files'];
-      final allowed = ModelArchive.releaseFiles(engine);
+      final allowed = release.files;
       if (files is! Map ||
           files.length != allowed.length ||
           !allowed.every(
@@ -73,13 +99,13 @@ class ManagedInstall {
                 files[key] is String &&
                 RegExp(r'^[a-f0-9]{64}$').hasMatch(files[key]),
           )) {
-        return null;
+        throw EnhancementIssue.missingModel;
       }
       return ManagedInstall._(dir, Map<String, String>.from(files));
     } on FileSystemException {
-      return null;
+      throw EnhancementIssue.missingModel;
     } on FormatException {
-      return null;
+      throw EnhancementIssue.missingModel;
     }
   }
 
@@ -218,7 +244,7 @@ class ManagedInstall {
         if (!modelFamilies.containsKey(engine)) continue;
         await open(
           root,
-          _file(dir, '$engine-ncnn-vulkan.exe'),
+          _file(dir, ModelRelease.current(engine).executable),
           engine,
         )?.remove();
       }

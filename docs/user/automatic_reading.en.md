@@ -10,15 +10,25 @@ Use **Scope** at the top of the panel to enable per-device or per-comic override
 
 ## Upscaling and comparing pages
 
-On Windows x64, enable **Settings → Reader → Compare page enhancements → Automatic AI 2×**. Choose **Download and enable** for waifu2x or Real-CUGAN. Each download includes the engine and models. You can track progress, cancel or retry. The app activates the package after verification and processes images locally. You can switch to an installed engine or open **Manage AI engines** when automatic upscaling is off.
+On Android, iOS, Windows, macOS and Linux, open **Settings → Reader → Compare page enhancements** and turn on **Automatic AI 2×**. The switch is off by default. The default model is **Anime4K CNN S**. All four built-in models come with the app and process pages in tiles on the device’s CPU in the background.
 
-**Balanced** uses your denoising preset and adds mild sharpening. **Original detail** preserves screen tones, **Enhanced clarity** emphasizes text and lines, and **Scan restoration** targets noisy scans. **Custom** lets you adjust denoising, sharpening and the Real-CUGAN model family. A manually selected model folder takes priority. Engine paths, models and the cache limit stay on this device.
+Open **Built-in upscaling models** in Reader settings or tap the sliders icon next to **AI 2×** in the reader’s comparison panel. Your selection applies to all comics on this device. Start with the lightweight Anime4K CNN S for everyday reading. Try **Anime4K CNN L** for color detail. It processes the red, green and blue channels separately. For line art, compare **ACNet F8B4** with the deeper **ACNet F8B8**. Speed and image quality depend on your device and the original page.
+
+**Upscaling quality** defaults to **Balanced**, which uses your denoising preset and adds mild sharpening. **Original detail** helps preserve screen tones, **Enhanced clarity** emphasizes text and lines, and **Scan restoration** selects denoising weights for any of the four built-in models. Choose **Custom** to adjust denoising and detail sharpening.
 
 **Upscale high-resolution pages on demand** is enabled by default. When the original has enough pixels for the current view, the comparison panel explains why the reader keeps it on screen. Zoom in until the view needs more pixels or select **AI 2×** to start processing. Turn this option off to process high-resolution pages even when they fit. Fast page turns, slower processing or memory pressure reduce or pause background work to prioritize the current page.
 
-Each page displays the original first. Open the reader toolbar to see the engine, quality, input and output dimensions, processing time or cache status. If the original remains visible, check the reason, retry or configure an engine. Once the AI image appears, select a page or half-page and use **Hold to view original**, **Slide to compare** or **Compare details**. Drag inside the detail view to inspect the same region on both sides. Saving and sharing use the original. Other platforms support manual, same-size **Crisp** enhancement.
+Each page displays the original first. Open the reader toolbar to see the status, engine, quality, input and output dimensions, processing time or cache status. Select a page or half-page to switch between **Original image**, same-size **Crisp** enhancement and **AI 2×**. Once the upscaled image appears, use **Hold to view original**, **Slide to compare** or **Compare details**. Drag inside the detail view to inspect the same region on both sides. Saving and sharing use the original.
 
-Use **Repair or reinstall** to replace an installation. Uninstalling removes only verified app-managed files. Files referenced by a settings backup remain until the backup is replaced. **Remove configuration** keeps files from older installations and manual paths.
+If the original stays on screen, check the comparison panel for the reason. If the source bytes were released, **Reload this page and enhance** fetches the page again and reruns any enabled image processing script. Clearing the **Image enhancement cache** in **Settings → Storage** keeps your models.
+
+### Optional external engines
+
+On Windows x64 and Linux x64, turn on automatic upscaling, expand **External AI engines** and choose **Download and enable** for waifu2x or Real-CUGAN. The app verifies and installs the official program and its models. Both engines require Vulkan support. Linux also needs runtime libraries such as `libgomp`. For manual setup on Linux, choose a trusted executable with execute permission and no `.exe` extension.
+
+To switch model families, select the external engine, leave its model folder blank under **Advanced settings** and set **Upscaling quality** to **Custom**. For waifu2x, choose CUNet, UpConv Anime or UpConv Photo. For Real-CUGAN, choose a family that supports the current preset. The app remembers each engine’s selection separately on this device.
+
+The official waifu2x ZIP includes all three sets of weights. No separate model download is needed. Use **Repair or reinstall** for a damaged installation. Uninstalling removes only verified app-managed files that no backup references. **Remove configuration** keeps your manually configured files.
 
 ## Start and configure automatic reading
 

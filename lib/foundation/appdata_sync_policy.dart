@@ -38,6 +38,7 @@ const appdataDefaultDisabledSyncFields = <String>{
   'customImageProcessing',
   'srEngine',
   'srModelFamily',
+  'srWaifu2xFamily',
   'srWaifu2xExecutable',
   'srWaifu2xModels',
   'srRealcuganExecutable',

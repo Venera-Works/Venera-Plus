@@ -389,14 +389,19 @@ class ReaderState extends State<Reader>
   })
   _readEnhancementConfiguration() {
     final engine = appdata.settings['srEngine'] as String;
+    final external = modelFamilies.containsKey(engine);
     return (
       enabled: readerSetting('srEnabled') == true,
       onDemand: readerSetting('srOnDemand') != false,
       preset: readerSetting('srPreset'),
       quality: automaticEnhancement.quality,
       engine: engine,
-      exe: appdata.settings[EnhancementModels.executableKey(engine)] as String,
-      models: appdata.settings[EnhancementModels.modelsKey(engine)] as String,
+      exe: external
+          ? appdata.settings[EnhancementModels.executableKey(engine)] as String
+          : '',
+      models: external
+          ? appdata.settings[EnhancementModels.modelsKey(engine)] as String
+          : '',
     );
   }
 
@@ -415,7 +420,7 @@ class ReaderState extends State<Reader>
           old.models != next.models ||
           old.exe != next.exe,
     );
-    if (!next.enabled) {
+    if (old.enabled && !next.enabled) {
       // Re-enabling can re-admit the weak input of the same live stream.
       enhancementSources.clear();
       enhancementTextures.visible = {};
@@ -1201,7 +1206,7 @@ class ReaderState extends State<Reader>
     final active = _isCurrentReaderRoute;
     if (_routeActive != active) {
       _routeActive = active;
-      if (_configuration.enabled && ExternalCliImageEnhancer.supported) {
+      if (_configuration.enabled) {
         if (active) {
           refreshEnhancementPages();
         } else {
@@ -1386,9 +1391,7 @@ class ReaderState extends State<Reader>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final wasForeground = _foreground;
     _foreground = state == AppLifecycleState.resumed;
-    if (wasForeground != _foreground &&
-        _configuration.enabled &&
-        ExternalCliImageEnhancer.supported) {
+    if (wasForeground != _foreground && _configuration.enabled) {
       if (_foreground) {
         refreshEnhancementPages();
       } else {

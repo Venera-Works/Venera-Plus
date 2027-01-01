@@ -1,8 +1,6 @@
 import 'dart:async' show Future;
 import 'dart:math' as math;
 import 'package:venera_plus/foundation/image_enhancement/residency.dart';
-import 'package:venera_plus/foundation/image_enhancement/backend.dart'
-    show ExternalCliImageEnhancer;
 import 'dart:ui' show TargetImageSize;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -194,19 +192,22 @@ class ReaderImageProvider
     final frame = frameOf(stream)..input = WeakReference(bytes);
     if (_replay[this] != null) return;
     final pool = sourceTicket?.pool;
-    if (pool != null &&
-        (sourceVersion != 0 ||
-            ExternalCliImageEnhancer.supported ||
-            appdata.settings.getReaderSetting(
-                  cid,
-                  settingSource ?? sourceKey ?? 'local',
-                  'srEnabled',
-                ) ==
-                true)) {
-      // The provider may be resolving for the preloader alone. A mounted
-      // foreground page can promote its bytes when committing its first frame.
-      pool.put(sourceIdentity, bytes, speculative: true, frame: frame);
-    }
+    if (pool == null) return;
+    final enabled =
+        sourceVersion != 0 ||
+        appdata.settings.getReaderSetting(
+              cid,
+              settingSource ?? sourceKey ?? 'local',
+              'srEnabled',
+            ) ==
+            true;
+    pool.put(
+      sourceIdentity,
+      bytes,
+      speculative: true,
+      standby: !enabled,
+      frame: frame,
+    );
   }
 
   // Only the short-lived provider copy carries a replay reference. The

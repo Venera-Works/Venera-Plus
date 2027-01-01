@@ -7,15 +7,19 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart'
-    show MaterialApp, Scaffold, TextField, SizedBox, FilledButton;
+    show MaterialApp, Scaffold, TextField, SizedBox, FilledButton, Size;
 import 'package:venera_plus/features/settings/enhancement.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'package:venera_plus/foundation/image_enhancement/builtin.dart';
+import 'package:venera_plus/foundation/image_enhancement/engines.dart';
+import 'package:venera_plus/foundation/image_enhancement/managed_install.dart';
 import 'package:venera_plus/foundation/image_enhancement/models.dart';
 import 'package:venera_plus/foundation/image_enhancement/model_archive.dart';
+import 'package:venera_plus/foundation/image_enhancement/quality.dart';
 import 'package:venera_plus/network/app_dio.dart';
 
 import '../widget_test_io.dart';
@@ -174,14 +178,205 @@ void main() {
     '/nihui/waifu2x-ncnn-vulkan/releases/download/20250915/$rootName.zip',
   );
 
+  test('按设备能力选择引擎，切换内置模型不读取或改写 CLI 文件', () async {
+    final settings = appdata.settings;
+    settings.replaceAll({});
+    expect(settings['srEnabled'], isFalse);
+    expect(SrEngines.selected, 'anime4k');
+    settings['srWaifu2xExecutable'] = 'manual.exe';
+    expect(settings['srEngine'], 'anime4k');
+    for (final engine in ['waifu2x', 'realcugan']) {
+      settings['srEngine'] = engine;
+      expect(SrEngines.effective(engine, cliSupported: true), engine);
+      expect(SrEngines.effective(engine, cliSupported: false), 'anime4k');
+      expect(settings['srEngine'], engine);
+    }
+    for (final engine in SrEngines.builtIn) {
+      settings['srEngine'] = engine;
+      expect(SrEngines.effective(engine, cliSupported: true), engine);
+      expect(SrEngines.effective(engine, cliSupported: false), engine);
+      final backend = await SrEngines.resolve(
+        ComicPreset.legacyScan,
+        sharpness: 45,
+      );
+      expect(backend, isA<BuiltInImageEnhancer>());
+      expect(backend.engine, engine);
+      expect((backend as BuiltInImageEnhancer).sharpness, 45);
+      expect(
+        () => EnhancementModels.executableKey(engine),
+        throwsA(EnhancementIssue.unsupported),
+      );
+      expect(
+        () => EnhancementModels.modelsKey(engine),
+        throwsA(EnhancementIssue.unsupported),
+      );
+    }
+    expect(settings['srWaifu2xExecutable'], 'manual.exe');
+    expect(() => settings['srEngine'] = 'unknown', throwsFormatException);
+    expect(models.root.existsSync(), isFalse);
+  });
+
+  testWidgets('窄屏可从外部工具切换内置模型，关闭自动增强与手动路径保持不变', (tester) async {
+    tester.view.physicalSize = const Size(320, 440);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    App.dataPath = temp.path;
+    App.cachePath = temp.path;
+    appdata.settings['language'] = 'en-US';
+    appdata.settings['srEnabled'] = false;
+    appdata.settings['srEngine'] = 'realcugan';
+    appdata.settings['srRealcuganModels'] = 'user-models';
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: BuiltInModelPicker())),
+    );
+    final target = find.text('ACNet F8B8');
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => tester.tap(target));
+    await runWidgetIo(tester, () async {
+      await appdata.waitForQueuedDataSaves();
+    });
+    await tester.pumpAndSettle();
+    expect(SrEngines.selected, 'acnet8');
+    expect(appdata.settings['srEnabled'], isFalse);
+    expect(appdata.settings['srRealcuganModels'], 'user-models');
+    final saved = jsonDecode(
+      File(p.join(temp.path, 'appdata.json')).readAsStringSync(),
+    );
+    expect(saved['settings']['srEngine'], 'acnet8');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('Linux 和 Windows 官方包分别固定文件、权限相关依赖和下载范围', () {
+    for (final release in ModelRelease.values) {
+      final files = release.files;
+      expect(files, contains(release.executable));
+      expect(files.contains('vcomp140.dll'), release.windows);
+      expect(release.executable.endsWith('.exe'), release.windows);
+      expect(files, contains('LICENSE'));
+      if (release.engine == 'waifu2x') {
+        for (final family in modelFamilies['waifu2x']!) {
+          expect(
+            files.where((file) => file.startsWith('$family/')),
+            hasLength(6),
+          );
+        }
+      }
+      expect(release.uri.pathSegments.last, '${release.package}.zip');
+      expect(release.uri.scheme, 'https');
+      expect(release.digest, matches(RegExp(r'^[0-9a-f]{64}$')));
+      expect(release.length, inInclusiveRange(1, modelPackageLimit));
+      expect(
+        () => ModelArchive.official(_zip(files), release),
+        throwsFormatException,
+      );
+    }
+    expect(
+      ModelRelease.waifuLinux.package,
+      'waifu2x-ncnn-vulkan-20250915-linux',
+    );
+    expect(
+      ModelRelease.realcuganLinux.package,
+      'realcugan-ncnn-vulkan-20220728-ubuntu',
+    );
+    expect(ModelRelease.values.map((r) => r.digest).toSet(), hasLength(4));
+  });
+
+  test('UpConv 与 Real-CUGAN 分别记忆模型族，手动选择优先，受管回执须完整', () async {
+    const engine = 'waifu2x';
+    const name = 'waifu2x-20250915-local';
+    const photo = 'models-upconv_7_photo';
+    final dir = Directory(p.join(models.root.path, name))
+      ..createSync(recursive: true);
+    final exe = File(p.join(dir.path, ModelRelease.waifuWindows.executable));
+    for (final path in ModelRelease.waifuWindows.files) {
+      final file = File(p.joinAll([dir.path, ...path.split('/')]));
+      file.parent.createSync(recursive: true);
+      file.writeAsBytesSync([1, 2, 3]);
+    }
+    ManagedInstall.record(dir, name, ModelRelease.waifuWindows);
+    final settings = appdata.settings;
+    settings['srWaifu2xExecutable'] = exe.path;
+    settings['srWaifu2xModels'] = '';
+    settings['srQuality'] = 'custom';
+    settings['srPreset'] = 'mangaLine';
+    settings['srEngine'] = engine;
+    settings['srModelFamily'] = 'models-pro';
+    settings['srWaifu2xFamily'] = photo;
+    SrQuality quality() => SrQuality.fromSettings((key) => settings[key]);
+    Future<ExternalCliImageEnhancer> resolve() =>
+        models.resolve(ComicPreset.mangaLine, family: quality().family);
+    expect(p.basename((await resolve()).models), photo);
+    settings['srEngine'] = 'realcugan';
+    expect(quality().family, 'models-pro');
+    settings['srEngine'] = engine;
+    expect(quality().family, photo);
+    expect(
+      () => settings['srWaifu2xFamily'] = 'models-pro',
+      throwsFormatException,
+    );
+    expect(ManagedInstall.open(models.root, exe, engine)!.intact(), isTrue);
+    settings['srWaifu2xFamily'] = 'auto';
+    expect(p.basename((await resolve()).models), 'models-cunet');
+    final manual = await install(
+      _zip(['$photo/scale2.0x_model.param', '$photo/scale2.0x_model.bin']),
+    );
+    settings['srWaifu2xModels'] = manual.path;
+    expect(quality().family, isNull);
+    expect((await resolve()).models, manual.path);
+    final marker = File(p.join(dir.path, '.venera-install.json'));
+    final data = jsonDecode(marker.readAsStringSync()) as Map;
+    (data['files'] as Map).remove('$photo/scale2.0x_model.bin');
+    marker.writeAsStringSync(jsonEncode(data));
+    expect(ManagedInstall.open(models.root, exe, engine), isNull);
+    await expectLater(resolve(), throwsA(EnhancementIssue.missingModel));
+  });
+
+  // 仅使用本地原始发行包，不请求网络、不执行工具。与 Windows 的既有夹具共享同一下载。
+  const official = String.fromEnvironment('SR_OFFICIAL_PACKAGES');
+  test(
+    '两平台真实官方归档均可按清单提取、检查权重并验证安装回执',
+    () {
+      models.root.createSync(recursive: true);
+      for (final release in ModelRelease.values) {
+        final bytes = File(
+          p.join(official, '${release.package}.zip'),
+        ).readAsBytesSync();
+        final archive = ModelArchive.official(bytes, release);
+        final name = '${release.engine}-${release.version}-${release.platform}';
+        final dir = Directory(p.join(models.root.path, name));
+        archive.extract(dir);
+        final exe = File(p.join(dir.path, release.executable));
+        expect(exe.lengthSync(), greaterThan(0));
+        for (final family in modelFamilies[release.engine]!) {
+          final presets = release.engine == 'waifu2x'
+              ? ComicPreset.values
+              : realcuganPresets[family]!;
+          for (final preset in presets) {
+            checkWeights(release.engine, p.join(dir.path, family), preset);
+          }
+        }
+        ManagedInstall.record(dir, name, release);
+        final receipt = ManagedInstall.open(models.root, exe, release.engine)!;
+        expect(receipt.intact(), isTrue);
+        expect(receipt.hashes.keys, unorderedEquals(release.files));
+        exe.writeAsBytesSync([0, 1, 2]);
+        expect(receipt.intact(), isFalse);
+      }
+    },
+    skip: official.isEmpty ? '通过 SR_OFFICIAL_PACKAGES 指定官方 ZIP 目录' : false,
+  );
+
   test(
     'Windows release layout supports every preset, offline ZIP cannot install tools',
     () async {
-      expect(ModelArchive.windowsPackage, rootName);
-      expect(ModelArchive.program, 'waifu2x-ncnn-vulkan.exe');
-      expect(ModelArchive.windowsLength, 35497352);
+      expect(ModelRelease.waifuWindows.package, rootName);
+      expect(ModelRelease.waifuWindows.executable, 'waifu2x-ncnn-vulkan.exe');
+      expect(ModelRelease.waifuWindows.length, 35497352);
       expect(
-        ModelArchive.windowsDigest,
+        ModelRelease.waifuWindows.digest,
         '7425be94b94e4c8f37a1e433ac0e0100c43790e2c37418f4b65d8235adfbdc87',
       );
       final folder = await install(_zip(weights));
@@ -220,18 +415,22 @@ void main() {
     'correct names and length cannot substitute for the pinned release digest',
     () async {
       final layout = _zip(releaseNames);
-      final bytes = Uint8List(ModelArchive.windowsLength)..setAll(0, layout);
-      expect(() => ModelArchive.windowsRelease(bytes), throwsFormatException);
+      final bytes = Uint8List(ModelRelease.waifuWindows.length)
+        ..setAll(0, layout);
+      expect(
+        () => ModelArchive.official(bytes, ModelRelease.waifuWindows),
+        throwsFormatException,
+      );
       final adapter = _Adapter(ResponseBody(Stream.value(layout), 200));
       final client = Dio()..httpClientAdapter = adapter;
       addTearDown(() => client.close(force: true));
       await expectLater(
         models.download(
           uri,
-          ModelArchive.windowsDigest,
+          ModelRelease.waifuWindows.digest,
           CancelToken(),
           client: client,
-          maxBytes: ModelArchive.windowsLength,
+          maxBytes: ModelRelease.waifuWindows.length,
         ),
         throwsA(
           isA<FormatException>().having(
@@ -252,7 +451,7 @@ void main() {
     'authenticated Windows release contains the entire executable allowlist',
     () {
       final bytes = File(archivePath).readAsBytesSync();
-      final release = ModelArchive.windowsRelease(bytes);
+      final release = ModelArchive.official(bytes, ModelRelease.waifuWindows);
       expect(release.family, 'models-cunet');
       expect(models.root.existsSync(), isFalse);
     },
@@ -277,10 +476,10 @@ void main() {
       stream.onListen = () => stream.add(_zip(releaseNames));
       final download = models.download(
         uri,
-        ModelArchive.windowsDigest,
+        ModelRelease.waifuWindows.digest,
         token,
         client: client,
-        maxBytes: ModelArchive.windowsLength,
+        maxBytes: ModelRelease.waifuWindows.length,
         openPart: (file) async =>
             _FirstWrite(await file.open(mode: FileMode.write), opened),
       );
@@ -404,7 +603,9 @@ void main() {
       release = Completer<File>();
       final pending = Future<void>.sync(start);
       appdata.settings['srEngine'] = 'realcugan';
-      release.complete(File(p.join(temp.path, ModelArchive.program)));
+      release.complete(
+        File(p.join(temp.path, ModelRelease.waifuWindows.executable)),
+      );
       await pending;
     });
     await tester.pump();
@@ -438,8 +639,9 @@ void main() {
         final projection = File(p.join(temp.path, 'syncdata.json'));
         final published = Directory(p.join(temp.path, 'published'))
           ..createSync();
-        final exe = File(p.join(published.path, ModelArchive.program))
-          ..writeAsStringSync('fixture');
+        final exe = File(
+          p.join(published.path, ModelRelease.waifuWindows.executable),
+        )..writeAsStringSync('fixture');
         final manual = Directory(p.join(published.path, 'models-cunet'))
           ..createSync();
         final sentinel = File(p.join(manual.path, 'owned.txt'))

@@ -137,6 +137,103 @@ void main() {
     await temp.delete(recursive: true);
   });
 
+  testWidgets('内置超分先显示原图，切换模型取消旧结果，释放源图后按模型恢复缓存', (tester) async {
+    final previous = appdata.settings['srEngine'];
+    final enabled = appdata.settings['srEnabled'];
+    addTearDown(() {
+      appdata.settings['srEngine'] = previous;
+      appdata.settings['srEnabled'] = enabled;
+    });
+    appdata.settings['srEnabled'] = true;
+    appdata.settings['srEngine'] = 'anime4k';
+    final pool = scheduler.sources;
+    final provider = ReaderImageProvider(
+      'built-in',
+      'source',
+      'book',
+      'chapter',
+      1,
+      sourceTicket: pool.ticket,
+    );
+    final bytes = img.encodePng(img.Image(width: 48, height: 80));
+    var reads = 0;
+    ImageDownloader.debugLoadComicImageUnwrapped =
+        (key, source, cid, eid, {target}) async* {
+          reads++;
+          yield ImageDownloadProgress(
+            currentBytes: bytes.length,
+            totalBytes: bytes.length,
+            imageBytes: bytes,
+            diskCacheKey: ImageDownloader.getComicImageCacheKey(
+              key,
+              source,
+              cid,
+              eid,
+              target: target,
+            ),
+          );
+        };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(child: ComicImage(image: provider)),
+      ),
+    );
+    final page = tester.state<ComicImageState>(find.byType(ComicImage));
+    await _wait(tester, page, () => page.readyForAutoReading);
+    int? width() => tester.widget<RawImage>(find.byType(RawImage)).image?.width;
+    expect(width(), 48);
+    final slow = _SlowAi();
+    late Future<void> first;
+    late EnhancementCancellation token;
+    await runWidgetIo(tester, () async {
+      first = page.enhance(
+        EnhancementMode.ai2x,
+        ComicPreset.mangaLine,
+        scheduler,
+        backend: slow,
+      );
+      token = await slow.started.future;
+    });
+    await tester.pump();
+    expect(page.enhancementStatus.value.busy, isTrue);
+    expect(width(), 48);
+    Future<void> enhance() =>
+        page.enhance(EnhancementMode.ai2x, ComicPreset.mangaLine, scheduler);
+    appdata.settings['srEngine'] = 'acnet4';
+    await runWidgetIo(tester, () async {
+      final next = enhance();
+      slow.release.complete();
+      await Future.wait([first, next]);
+    });
+    await tester.pump();
+    expect(token.canceled, isTrue);
+    expect(page.enhancementEngine, 'acnet4');
+    expect(page.enhancementStatus.value.cached, isFalse);
+    expect(width(), 96);
+    final key = page.sourceFrame!.cached!.key;
+    page.resetEnhancement(restoreZoom: false);
+    pool.trim();
+    page.sourceFrame!.input = null;
+    await tester.pump();
+    expect(width(), 48);
+    expect(pool.bytes, 0);
+    await runWidgetIo(tester, enhance);
+    await tester.pump();
+    expect(page.enhancementStatus.value.cached, isTrue);
+    expect(page.sourceFrame!.cached!.key, key);
+    expect(page.enhancementEngine, 'acnet4');
+    expect(width(), 96);
+    page.resetEnhancement(restoreZoom: false);
+    appdata.settings['srEngine'] = 'anime4k';
+    await runWidgetIo(tester, enhance);
+    await tester.pump();
+    expect(page.enhancementStatus.value.issue, EnhancementIssue.unavailable);
+    expect(page.showingAi, isFalse);
+    expect(width(), 48);
+    expect(reads, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'full-resolution enhancement preserves settled layout, scroll and zoom across A/B',
     (tester) async {

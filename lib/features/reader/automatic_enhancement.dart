@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
-import 'package:venera_plus/foundation/image_enhancement/models.dart';
+import 'package:venera_plus/foundation/image_enhancement/engines.dart';
 import 'package:venera_plus/foundation/image_enhancement/quality.dart';
 import 'package:venera_plus/foundation/image_enhancement/residency.dart';
 import 'package:venera_plus/foundation/image_enhancement/scheduler.dart';
@@ -27,7 +27,7 @@ class AutomaticEnhancement {
   final ReaderState reader;
   final _seen = <ComicImageState, (EnhancementSlot, Object)>{};
   final _manual = <EnhancementSlot, EnhancementMode>{};
-  Future<ExternalCliImageEnhancer>? _backend;
+  Future<ImageEnhancerBackend>? _backend;
   Timer? _settle;
   Timer? _idle;
   Timer? _handoffExpiry;
@@ -46,25 +46,21 @@ class AutomaticEnhancement {
   bool _disposed = false;
 
   bool get enabled =>
-      !_disposed &&
-      reader.mounted &&
-      ExternalCliImageEnhancer.supported &&
-      reader.automaticEnhancementActive;
+      !_disposed && reader.mounted && reader.automaticEnhancementActive;
   SrQuality get quality => SrQuality.fromSettings(reader.readerSetting);
   ComicPreset get preset => quality.preset;
-  Future<ExternalCliImageEnhancer> resolve() {
+  Future<ImageEnhancerBackend> resolve() {
     // Coalesce a spread's lookup, not the next navigation or manual retry.
     final pending = _backend;
     if (pending != null) return pending;
-    late final Future<ExternalCliImageEnhancer> lookup;
+    late final Future<ImageEnhancerBackend> lookup;
     final selected = quality;
-    lookup = EnhancementModels.local
-        .resolve(
+    lookup =
+        SrEngines.resolve(
           selected.preset,
           sharpness: selected.sharpness,
           family: selected.family,
-        )
-        .whenComplete(() {
+        ).whenComplete(() {
           if (identical(lookup, _backend)) _backend = null;
         });
     return _backend = lookup;
@@ -122,10 +118,6 @@ class AutomaticEnhancement {
   void choose(ComicImageState page, EnhancementMode mode) {
     final slot = page.slot;
     if (slot == null) return;
-    if (!ExternalCliImageEnhancer.supported) {
-      unawaited(page.enhance(mode, preset, reader.enhancements));
-      return;
-    }
     if (mode == EnhancementMode.ai2x) {
       _manual.remove(slot);
       // Explicit retry also detects a newly installed local tool.

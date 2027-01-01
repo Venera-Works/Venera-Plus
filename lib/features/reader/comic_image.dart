@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:venera_plus/foundation/image_enhancement/residency.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/image_enhancement/scheduler.dart';
-import 'package:venera_plus/foundation/image_enhancement/models.dart';
+import 'package:venera_plus/foundation/image_enhancement/engines.dart';
 import 'reader_page.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
 
@@ -369,7 +369,8 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         !_sources.put(
           sourceIdentity,
           bytes,
-          speculative: _reader != null,
+          speculative: _managedSource && _reader != null,
+          standby: !_managedSource,
           frame: _frame,
         );
   }
@@ -742,10 +743,9 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
               ? const CrispImageEnhancer()
               : _reader != null
               ? await _reader!.automaticEnhancement.resolve()
-              : await EnhancementModels.local.resolve(preset));
+              : await SrEngines.resolve(preset));
       if (!current()) return;
-      if (mode == EnhancementMode.ai2x &&
-          selected is ExternalCliImageEnhancer) {
+      if (mode == EnhancementMode.ai2x) {
         _reader?.toolsResolved(this);
       }
       final identity = (
@@ -803,7 +803,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           saved.key,
           saved.size,
           _textures.maxBytes,
-          backend: selected is ExternalCliImageEnhancer ? selected : null,
+          backend: selected,
           requireOpaque: saved.requireOpaque,
         );
       } else {
@@ -1464,8 +1464,9 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
             _reader?.readerSetting('srEnabled') == true ||
             (_reader == null &&
                 (widget.image as ReaderImageProvider).sourceTicket != null);
-        if (_managedSource ||
-            (_reader != null && ExternalCliImageEnhancer.supported)) {
+        if (_managedSource || _reader != null) {
+          // 命中 Flutter 图片缓存时不会再次经过解码回调。首帧也要认领
+          // 仍在内存中的字节，关闭增强时沿用较小的原图预算。
           _admitSource(completer);
         }
       }

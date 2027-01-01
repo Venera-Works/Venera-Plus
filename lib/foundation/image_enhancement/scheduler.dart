@@ -7,9 +7,11 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/painting.dart';
+import 'package:image/image.dart' as img;
 import 'package:venera_plus/foundation/app.dart';
 
 import 'backend.dart';
+import 'builtin.dart';
 import 'cache.dart';
 import 'residency.dart';
 
@@ -370,15 +372,14 @@ class ImageEnhancementScheduler {
     Uint8List bytes,
     Dimensions expected,
     EnhancementLimits limits, {
+    required EnhancementCancellation token,
     required bool requireOpaque,
     int sharpness = 0,
-    SendPort? worker,
   }) {
     if (bytes.length > EnhancementLimits.maxOutputBytes) {
       return Future.value(null);
     }
-    return Isolate.run(() {
-      worker?.send(Isolate.current);
+    return token.runWorker((_) {
       try {
         final image = decodeStill(bytes, limits, 1, expectedOutput: expected);
         if (image.width != expected.width ||
@@ -386,8 +387,8 @@ class ImageEnhancementScheduler {
             (requireOpaque && !isOpaqueFrame(image))) {
           return null;
         }
-        if (sharpness == 0) return bytes;
-        final result = sharpenAiOutput(image, sharpness) ?? bytes;
+        if (sharpness == 0 || !sharpenAiOutput(image, sharpness)) return bytes;
+        final result = img.encodePng(image, level: 2);
         return result.length <= EnhancementLimits.maxOutputBytes
             ? result
             : null;
@@ -403,7 +404,7 @@ class ImageEnhancementScheduler {
     String key,
     Dimensions size,
     int textureBudget, {
-    ExternalCliImageEnhancer? backend,
+    ImageEnhancerBackend? backend,
     bool? requireOpaque,
   }) {
     final sub = EnhancementSubscription();
@@ -413,7 +414,7 @@ class ImageEnhancementScheduler {
     final identity = jsonEncode([
       backend?.engine,
       backend?.modelId,
-      backend?.isCurrent != null,
+      backend is ExternalCliImageEnhancer && backend.isCurrent != null,
       opaque,
     ]);
     final id =
@@ -464,6 +465,7 @@ class ImageEnhancementScheduler {
         bytes,
         size,
         job.limits,
+        token: job.token,
         requireOpaque: job.requireOpaque,
       );
       if (valid == null || stale()) return missing;
@@ -508,7 +510,7 @@ class ImageEnhancementScheduler {
     };
     var running = false;
     try {
-      final waifu = backend.engine == 'waifu2x';
+      final builtIn = job.scale == 2 && backend is BuiltInImageEnhancer;
       Future<Uint8List?> readCache() async {
         try {
           return await cache.read(job.key);
@@ -517,21 +519,31 @@ class ImageEnhancementScheduler {
         }
       }
 
-      // 两种 CLI 未命中时随原图检查一次编码，命中时仍对照原图验尺寸及透明度。
+      // 内置模型未命中时在推理 isolate 内检查原图，避免重复解码和跨线程复制整页。
       final cli =
           job.scale == 2 &&
           backend is ExternalCliImageEnhancer &&
           modelFamilies.containsKey(backend.engine);
-      Uint8List? cached = cli ? await readCache() : null;
+      Uint8List? cached = cli || builtIn ? await readCache() : null;
       token.check();
-      final (size: dimensions, :requireOpaque, :png) = await inspectSource(
-        job.source,
-        job.limits,
-        job.scale,
-        waifu: waifu,
-        preparePng: cli && cached == null && (_failures[identity] ?? 0) < 3,
-        textureBudget: job.textureBudget,
-      );
+      late Dimensions dimensions;
+      late bool requireOpaque;
+      Uint8List? png;
+      if (!builtIn || cached != null) {
+        final source = await inspectSource(
+          job.source,
+          job.limits,
+          job.scale,
+          token: token,
+          waifu: backend.engine == 'waifu2x',
+          checkOpacity: builtIn,
+          preparePng: cli && cached == null && (_failures[identity] ?? 0) < 3,
+          textureBudget: job.textureBudget,
+        );
+        dimensions = source.size;
+        requireOpaque = source.requireOpaque;
+        png = source.png;
+      }
       token.check();
       EnhancementResult success(Uint8List data, bool hit) => EnhancementResult(
         EnhancementStatus.ready,
@@ -542,13 +554,14 @@ class ImageEnhancementScheduler {
         requireOpaque: requireOpaque,
         elapsedMs: watch.elapsedMilliseconds,
       );
-      if (!cli) cached = await readCache();
+      if (!cli && !builtIn) cached = await readCache();
       token.check();
       if (cached != null &&
           await _validateOutput(
                 cached,
                 dimensions,
                 job.limits,
+                token: token,
                 requireOpaque: requireOpaque,
               ) !=
               null) {
@@ -571,9 +584,27 @@ class ImageEnhancementScheduler {
       token.check();
       final Uint8List raw;
       try {
-        raw = backend is ExternalCliImageEnhancer && png != null
-            ? await backend.enhancePrepared(job.source, job.preset, token, png)
-            : await backend.enhance(job.source, job.preset, token);
+        if (builtIn) {
+          final page = await backend.enhancePage(
+            job.source,
+            job.preset,
+            token,
+            job.limits,
+            textureBudget: job.textureBudget,
+          );
+          dimensions = page.size;
+          requireOpaque = page.requireOpaque;
+          raw = page.bytes;
+        } else {
+          raw = backend is ExternalCliImageEnhancer && png != null
+              ? await backend.enhancePrepared(
+                  job.source,
+                  job.preset,
+                  token,
+                  png,
+                )
+              : await backend.enhance(job.source, job.preset, token);
+        }
       } finally {
         job.inferring = false;
         token.onInference = null;
@@ -589,27 +620,17 @@ class ImageEnhancementScheduler {
       final sharpness = backend is ExternalCliImageEnhancer
           ? backend.sharpness
           : 0;
-      // 缓存命中只校验。新结果复用同一次解码，取消时及时停止滤镜与编码。
-      final worker = sharpness > 0 ? ReceivePort() : null;
-      worker?.listen((message) {
-        final isolate = message as Isolate;
-        unawaited(
-          token.signal.then((_) => isolate.kill(priority: Isolate.immediate)),
-        );
-      });
-      final Uint8List? output;
-      try {
-        output = await _validateOutput(
-          raw,
-          dimensions,
-          job.limits,
-          requireOpaque: requireOpaque,
-          sharpness: sharpness,
-          worker: worker?.sendPort,
-        );
-      } finally {
-        worker?.close();
-      }
+      // 内置模型直接写入已核准尺寸的像素缓冲，编码前已检查透明度。
+      final output = builtIn
+          ? raw
+          : await _validateOutput(
+              raw,
+              dimensions,
+              job.limits,
+              token: token,
+              requireOpaque: requireOpaque,
+              sharpness: sharpness,
+            );
       token.check();
       if (output == null) throw EnhancementIssue.output;
       _failures.remove(identity);
@@ -628,6 +649,10 @@ class ImageEnhancementScheduler {
     } catch (error) {
       if (token.canceled) return EnhancementResult.canceled;
       if (const {
+        EnhancementIssue.invalid,
+        EnhancementIssue.animated,
+        EnhancementIssue.texture,
+        EnhancementIssue.tooLarge,
         EnhancementIssue.hung,
         EnhancementIssue.family,
         EnhancementIssue.preset,

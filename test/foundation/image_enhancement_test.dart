@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -23,6 +25,8 @@ import 'package:path/path.dart' as p;
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/appdata_sync_policy.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'package:venera_plus/foundation/image_enhancement/builtin.dart';
+import 'package:venera_plus/foundation/image_enhancement/engines.dart';
 import 'package:venera_plus/foundation/image_enhancement/cache.dart';
 import 'package:venera_plus/foundation/image_enhancement/models.dart';
 import 'package:venera_plus/foundation/image_enhancement/quality.dart';
@@ -33,6 +37,30 @@ import 'package:venera_plus/network/images.dart'
 
 Uint8List _png(int width, int height) =>
     img.encodePng(img.Image(width: width, height: height));
+
+// 与模型使用同一像素中心约定。计时包含独立 isolate、原图解码和结果编码。
+Future<Uint8List> _bilinear(Uint8List bytes) => Isolate.run(() {
+  final src = img.decodeImage(bytes)!;
+  final out = img.Image(width: src.width * 2, height: src.height * 2);
+  final a = src.toUint8List(), b = out.toUint8List();
+  for (var y = 0; y < out.height; y++) {
+    final j = y ~/ 2;
+    final dy =
+        ((y.isOdd ? j + 1 : j - 1).clamp(0, src.height - 1) - j) *
+        src.width *
+        3;
+    for (var x = 0; x < out.width; x++) {
+      final i = x ~/ 2;
+      final dx = ((x.isOdd ? i + 1 : i - 1).clamp(0, src.width - 1) - i) * 3;
+      for (var c = 0; c < 3; c++) {
+        final p = (j * src.width + i) * 3 + c;
+        b[(y * out.width + x) * 3 + c] =
+            (9 * a[p] + 3 * (a[p + dx] + a[p + dy]) + a[p + dx + dy] + 8) >> 4;
+      }
+    }
+  }
+  return img.encodePng(out, level: 2, filter: img.PngFilter.sub);
+});
 
 class _LocalProvider extends ReaderImageProvider {
   _LocalProvider(ReaderSources pool)
@@ -271,6 +299,341 @@ void main() {
     scheduler.invalidate();
     if (!backend.gate.isCompleted) backend.gate.complete();
     await temp.delete(recursive: true);
+  });
+
+  group('内置超分', () {
+    test('关闭时压缩原图共用 4 MiB 上限，开启后可重新使用正常预算', () {
+      final settings = appdata.settings;
+      final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
+      addTearDown(() => settings.replaceAll(previous));
+      settings.replaceAll({'srEnabled': false});
+      final pool = ReaderSources();
+      addTearDown(pool.dispose);
+      final provider = _LocalProvider(pool);
+      final large = Uint8List(5 << 20);
+      provider.preload(Uint8List.sublistView(large, 0, 16));
+      expect(pool.bytes, 0);
+      final first = Uint8List(3 << 20);
+      provider.preload(first);
+      expect(pool.read(provider.sourceIdentity), same(first));
+      expect(
+        pool.put(
+          'preload',
+          Uint8List(2 << 20),
+          speculative: true,
+          standby: true,
+        ),
+        isFalse,
+      );
+      expect(pool.read(provider.sourceIdentity), same(first));
+      expect(pool.put('next', Uint8List(2 << 20), standby: true), isTrue);
+      expect(pool.bytes, 2 << 20);
+      expect(pool.read(provider.sourceIdentity), isNull);
+      settings['srEnabled'] = true;
+      provider.preload(large);
+      expect(pool.read(provider.sourceIdentity), same(large));
+      expect(pool.bytes, 7 << 20);
+    });
+
+    if (const bool.fromEnvironment('SR_COMPARE')) {
+      test('合成漫画画质与耗时对照', () async {
+        for (final preset in ComicPreset.values) {
+          final original = img.Image(width: 1024, height: 1408);
+          // 斜线、粗细不同的曲线和轮廓，扫描版叠加网点，彩色版包括渐变和色块。
+          for (final p in original) {
+            final x = p.x, y = p.y;
+            final wave = y + 30 * math.sin(x / 60);
+            final line =
+                (wave % 83 - 41).abs() < 1 + (y ~/ 83 % 4) ||
+                (x + y * 0.36) % 197 < 3;
+            final dot = math.pow(x % 11 - 5, 2) + math.pow(y % 11 - 5, 2) <= 8;
+            if (line || (preset == ComicPreset.legacyScan && dot)) {
+              p.setRgb(21, 21, 21);
+            } else if (preset == ComicPreset.colorWebtoon) {
+              final warm = wave % 166 < 83;
+              p.setRgb(warm ? 229 : 62, 80 + y ~/ 10, warm ? 76 + x ~/ 8 : 218);
+            } else {
+              p.setRgb(245, 245, 245);
+            }
+          }
+          final small = img.copyResize(
+            original,
+            width: 512,
+            height: 704,
+            interpolation: img.Interpolation.average,
+          );
+          final input = preset == ComicPreset.legacyScan
+              ? img.encodeJpg(small, quality: 70)
+              : img.encodePng(small);
+          final reference = original.toUint8List();
+          for (final engine in ['bilinear', ...SrEngines.builtIn]) {
+            final samples = <int>[];
+            late Uint8List bytes;
+            // 预热一次，三次耗时取中位数。每轮都绕过磁盘缓存。
+            for (var run = 0; run < 4; run++) {
+              final timer = Stopwatch()..start();
+              bytes = engine == 'bilinear'
+                  ? await _bilinear(input)
+                  : await BuiltInImageEnhancer(
+                      engine,
+                      sharpness: 30,
+                    ).enhance(input, preset, EnhancementCancellation());
+              if (run > 0) samples.add(timer.elapsedMilliseconds);
+            }
+            samples.sort();
+            final result = img.decodePng(bytes)!;
+            expect(
+              (result.width, result.height),
+              (original.width, original.height),
+            );
+            final actual = result.getBytes(order: img.ChannelOrder.rgb);
+            expect(actual.length, reference.length);
+            var total = 0;
+            for (var i = 0; i < actual.length; i++) {
+              total += (actual[i] - reference[i]).abs();
+            }
+            final mae = (total / reference.length).toStringAsFixed(3);
+            print(
+              '${preset.name} $engine ${samples[1]} ms  MAE=$mae  PNG=${bytes.length} B',
+            );
+          }
+        }
+      }, timeout: const Timeout(Duration(minutes: 5)));
+    }
+
+    // 按固定版原始 GLSL 的列矩阵和 ACNet 的 NHWC 参数分别计算。
+    // 四个采样点覆盖四个子像素与上下边界，SIMD 融合乘加允许相差一级。
+    const references = {
+      ('anime4k', ComicPreset.mangaLine): [
+        (1, 36, 201),
+        (74, 95, 121),
+        (247, 192, 56),
+        (204, 0, 0),
+      ],
+      ('anime4k', ComicPreset.legacyScan): [
+        (3, 38, 203),
+        (73, 94, 120),
+        (230, 175, 39),
+        (217, 0, 0),
+      ],
+      ('anime4kL', ComicPreset.colorWebtoon): [
+        (1, 42, 207),
+        (72, 100, 126),
+        (233, 184, 44),
+        (232, 0, 0),
+      ],
+      ('anime4kL', ComicPreset.legacyScan): [
+        (0, 35, 201),
+        (71, 96, 121),
+        (251, 201, 58),
+        (231, 0, 0),
+      ],
+      ('acnet4', ComicPreset.mangaLine): [
+        (0, 27, 192),
+        (72, 93, 118),
+        (225, 170, 33),
+        (228, 0, 0),
+      ],
+      ('acnet4', ComicPreset.colorWebtoon): [
+        (0, 33, 198),
+        (80, 101, 126),
+        (241, 186, 50),
+        (179, 0, 0),
+      ],
+      ('acnet4', ComicPreset.legacyScan): [
+        (0, 29, 194),
+        (72, 93, 118),
+        (228, 173, 36),
+        (214, 0, 0),
+      ],
+      ('acnet8', ComicPreset.mangaLine): [
+        (0, 31, 196),
+        (71, 92, 118),
+        (236, 181, 44),
+        (169, 0, 0),
+      ],
+      ('acnet8', ComicPreset.colorWebtoon): [
+        (0, 29, 194),
+        (78, 99, 124),
+        (233, 178, 42),
+        (169, 0, 0),
+      ],
+      ('acnet8', ComicPreset.legacyScan): [
+        (0, 28, 193),
+        (73, 94, 120),
+        (205, 150, 14),
+        (200, 0, 0),
+      ],
+    };
+    for (final entry in references.entries) {
+      final (engine, preset) = entry.key;
+      test('$engine / ${preset.name} 与上游卷积参考像素一致', () async {
+        final original = img.Image(width: 5, height: 4);
+        for (final pixel in original) {
+          final x = pixel.x, y = pixel.y;
+          pixel.setRgb(
+            (47 * x + 19 * y) % 256,
+            (35 + 13 * x + 57 * y) % 256,
+            x <= y ? 200 : 16,
+          );
+        }
+        final bytes = await BuiltInImageEnhancer(
+          engine,
+        ).enhance(img.encodePng(original), preset, EnhancementCancellation());
+        final output = img.decodePng(bytes)!;
+        expect((output.width, output.height), (10, 8));
+        var i = 0;
+        for (final (x, y) in [(0, 0), (3, 2), (8, 5), (9, 7)]) {
+          final p = output.getPixel(x, y);
+          final (r, g, b) = entry.value[i++];
+          expect(
+            [p.r, p.g, p.b],
+            [closeTo(r, 1), closeTo(g, 1), closeTo(b, 1)],
+            reason: '($x, $y)',
+          );
+        }
+      });
+    }
+
+    test('分块处与错开边界的同一片区域一致，短尾块和单像素不会越界', () async {
+      final input = img.Image(width: 259, height: 13, numChannels: 1);
+      for (final pixel in input) {
+        pixel.r = (pixel.x * 53 + pixel.y * 29) & 255;
+      }
+      final shifted = img.copyCrop(input, x: 32, y: 0, width: 227, height: 13);
+      for (final engine in ['anime4k', 'anime4kL', 'acnet4', 'acnet8']) {
+        final model = BuiltInImageEnhancer(engine);
+        Future<img.Image> run(img.Image image) async => img.decodePng(
+          await model.enhance(
+            img.encodePng(image),
+            ComicPreset.mangaLine,
+            EnhancementCancellation(),
+          ),
+        )!;
+        final full = await run(input);
+        final part = await run(shifted);
+        for (var y = 0; y < full.height; y++) {
+          expect(
+            full.toUint8List().sublist(
+              y * full.width + 90,
+              (y + 1) * full.width,
+            ),
+            part.toUint8List().sublist(
+              y * part.width + 26,
+              (y + 1) * part.width,
+            ),
+            reason: '$engine, y=$y',
+          );
+        }
+        final tiny = await run(img.Image(width: 1, height: 1, numChannels: 2));
+        expect((tiny.width, tiny.height), (2, 2));
+        expect(tiny.getPixel(1, 1).a, 0);
+      }
+    });
+
+    test('透明边界不渗色，均匀半透明区域保留神经网络输出', () async {
+      final model = BuiltInImageEnhancer('anime4kL');
+      Future<img.Image> run(img.Image image) async => img.decodePng(
+        await model.enhance(
+          img.encodePng(image),
+          ComicPreset.colorWebtoon,
+          EnhancementCancellation(),
+        ),
+      )!;
+      final input = img.Image(width: 2, height: 1, numChannels: 4)
+        ..setPixelRgba(0, 0, 255, 0, 0, 255)
+        ..setPixelRgba(1, 0, 0, 0, 255, 0);
+      final edge = await run(input);
+      expect(
+        [for (var x = 0; x < 4; x++) edge.getPixel(x, 0).a],
+        [255, 191, 64, 0],
+      );
+      expect(edge.getPixel(2, 0).r, 255);
+      expect(edge.getPixel(2, 0).b, 0);
+      input.getPixel(1, 0).a = 255;
+      final opaque = await run(input);
+      for (final pixel in input) {
+        pixel.a = 128;
+      }
+      final translucent = await run(input);
+      for (final pixel in translucent) {
+        final expected = opaque.getPixel(pixel.x, pixel.y);
+        expect(
+          [pixel.r, pixel.g, pixel.b, pixel.a],
+          [expected.r, expected.g, expected.b, 128],
+        );
+      }
+    });
+
+    test('缓存隔离模型、预设和锐度，预算拒绝与损坏输入不计为引擎故障', () async {
+      Future<EnhancementResult> run(
+        String id, {
+        int sharpness = 0,
+        ComicPreset preset = ComicPreset.mangaLine,
+        int? budget,
+        Uint8List? input,
+      }) => scheduler
+          .request(
+            input ?? source,
+            EnhancementMode.ai2x,
+            preset,
+            BuiltInImageEnhancer(id, sharpness: sharpness),
+            textureBudget: budget,
+          )
+          .result;
+      for (var i = 0; i < 3; i++) {
+        expect(
+          (await run('anime4k', budget: 4)).issue,
+          EnhancementIssue.texture,
+        );
+        expect(
+          (await run('anime4k', input: Uint8List(3))).issue,
+          EnhancementIssue.invalid,
+        );
+      }
+      final first = await run('anime4k');
+      expect(first.status, EnhancementStatus.ready);
+      expect(first.cached, isFalse);
+      expect(first.requireOpaque, isTrue);
+      final hit = await run('anime4k');
+      expect(hit.cached, isTrue);
+      expect(hit.bytes, first.bytes);
+      expect((await run('anime4k', budget: 4)).issue, EnhancementIssue.texture);
+      final others = [
+        await run('anime4kL'),
+        await run('acnet4'),
+        await run('acnet8'),
+        await run('anime4k', sharpness: 60),
+        await run('anime4k', preset: ComicPreset.legacyScan),
+      ];
+      expect(others.every((r) => !r.cached && r.bytes != null), isTrue);
+      expect({
+        first.key,
+        for (final result in others) result.key,
+      }, hasLength(6));
+    });
+
+    test('推理中取消会释放队列和源图，不发布中途结果', () async {
+      final input = _png(360, 320);
+      final model = BuiltInImageEnhancer('acnet8');
+      late final EnhancementSubscription active;
+      active = scheduler.request(
+        input,
+        EnhancementMode.ai2x,
+        ComicPreset.mangaLine,
+        model,
+        onInference: (running) {
+          if (running) active.cancel();
+        },
+      );
+      expect((await active.result).issue, EnhancementIssue.canceled);
+      final next = await scheduler
+          .request(source, EnhancementMode.ai2x, ComicPreset.mangaLine, model)
+          .result;
+      expect(next.status, EnhancementStatus.ready);
+      expect(scheduler.sources.pinnedCount, 0);
+      expect(cache.directory.listSync().whereType<File>(), hasLength(1));
+    });
   });
 
   test(

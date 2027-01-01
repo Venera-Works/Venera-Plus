@@ -6,7 +6,7 @@
 
 ### 新增
 
-- **Windows x64 漫画超分**支持在应用内下载、切换和管理 waifu2x、Real-CUGAN 及配套模型。自动 AI 2× 优先处理可见页，高清页可放大后再处理，后台预处理随翻页速度和内存占用调整。提供原味、均衡、清晰、修复和自定义五档画质，可查看实际分辨率、按住看原图、滑动对照或放大比较局部细节。超出设备预算或处理失败时保留原图。
+- **漫画超分**支持在 Android、iOS、Windows、macOS 和 Linux 上离线使用 Anime4K CNN S、L 和 ACNet F8B4、F8B8。Windows x64 和 Linux x64 还可下载并管理 waifu2x（CUNet、UpConv 动漫与照片）和 Real-CUGAN。自动 AI 2× 优先处理可见页，高清页可放大后再处理，后台预处理随翻页速度和内存占用调整。提供五档画质、按住看原图、滑动对照和局部放大比较。超出设备预算或处理失败时保留原图。
 - **AI 服务与网盘整理**支持配置多个 OpenAI 兼容服务，也可仅用本地规则整理。可预览作品归组、修改书名和分卷归属，确认后在百度网盘、115、123 云盘、夸克网盘、OneDrive、Google Drive 和支持条件写入的 WebDAV 上新建元数据、改名或移动文件。整理记录可查看已完成的操作和中断时需要核查的路径。
 - **阅读记录**支持切换画廊、单独设置列数，并将多条记录一次加入本地收藏夹。by [@CyrilPeng](https://github.com/CyrilPeng) in [Venera-Next #329](https://github.com/CyrilPeng/Venera-Next/pull/329)
 - **单源搜索**支持跨页勾选、区间选择和批量收藏，切换搜索源后可逐级返回原结果，保留筛选条件和浏览位置。by [@CyrilPeng](https://github.com/CyrilPeng) in [Venera-Next #291](https://github.com/CyrilPeng/Venera-Next/pull/291)、[Venera-Next #332](https://github.com/CyrilPeng/Venera-Next/pull/332)

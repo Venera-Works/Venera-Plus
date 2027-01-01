@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/comic_layout.dart';
 import 'package:venera_plus/foundation/file_system.dart';
+import 'package:venera_plus/foundation/image_enhancement/engines.dart';
 import 'package:venera_plus/foundation/init.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/navigation_settings.dart';
@@ -1098,7 +1099,8 @@ class Settings with ChangeNotifier {
     'srQuality': 'balanced',
     'srSharpness': 30,
     'srModelFamily': 'auto',
-    'srEngine': 'waifu2x',
+    'srWaifu2xFamily': 'auto',
+    'srEngine': SrEngines.defaultEngine,
     'srWaifu2xExecutable': '',
     'srWaifu2xModels': '',
     'srRealcuganExecutable': '',
@@ -1206,6 +1208,11 @@ class Settings with ChangeNotifier {
     'srQuality',
     'srSharpness',
   };
+  static const _localEnhancement = {
+    'srModelFamily',
+    'srWaifu2xFamily',
+    'srEngine',
+  };
   static final _enhancementKey = RegExp(r'^sr[A-Z]');
 
   static void _validateReaderField(String key, dynamic value) {
@@ -1307,8 +1314,10 @@ class Settings with ChangeNotifier {
         comments: key == 'blockedCommentWordRules',
       );
     }
-    if ((key == 'srEngine' &&
-            !const {'waifu2x', 'realcugan'}.contains(value)) ||
+    if ((key == 'srEngine' && !SrEngines.names.containsKey(value)) ||
+        (key == 'srWaifu2xFamily' &&
+            value != 'auto' &&
+            !SrEngines.waifuFamilies.contains(value)) ||
         (key == 'srModelFamily' &&
             !const {
               'auto',
@@ -1383,7 +1392,7 @@ class Settings with ChangeNotifier {
   }
 
   void operator []=(String key, dynamic value) {
-    if (_readerEnhancement.contains(key) || key == 'srModelFamily') {
+    if (_readerEnhancement.contains(key) || _localEnhancement.contains(key)) {
       validateValue(key, value);
     }
     if (_scopes.contains(key)) value = syncValue(key, value);
@@ -1411,7 +1420,7 @@ class Settings with ChangeNotifier {
       for (final entry in values.entries)
         entry.key: syncValue(entry.key, entry.value),
     };
-    for (final key in const {..._readerEnhancement, 'srModelFamily'}) {
+    for (final key in const {..._readerEnhancement, ..._localEnhancement}) {
       if (normalized.containsKey(key)) validateValue(key, normalized[key]);
     }
     _readDefaults.clear();

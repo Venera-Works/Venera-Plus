@@ -112,16 +112,65 @@ class EnhancementCancellation {
   void Function()? onHung;
   void Function()? onInference;
   Uint8List? _preparedPng;
+  Isolate? _worker;
   final _done = Completer<void>();
   bool get canceled => _done.isCompleted;
   Future<void> get signal => _done.future;
   void cancel() {
-    if (!canceled) _done.complete();
+    if (canceled) return;
+    _done.complete();
+    _worker?.kill(priority: Isolate.immediate);
   }
 
   void check() {
     if (canceled) throw EnhancementIssue.canceled;
   }
+
+  /// 同一任务的原图检查、推理和缓存解码依次执行。最后一个订阅离开时
+  /// 终止当前 CPU 工作，避免整页解码继续占用全局队列。
+  Future<T> runWorker<T>(
+    T Function(SendPort) action, {
+    Duration? timeout,
+  }) async {
+    check();
+    final port = ReceivePort();
+    var expired = false;
+    final timer = timeout == null
+        ? null
+        : Timer(timeout, () {
+            expired = true;
+            _worker?.kill(priority: Isolate.immediate);
+          });
+    port.listen((message) {
+      if (message is Isolate) {
+        _worker = message;
+        if (canceled || expired) message.kill(priority: Isolate.immediate);
+      } else if (!canceled && !expired) {
+        onInference?.call();
+      }
+    });
+    try {
+      final result = await _run(action, port.sendPort);
+      check();
+      if (expired) throw EnhancementIssue.timeout;
+      return result;
+    } on RemoteError {
+      check();
+      if (expired) throw EnhancementIssue.timeout;
+      rethrow;
+    } finally {
+      _worker = null;
+      port.close();
+      timer?.cancel();
+    }
+  }
+
+  // 只把计算和消息端口送入 isolate，避免捕获订阅、计时器或当前任务。
+  static Future<T> _run<T>(T Function(SendPort) action, SendPort port) =>
+      Isolate.run(() {
+        port.send(Isolate.current);
+        return action(port);
+      });
 }
 
 abstract interface class ImageEnhancerBackend {
@@ -233,6 +282,14 @@ img.Image decodeStill(
 
 bool isOpaqueFrame(img.Image frame) {
   if (!frame.hasAlpha) return true;
+  if (!frame.hasPalette && frame.format == img.Format.uint8) {
+    final bytes = frame.toUint8List();
+    final channels = frame.numChannels;
+    for (var i = channels - 1; i < bytes.length; i += channels) {
+      if (bytes[i] != 255) return false;
+    }
+    return true;
+  }
   // Pixel.a resolves palette indices and gray+alpha. Compare at native depth.
   final full = frame.maxChannelValue;
   for (final pixel in frame) {
@@ -269,16 +326,18 @@ Future<({Dimensions size, bool requireOpaque, Uint8List? png})> inspectSource(
   Uint8List bytes,
   EnhancementLimits limits,
   int scale, {
+  required EnhancementCancellation token,
   required bool waifu,
+  bool checkOpacity = false,
   required bool preparePng,
   int? textureBudget,
-}) => Isolate.run(() {
+}) => token.runWorker((_) {
   final frame = decodeStill(bytes, limits, scale);
   final size = (width: frame.width * scale, height: frame.height * scale);
   if (textureBudget != null && size.width * size.height * 4 > textureBudget) {
     throw EnhancementIssue.texture;
   }
-  final opaque = waifu && isOpaqueFrame(frame);
+  final opaque = (checkOpacity || waifu) && isOpaqueFrame(frame);
   return (
     size: size,
     requireOpaque: opaque,
@@ -304,7 +363,7 @@ class CrispImageEnhancer implements ImageEnhancerBackend {
     EnhancementCancellation token,
   ) async {
     token.check();
-    final bytes = await Isolate.run(() => _sharpen(source));
+    final bytes = await token.runWorker((_) => _sharpen(source));
     token.check();
     return bytes;
   }
@@ -357,14 +416,14 @@ class CrispImageEnhancer implements ImageEnhancerBackend {
   }
 }
 
-/// 在校验过的 CLI 输出上原地增强。没有可增强的细节时复用原始编码。
-Uint8List? sharpenAiOutput(img.Image frame, int sharpness) {
-  // 只处理工具的常规 8 位输出，避免调色板索引被改写或高位深损失精度。
+/// 在已检查的像素上原地增强。没有可增强的细节时由调用者决定是否编码。
+bool sharpenAiOutput(img.Image frame, int sharpness) {
+  // 只处理常规 8 位输出，避免调色板索引被改写或高位深损失精度。
   if (frame.hasPalette ||
       frame.format != img.Format.uint8 ||
       frame.width < 3 ||
       frame.height < 3) {
-    return null;
+    return false;
   }
   final pixels = frame.toUint8List();
   final channels = frame.numChannels;
@@ -433,7 +492,7 @@ Uint8List? sharpenAiOutput(img.Image frame, int sharpness) {
     middle = bottom;
     bottom = previous;
   }
-  return changed ? img.encodePng(frame, level: 2) : null;
+  return changed;
 }
 
 class ExternalCliImageEnhancer implements ImageEnhancerBackend {
@@ -460,9 +519,17 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
   static Future<void>? _draining;
   static bool get draining => _draining != null;
   static Future<void>? get pendingCleanup => _draining;
-  static bool get supported => Abi.current() == Abi.windowsX64;
-  static bool validExecutablePath(String path) =>
-      p.isAbsolute(path) && path.toLowerCase().endsWith('.exe');
+  static bool get supported =>
+      Abi.current() == Abi.windowsX64 || Abi.current() == Abi.linuxX64;
+
+  static bool validExecutablePath(String path, {bool forLaunch = false}) {
+    if (!p.isAbsolute(path)) return false;
+    if (!Platform.isLinux) return path.toLowerCase().endsWith('.exe');
+    if (!forLaunch) return true;
+    final stat = FileStat.statSync(path);
+    return stat.type == FileSystemEntityType.file && (stat.mode & 0x49) != 0;
+  }
+
   static Directory get root => Directory(p.join(App.cachePath, 'sr_tmp'));
   static final Future<void> _initialized = _clean();
   static Future<void> initialize() => _initialized;
@@ -555,7 +622,8 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
     final preparedPng = token._preparedPng;
     if (draining) throw EnhancementIssue.hung;
     if (!supported && startProcess == null) throw EnhancementIssue.unsupported;
-    if (!validExecutablePath(executable) || !await File(executable).exists()) {
+    if (!validExecutablePath(executable, forLaunch: startProcess == null) ||
+        !await File(executable).exists()) {
       throw EnhancementIssue.missingTool;
     }
     if (models.isNotEmpty &&
@@ -576,6 +644,13 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
       );
       token.check();
       // 两个引擎默认按 Vulkan 可用显存分块。固定 -t 会覆盖设备侧的自适应策略。
+      // 两个上游的权重路径缓冲区都只有 256 个字符。受管安装只传模型族名。
+      // Linux 的手动目录同样用相对路径，Windows 保持可信工具的工作目录。
+      final cwd = p.dirname(Platform.isLinux ? models : executable);
+      final relative = p.relative(models, from: cwd);
+      final modelPath = startProcess == null && relative.length < models.length
+          ? relative
+          : models;
       final args = [
         '-i',
         input.path,
@@ -585,19 +660,28 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
         '2',
         '-n',
         '$noise',
-        if (models.isNotEmpty) ...['-m', models],
+        if (models.isNotEmpty) ...['-m', modelPath],
       ];
       await verifyIdentity();
       token.check();
       if (draining) throw EnhancementIssue.hung;
-      final process =
-          await (startProcess?.call(executable, args) ??
-              Process.start(
-                executable,
-                args,
-                workingDirectory: p.dirname(executable),
-                runInShell: false,
-              ));
+      final Process process;
+      try {
+        process =
+            await (startProcess?.call(executable, args) ??
+                Process.start(
+                  executable,
+                  args,
+                  workingDirectory: cwd,
+                  runInShell: false,
+                ));
+      } on ProcessException catch (error) {
+        // 文件执行位不足以判断 noexec 挂载点和当前用户的实际权限。
+        if (Platform.isLinux && const {2, 8, 13}.contains(error.errorCode)) {
+          throw EnhancementIssue.missingTool;
+        }
+        rethrow;
+      }
       final pipes = Future.wait([
         _consume(process.stdout),
         _consume(process.stderr),

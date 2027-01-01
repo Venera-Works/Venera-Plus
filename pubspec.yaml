@@ -89,6 +89,9 @@ dependencies:
   image: ^4.13.1
   pdfrx: ^2.4.7
   ffi: ^2.2.0
+  code_assets: 1.2.1
+  hooks: 2.0.2
+  native_toolchain_c: 0.19.2
   pdfium_dart: ^0.2.5
   xml: ^6.6.1
   flutter_markdown_plus: ^1.0.12
@@ -116,6 +119,7 @@ flutter:
     - assets/tags.json
     - assets/tags_tw.json
     - assets/opencc.txt
+    - native/super_resolution/LICENSE
 # fonts:
 
 flutter_to_arch:

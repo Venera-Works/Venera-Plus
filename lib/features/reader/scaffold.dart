@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'comic_image.dart';
 import 'enhancement_panel.dart';
-import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:flutter/material.dart';
@@ -74,6 +73,9 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   static const kBottomBarHeight = 105.0;
 
   static const _panelMargin = 12.0;
+  static const _panelMaxWidth = 600.0;
+  static const _panelBottomMargin = 10.0;
+  static const _panelVerticalPadding = 4.0;
   static const _badgeSpace = 80.0;
   static const _badgeHeight = 30.0;
 
@@ -234,17 +236,45 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: _buildReader);
+
+  Widget _buildReader(BuildContext context, BoxConstraints constraints) {
     _isOnChapterCommentsPage = context.reader.isOnChapterCommentsPage;
-    if (_readerSetting('srEnabled') != true) _showEnhancement = false;
+    final enhancementEnabled = _readerSetting('srEnabled') == true;
+    if (!enhancementEnabled) _showEnhancement = false;
     final brightnessBarVisible = _isOpen && !_isOnChapterCommentsPage;
     final padding = MediaQuery.paddingOf(context);
     final modern = context.modernTheme != null;
-    final compactMobilePanel =
-        modern &&
-        App.isMobile &&
-        context.width - padding.horizontal - 2 * _panelMargin <
-            (App.isAndroid ? 4 : 3) * kMinInteractiveDimension + _badgeSpace;
+    final buttons = _bottomButtons(enhancementEnabled);
+    // 页码是否单独成行只算一次，底栏和上方控件共用实际按钮数和安全区。
+    final panelWidth =
+        (constraints.maxWidth - padding.horizontal - 2 * _panelMargin).clamp(
+          0.0,
+          _panelMaxWidth,
+        );
+    final room = panelWidth - buttons.length * kMinInteractiveDimension;
+    final badgeWidth = room < _badgeSpace
+        ? null
+        : (room - 20).clamp(60.0, 94.0);
+    final bottomInset =
+        padding.bottom +
+        (modern
+            ? _panelBottomMargin +
+                  2 * _panelVerticalPadding +
+                  2 * kMinInteractiveDimension +
+                  (badgeWidth == null ? _badgeHeight : 0)
+            : kBottomBarHeight);
+    final controlsTop = kTopBarHeight + padding.top + 12;
+    final controlsBottom = bottomInset + 12;
+    final controlsHeight =
+        (constraints.maxHeight - controlsTop - controlsBottom).clamp(
+          0.0,
+          double.infinity,
+        );
+    final hasBrightnessBar =
+        App.isMobile && controlsHeight >= ReaderBrightnessBar.minHeight;
+    final enhancementLeft =
+        padding.left + (hasBrightnessBar ? kMinInteractiveDimension : 12);
     return Stack(
       children: [
         Positioned.fill(
@@ -280,16 +310,16 @@ class ReaderScaffoldState extends State<ReaderScaffold>
               : 48 + padding.bottom,
           child: buildEpChangeButton(),
         ),
-        _buildToolbar(top: true, padding: padding),
-        _buildToolbar(top: false, padding: padding),
-        if (App.isMobile)
+        _buildToolbar(top: true, padding: padding, buildBar: buildTop),
+        _buildToolbar(
+          top: false,
+          padding: padding,
+          buildBar: () => _buildBottom(buttons, badgeWidth),
+        ),
+        if (hasBrightnessBar)
           Positioned(
-            top: kTopBarHeight + padding.top + 12,
-            bottom:
-                kBottomBarHeight +
-                padding.bottom +
-                12 +
-                (compactMobilePanel ? _badgeHeight : 0),
+            top: controlsTop,
+            bottom: controlsBottom,
             // The 32px surface starts 4px from the safe edge inside its 48px touch area.
             left: padding.left - 4,
             child: ExcludeFocus(
@@ -313,22 +343,14 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                         const Duration(milliseconds: 180),
                       ),
                       opacity: brightnessBarVisible ? 1 : 0,
-                      child: LayoutBuilder(
-                        builder: (context, constraints) =>
-                            constraints.maxHeight >=
-                                ReaderBrightnessBar.minHeight
-                            ? buildBrightnessBar()
-                            : const SizedBox.shrink(),
-                      ),
+                      child: buildBrightnessBar(),
                     ),
                   ),
                 ),
               ),
             ),
           ),
-        if (!_isOpen &&
-            !_isOnChapterCommentsPage &&
-            _readerSetting('srEnabled') == true)
+        if (!_isOpen && !_isOnChapterCommentsPage && enhancementEnabled)
           Positioned(
             left: padding.left + 12,
             right: padding.right + 12,
@@ -374,12 +396,11 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         if (_isOpen &&
             !_showEnhancement &&
             !_isOnChapterCommentsPage &&
-            _readerSetting('srEnabled') == true &&
-            ExternalCliImageEnhancer.supported)
+            enhancementEnabled)
           Positioned(
-            left: padding.left + 12,
+            left: enhancementLeft,
             right: padding.right + 12,
-            bottom: kBottomBarHeight + padding.bottom + 8,
+            bottom: bottomInset + 8,
             child: Center(
               child: EnhancementSummary(
                 onOpen: () => setState(() => _showEnhancement = true),
@@ -389,16 +410,19 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         if (_isOpen &&
             _showEnhancement &&
             !_isOnChapterCommentsPage &&
-            _readerSetting('srEnabled') == true)
+            enhancementEnabled)
           Positioned(
-            left: padding.left + 12,
+            left: enhancementLeft,
             right: padding.right + 12,
-            bottom: kBottomBarHeight + padding.bottom + 8,
+            bottom: bottomInset + 8,
             child: Center(
               child: ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: 480,
-                  maxHeight: MediaQuery.sizeOf(context).height * 0.4,
+                  maxHeight: (constraints.maxHeight * 0.4).clamp(
+                    0.0,
+                    controlsHeight,
+                  ),
                 ),
                 child: SingleChildScrollView(
                   child: EnhancementPanel(
@@ -416,8 +440,11 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     );
   }
 
-  Widget _buildToolbar({required bool top, required EdgeInsets padding}) {
-    final buildBar = top ? buildTop : buildBottom;
+  Widget _buildToolbar({
+    required bool top,
+    required EdgeInsets padding,
+    required Widget Function() buildBar,
+  }) {
     final height = top
         ? kTopBarHeight + padding.top
         : kBottomBarHeight + padding.bottom;
@@ -866,11 +893,9 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     }
   }
 
-  Widget buildBottom() {
-    final modern = context.modernTheme != null;
-    final padding = MediaQuery.paddingOf(context);
-    final buttons = [
-      if (_readerSetting('srEnabled') == true)
+  List<Widget> _bottomButtons(bool enhancementEnabled) {
+    return [
+      if (enhancementEnabled)
         IconButton(
           tooltip: 'Compare page enhancements'.tl,
           icon: const Icon(Icons.auto_fix_high_outlined),
@@ -953,7 +978,11 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         ),
       ),
     ];
+  }
 
+  Widget _buildBottom(List<Widget> buttons, double? badgeWidth) {
+    final modern = context.modernTheme != null;
+    final padding = MediaQuery.paddingOf(context);
     final progress = Row(
       children: [
         const SizedBox(width: 8),
@@ -994,48 +1023,36 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           ),
         ),
       );
-      final panel = LayoutBuilder(
-        builder: (context, constraints) {
-          // 极窄窗口将页码单独成行，给每个操作保留完整的触控宽度。
-          final room =
-              constraints.maxWidth - buttons.length * kMinInteractiveDimension;
-          final compact = room < _badgeSpace;
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (compact)
-                SizedBox(height: _badgeHeight, width: 94, child: badge),
-              progress,
-              if (compact)
-                actions
-              else
-                Row(
-                  children: [
-                    const SizedBox(width: 14),
-                    SizedBox(
-                      width: (room - 20).clamp(60.0, 94.0),
-                      height: _badgeHeight,
-                      child: badge,
-                    ),
-                    Expanded(child: actions),
-                    const SizedBox(width: 6),
-                  ],
-                ),
-            ],
-          );
-        },
+      final panel = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (badgeWidth == null)
+            SizedBox(height: _badgeHeight, width: 94, child: badge),
+          progress,
+          if (badgeWidth == null)
+            actions
+          else
+            Row(
+              children: [
+                const SizedBox(width: 14),
+                SizedBox(width: badgeWidth, height: _badgeHeight, child: badge),
+                Expanded(child: actions),
+                const SizedBox(width: 6),
+              ],
+            ),
+        ],
       );
       return Padding(
         padding: EdgeInsets.fromLTRB(
           padding.left + _panelMargin,
           0,
           padding.right + _panelMargin,
-          padding.bottom + 10,
+          padding.bottom + _panelBottomMargin,
         ),
         child: Center(
           heightFactor: 1,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 600),
+            constraints: const BoxConstraints(maxWidth: _panelMaxWidth),
             child: Material(
               color: colors.surfaceContainerLow,
               surfaceTintColor: Colors.transparent,
@@ -1048,7 +1065,9 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                 side: BorderSide(color: colors.outlineVariant),
               ),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  vertical: _panelVerticalPadding,
+                ),
                 child: panel,
               ),
             ),

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/features/settings/enhancement.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'package:venera_plus/foundation/image_enhancement/engines.dart';
 import 'package:venera_plus/foundation/image_enhancement/quality.dart';
 import 'gallery_page_plan.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -9,11 +11,12 @@ import 'package:venera_plus/foundation/translations.dart';
 import 'comic_image.dart';
 import 'reader_page.dart';
 
-String _reason(EnhancementIssue issue) => switch (issue) {
+String _reason(EnhancementIssue issue, EnhancementMode mode) => switch (issue) {
   EnhancementIssue.invalid => 'Invalid or unsupported image'.tl,
   EnhancementIssue.animated => 'Animated image skipped'.tl,
   EnhancementIssue.tooLarge => 'Output exceeds the image size limit'.tl,
-  EnhancementIssue.unsupported => 'AI 2× requires Windows x64'.tl,
+  EnhancementIssue.unsupported =>
+    'This enhancement engine is unavailable on this device.'.tl,
   EnhancementIssue.missingTool =>
     'AI tools not configured. The original stays visible.'.tl,
   EnhancementIssue.missingModel => 'Missing 2× weights for this preset'.tl,
@@ -29,7 +32,12 @@ String _reason(EnhancementIssue issue) => switch (issue) {
   EnhancementIssue.hung =>
     'The previous process has not exited. This engine is paused.'.tl,
   EnhancementIssue.timeout => 'Enhancement timed out'.tl,
-  EnhancementIssue.process => 'Enhancement failed. Check the tool and GPU.'.tl,
+  EnhancementIssue.process when mode == EnhancementMode.crisp =>
+    'Invalid enhancement result'.tl,
+  EnhancementIssue.process =>
+    SrEngines.builtIn.contains(SrEngines.selected)
+        ? 'Built-in enhancement failed. Try another engine.'.tl
+        : 'Enhancement failed. Check the tool and GPU.'.tl,
   EnhancementIssue.output => 'Invalid enhancement result'.tl,
   EnhancementIssue.paused =>
     'Backend paused after 3 failures. Update settings or reopen the reader.'.tl,
@@ -45,11 +53,14 @@ String enhancementStatusText(ComicImageState page) {
   final size = state.size;
   if (state.busy) {
     if (state.mode == EnhancementMode.crisp) return 'Enhancing page…'.tl;
-    return page.inferring.value
+    final phase = page.inferring.value
         ? 'AI 2× · Running inference…'.tl
         : 'AI 2× · Preparing…'.tl;
+    return '$phase · ${SrEngines.name(SrEngines.selected)}';
   }
-  final reason = state.issue == null ? null : _reason(state.issue!);
+  final reason = state.issue == null
+      ? null
+      : _reason(state.issue!, page.retryMode);
   if (size == null || state.mode == EnhancementMode.off) {
     if (reason == null) return 'Original image'.tl;
     final failed = switch (state.issue) {
@@ -60,7 +71,13 @@ String enhancementStatusText(ComicImageState page) {
       _ => false,
     };
     final action = failed ? 'Failed'.tl : 'Skipped'.tl;
-    return '${'Original image'.tl} · $action · $reason';
+    return [
+      'Original image'.tl,
+      if (page.retryMode == EnhancementMode.ai2x)
+        SrEngines.name(SrEngines.selected),
+      action,
+      reason,
+    ].join(' · ');
   }
   final engine = page.enhancementEngine;
   final quality = SrQuality.labels[page.enhancementQuality];
@@ -72,7 +89,7 @@ String enhancementStatusText(ComicImageState page) {
   return [
     if (page.showingAi) ...[
       page.comparing ? 'Slide to compare'.tl : 'AI 2× displayed'.tl,
-      if (engine != null) engine == 'realcugan' ? 'Real-CUGAN' : engine,
+      if (engine != null) SrEngines.name(engine),
       if (quality != null) quality.tl,
       '$input → $output',
     ] else ...[
@@ -180,17 +197,23 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
             ]),
             builder: (context, _) {
               final status = page.enhancementStatus.value;
-              final setup = const {
-                EnhancementIssue.missingTool,
-                EnhancementIssue.missingModel,
-                EnhancementIssue.family,
-                EnhancementIssue.preset,
-                EnhancementIssue.paused,
-                EnhancementIssue.process,
-                EnhancementIssue.hung,
-                EnhancementIssue.timeout,
-                EnhancementIssue.output,
-              }.contains(status.issue);
+              final external =
+                  ExternalCliImageEnhancer.supported &&
+                  !SrEngines.builtIn.contains(SrEngines.selected);
+              final setup =
+                  page.retryMode == EnhancementMode.ai2x &&
+                  const {
+                    EnhancementIssue.unsupported,
+                    EnhancementIssue.missingTool,
+                    EnhancementIssue.missingModel,
+                    EnhancementIssue.family,
+                    EnhancementIssue.preset,
+                    EnhancementIssue.paused,
+                    EnhancementIssue.process,
+                    EnhancementIssue.hung,
+                    EnhancementIssue.timeout,
+                    EnhancementIssue.output,
+                  }.contains(status.issue);
               Widget choice(EnhancementMode mode, String label) => ChoiceChip(
                 selected: status.mode == mode,
                 showCheckmark: false,
@@ -245,8 +268,15 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                     children: [
                       choice(EnhancementMode.off, 'Original image'.tl),
                       choice(EnhancementMode.crisp, 'Crisp'.tl),
-                      if (ExternalCliImageEnhancer.supported)
-                        choice(EnhancementMode.ai2x, 'AI 2×'.tl),
+                      choice(EnhancementMode.ai2x, 'AI 2×'.tl),
+                      IconButton(
+                        tooltip: 'Built-in upscaling models'.tl,
+                        icon: const Icon(Icons.tune),
+                        onPressed: () => showPopUpWidget<void>(
+                          context,
+                          const BuiltInModelPicker(),
+                        ),
+                      ),
                     ],
                   ),
                   Text(
@@ -366,35 +396,37 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                       },
                       child: Text('Retry'.tl),
                     ),
-                  if (ExternalCliImageEnhancer.supported) ...[
-                    if (setup) ...[
+                  if (setup) ...[
+                    if (external)
                       WaifuSetup(
                         preset: quality.preset,
                         family: quality.packageFamily,
+                        waifuFamily: quality.waifuPackageFamily,
                       ),
-                      TextButton(
-                        onPressed: context.readerScaffold.openSetting,
-                        child: Text('Configure AI tools'.tl),
+                    TextButton(
+                      onPressed: context.readerScaffold.openSetting,
+                      child: Text(
+                        external ? 'Configure AI tools'.tl : 'Settings'.tl,
                       ),
-                    ],
-                    Text(
-                      'Original and Crisp apply only to this page.'.tl,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    TextButton.icon(
-                      icon: const Icon(Icons.power_settings_new),
-                      label: Text('Turn off automatic AI 2×'.tl),
-                      onPressed: () {
-                        appdata.settings.setActiveReaderSetting(
-                          reader.cid,
-                          reader.type.sourceKey,
-                          'srEnabled',
-                          false,
-                        );
-                        appdata.saveData();
-                      },
                     ),
                   ],
+                  Text(
+                    'Original and Crisp apply only to this page.'.tl,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  TextButton.icon(
+                    icon: const Icon(Icons.power_settings_new),
+                    label: Text('Turn off automatic AI 2×'.tl),
+                    onPressed: () {
+                      appdata.settings.setActiveReaderSetting(
+                        reader.cid,
+                        reader.type.sourceKey,
+                        'srEnabled',
+                        false,
+                      );
+                      appdata.saveData();
+                    },
+                  ),
                 ],
               );
             },

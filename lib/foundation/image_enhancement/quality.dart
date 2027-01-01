@@ -8,6 +8,7 @@ class SrQuality {
     this.sharpness, [
     this.family,
     this.packageFamily,
+    this.waifuPackageFamily,
   ]);
 
   static const labels = {
@@ -22,8 +23,9 @@ class SrQuality {
   final ComicPreset preset;
   final int sharpness;
   final String? family;
-  // 安装前也要校验切换到官方 Real-CUGAN 包后会选用的模型族。
+  // 管理页也要能预检当前未选中的另一个工具及其模型族。
   final String? packageFamily;
+  final String? waifuPackageFamily;
 
   factory SrQuality.fromSettings(dynamic Function(String) read) {
     final preset = switch (read('srPreset')) {
@@ -45,18 +47,25 @@ class SrQuality {
         final family = realcuganPresets[selection]?.contains(preset) == true
             ? selection as String
             : null;
-        final useFamily =
-            read('srEngine') == 'realcugan' &&
-            (read('srRealcuganModels') ?? '') == '';
+        final waifu = read('srWaifu2xFamily');
+        final waifuFamily = modelFamilies['waifu2x']!.contains(waifu)
+            ? waifu as String
+            : null;
+        final selected = switch (read('srEngine')) {
+          'realcugan' when (read('srRealcuganModels') ?? '') == '' => family,
+          'waifu2x' when (read('srWaifu2xModels') ?? '') == '' => waifuFamily,
+          _ => null,
+        };
         return SrQuality._(
           'custom',
           preset,
           strength is int ? strength.clamp(0, 100) : 30,
-          useFamily ? family : null,
+          selected,
           family,
+          waifuFamily,
         );
       default:
-        // 老设置没有画质键，均衡档沿用原来各级阅读设置的去噪选择。
+        // 均衡档沿用各级阅读设置选择的去噪预设。
         return SrQuality._('balanced', preset, 30);
     }
   }

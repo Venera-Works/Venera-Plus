@@ -15,6 +15,7 @@
 ## 关键原生与平台依赖边界
 
 - **`sqlite3`（`3.5.2`，v3 架构）**：采用 Dart Build Hooks 机制分发预编译原生库并绑定 FFI，已彻底移除旧版 `sqlite3_flutter_libs` 插件与原生生成注册代码，不依赖系统全局 SQLite 库。
+- **内置超分**直接使用锁文件中已有的 `hooks 2.0.2`、`code_assets 1.2.1` 和 `native_toolchain_c 0.19.2`。`hook/build.dart` 调用本机的目标平台 C 工具链，将项目自有的 C11 推理核心与固定权重头文件 `weights.h` 一起编译。运行 Flutter 测试也需要宿主平台的 C 工具链。其他原生依赖继续使用各自的预编译产物。维护者可用 [权重生成脚本](../../tool/prepare_sr_weights.py) 更新 Anime4K 和 Anime4KCPP 的 ACNet 权重，来源和 MIT 许可见 [原生超分许可文件](../../native/super_resolution/LICENSE)。
 - **`dynamic_color`（固定 `1.8.1`）**：`1.9.0` 存在 AGP 8 构建回归，而 `2.0.2` 引入的 `material_ui ^1.0.0` 要求 Flutter >= 3.44 / Dart >= 3.12，与当前锁定的 Flutter `3.41.4` / Dart `3.11.1` 不兼容。
 - **`rhttp`（`0.15.1`）与 `flutter_rust_bridge`（`2.11.1`）**：
   - **桥接版本绑定**：Dart 侧声明与 `dependency_overrides` 必须保持 `flutter_rust_bridge 2.11.1`（Dependabot 忽略其独立升级）；原生 Cargo 清单将桥接运行库与宏锁定至上游提交 `d59f05b6b0da3606933385f80cbd9e21cc35b59c`，在维持 `2.11.1` 协议的同时修复请求取消后的迟到回调崩溃。

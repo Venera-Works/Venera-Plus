@@ -180,40 +180,32 @@ class EnhancementModels {
         !modelFamilies.containsKey(engine)) {
       throw EnhancementIssue.unsupported;
     }
-    final waifu = engine == 'waifu2x';
-    final package = waifu
-        ? ModelArchive.windowsPackage
-        : ModelArchive.realcuganPackage;
-    final version = waifu ? '20250915' : '20220728';
+    final release = ModelRelease.current(engine);
     await root.create(recursive: true);
     final staging = await root.createTemp('.$engine-');
-    final name = '$engine-$version-${p.basename(staging.path).split('-').last}';
+    final name =
+        '$engine-${release.version}-${p.basename(staging.path).split('-').last}';
     final target = p.join(root.path, name);
     try {
       token.checkModelDownload();
       final file = await EnhancementModels(staging).download(
-        Uri.https(
-          'github.com',
-          '/nihui/$engine-ncnn-vulkan/releases/download/$version/$package.zip',
-        ),
-        waifu ? ModelArchive.windowsDigest : ModelArchive.realcuganDigest,
+        release.uri,
+        release.digest,
         token,
-        maxBytes: waifu
-            ? ModelArchive.windowsLength
-            : ModelArchive.realcuganLength,
+        maxBytes: release.length,
         progress: progress,
       );
       token.checkModelDownload();
       final path = file.path;
       final extracted = p.join(staging.path, 'verified');
-      await Isolate.run(() => _extractOfficial(engine, path, extracted, name));
+      await Isolate.run(() => _extractOfficial(release, path, extracted, name));
       token.checkModelDownload();
       if (FileSystemEntity.typeSync(target, followLinks: false) !=
           FileSystemEntityType.notFound) {
         throw const FileSystemException('Install location exists');
       }
       Directory(extracted).renameSync(target);
-      return File(p.join(target, '$engine-ncnn-vulkan.exe'));
+      return File(p.join(target, release.executable));
     } finally {
       try {
         await staging.delete(recursive: true);
@@ -224,30 +216,45 @@ class EnhancementModels {
   }
 
   static void _extractOfficial(
-    String engine,
+    ModelRelease release,
     String path,
     String destination,
     String name,
   ) {
     final file = File(path);
+    final engine = release.engine;
     final waifu = engine == 'waifu2x';
-    if (file.lengthSync() !=
-        (waifu ? ModelArchive.windowsLength : ModelArchive.realcuganLength)) {
+    if (file.lengthSync() != release.length) {
       throw const FormatException('Unexpected download size');
     }
-    final bytes = file.readAsBytesSync();
-    final archive = waifu
-        ? ModelArchive.windowsRelease(bytes)
-        : ModelArchive.realcuganWindowsRelease(bytes);
+    final archive = ModelArchive.official(file.readAsBytesSync(), release);
     final folder = Directory(destination);
     archive.extract(folder);
-    for (final family in waifu ? [archive.family] : modelFamilies[engine]!) {
+    for (final family in modelFamilies[engine]!) {
       final presets = waifu ? ComicPreset.values : realcuganPresets[family]!;
       for (final preset in presets) {
         checkWeights(engine, p.join(destination, family), preset);
       }
     }
-    ManagedInstall.record(folder, name, engine);
+    if (!release.windows) {
+      // 仅对通过固定摘要、清单和 CRC 校验的程序授权，忽略 ZIP 自带的权限位。
+      final program = p.join(destination, release.executable);
+      if (FileSystemEntity.typeSync(program, followLinks: false) !=
+              FileSystemEntityType.file ||
+          Process.runSync('/bin/chmod', [
+                '700',
+                '--',
+                program,
+              ], runInShell: false).exitCode !=
+              0 ||
+          !ExternalCliImageEnhancer.validExecutablePath(
+            program,
+            forLaunch: true,
+          )) {
+        throw EnhancementIssue.missingTool;
+      }
+    }
+    ManagedInstall.record(folder, name, release);
   }
 
   Future<Directory> importZip(
@@ -334,10 +341,16 @@ class EnhancementModels {
     return result;
   }
 
-  static String executableKey(String engine) =>
-      engine == 'waifu2x' ? 'srWaifu2xExecutable' : 'srRealcuganExecutable';
-  static String modelsKey(String engine) =>
-      engine == 'waifu2x' ? 'srWaifu2xModels' : 'srRealcuganModels';
+  static String executableKey(String engine) => switch (engine) {
+    'waifu2x' => 'srWaifu2xExecutable',
+    'realcugan' => 'srRealcuganExecutable',
+    _ => throw EnhancementIssue.unsupported,
+  };
+  static String modelsKey(String engine) => switch (engine) {
+    'waifu2x' => 'srWaifu2xModels',
+    'realcugan' => 'srRealcuganModels',
+    _ => throw EnhancementIssue.unsupported,
+  };
 
   final _resolving =
       <(_ModelSelection, int), Future<ExternalCliImageEnhancer>>{};
@@ -348,6 +361,9 @@ class EnhancementModels {
     String? family,
   }) {
     final engine = appdata.settings['srEngine'] as String;
+    if (!modelFamilies.containsKey(engine)) {
+      return Future.error(EnhancementIssue.unsupported);
+    }
     final selection = (
       base: root.path,
       engine: engine,
@@ -382,18 +398,13 @@ class EnhancementModels {
         () => Future.microtask(() {
           _pending.remove(selection);
           return Isolate.run(() {
-            final (program, folder) = _locate(
+            final (program, folder, managed) = _locate(
               selection.base,
               selection.engine,
               selection.exe,
               selection.models,
               selection.preset,
               selection.family,
-            );
-            final managed = ManagedInstall.open(
-              Directory(selection.base),
-              program,
-              selection.engine,
             );
             return (
               executable: program.path,
@@ -425,27 +436,31 @@ class EnhancementModels {
 
   Future<EnhancementIssue?> inspect(
     String engine,
-    ComicPreset preset,
+    ComicPreset preset, [
     String? family,
-  ) {
+  ]) {
+    if (!modelFamilies.containsKey(engine)) {
+      return Future.value(EnhancementIssue.unsupported);
+    }
     final exe = appdata.settings[executableKey(engine)] as String;
     final models = appdata.settings[modelsKey(engine)] as String;
     final base = root.path;
     return Isolate.run(() {
       try {
-        final (program, folder) = _locate(
+        final (program, folder, managed) = _locate(
           base,
           engine,
           exe,
           models,
           preset,
           family,
+          forLaunch: true,
         );
-        final managed = ManagedInstall.open(Directory(base), program, engine);
-        if (managed != null) {
+        if (managed != null && models.isEmpty) {
           if (!managed.intact()) return EnhancementIssue.missingModel;
         } else {
-          _identity(program, folder, engine, preset, null);
+          // 手动选定的外部模型不依赖安装包中未使用的权重，仍要验证受管程序。
+          _identity(program, folder, engine, preset, managed);
         }
         return null;
       } on EnhancementIssue catch (issue) {
@@ -456,15 +471,16 @@ class EnhancementModels {
     });
   }
 
-  static (File, Directory) _locate(
+  static (File, Directory, ManagedInstall?) _locate(
     String base,
     String engine,
     String exe,
     String models,
     ComicPreset preset,
-    String? family,
-  ) {
-    final name = '$engine-ncnn-vulkan.exe';
+    String? family, {
+    bool forLaunch = false,
+  }) {
+    final name = ModelRelease.current(engine).executable;
     final program = exe.isNotEmpty
         ? File(exe)
         : [
@@ -474,18 +490,27 @@ class EnhancementModels {
             (f) => f.existsSync(),
             orElse: () => throw EnhancementIssue.missingTool,
           );
-    if (!ExternalCliImageEnhancer.validExecutablePath(program.path) ||
+    final managed = ManagedInstall.openForUse(Directory(base), program, engine);
+    if (!ExternalCliImageEnhancer.validExecutablePath(
+          program.path,
+          forLaunch: forLaunch,
+        ) ||
         !program.existsSync()) {
       throw EnhancementIssue.missingTool;
     }
-    final preferred = engine == 'realcugan' && models.isEmpty ? family : null;
+    final families = modelFamilies[engine]!;
+    final preferred = models.isEmpty && families.contains(family)
+        ? family
+        : null;
     if (preferred != null) modelWeight(engine, preferred, preset);
     final folder = models.isNotEmpty
         ? Directory(p.normalize(models))
         : [
-            for (final dir in [program.parent.path, p.join(base, engine), base])
-              for (final family
-                  in preferred == null ? modelFamilies[engine]! : [preferred])
+            for (final dir in [
+              program.parent.path,
+              if (managed == null) ...[p.join(base, engine), base],
+            ])
+              for (final family in preferred == null ? families : [preferred])
                 Directory(p.join(dir, family)),
           ].firstWhere(
             (dir) => dir.existsSync(),
@@ -495,7 +520,7 @@ class EnhancementModels {
       throw EnhancementIssue.missingModel;
     }
     checkWeights(engine, folder.path, preset);
-    return (program, folder);
+    return (program, folder, managed);
   }
 
   static String _identity(
@@ -511,7 +536,8 @@ class EnhancementModels {
     final executable = hashModelFile(program);
     final dll = File(p.join(program.parent.path, 'vcomp140.dll'));
     String? runtime;
-    if (managed != null || dll.existsSync()) {
+    if (program.path.toLowerCase().endsWith('.exe') &&
+        (managed != null || dll.existsSync())) {
       if (FileSystemEntity.typeSync(dll.path, followLinks: false) !=
               FileSystemEntityType.file ||
           dll.lengthSync() > modelPackageLimit) {
@@ -538,7 +564,7 @@ class EnhancementModels {
       if (managed != null &&
           p.equals(folder.parent.path, managed.directory.path)) {
         final expected = managed.hashes['$family/$name'];
-        if (expected != null && expected != hash) {
+        if (expected != hash) {
           throw EnhancementIssue.missingModel;
         }
       }

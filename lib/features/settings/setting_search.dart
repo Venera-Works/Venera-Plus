@@ -7,6 +7,7 @@ import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'package:venera_plus/foundation/image_enhancement/engines.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 enum SettingsDestination {
@@ -294,13 +295,19 @@ enum SettingEntry {
     SettingsDestination.reader,
     'Automatic AI 2×',
     'Compare page enhancements',
-    '超分 超解析度 waifu2x Real-CUGAN upscale',
+    '超分 超解析度 清晰增强 Crisp upscale',
   ),
-  manualPageEnhancement(
+  srEngine(
     SettingsDestination.reader,
-    'Enable manual page enhancement',
+    'Built-in upscaling models',
     'Compare page enhancements',
-    '清晰增强 Crisp',
+    '超分 超解析度 内置 內建 引擎 Anime4K CNN S Anime4K CNN L ACNet F8B4 ACNet F8B8',
+  ),
+  srExternalTools(
+    SettingsDestination.reader,
+    'External AI engines',
+    'Compare page enhancements',
+    '超分 超解析度 waifu2x Real-CUGAN CUNet UpConv Vulkan CLI',
   ),
   srOnDemand(
     SettingsDestination.reader,
@@ -316,6 +323,12 @@ enum SettingEntry {
     SettingsDestination.reader,
     'Denoising preset',
     'Compare page enhancements',
+  ),
+  srWaifu2xFamily(
+    SettingsDestination.reader,
+    'waifu2x model family',
+    'Compare page enhancements',
+    'CUNet UpConv Anime UpConv Photo 动漫 動漫 照片',
   ),
   srModelFamily(
     SettingsDestination.reader,
@@ -590,8 +603,7 @@ enum SettingEntry {
     final settings = appdata.settings;
     dynamic reader(String key) => settings.getDeviceReaderSetting(key);
     late final mode = reader('readerMode') as String;
-    late final aiEnabled =
-        ExternalCliImageEnhancer.supported && reader('srEnabled') == true;
+    late final aiEnabled = reader('srEnabled') == true;
     late final quality = reader('srQuality');
     return switch (this) {
       authorizationRequired => !App.isLinux,
@@ -619,12 +631,19 @@ enum SettingEntry {
       showChapterCommentsAtEnd =>
         (mode == 'galleryLeftToRight' || mode == 'galleryRightToLeft') &&
             reader('showChapterComments') == true,
-      srEnabled => ExternalCliImageEnhancer.supported,
-      manualPageEnhancement => !ExternalCliImageEnhancer.supported,
+      srExternalTools => ExternalCliImageEnhancer.supported,
       srOnDemand || srQuality => aiEnabled,
       srPreset => aiEnabled && (quality == 'balanced' || quality == 'custom'),
+      srWaifu2xFamily =>
+        aiEnabled &&
+            quality == 'custom' &&
+            SrEngines.selected == 'waifu2x' &&
+            settings['srWaifu2xModels'] == '',
       srModelFamily =>
-        aiEnabled && quality == 'custom' && settings['srRealcuganModels'] == '',
+        aiEnabled &&
+            quality == 'custom' &&
+            SrEngines.selected == 'realcugan' &&
+            settings['srRealcuganModels'] == '',
       srSharpness => aiEnabled && quality == 'custom',
       changeStoragePath => LocalManager().storageCleanup == null,
       _ => true,
