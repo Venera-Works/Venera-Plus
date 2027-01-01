@@ -296,6 +296,10 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
     case WM_SIZE: {
+      // 最小化时客户区仍可能有非零尺寸，保留 Flutter 视图上一次的有效布局。
+      if (wparam == SIZE_MINIMIZED || IsIconic(hwnd)) {
+        return 0;
+      }
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
         // Size and position the child window.
