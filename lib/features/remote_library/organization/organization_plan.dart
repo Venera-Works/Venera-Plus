@@ -1,7 +1,51 @@
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
+const organizationMaxDirectories = 2000;
+const organizationMaxEntries = 100000;
+const organizationMaxDepth = 10;
+
+/// 扫描范围已校验为互不重叠的目录。仅按完整的目录边界向上查找。
+String? organizationRootForDirectory(String directory, Set<String> roots) {
+  while (directory.isNotEmpty) {
+    if (roots.contains(directory)) return directory;
+    if (directory == '/') break;
+    final slash = directory.lastIndexOf('/', directory.length - 2);
+    directory = directory.substring(0, slash + 1);
+  }
+  return null;
+}
+
+/// 库外目录只在本次操作中借用扫描器，不注册漫画源、不建立索引。
+/// 同一账号的不同目录共用整理记录，实际范围取每次记录的 roots。
+class OrganizationFolder extends RemoteLibrary {
+  OrganizationFolder({
+    required super.accountId,
+    required super.name,
+    required String directory,
+  }) : super(
+         id: 'organization-folder-$accountId',
+         sourceKey: 'organization_folder_$accountId',
+         directories: [directory],
+         autoRefresh: false,
+       );
+
+  // 扫描器把库根当作分类。只借用父路径计算作品标识，读取和写入仍限于用户选择的目录。
+  String get anchor {
+    final path = directories.single;
+    return path == '/'
+        ? '/'
+        : path.substring(0, path.lastIndexOf('/', path.length - 2) + 1);
+  }
+}
+
 enum OrganizationMode { metadata, rename, full }
+
+enum OrganizationNaming { original, volume, number }
+
+enum OrganizationAiScope { all, uncertain }
+
+enum OrganizationBatchAction { retry, skip, local, stop }
 
 /// 仅允许两类文件操作。目录由执行器按需创建，已有文件禁止覆盖。
 class OrganizationChange {
@@ -26,6 +70,14 @@ class OrganizationVolume {
   final String edition;
   final List<RemoteEntry> companions;
   ComicVolumeName number;
+  String? correctedSerial;
+
+  String get serial => correctedSerial ?? number.first?.toString() ?? '';
+  bool get canEditSerial =>
+      !number.special &&
+      number.fraction.isEmpty &&
+      number.first == number.last &&
+      !RegExp(r'番外|特[别別]篇').hasMatch(file.name);
 }
 
 class OrganizationWork {
@@ -81,6 +133,9 @@ class OrganizationProposal {
   final OrganizationWork work;
   final moves = <OrganizationChange>[];
   final conflicts = <String>{};
+  final moveConflicts = <String>{};
+  final missingNumbers = <String>[];
+  final duplicateNumbers = <String>[];
   OrganizationChange? metadata;
   OrganizationChange? originalMetadata;
   String? destinationDirectory;
@@ -90,7 +145,7 @@ class OrganizationProposal {
       work.move ? metadata : originalMetadata;
 
   Iterable<OrganizationChange> get selected sync* {
-    if (conflicts.isNotEmpty) return;
+    if (conflicts.isNotEmpty || work.move && moveConflicts.isNotEmpty) return;
     if (work.move) yield* moves;
     if (work.create && selectedMetadata != null) yield selectedMetadata!;
   }

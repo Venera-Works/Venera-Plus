@@ -29,7 +29,7 @@ By default, the main navigation shows **Home**, **Library**, **Explore**, and **
 | **Preferences** | General · Appearance · Reader | Language, app lock, and window hotkey; theme colors and comic-card badges; global reader layout and navigation options |
 | **Content** | Library · Explore · Sources | Quick-favorite target and history retention; explore layout, search sources, and keyword filters; website extensions and cloud comic libraries |
 | **Data** | Sync · Storage · Reading statistics | Cloud accounts, app-data sync, comic archive backup, Bangumi connection, and local `.venera` import/export; local comic directory, download options, and cache cleanup; reading time and rankings |
-| **System** | Network · AI services · Advanced · About | Proxy and custom DNS, [cloud file organization](user/multi_cloud.en.md#ai-organization), runtime logs, debug switches, source reload, update checks, release channels and download channels |
+| **System** | Network · AI services · Advanced · About | Proxy and custom DNS, [cloud file organization and AI usage](user/multi_cloud.en.md#ai-organization), runtime logs, debug switches, source reload, update checks, release channels and download channels |
 
 Choose **Classic** or **Modern** under **Settings → Appearance → Interface style**. New installations and upgrades default to **Classic**. The choice takes effect immediately on this device only. Theme mode, theme color, card layout, and reading preferences stay the same. You can switch back to **Classic** at any time.
 

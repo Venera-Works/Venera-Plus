@@ -4,6 +4,10 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
+/// 自定义加载器按原样返回已校验的目录路径，目录路径必须以斜杠结尾。
+typedef RemoteDirectoryLoader =
+    Future<List<RemoteEntry>> Function(RemoteFileStore store, String directory);
+
 /// Browser shared by library (multi-select) and single-target sync/backup UI.
 class RemoteDirectoryPicker extends StatefulWidget {
   const RemoteDirectoryPicker({
@@ -11,12 +15,14 @@ class RemoteDirectoryPicker extends StatefulWidget {
     required this.store,
     this.initialDirectories = const [],
     this.multiSelect = false,
+    this.loadDirectories,
     this.disposeStore = false,
     this.onDisposeStore,
   });
   final RemoteFileStore store;
   final List<String> initialDirectories;
   final bool multiSelect;
+  final RemoteDirectoryLoader? loadDirectories;
   final bool disposeStore;
   final void Function(RemoteFileStore store)? onDisposeStore;
   @override
@@ -25,15 +31,32 @@ class RemoteDirectoryPicker extends StatefulWidget {
 
 class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
   var _directory = '/';
-  late final List<String> _selected = normalizeRemoteDirectories(
-    widget.multiSelect
-        ? widget.initialDirectories
-        : widget.initialDirectories.take(1),
-  );
+  late final List<String> _selected = widget.loadDirectories == null
+      ? normalizeRemoteDirectories(
+          widget.multiSelect
+              ? widget.initialDirectories
+              : widget.initialDirectories.take(1),
+        )
+      : [];
   late Future<List<RemoteEntry>> _entries;
+  bool _loaded = false;
+  bool get _canSelect => widget.loadDirectories == null || _loaded;
+
   @override
   void initState() {
     super.initState();
+    if (widget.loadDirectories != null) {
+      // 重新选择时必须重新确认原目录仍在列表中，不能直接沿用旧选择。
+      final saved = widget.initialDirectories.firstOrNull;
+      if (saved != null &&
+          saved.length > 1 &&
+          saved.startsWith('/') &&
+          saved.endsWith('/')) {
+        _directory = _parentDirectory(saved);
+      }
+      _entries = _loadDirectories(_directory, saved: saved);
+      return;
+    }
     final saved = widget.multiSelect ? null : _selected.firstOrNull;
     if (saved != null && saved != '/') {
       _directory = _parentDirectory(saved);
@@ -74,10 +97,35 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
     super.dispose();
   }
 
+  Future<List<RemoteEntry>> _loadDirectories(
+    String path, {
+    String? saved,
+  }) async {
+    final entries = await widget.loadDirectories!(widget.store, path);
+    if (mounted && _directory == path) {
+      setState(() {
+        _loaded = true;
+        if (saved != null &&
+            (saved == path || entries.any((entry) => entry.path == saved))) {
+          _selected.add(saved);
+        }
+      });
+    }
+    return entries;
+  }
+
   void _open(String path, {bool refresh = false}) => setState(() {
+    if (widget.loadDirectories != null) {
+      _directory = path;
+      _loaded = false;
+      _selected.removeWhere((selected) => selected != path);
+      _entries = _loadDirectories(path);
+      return;
+    }
     _directory = normalizeRemoteDirectory(path);
     _entries = widget.store.list(_directory, refresh: refresh);
   });
+
   void _select(String path) => setState(() {
     if (_selected.contains(path)) {
       _selected.remove(path);
@@ -136,7 +184,9 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
   }
 
   Widget _folderTile(String path, String name, {bool current = false}) {
-    final normalizedPath = normalizeRemoteDirectory(path);
+    final normalizedPath = widget.loadDirectories == null
+        ? normalizeRemoteDirectory(path)
+        : path;
     final selected = _selected.contains(normalizedPath);
     return ListTile(
       leading: Icon(current ? Icons.folder_open : Icons.folder_outlined),
@@ -144,6 +194,7 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
       subtitle: current
           ? Text(normalizedPath == '/' ? 'Root directory'.tl : normalizedPath)
           : null,
+      enabled: _canSelect,
       selected: selected,
       selectedTileColor: Theme.of(
         context,
@@ -152,7 +203,10 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (!current) const Icon(Icons.chevron_right),
-          Checkbox(value: selected, onChanged: (_) => _select(normalizedPath)),
+          Checkbox(
+            value: selected,
+            onChanged: _canSelect ? (_) => _select(normalizedPath) : null,
+          ),
         ],
       ),
       onTap: current
@@ -273,7 +327,8 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
                 const SizedBox(width: 16),
                 FilledButton(
                   style: actionButtonStyle,
-                  onPressed: !widget.multiSelect && _selected.isEmpty
+                  onPressed:
+                      !_canSelect || !widget.multiSelect && _selected.isEmpty
                       ? null
                       : () =>
                             Navigator.pop(context, List<String>.of(_selected)),

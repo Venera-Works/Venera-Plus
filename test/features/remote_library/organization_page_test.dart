@@ -1,0 +1,436 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/features/ai/ai.dart';
+import 'package:venera_plus/features/remote_library/organization/organization_log.dart'
+    show OrganizationLog;
+import 'package:venera_plus/features/remote_library/organization/organization_plan.dart';
+import 'package:venera_plus/features/remote_library/remote_library.dart';
+import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
+import 'package:venera_plus/network/remote_storage/remote_storage.dart';
+
+import '../../widget_test_io.dart';
+
+const _library = RemoteLibrary(
+  id: 'plan',
+  sourceKey: 'test-plan',
+  name: 'Books',
+  accountId: 'widget-drive',
+  directories: ['/books/'],
+  autoRefresh: false,
+);
+const _account = StorageAccount(
+  id: 'widget-drive',
+  backend: StorageBackend.webdav,
+  driver: 'webdav',
+  name: 'Cloud',
+  authorization: {'url': 'https://example.invalid/'},
+  status: StorageAuthorizationStatus.valid,
+);
+
+class _Store extends WebDavFileStore {
+  _Store() : super(_account);
+
+  final entries = <RemoteEntry>[];
+  final reads = <String>[];
+  final writes = <String>[];
+  Completer<void>? listing;
+  bool writable = true;
+
+  void add(String path, {int size = 512}) {
+    entries.add(
+      RemoteEntry(
+        name: path.split('/').where((part) => part.isNotEmpty).last,
+        path: path,
+        isDirectory: path.endsWith('/'),
+        eTag: '"v1"',
+        size: size,
+      ),
+    );
+  }
+
+  @override
+  Future<List<RemoteEntry>> list(
+    String directory, {
+    bool refresh = false,
+  }) async {
+    reads.add(directory);
+    await listing?.future;
+    return [
+      for (final file in entries)
+        if (file.path == '$directory${file.name}${file.isDirectory ? '/' : ''}')
+          file,
+    ];
+  }
+
+  @override
+  Future<OrganizationCapabilities> organizationCapabilities() async =>
+      (create: writable, move: writable);
+
+  @override
+  Future<void> createOrganizationText(String path, String content) async {
+    writes.add(path);
+    add(path, size: utf8.encode(content).length);
+  }
+
+  @override
+  Future<void> moveForOrganization(
+    RemoteEntry source,
+    String destination,
+  ) async {
+    writes.add(destination);
+    entries.remove(source);
+    add(destination);
+  }
+}
+
+// 设置、历史与写入日志均走真实的临时文件。等待目标控件出现，避免卡在循环进度动画上。
+Future<void> _ready(WidgetTester tester, Finder expected) async {
+  final timer = Stopwatch()..start();
+  do {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  } while ((expected.evaluate().isEmpty ||
+          find.byType(LinearProgressIndicator).evaluate().isNotEmpty) &&
+      timer.elapsed < const Duration(seconds: 5));
+  expect(expected, findsWidgets);
+  expect(find.byType(LinearProgressIndicator), findsNothing);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _open(
+  WidgetTester tester, {
+  RemoteLibrary library = _library,
+  bool modern = false,
+  String? directory,
+}) async {
+  tester.view.physicalSize = const Size(340, 780);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(() async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await runWidgetIo(tester, RemoteLibraryEngines.cancelAll);
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+  });
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: ThemeData(extensions: [if (modern) const ModernTheme()]),
+      home: RemoteOrganizationPage(
+        library: library,
+        initialDirectory: directory,
+      ),
+    ),
+  );
+  await _ready(tester, find.text('Scan folders'));
+}
+
+Future<void> _tap(WidgetTester tester, Finder target) async {
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  late Directory root;
+  late _Store store;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('venera-organizer-page-');
+    App.dataPath = App.cachePath = root.path;
+    await RemoteLibrarySource.resetCacheForTesting();
+    appdata.settings[remoteStorageAccountsSetting] = [_account.toJson()];
+    appdata.settings[remoteLibrariesSetting] = [_library.toJson()];
+    store = _Store();
+    RemoteStorageAccounts.instance.debugWebDavStoreFactory = (_) => store;
+    RemoteLibrarySource.archiveSchedulerFactory = () =>
+        RemoteReadScheduler(minInterval: Duration.zero);
+    RemoteLibraryEngines.replace(
+      RemoteLibraryEngine(library: _library, store: store),
+    );
+  });
+
+  tearDown(() async {
+    RemoteStorageAccounts.instance.debugWebDavStoreFactory = null;
+    await RemoteLibrarySource.resetCacheForTesting();
+    RemoteLibrarySource.archiveSchedulerFactory = null;
+    await root.delete(recursive: true);
+  });
+
+  testWidgets('范围选择回显当前目录，取消扫描后没有预览和写入', (tester) async {
+    store
+      ..add('/books/sub/')
+      ..add('/books/sub/Alpha.cbz')
+      ..add('/books/Other.cbz');
+    await _open(tester, directory: '/books/sub/');
+    await _tap(tester, find.text('Books'));
+    expect(find.text('/books/sub/'), findsOneWidget);
+    await _tap(tester, find.text('Select'));
+    store.reads.clear();
+    final pending = store.listing = Completer<void>();
+    await tester.tap(find.text('Scan folders'));
+    await tester.pump();
+    expect(find.text('Scanning folders…'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    pending.complete();
+    store.listing = null;
+    await tester.pumpAndSettle();
+    expect(find.text('Scan folders'), findsOneWidget);
+    expect(find.text('Preview 1 changes'), findsNothing);
+    expect(store.reads, ['/books/sub/']);
+    expect(store.writes, isEmpty);
+  });
+
+  testWidgets('复核名称时只选择搜索结果，返回本地分析不发送请求', (tester) async {
+    store
+      ..add('/books/[scan]Alpha.cbz')
+      ..add('/books/[scan]Beta.cbz')
+      ..add('/books/Plain.cbz');
+    await tester.runAsync(
+      () => AiService.instance.save(
+        AiProfile(
+          name: 'Test AI',
+          address: 'https://example.invalid',
+          apiKey: null,
+          model: 'model',
+        ),
+        selectForOrganization: true,
+      ),
+    );
+    await _open(tester, modern: true);
+    await _tap(tester, find.text('Scan folders'));
+    expect(find.text('Review names for AI'), findsOneWidget);
+    expect(find.text('2 works · about 1 AI requests'), findsOneWidget);
+    expect(find.textContaining('Plain.cbz'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'Alpha');
+    await tester.pumpAndSettle();
+    expect(
+      find.text('1 selected works are hidden and will also be sent.'),
+      findsOneWidget,
+    );
+    await _tap(tester, find.text('Select only matches'));
+    expect(find.text('1 works · about 1 AI requests'), findsOneWidget);
+    expect(find.textContaining('will also be sent'), findsNothing);
+    await _tap(tester, find.text('Use local rules'));
+    expect(find.text('3 works'), findsOneWidget);
+    expect(find.text('Needs review (2)'), findsOneWidget);
+    expect(find.text('Preview 1 changes'), findsOneWidget);
+    expect(store.writes, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('没有疑难名称时允许手动选择清晰的书名，不自动扩大发送范围', (tester) async {
+    store.add('/books/Plain.cbz');
+    await tester.runAsync(
+      () => AiService.instance.save(
+        AiProfile(
+          name: 'Test AI',
+          address: 'https://example.invalid',
+          apiKey: null,
+          model: 'model',
+        ),
+        selectForOrganization: true,
+      ),
+    );
+    await _open(tester);
+    await _tap(tester, find.text('Scan folders'));
+    expect(find.text('Review names for AI'), findsOneWidget);
+    expect(find.textContaining('No uncertain titles found.'), findsOneWidget);
+    expect(find.text('0 works · about 0 AI requests'), findsOneWidget);
+    await _tap(tester, find.text('Plain.cbz'));
+    expect(find.text('1 works · about 1 AI requests'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Scan folders'), findsOneWidget);
+    expect(store.writes, isEmpty);
+  });
+
+  testWidgets('搜索仅影响可见项，隐藏选择有提示，模拟和取消确认不会写网盘', (tester) async {
+    store
+      ..add('/books/Alpha.cbz')
+      ..add('/books/Beta.zip')
+      ..add('/books/[raw]Other.pdf');
+    await _open(tester);
+    await _tap(tester, find.text('Scan folders'));
+    expect(find.text('Preview 2 changes'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'alpha');
+    await tester.pumpAndSettle();
+    expect(find.text('Selected (1)'), findsOneWidget);
+    expect(
+      find.text('1 selected works are hidden and included in the preview.'),
+      findsOneWidget,
+    );
+    await _tap(tester, find.text('Deselect matches'));
+    expect(find.text('Preview 1 changes'), findsOneWidget);
+    await _tap(tester, find.text('Select safe matches'));
+    expect(find.text('Preview 2 changes'), findsOneWidget);
+    await _tap(tester, find.text('Deselect matches'));
+    await _tap(tester, find.text('Preview 1 changes'));
+    expect(find.text('Simulation result'), findsOneWidget);
+    expect(
+      find.textContaining('/books/Beta.zip.metadata.json'),
+      findsOneWidget,
+    );
+    await _tap(tester, find.text('After'));
+    expect(find.text('Alpha'), findsWidgets);
+    await _tap(tester, find.text('Apply changes'));
+    expect(find.text('Apply selected changes?'), findsOneWidget);
+    expect(store.writes, isEmpty);
+    await _tap(tester, find.text('Cancel'));
+    await _tap(tester, find.text('Back to plan'));
+    expect(find.text('Preview 1 changes'), findsOneWidget);
+    expect(find.text('alpha'), findsOneWidget);
+    expect(store.writes, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('仅支持预览的存储没有写入入口', (tester) async {
+    store
+      ..add('/books/Title.cbz')
+      ..writable = false;
+    await _open(tester);
+    await _tap(tester, find.text('Scan folders'));
+    await _tap(tester, find.text('Preview 1 changes'));
+    expect(find.text('Preview only'), findsOneWidget);
+    expect(find.text('Apply changes'), findsNothing);
+    expect(store.writes, isEmpty);
+  });
+
+  testWidgets('独立目录的普通文档默认不选，人工勾选且最终确认后才写元数据', (tester) async {
+    store.add('/outside/Title.pdf');
+    final folder = OrganizationFolder(
+      accountId: _account.id,
+      name: _account.name,
+      directory: '/outside/',
+    );
+    await _open(tester, library: folder);
+    await _tap(tester, find.text('Scan folders'));
+    expect(find.text('Needs review (1)'), findsOneWidget);
+    expect(find.text('Preview 0 changes'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Title'),
+      220,
+      scrollable: find
+          .descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await _tap(
+      tester,
+      find.descendant(
+        of: find.widgetWithText(ExpansionTile, 'Title'),
+        matching: find.byType(Checkbox),
+      ),
+    );
+    await _tap(tester, find.text('Preview 1 changes'));
+    await _tap(tester, find.text('Apply changes'));
+    expect(store.writes, isEmpty);
+    await tester.tap(find.text('Apply changes').last);
+    await _ready(tester, find.text('Rescan'));
+    expect(store.writes, ['/outside/Title.pdf.metadata.json']);
+    expect(store.reads.toSet(), {'/outside/'});
+    expect(find.textContaining('Verified 1 file changes'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('撤销移动也需预览确认，撤销后旧方案不能继续执行', (tester) async {
+    final folder = OrganizationFolder(
+      accountId: _account.id,
+      name: _account.name,
+      directory: '/outside/',
+    );
+    const from = RemoteEntry(
+      name: 'Before.cbz',
+      path: '/outside/Before.cbz',
+      isDirectory: false,
+    );
+    store.add('/outside/After.cbz');
+    await tester.runAsync(() async {
+      final log = OrganizationLog(folder);
+      await log.begin(folder.directories, [
+        OrganizationChange(
+          groupId: 'one',
+          source: from,
+          destination: store.entries.single.path,
+        ),
+      ], account: _account);
+      await log.completed(store.entries.single.path);
+      await log.finish(store.entries);
+    });
+    await _open(tester, library: folder);
+    await _tap(tester, find.text('Scan folders'));
+    await tester.tap(find.byTooltip('Organization history'));
+    await _ready(tester, find.textContaining('Verified · 1/1'));
+    await tester.tap(find.textContaining('Verified · 1/1'));
+    await _ready(tester, find.text('Undo file moves'));
+    await _tap(tester, find.text('Undo file moves'));
+    expect(find.text('Undo file moves?'), findsOneWidget);
+    await _tap(tester, find.text('Cancel'));
+    expect(store.writes, isEmpty);
+    await _tap(tester, find.text('Undo file moves'));
+    await tester.tap(find.text('Undo'));
+    await _ready(tester, find.textContaining('Undone · 1/1'));
+    expect(store.writes, [from.path]);
+    expect(find.text('Undo file moves'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await _ready(tester, find.textContaining('Undo verified · 1/1'));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Scan folders'), findsOneWidget);
+    expect(find.text('Preview 0 changes'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('查看截断的整理记录仍能核对已建目录和来源，返回后保留方案', (tester) async {
+    store.add('/books/Alpha.cbz');
+    await tester.runAsync(() async {
+      final log = OrganizationLog(_library);
+      await log.begin(_library.directories, [
+        OrganizationChange(
+          groupId: 'alpha',
+          source: store.entries.single,
+          destination: '/books/New/Alpha.cbz',
+        ),
+      ], account: _account);
+      await log.createdDirectory('/books/New/');
+      final file =
+          await Directory(
+                '${root.path}/organization',
+              ).list(recursive: true).where((e) => e is File).single
+              as File;
+      await file.writeAsBytes([
+        ...utf8.encode('{"completed":"'),
+        0xe6,
+      ], mode: FileMode.append);
+    });
+    await _open(tester);
+    await _tap(tester, find.text('Scan folders'));
+    await tester.tap(find.byTooltip('Organization history'));
+    await _ready(tester, find.textContaining('Incomplete log.'));
+    await tester.tap(find.textContaining('Incomplete log.'));
+    await _ready(tester, find.text('Search paths'));
+    expect(find.textContaining('Created folder'), findsOneWidget);
+    expect(
+      find.textContaining('Original path: /books/Alpha.cbz'),
+      findsOneWidget,
+    );
+    expect(find.text('Undo file moves'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Preview 1 changes'), findsOneWidget);
+    expect(store.writes, isEmpty);
+  });
+}

@@ -6,7 +6,7 @@
 
 ### 新增
 
-- **AI 服务与网盘整理**支持配置多个 OpenAI 兼容服务，也可仅用本地规则整理。可预览作品归组、修改书名和分卷归属，确认后在百度网盘、115、123 云盘、夸克网盘、OneDrive、Google Drive 和支持条件写入的 WebDAV 上新建元数据、改名或移动文件。整理记录可查看已完成的操作和中断时需要核查的路径。
+- **AI 服务与网盘整理**可从设置直接选择网盘目录或漫画库。可配置多个 OpenAI 兼容服务，每次扫描选用其中一个，也可只用本地规则。支持核对发给 AI 的名称、查看用量、分批重试、筛选缺卷和重复卷、修正卷号及按版本归档。模拟整理前后的识别结果，确认后再新建元数据、改名或移动文件。支持百度网盘、115、123 云盘、夸克网盘、OneDrive、Google Drive 和支持条件写入的 WebDAV。可在整理记录中核对中断路径，撤销符合条件的文件移动。
 - **阅读记录**支持切换画廊、单独设置列数，并将多条记录一次加入本地收藏夹。by [@CyrilPeng](https://github.com/CyrilPeng) in [Venera-Next #329](https://github.com/CyrilPeng/Venera-Next/pull/329)
 - **单源搜索**支持跨页勾选、区间选择和批量收藏，切换搜索源后可逐级返回原结果，保留筛选条件和浏览位置。by [@CyrilPeng](https://github.com/CyrilPeng) in [Venera-Next #291](https://github.com/CyrilPeng/Venera-Next/pull/291)、[Venera-Next #332](https://github.com/CyrilPeng/Venera-Next/pull/332)
 - **设置搜索**支持按名称或常用别名查找，点选结果后自动定位并短暂高亮对应设置。参考 [@JieZhiF 的设置搜索](https://github.com/venera-app/venera-prime/commit/487820b7f003bbf827df40d3a87f2569c92912a8)和[弹窗定位](https://github.com/venera-app/venera-prime/commit/000b9a4cf253752c1a5311104f72354ac21cbc43)。

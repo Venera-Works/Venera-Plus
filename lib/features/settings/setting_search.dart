@@ -494,6 +494,25 @@ enum SettingEntry {
     '',
     'https tls ssl 证书',
   ),
+  aiOrganization(
+    SettingsDestination.ai,
+    'Cloud file organization',
+    '',
+    'AI 整理 网盘整理 漫画整理 分卷 重命名 移动文件 元数据 網盤整理 漫畫整理 重新命名 metadata rename organize',
+  ),
+  aiOrganizationHistory(
+    SettingsDestination.ai,
+    'Organization history',
+    'Cloud file organization',
+    '整理记录 整理紀錄 撤销 移动 撤回 復原 undo',
+  ),
+  aiProviders(
+    SettingsDestination.ai,
+    'Manage AI services',
+    '',
+    'AI 模型 接口 密钥 获取模型 测试连接 服務 金鑰 測試連線 OpenAI API key model endpoint',
+  ),
+  aiUsage(SettingsDestination.ai, 'AI usage', '', '用量统计 用量統計 请求次数 請求次數 token'),
   logs(SettingsDestination.advanced, 'Logs', 'Diagnostics', '日志 导出日志 调试'),
   reloadComicSources(
     SettingsDestination.advanced,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart' show CancelToken;
@@ -9,25 +10,76 @@ import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 import '../remote_library_engine.dart';
 import '../remote_comic_work.dart';
 import 'organization_executor.dart';
-import 'organization_history.dart';
+import 'organization_log.dart';
 import 'organization_links.dart';
 import 'organization_plan.dart';
 
+/// 选择目录和正式扫描使用同一套路径及同名检查。被阻止的条目仍占用其原始路径。
+List<RemoteEntry> validateOrganizationListing(
+  String directory,
+  List<RemoteEntry> entries,
+) {
+  final result = <RemoteEntry>[];
+  final names = <String>{};
+  for (final entry in entries) {
+    final path = '$directory${entry.name}';
+    if (!validOrganizationPath(path) ||
+        entry.name.contains('/') ||
+        (entry.path != path &&
+            !(entry.isDirectory && entry.path == '$path/')) ||
+        !names.add(entry.name.toLowerCase())) {
+      throw FormatException(
+        'Invalid or ambiguous remote path: @path'.tlParams({'path': path}),
+      );
+    }
+    if (isIgnoredComicStorageEntry(entry.name)) continue;
+    result.add(
+      entry.isDirectory
+          ? RemoteEntry(
+              name: entry.name,
+              path: '$path/',
+              isDirectory: true,
+              size: entry.size,
+              modifiedAt: entry.modifiedAt,
+              eTag: entry.eTag,
+              organizationVersion: entry.organizationVersion,
+              organizationBlocked: entry.organizationBlocked,
+            )
+          : entry,
+    );
+  }
+  return result;
+}
+
 /// 一次整理绑定原书库引擎、列目录结果和用户最后预览的操作。
 class OrganizationSession {
-  OrganizationSession(this.library)
-    : _engine = RemoteLibraryEngines.find(library.sourceKey);
+  OrganizationSession(this.library) : _engine = _open(library);
+
+  static RemoteLibraryEngine? _open(RemoteLibrary library) {
+    if (library is! OrganizationFolder) {
+      return RemoteLibraryEngines.find(library.sourceKey);
+    }
+    final storage = RemoteStorageAccounts.instance;
+    if (storage.account(library.accountId) == null) return null;
+    return RemoteLibraryEngine(
+      library: library.copyWith(directories: [library.anchor]),
+      store: storage.storeFor(library.accountId),
+    );
+  }
 
   final RemoteLibrary library;
   final RemoteLibraryEngine? _engine;
+  List<String> get libraryRoots => _current.library.directories;
+
   RemoteLibraryEngine get _current {
     final engine = _engine;
     if ((_disposed && !_executing) ||
         engine == null ||
-        !identical(RemoteLibraryEngines.find(library.sourceKey), engine) ||
         engine.library.id != library.id ||
         engine.library.accountId != library.accountId ||
-        !listEquals(engine.library.directories, library.directories)) {
+        library is! OrganizationFolder &&
+            (!identical(RemoteLibraryEngines.find(library.sourceKey), engine) ||
+                !listEquals(engine.library.directories, library.directories))) {
       throw StateError('Library configuration changed. Scan again.'.tl);
     }
     return engine;
@@ -41,9 +93,19 @@ class OrganizationSession {
   OrganizationProjection? _projection;
   bool get needsRescan => _roots.isEmpty;
   List<OrganizationBook> get previewBooks => _projection?.after ?? const [];
+  List<OrganizationBook> get previewBeforeBooks =>
+      _projection?.before ?? const [];
+  List<String> get previewDirectories =>
+      _projection?.createDirectories.toList(growable: false) ?? const [];
   RemoteFileStore get _store => _current.organizationStore;
 
-  void dispose() => _disposed = true;
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    if (!_executing && library is OrganizationFolder) {
+      unawaited(_engine?.cancel());
+    }
+  }
 
   Future<T> _run<T>(Future<T> Function() request, [CancelToken? token]) =>
       _current.organizationScheduler.run(
@@ -54,7 +116,8 @@ class OrganizationSession {
 
   Future<OrganizationCapabilities> capabilities() =>
       _store.organizationCapabilities();
-  bool canMove(RemoteEntry source) => _store.canMoveForOrganization(source);
+  bool canMove(RemoteEntry source) =>
+      _engine?.organizationStore.canMoveForOrganization(source) ?? false;
 
   void _checkDirectory(String directory) {
     if (!library.directories.any(directory.startsWith) ||
@@ -76,37 +139,13 @@ class OrganizationSession {
       () => _store.listForOrganization(directory),
       token,
     );
-    final result = <RemoteEntry>[];
-    final names = <String>{};
-    for (final entry in entries) {
-      final path = '$directory${entry.name}';
-      if (!validOrganizationPath(path) ||
-          entry.name.contains('/') ||
-          (entry.path != path &&
-              !(entry.isDirectory && entry.path == '$path/')) ||
-          !names.add(entry.name.toLowerCase())) {
-        throw FormatException(
-          'Invalid or ambiguous remote path: @path'.tlParams({'path': path}),
-        );
-      }
-      if (isIgnoredComicStorageEntry(entry.name)) continue;
-      result.add(
-        entry.isDirectory
-            ? RemoteEntry(
-                name: entry.name,
-                path: '$path/',
-                isDirectory: true,
-                modifiedAt: entry.modifiedAt,
-                eTag: entry.eTag,
-              )
-            : entry,
-      );
-    }
-    return result;
+    return validateOrganizationListing(directory, entries);
   }
 
   Future<List<RemoteEntry>> listDirectories(String directory) async =>
-      (await _read(directory)).where((entry) => entry.isDirectory).toList();
+      (await _read(directory))
+          .where((entry) => entry.isDirectory && !entry.organizationBlocked)
+          .toList();
 
   Future<List<RemoteEntry>> scan(
     List<String> roots, {
@@ -128,7 +167,9 @@ class OrganizationSession {
       if (cancelToken.isCancelled) throw cancelToken.cancelError!;
       final path = queue[i];
       final root = library.directories.firstWhere(path.startsWith);
-      if (i >= 2000 || path.substring(root.length).split('/').length > 10) {
+      if (i >= organizationMaxDirectories ||
+          path.substring(root.length).split('/').length >
+              organizationMaxDepth) {
         throw StateError(
           'Too many files or directories. Select a smaller folder.'.tl,
         );
@@ -136,13 +177,15 @@ class OrganizationSession {
       final entries = await _read(path, cancelToken);
       _listing[path] = entries;
       files.addAll(entries);
-      if (files.length > 100000) {
+      if (files.length > organizationMaxEntries) {
         throw StateError(
           'Too many files or directories. Select a smaller folder.'.tl,
         );
       }
       queue.addAll(
-        entries.where((entry) => entry.isDirectory).map((entry) => entry.path),
+        entries
+            .where((entry) => entry.isDirectory && !entry.organizationBlocked)
+            .map((entry) => entry.path),
       );
       onProgress(i + 1);
     }
@@ -166,6 +209,7 @@ class OrganizationSession {
       _listing,
       _before!,
       changes,
+      libraryDirectories: library.directories,
     );
     _projection = plan;
     return plan.summary();
@@ -173,6 +217,35 @@ class OrganizationSession {
 
   /// 逐目录复核。文件变化、同名目标和目录结构变化均要求重新预览。
   Future<void> _verify(OrganizationProjection plan) async {
+    if (library is OrganizationFolder) {
+      final storage = RemoteStorageAccounts.instance;
+      final account = storage.account(library.accountId);
+      if (account == null ||
+          OrganizationLog.accountIdentity(_store.account) !=
+              OrganizationLog.accountIdentity(account)) {
+        throw StateError(
+          'Cloud storage account changed. Select the folder again.'.tl,
+        );
+      }
+    }
+    // 选择目录后可能又创建了漫画库。不能绕过另一个库的收藏与进度迁移。
+    for (final other in RemoteStorageAccounts.instance.mountableLibraries) {
+      if (other.accountId != library.accountId || other.id == library.id) {
+        continue;
+      }
+      if (other.directories.any(
+        (root) => plan.changes.any(
+          (change) =>
+              change.destination.startsWith(root) ||
+              (change.source?.path.startsWith(root) ?? false),
+        ),
+      )) {
+        throw StateError(
+          'These changes also affect “@name”. Select a folder that belongs to just one library.'
+              .tlParams({'name': other.name}),
+        );
+      }
+    }
     final caps = await capabilities();
     if (plan.changes.any(
       (change) => change.source == null
@@ -205,9 +278,15 @@ class OrganizationSession {
     final pending = _current.metadataPendingStatuses
         .map((item) => item.comicId)
         .toSet();
+    final createdMetadata = {
+      if (pending.isNotEmpty)
+        for (final change in plan.changes)
+          if (change.source == null) change.destination,
+    };
     for (final book in plan.before) {
       if (pending.contains(book.id) &&
-          (plan.moves.containsKey(book.archive) ||
+          (createdMetadata.contains(book.metadataPath) ||
+              plan.moves.containsKey(book.archive) ||
               plan.moves.containsKey(book.metadataPath) ||
               book.images.any(plan.moves.containsKey) ||
               book.volumes.any(
@@ -299,7 +378,7 @@ class OrganizationSession {
       if (predicted.isNotEmpty) {
         throw StateError('Library configuration changed. Scan again.'.tl);
       }
-    } else {
+    } else if (library is! OrganizationFolder) {
       final moved = {
         for (final change in confirmed)
           if (change.source case final file?) file.path: change.destination,
@@ -345,13 +424,19 @@ class OrganizationSession {
     try {
       await engine.organize(() async {
         await _verify(plan);
-        final links = await OrganizationLinks.prepare(
-          library.sourceKey,
-          _before!,
-          plan.after,
-          plan.moves,
+        final links = library is OrganizationFolder
+            ? null
+            : await OrganizationLinks.prepare(
+                library.sourceKey,
+                _before!,
+                plan.after,
+                plan.moves,
+              );
+        await log.begin(
+          _roots,
+          plan.changes,
+          account: engine.organizationStore.account,
         );
-        await log.begin(_roots, plan.changes);
         try {
           for (final directory in plan.createDirectories) {
             attempted = true;
@@ -365,29 +450,23 @@ class OrganizationSession {
             }
             await log.createdDirectory(directory);
           }
-          try {
-            for (final change in plan.changes) {
-              attempted = true;
-              final source = change.source;
-              final path = change.destination;
-              if (source != null) {
-                await _run(() => _store.moveForOrganization(source, path));
-              } else {
-                await _run(
-                  () => _store.createOrganizationText(path, change.content!),
-                );
-              }
-              await log.completed(path);
-              onProgress(++completed);
+          for (final change in plan.changes) {
+            attempted = true;
+            final source = change.source;
+            final path = change.destination;
+            if (source != null) {
+              await _run(() => _store.moveForOrganization(source, path));
+            } else {
+              await _run(
+                () => _store.createOrganizationText(path, change.content!),
+              );
             }
-          } finally {
-            if (completed > 0 && completed < plan.changes.length) {
-              await _readBack(plan, completed);
-            }
+            await log.completed(path);
+            onProgress(++completed);
           }
           final actual = await _readBack(plan, completed);
           verified = true;
-          await links.apply();
+          await links?.apply();
           await log.finish(plan.changes.map((c) => actual[c.destination]!));
         } catch (error) {
           // 网络超时后写入结果可能未知，绝不自动重放，也不伪造撤销记录。
@@ -398,6 +477,15 @@ class OrganizationSession {
               ? hint
               : null;
           await log.interrupted(verified, location);
+          // 部分回读也可能因同一次断网而失败，先记录原始异常中的中间路径。
+          var incomplete = false;
+          if (completed > 0 && completed < plan.changes.length) {
+            try {
+              await _readBack(plan, completed);
+            } catch (_) {
+              incomplete = true;
+            }
+          }
           final reason =
               (verified
                       ? 'Remote files verified. Local record migration or logging failed. Check organization history.'
@@ -417,6 +505,9 @@ class OrganizationSession {
                 'Check this intermediate path: @path'.tlParams({
                   'path': location,
                 }),
+              if (incomplete)
+                'Could not verify all completed moves. Check the files and reading records before trying again.'
+                    .tl,
             ].join('\n'),
           );
         }
@@ -425,11 +516,18 @@ class OrganizationSession {
       _executing = false;
       if (attempted) {
         _roots = const [];
-        if (identical(RemoteLibraryEngines.find(library.sourceKey), engine)) {
+        if (library is! OrganizationFolder &&
+            identical(RemoteLibraryEngines.find(library.sourceKey), engine)) {
           final refresh = await engine.synchronize(force: true, deep: true);
           refreshed = !refresh.error && engine.failedPaths.isEmpty;
         }
       }
+      if (_disposed && library is OrganizationFolder) await engine.cancel();
+    }
+    if (library is OrganizationFolder) {
+      return 'Verified @count file changes in the selected folder.'.tlParams({
+        'count': completed,
+      });
     }
     return (refreshed
             ? 'Verified @count file changes and refreshed the library.'

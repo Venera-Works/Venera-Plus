@@ -9,6 +9,8 @@ import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
+import 'organization/organization_page.dart';
+
 final _storage = RemoteStorageAccounts.instance;
 
 bool _isPageTitleUsedElsewhere(String title, RemoteLibrary? library) =>
@@ -366,6 +368,17 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
               final failures = engine?.failedPaths ?? const <String>{};
               final error = status?.errorMessage ?? _refreshErrors[library.id];
               final actions = [
+                TextButton.icon(
+                  style: modern ? null : actionButtonStyle,
+                  icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                  label: Text('AI organization'.tl),
+                  onPressed: engine == null
+                      ? null
+                      : () => Navigator.of(context, rootNavigator: true).context
+                            .to<void>(
+                              () => RemoteOrganizationPage(library: library),
+                            ),
+                ),
                 IconButton(
                   tooltip: 'Refresh'.tl,
                   icon: const Icon(Icons.refresh),
@@ -470,29 +483,36 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
                     ? null
                     : Row(mainAxisSize: MainAxisSize.min, children: actions),
               );
-              if (!modern) return tile();
+              final content = LayoutBuilder(
+                builder: (context, constraints) {
+                  if (constraints.maxWidth >= 540 &&
+                      MediaQuery.textScalerOf(context).scale(14) <= 18) {
+                    return tile();
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      tile(stacked: true),
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(
+                          end: 8,
+                          bottom: 4,
+                        ),
+                        child: Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: actions,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              );
+              if (!modern) return content;
               return Card(
                 margin: margin,
                 semanticContainer: false,
                 clipBehavior: Clip.antiAlias,
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    if (constraints.maxWidth >= 440) return tile();
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        tile(stacked: true),
-                        Padding(
-                          padding: const EdgeInsetsDirectional.only(
-                            end: 8,
-                            bottom: 4,
-                          ),
-                          child: Wrap(children: actions),
-                        ),
-                      ],
-                    );
-                  },
-                ),
+                child: content,
               );
             }
 

@@ -11,5 +11,7 @@ export 'library.dart';
 export 'logs.dart';
 export 'network.dart';
 export 'reader.dart';
+export 'setting_components.dart' show SettingPartTitle, settingsSlivers;
+export 'setting_search.dart' show SettingEntry, SettingSearchAnchor;
 export 'settings_page.dart';
 export 'storage.dart';
