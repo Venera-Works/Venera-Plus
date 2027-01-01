@@ -148,8 +148,8 @@ class CacheManager {
   static Future<int> _deleteCacheAsync(
     String dbPath,
     String root,
-    String key,
-  ) => Isolate.run(() => _deleteCache(dbPath, root, key));
+    List<String> keys,
+  ) => Isolate.run(() => _deleteCache(dbPath, root, keys));
 
   static Future<void> _clearCacheAsync(String dbPath, String root) =>
       Isolate.run(() => _clearCache(dbPath, root));
@@ -585,13 +585,18 @@ class CacheManager {
     }
   }
 
-  Future<void> delete(String key) async {
+  Future<void> delete(String key) => deleteAll([key]);
+
+  /// 同一次失效操作共用队列位置、工作 isolate 和数据库连接。
+  Future<void> deleteAll(Iterable<String> keys) async {
+    final batch = keys.toList(growable: false);
+    if (batch.isEmpty) return;
     await _enqueue(() async {
       _fileRevision++;
       final dbPath = _dbPath;
       final root = _root;
       try {
-        final bytes = await _deleteCacheAsync(dbPath, root, key);
+        final bytes = await _deleteCacheAsync(dbPath, root, batch);
         _subtractSize(bytes);
       } catch (_) {
         _requestSizeScan();
@@ -601,18 +606,32 @@ class CacheManager {
     if (!_hasSizeBaseline) _requestSizeScan();
   }
 
-  static int _deleteCache(String dbPath, String root, String key) {
+  static int _deleteCache(String dbPath, String root, List<String> keys) {
     final db = openSqliteDatabase(dbPath);
     try {
-      final rows = db.select('SELECT * FROM cache WHERE key = ?;', [key]);
-      if (rows.isEmpty) return 0;
-      final file = _fileForRow(root, rows.first);
       var size = 0;
-      if (file.existsSync()) {
-        size = file.lengthSync();
-        file.deleteSync();
+      // 分段限制 SQLite 绑定参数数量，避免为未缓存的章节逐个查库。
+      const limit = 500;
+      for (var offset = 0; offset < keys.length; offset += limit) {
+        final batch = keys.sublist(
+          offset,
+          math.min(offset + limit, keys.length),
+        );
+        final params = List.filled(batch.length, '?').join(',');
+        final rows = db.select(
+          'SELECT dir, name FROM cache WHERE key IN ($params);',
+          batch,
+        );
+        if (rows.isEmpty) continue;
+        for (final row in rows) {
+          final file = _fileForRow(root, row);
+          if (file.existsSync()) {
+            size += file.lengthSync();
+            file.deleteSync();
+          }
+        }
+        db.execute('DELETE FROM cache WHERE key IN ($params);', batch);
       }
-      db.execute('DELETE FROM cache WHERE key = ?;', [key]);
       return size;
     } finally {
       db.close();

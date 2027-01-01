@@ -88,6 +88,8 @@ You can return instances of `new Comic({...})`, `new ComicDetails({...})`, or pl
 
 In details, `tags` must be a map grouped by namespace (e.g. `{ author: ["Author Name"], genre: ["Action"] }`), whereas in list items `tags` is a flat array of strings.
 
+Sources can continue to return recommendations in the `recommend` field of `comic.loadInfo(id)`. The details page gives this array priority, including an empty array `[]` indicating no recommendations. To fetch recommendations separately, implement the optional async function `comic.loadRecommendations(id)` and return a `Comic[]` array directly. The details page calls this function on demand only when `recommend` is missing or `null`. A failed request does not block the details page or reading.
+
 ### Chapter Reading Order and Stable ID Contract
 
 The reader determines previous/next chapter navigation, automatic reading transitions, and waterfall continuity based on the chapter order returned by the source; it does not guess sequence from chapter titles. **The ascending/descending toggle in the details page is purely a display preference and never reverses continuous reading flow**. The source must sort chapters into the expected reading order (usually oldest first) in `comic.loadInfo` before returning.

@@ -116,6 +116,49 @@ void main() {
     group(
       'real scoped metadata refresh',
       () {
+        test('追更期间打开详情复用缓存和联网结果，旧目录不改写追更基准', () async {
+          final response = Completer<Res<ComicDetails>>();
+          var calls = 0;
+          final source = _source(
+            sourceKey,
+            loadComicInfo: (id) async {
+              if (++calls == 1) {
+                return Res(_details(sourceKey, id, updateTime: _oldTime));
+              }
+              return response.future;
+            },
+          );
+          ComicSourceManager().add(source);
+          await _withLiveFavorites((manager) async {
+            final item = _tracked(sourceKey, 'overlap');
+            manager.addComic('在读', item, null, _oldSnapshot);
+            await source.loadComicInfoForReading(item.id);
+            final update = updateComic(item, '在读');
+            final preview = Completer<ComicDetails>();
+            final page = refreshComic(
+              item.id,
+              item.type,
+              onCached: preview.complete,
+            );
+            expect(
+              (await preview.future.timeout(
+                const Duration(seconds: 5),
+              )).updateTime,
+              _oldTime,
+            );
+            expect(manager.hasNewUpdate(item.id, item.type), isFalse);
+            expect(
+              manager.getComic('在读', item.id, item.type).name,
+              'Old title',
+            );
+            response.complete(Res(_details(sourceKey, item.id)));
+            expect((await page).details?.updateTime, _newTime);
+            expect((await update).updated, isTrue);
+            expect(manager.hasNewUpdate(item.id, item.type), isTrue);
+            expect(calls, 2, reason: '一次预存、一次追更');
+          });
+        });
+
         test(
           'overlapping consumers fetch once and apply fresh metadata to all memberships',
           () async {

@@ -487,6 +487,16 @@ class MyLogInterceptor extends Interceptor {
 class AppDio with DioMixin {
   AppDio([BaseOptions? options]) : this._(options, RHttpAdapter());
 
+  /// 仅在当前 JS 引擎内复用底层连接，Cookie 和缓存仍走普通请求的拦截器。
+  AppDio.forJs()
+    : this._(
+        BaseOptions(
+          responseType: ResponseType.plain,
+          validateStatus: (status) => true,
+        ),
+        RHttpAdapter(reuseConnections: true),
+      );
+
   AppDio.forImages(BaseOptions options, {required String? imageSource})
     : this._(options, RHttpAdapter(imageSource: imageSource));
 
@@ -557,6 +567,15 @@ class AppDio with DioMixin {
   }
 }
 
+class _ReusableClient {
+  _ReusableClient(this.settingsKey, this.creating);
+
+  final Object settingsKey;
+  Future<rhttp.RhttpClient>? creating;
+  rhttp.RhttpClient? client;
+  int borrowers = 0;
+}
+
 class RHttpAdapter implements HttpClientAdapter {
   RHttpAdapter({
     this.reuseConnections = false,
@@ -567,10 +586,9 @@ class RHttpAdapter implements HttpClientAdapter {
   final String? imageSource;
   final ImageConnectionPool _imagePool;
   final bool reuseConnections;
-  Future<rhttp.RhttpClient>? _clientInitialization;
-  rhttp.RhttpClient? _client;
-  Object? _clientSettingsKey;
-  bool _closed = false;
+  _ReusableClient? _session;
+  final _uploads = <_RHttpResponseStream>{};
+  bool? _closeForce;
 
   Future<rhttp.ClientSettings> get settings async {
     var proxy = await getProxy();
@@ -612,11 +630,18 @@ class RHttpAdapter implements HttpClientAdapter {
 
   @override
   void close({bool force = false}) {
-    _closed = true;
-    _client?.dispose(cancelRunningRequests: force);
-    _client = null;
-    _clientInitialization = null;
-    _clientSettingsKey = null;
+    if (_closeForce != null) return;
+    _closeForce = force;
+    final session = _session;
+    _session = null;
+    if (force) {
+      for (final transfer in _uploads) {
+        unawaited(transfer.cancel());
+      }
+    }
+    if (session != null && session.borrowers == 0) {
+      session.client?.dispose(cancelRunningRequests: force);
+    }
   }
 
   @protected
@@ -634,7 +659,7 @@ class RHttpAdapter implements HttpClientAdapter {
     rhttp.ClientSettings configured,
   ) async {
     if (reuseConnections) {
-      if (_closed) throw StateError('HTTP 会话已关闭');
+      if (_closeForce != null) throw StateError('HTTP 会话已关闭');
       final proxy = configured.proxySettings;
       final dns = configured.dnsSettings;
       final tls = configured.tlsSettings;
@@ -650,32 +675,30 @@ class RHttpAdapter implements HttpClientAdapter {
         verify: tls?.verifyCertificates,
         version: configured.httpVersionPref,
       );
-      if (key != _clientSettingsKey) {
-        _client?.dispose();
-        _client = null;
-        _clientInitialization = null;
-        _clientSettingsKey = key;
-      }
-      final initialization = _clientInitialization ??= createReusableClient(
-        configured,
-      );
-      final rhttp.RhttpClient client;
-      try {
-        client = await initialization;
-      } catch (_) {
-        if (identical(initialization, _clientInitialization)) {
-          _clientInitialization = null;
+      var session = _session;
+      if (session == null || session.settingsKey != key) {
+        final next = _ReusableClient(key, createReusableClient(configured));
+        if (session != null && session.borrowers == 0) {
+          session.client?.dispose();
         }
-        rethrow;
+        session = _session = next;
       }
-      if (_closed) {
-        client.dispose(cancelRunningRequests: true);
-        throw StateError('HTTP 会话已关闭');
-      }
-      final retired = !identical(initialization, _clientInitialization);
-      if (!retired) _client = client;
+      session.borrowers++;
       try {
-        return await client.request(
+        var client = session.client;
+        if (client == null) {
+          try {
+            client = await session.creating!;
+          } catch (_) {
+            if (identical(session, _session)) _session = null;
+            rethrow;
+          }
+          session.client = client;
+          // 初始化结束后不再保留首个请求的 Zone 和取消作用域。
+          session.creating = null;
+          if (_closeForce != null) throw StateError('HTTP 会话已关闭');
+        }
+        final pending = client.request(
           cancelToken: transfer.startNative(options),
           method: rhttp.HttpMethod(options.method),
           url: options.uri.toString(),
@@ -691,9 +714,16 @@ class RHttpAdapter implements HttpClientAdapter {
             ),
           ),
         );
+        // 无请求体时 Rust 已同步取得独立引用。上传会先异步创建数据流，
+        // 在拿到响应头之前不能释放 Dart 侧的客户端引用。
+        if (requestStream == null) return pending;
+        _uploads.add(transfer);
+        return await pending;
       } finally {
-        // 初始化期间设置变化时，迟到的旧客户端仍需释放。
-        if (retired) client.dispose();
+        if (requestStream != null) _uploads.remove(transfer);
+        if (--session.borrowers == 0 && !identical(session, _session)) {
+          session.client?.dispose(cancelRunningRequests: _closeForce == true);
+        }
       }
     }
     return performRequest(
@@ -748,7 +778,7 @@ class RHttpAdapter implements HttpClientAdapter {
     );
     if (transfer.isCancelled ||
         options.cancelToken?.isCancelled == true ||
-        _closed) {
+        _closeForce != null) {
       lease?.release();
       throw DioException.requestCancelled(
         requestOptions: options,

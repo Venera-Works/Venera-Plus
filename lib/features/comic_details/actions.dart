@@ -474,6 +474,8 @@ abstract mixin class ComicPageActions {
 
   ComicDetails get comic;
 
+  bool get showingCachedDetails;
+
   ComicSource? get comicSource =>
       localComic == null ? ComicSource.find(comic.sourceKey) : null;
 
@@ -482,11 +484,35 @@ abstract mixin class ComicPageActions {
   bool isLiking = false;
 
   bool isLiked = false;
+  int likeRevision = 0;
+  int _sourceActionGeneration = 0;
+
+  /// 切换漫画或来源身份时，由页面与详情数据一起重置。
+  void resetSourceActions() {
+    _sourceActionGeneration++;
+    isLiking = false;
+    isLiked = false;
+    likeRevision = 0;
+    _networkFavorites = null;
+    _needsFavoriteSnapshot = false;
+    isFavorite = false;
+    isAddToLocalFav = false;
+  }
 
   Future<void> likeOrUnlike() async {
-    final like = comicSource?.likeOrUnlikeComic;
-    if (isLiking || like == null) return;
+    final source = comicSource;
+    final like = source?.likeOrUnlikeComic;
+    if (isLiking || source == null || like == null) return;
     final pageContext = context;
+    final generation = _sourceActionGeneration;
+    final session = source.readingSession;
+    final comicId = comic.id;
+    bool isCurrent() =>
+        pageContext.mounted &&
+        generation == _sourceActionGeneration &&
+        comic.id == comicId &&
+        identical(comicSource, source) &&
+        source.readingSession == session;
     // 内层路由仍可能是当前页，但外层导航器已经打开阅读器。
     final routes = <ModalRoute<dynamic>>[];
     for (BuildContext? scope = pageContext; scope != null;) {
@@ -495,23 +521,27 @@ abstract mixin class ComicPageActions {
       routes.add(route);
       scope = route.navigator?.context;
     }
-    final comicId = comic.id;
     final wasLiked = isLiked;
     isLiking = true;
     update();
     String? message;
     try {
       final result = await like(comicId, wasLiked);
-      if (!pageContext.mounted) return;
+      if (!isCurrent()) return;
       message = result.errorMessage;
-      if (message == null) isLiked = !wasLiked;
+      if (message == null) {
+        isLiked = !wasLiked;
+        likeRevision++;
+      }
     } catch (error, stack) {
-      if (!pageContext.mounted) return;
+      if (!isCurrent()) return;
       Log.error('Comic like', error, stack);
       message = error.toString();
     } finally {
-      isLiking = false;
-      if (pageContext.mounted) update();
+      if (generation == _sourceActionGeneration) {
+        isLiking = false;
+        if (pageContext.mounted) update();
+      }
     }
     if (message != null &&
         pageContext.mounted &&
@@ -565,46 +595,68 @@ abstract mixin class ComicPageActions {
   }
 
   ComicUpdateSnapshot? _favoriteUpdateSnapshot() {
+    if (showingCachedDetails) return null;
     if (localComic case final local? when local.comicType != ComicType.local) {
       return null;
     }
     return ComicUpdateSnapshot.fromDetails(comic);
   }
 
+  bool _needsFavoriteSnapshot = false;
+
+  // 收藏面板可能在缓存阶段打开，新收录的书要用最新目录建立追更基准。
+  void _saveFavoriteSnapshot() {
+    _needsFavoriteSnapshot = showingCachedDetails;
+    final snapshot = _favoriteUpdateSnapshot();
+    if (snapshot == null) return;
+    final manager = LocalFavoritesManager();
+    manager.saveUpdateState(
+      comic.id,
+      comic.comicType,
+      manager.getUpdateState(comic.id, comic.comicType).observe(snapshot).state,
+    );
+  }
+
+  void resolveFavoriteSnapshot() {
+    if (!_needsFavoriteSnapshot) return;
+    _needsFavoriteSnapshot = false;
+    if (isFavorite ||
+        LocalFavoritesManager().isExist(comic.id, comic.comicType)) {
+      _saveFavoriteSnapshot();
+    }
+  }
+
   void openFavPanel() {
     final pageContext = context;
     final state = networkFavorites;
+    final generation = _sourceActionGeneration;
+    final allowNetwork = localComic == null;
     final updateSnapshot = _favoriteUpdateSnapshot();
     final item = _toFavoriteItem();
     ComicFavoritePanel panel(ScrollController? controller) =>
         ComicFavoritePanel(
           scrollController: controller,
-          cid: comic.id,
-          type: comic.comicType,
-          allowNetwork: localComic == null,
-          isFavorite: isFavorite,
+          cid: state.cid,
+          type: state.type,
+          allowNetwork: allowNetwork,
+          isFavorite: state.isFavorite,
           networkState: state,
           onFavorite: (local, network) {
-            if (!pageContext.mounted) return;
+            if (!pageContext.mounted || generation != _sourceActionGeneration) {
+              return;
+            }
             if (network != null) {
-              if (!state.isCurrent || !identical(networkFavorites, state)) {
+              if (!state.isCurrent || !identical(_networkFavorites, state)) {
                 return;
               }
               isFavorite = network;
-              if (network && updateSnapshot != null) {
-                final manager = LocalFavoritesManager();
-                manager.saveUpdateState(
-                  comic.id,
-                  comic.comicType,
-                  manager
-                      .getUpdateState(comic.id, comic.comicType)
-                      .observe(updateSnapshot)
-                      .state,
-                );
-              }
+              if (network) _saveFavoriteSnapshot();
             }
             if (local != null) {
               isAddToLocalFav = local;
+              if (local && allowNetwork && updateSnapshot == null) {
+                _saveFavoriteSnapshot();
+              }
             }
             update();
           },
@@ -685,6 +737,7 @@ abstract mixin class ComicPageActions {
       _favoriteUpdateSnapshot(),
     );
     isAddToLocalFav = true;
+    if (showingCachedDetails) _needsFavoriteSnapshot = true;
     update();
     App.rootContext.showMessage(
       message: "Added to @folder".tlParams({"folder": folder}),
@@ -711,6 +764,8 @@ abstract mixin class ComicPageActions {
       openLocalComicReader(local, chapter: ep, page: page, group: group);
       return;
     }
+    // 路由构建前可能收到后台刷新的新目录，阅读定位以点击时的目录为准。
+    final comic = this.comic;
     final currentHistory =
         HistoryManager().find(comic.id, comic.comicType) ??
         History.fromModel(model: comic, ep: 0, page: 0);

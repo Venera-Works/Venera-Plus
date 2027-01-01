@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
+import 'package:uuid/uuid.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
@@ -100,6 +101,9 @@ class ComicSource {
   /// Load comic info.
   final LoadComicFunc? loadComicInfo;
 
+  /// 详情未提供 recommend 数组时按需加载推荐。
+  final LoadRecommendationsFunc? loadRecommendations;
+
   final ComicThumbnailLoader? loadComicThumbnail;
 
   /// 加载章节图片，成功结果至少包含一张图片。
@@ -126,8 +130,16 @@ class ComicSource {
 
   Object get loginToken => _session.loginToken;
 
+  static const readingCachePartitionKey = '_veneraReadingCachePartition';
+
   void setAccount(Object? account) {
     data['account'] = account;
+    // Cookie 和 WebView 登录共用同一标记，随本次登录一起保存独立的缓存分区。
+    if (account == 'ok') {
+      data[readingCachePartitionKey] = const Uuid().v4();
+    } else {
+      data.remove(readingCachePartitionKey);
+    }
     _session.loginToken = Object();
   }
 
@@ -390,6 +402,7 @@ class ComicSource {
     Map<String, dynamic>? initialData,
     this.updateReadProgressFunc,
     this.replyCommentFunc,
+    this.loadRecommendations,
   }) : loadComicPages = loadComicPages == null
            ? null
            : ((id, chapter) async {

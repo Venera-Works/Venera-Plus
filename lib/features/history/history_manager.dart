@@ -1245,7 +1245,8 @@ class HistoryManager with ChangeNotifier {
     final pending = _pendingReadingProgress[key];
     if (current == null) {
       if (queued == null && pending == null) {
-        updateCache();
+        _cachedHistoryKeys?.remove(key);
+        cachedHistories.remove(key);
         return null;
       }
       final live = History._copy(pending ?? queued!);

@@ -591,6 +591,7 @@ class ComicSourceParser {
       _parseArchiveDownloader(),
       updateReadProgressFunc: _parseUpdateReadProgressFunc(),
       replyCommentFunc: _parseReplyCommentFunc(),
+      loadRecommendations: _parseLoadRecommendationsFunc(),
       scriptDigest: digest,
       initialData: initialData,
     );
@@ -1205,6 +1206,24 @@ class ComicSourceParser {
         res = normalizeComicSourceComicDetails(res, _key!, id);
         if (res == null) throw "Invalid data";
         return Res(ComicDetails.fromJson(res));
+      } catch (e, s) {
+        Log.error("Network", "$e\n$s");
+        return Res.error(e.toString());
+      }
+    };
+  }
+
+  LoadRecommendationsFunc? _parseLoadRecommendationsFunc() {
+    final path = _propertyPath('comic.loadRecommendations');
+    if (JsEngine().runCode("typeof $path") != 'function') return null;
+    return (id) async {
+      try {
+        final result = await JsEngine().runReadCode("""
+          ComicSource.sources.$_key.comic.loadRecommendations(${jsonEncode(id)})
+        """);
+        final comics = normalizeComicSourceComicList(result, _key!);
+        if (comics == null) throw "Invalid data";
+        return Res(comics);
       } catch (e, s) {
         Log.error("Network", "$e\n$s");
         return Res.error(e.toString());

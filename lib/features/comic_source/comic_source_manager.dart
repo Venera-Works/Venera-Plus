@@ -21,6 +21,7 @@ import 'js_bridge.dart';
 import 'models.dart';
 import 'normalization.dart';
 import 'parser.dart';
+import 'reading_cache.dart';
 import 'source.dart';
 import 'source_files.dart';
 import 'source_repositories.dart';
@@ -1578,7 +1579,10 @@ class ComicSourceManager with ChangeNotifier, Init {
     if (comicSource?.loadComicInfo == null) {
       return null;
     }
-    final comicInfo = await comicSource!.loadComicInfo!(cid);
+    final comicInfo = await comicSource!.loadComicInfoForReading(
+      cid,
+      refresh: true,
+    );
     return comicInfo.data.cover;
   }
 

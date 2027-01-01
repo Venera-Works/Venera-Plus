@@ -56,21 +56,30 @@ class HistoryImageProvider
 
     checkCurrent();
     var url = history.cover;
+    String? thumbnailCid = history.id;
     if (!_isThumbnailKey(url)) {
       final cover = local.findIndexedCover(history.id, history.type);
       if (cover != null) return cover.load(chunkEvents, checkStop);
-      var comicSource =
+      final comicSource =
           history.type.comicSource ?? (throw "Comic source not found.");
-      var comic = await comicSource.loadComicInfo!(history.id);
+      final comic = await comicSource.loadComicInfoForReading(
+        history.id,
+        refresh: true,
+      );
       checkCurrent();
       url = comic.data.cover;
-      history.cover = url;
-      HistoryManager().addHistory(history);
+      if (comicSource.filePath.isNotEmpty && url.startsWith('cover.')) {
+        // 详情仍返回占位键时只走源的缩略图配置，不再反查同一份详情。
+        thumbnailCid = null;
+      } else {
+        history.cover = url;
+        HistoryManager().addHistory(history);
+      }
     }
     await for (var progress in ImageDownloader.loadThumbnail(
       url,
       history.type.sourceKey,
-      history.id,
+      thumbnailCid,
       BaseImageProvider.cancelSignalOf(checkStop),
     )) {
       checkCurrent();

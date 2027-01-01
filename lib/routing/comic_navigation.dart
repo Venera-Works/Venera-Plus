@@ -57,14 +57,16 @@ Future<void> openComic(
 }) async {
   final type = _comicType(comic);
   final source = read ? ComicSource.find(comic.sourceKey) : null;
+  final fromList =
+      comic is! LocalComic && comic is! History && comic is! FavoriteItem;
   Widget details(BuildContext _) => ComicPage(
     id: comic.id,
     sourceKey: comic.sourceKey,
     comicType: type,
     cover: comic is LocalComic ? null : comic.cover,
     loadingCover: comicTileImageProvider(comic),
-    preferListCover:
-        comic is! LocalComic && comic is! History && comic is! FavoriteItem,
+    preferListCover: fromList,
+    listPreview: fromList ? comic : null,
     title: comic.title,
     heroID: heroID,
   );
