@@ -8,52 +8,92 @@ import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
+
+/// Ordinary cards follow the reading preference; explicit Details actions keep
+/// using [openComic] with read: false.
+Future<void> openComicFromEntry(
+  BuildContext context,
+  Comic comic, {
+  bool read = false,
+  int? heroID,
+}) {
+  final direct = appdata.settings['directOpenComic'] == true;
+  if (direct) {
+    final local = LocalManager().find(comic.id, _comicType(comic));
+    if (local != null && _completeLocalCopy(local)) {
+      local.read();
+      return Future.value();
+    }
+  }
+  return openComic(
+    context,
+    comic,
+    read: read || direct,
+    heroID: heroID,
+    fallbackToDetails: direct,
+  );
+}
+
+bool _completeLocalCopy(LocalComic local) {
+  final chapters = local.chapters;
+  if (local.isIncomplete || chapters?.isPending == true) return false;
+  if (local.comicType == ComicType.local) return true;
+  if (chapters == null) return local.hasReadableChapter(null);
+  final available =
+      local.cloudOriginal?.chapters.keys.toSet() ??
+      local.downloadedChapters.toSet();
+  return chapters.ids.isNotEmpty && chapters.ids.every(available.contains);
+}
 
 Future<void> openComic(
   BuildContext context,
   Comic comic, {
   required bool read,
   int? heroID,
+  bool fallbackToDetails = false,
 }) async {
-  final type = switch (comic) {
-    FavoriteItem() => comic.type,
-    History() => comic.type,
-    LocalComic() => comic.comicType,
-    _ => ComicType.fromKey(comic.sourceKey),
-  };
-  if (read) {
-    final source = ComicSource.find(comic.sourceKey);
-    if (comic is LocalComic || source == null) {
-      final local = LocalManager().find(comic.id, type);
-      if (local != null) {
-        if (source == null || local.cloudOriginal != null) {
-          await openLocalComicReader(local);
-        } else {
-          local.read();
-        }
-        return;
+  final type = _comicType(comic);
+  final source = read ? ComicSource.find(comic.sourceKey) : null;
+  Widget details(BuildContext _) => ComicPage(
+    id: comic.id,
+    sourceKey: comic.sourceKey,
+    comicType: type,
+    cover: comic is LocalComic ? null : comic.cover,
+    loadingCover: comicTileImageProvider(comic),
+    preferListCover:
+        comic is! LocalComic && comic is! History && comic is! FavoriteItem,
+    title: comic.title,
+    heroID: heroID,
+  );
+  if (read && (comic is LocalComic || source == null)) {
+    final local = LocalManager().find(comic.id, type);
+    if (local != null) {
+      if (source == null || local.cloudOriginal != null) {
+        await openLocalComicReader(local);
+      } else {
+        local.read();
       }
+      return;
     }
-    await context.to(
-      () => ReaderWithLoading(id: comic.id, sourceKey: comic.sourceKey),
+  }
+  final supported =
+      !fallbackToDetails ||
+      (source?.loadComicInfo != null && source?.loadComicPages != null);
+  if (read && supported) {
+    final navigator = fallbackToDetails ? App.rootContext : context;
+    await navigator.to(
+      () => ReaderWithLoading(
+        id: comic.id,
+        sourceKey: comic.sourceKey,
+        detailsBuilder: fallbackToDetails ? details : null,
+      ),
       animationsDisabled: readerMotionPreference(comic.id, comic.sourceKey),
     );
   } else {
-    await context.to(
-      () => ComicPage(
-        id: comic.id,
-        sourceKey: comic.sourceKey,
-        comicType: type,
-        cover: comic is LocalComic ? null : comic.cover,
-        loadingCover: comicTileImageProvider(comic),
-        preferListCover:
-            comic is! LocalComic && comic is! History && comic is! FavoriteItem,
-        title: comic.title,
-        heroID: heroID,
-      ),
-    );
+    await context.to(() => details(context));
   }
 }
 
@@ -114,3 +154,10 @@ Future<void> openLocalComicReader(
     animationsDisabled: readerMotionPreference(comic.id, comic.sourceKey),
   );
 }
+
+ComicType _comicType(Comic comic) => switch (comic) {
+  FavoriteItem() => comic.type,
+  History() => comic.type,
+  LocalComic() => comic.comicType,
+  _ => ComicType.fromKey(comic.sourceKey),
+};

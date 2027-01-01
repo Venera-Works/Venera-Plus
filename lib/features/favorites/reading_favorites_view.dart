@@ -300,7 +300,7 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
 
   void _onComicTap(Comic c, int heroID) {
     final item = c as FavoriteItem;
-    openComic(
+    openComicFromEntry(
       App.mainNavigatorKey?.currentContext ?? context,
       item,
       read: _readOnTap(item),
@@ -309,8 +309,9 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
   }
 
   bool _readOnTap(FavoriteItem item) =>
-      item.type != ComicType.local &&
-      appdata.settings['onClickFavorite'] != 'viewDetail';
+      appdata.settings['directOpenComic'] == true ||
+      (item.type != ComicType.local &&
+          appdata.settings['onClickFavorite'] != 'viewDetail');
 
   List<MenuEntry> _buildMenu(Comic c) {
     final item = c as FavoriteItem;

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -11,10 +13,12 @@ import 'package:venera_plus/features/image_favorites/image_favorites_gallery_pag
 import 'package:venera_plus/features/image_favorites/image_favorites_photo_view.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
+import 'package:venera_plus/routing/comic_navigation.dart';
 
 class ImageFavoritesItem extends StatefulWidget {
   const ImageFavoritesItem({
@@ -37,6 +41,18 @@ class ImageFavoritesItem extends StatefulWidget {
 }
 
 class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
+  Comic _comic(ImageFavoritesComic comic) => Comic(
+    comic.title,
+    '',
+    comic.id,
+    comic.subTitle,
+    comic.tags,
+    '',
+    comic.sourceKey,
+    comic.maxPage,
+    null,
+  );
+
   void goComicInfo(ImageFavoritesComic comic) {
     if (comic.sourceKey == 'local') {
       App.rootContext.to(() => ImageFavoritesGalleryPage(comic: comic));
@@ -161,8 +177,18 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
               widget.addSelected(ele);
             }
           } else {
-            // 单击跳转漫画详情
-            goComicInfo(widget.imageFavoritesComic);
+            final comic = widget.imageFavoritesComic;
+            if (comic.sourceKey == 'local' ||
+                appdata.settings['directOpenComic'] != true) {
+              goComicInfo(comic);
+            } else {
+              unawaited(
+                openComicFromEntry(
+                  App.mainNavigatorKey?.currentContext ?? context,
+                  _comic(comic),
+                ),
+              );
+            }
           }
         },
         child: Column(

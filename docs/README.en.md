@@ -20,7 +20,7 @@ This is the English index for `docs/`. Except for research notes under `experime
 
 ## Settings Pages
 
-The main navigation bar has four top-level tabs: **Home**, **Library**, **Explore**, and **Settings**. Inside **Settings**, all 12 pages are organized into four groups:
+By default, the main navigation shows **Home**, **Library**, **Explore**, and **Settings**. Under **Settings → Appearance**, you can hide unused entries, move **Settings** to the bottom left, or add **Reading Records** to the main navigation. The 12 settings pages are organized into four groups.
 
 | Group | Pages | What You Configure Here |
 |---|---|---|
@@ -28,6 +28,10 @@ The main navigation bar has four top-level tabs: **Home**, **Library**, **Explor
 | **Content** | Library · Explore · Sources | Quick-favorite target and history retention; explore layout, search sources, and keyword filters; website extensions and cloud comic libraries |
 | **Data** | Sync · Storage · Reading statistics | Cloud accounts, app-data sync, comic archive backup, Bangumi connection, and local `.venera` import/export; local comic directory, download options, and cache cleanup; reading time and rankings |
 | **System** | Network · Advanced · About | Proxy and custom DNS, runtime logs, debug switches, source reload, update checks, release channels and download channels |
+
+The global **Tap comics to read directly** switch under **Settings → Reader** is off by default. Turn it on to resume reading from a comic card, using a fully downloaded local copy when available. This overrides **Settings → Library → Favorite tap action** until you turn the switch off.
+
+Enable **E-Ink display** under **Settings → Reader** for a grayscale interface and fewer animations in navigation, dialogs, and the reader toolbar. Comic images retain their original colors. Page flashes apply only in gallery modes.
 
 Under **Settings → About**, **Check for updates on startup** is on by default. Upgrades preserve your saved preference. Choose an update channel (Stable or Beta) and a download channel (GitHub by default, or Gitee) independently. Startup and manual checks, release notes and downloads all use the selected download channel. If the mirror is behind or unavailable, switch channels and check again. The app asks before downloading or installing updates.
 

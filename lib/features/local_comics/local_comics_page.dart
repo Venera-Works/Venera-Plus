@@ -764,7 +764,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                       }
                     });
                   } else {
-                    openComic(
+                    openComicFromEntry(
                       context,
                       c,
                       read: c.cloudOriginal?.isIncomplete == true,

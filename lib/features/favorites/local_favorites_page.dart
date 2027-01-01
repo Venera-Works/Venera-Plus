@@ -1385,8 +1385,9 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                       if (current.isNotEmpty) action(current.first);
                     };
                 final readOnTap =
-                    group.type != ComicType.local &&
-                    appdata.settings['onClickFavorite'] != 'viewDetail';
+                    appdata.settings['directOpenComic'] == true ||
+                    (group.type != ComicType.local &&
+                        appdata.settings['onClickFavorite'] != 'viewDetail');
                 return [
                   if (!isAllFolder)
                     MenuEntry(
@@ -1437,7 +1438,8 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                 if (multiSelectMode) {
                   _toggleSelection(group);
                 } else {
-                  _openComic(
+                  openComicFromEntry(
+                    App.mainNavigatorKey?.currentContext ?? context,
                     group,
                     read:
                         group.type != ComicType.local &&
@@ -1446,10 +1448,14 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                   );
                 }
               },
-              onLongPressed: (c, heroID) {
-                final group = currentTile(_keyOf(c as FavoriteItem));
-                if (group != null) _selectRange(group);
-              },
+              onLongPressed:
+                  !multiSelectMode &&
+                      appdata.settings['directOpenComic'] == true
+                  ? null
+                  : (c, heroID) {
+                      final group = currentTile(_keyOf(c as FavoriteItem));
+                      if (group != null) _selectRange(group);
+                    },
             ),
         ],
       ],
