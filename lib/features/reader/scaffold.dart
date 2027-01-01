@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'comic_image.dart';
 import 'enhancement_panel.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:battery_plus/battery_plus.dart';
@@ -52,6 +53,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     with ReaderOrientationState {
   bool _isOpen = false;
   bool _showEnhancement = false;
+  EnhancementSlot? _initialEnhancement;
   final _topBarFocus = FocusNode(canRequestFocus: false);
   final _bottomBarFocus = FocusNode(canRequestFocus: false);
   final _imageSelectionPause = Object();
@@ -145,7 +147,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     if (_isOpen && (_topBarFocus.hasFocus || _bottomBarFocus.hasFocus)) {
       context.reader.focusNode.requestFocus();
     }
-    context.reader.setupHint.value = false;
+    context.reader.dismissEnhancementHint();
     setState(() {
       _isOpen = !_isOpen;
       if (!_isOpen) {
@@ -302,33 +304,36 @@ class ReaderScaffoldState extends State<ReaderScaffold>
             left: padding.left + 12,
             right: padding.right + 12,
             bottom: padding.bottom + 16,
-            child: ValueListenableBuilder<bool>(
-              valueListenable: context.reader.setupHint,
-              builder: (context, show, _) {
-                if (!show) return const SizedBox.shrink();
+            child: ValueListenableBuilder(
+              valueListenable: context.reader.enhancementHint,
+              builder: (context, hint, _) {
+                if (hint == null) return const SizedBox.shrink();
                 return Center(
                   child: Material(
                     elevation: 4,
                     borderRadius: BorderRadius.circular(16),
-                    child: Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        TextButton.icon(
-                          icon: const Icon(Icons.auto_fix_high_outlined),
-                          label: Text(
-                            'AI tools not configured. Tap to set up.'.tl,
+                        Flexible(
+                          child: TextButton.icon(
+                            icon: const Icon(Icons.auto_fix_high_outlined),
+                            label: Text(
+                              hint.text,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onPressed: () {
+                              _initialEnhancement = hint.slot;
+                              openOrClose();
+                              setState(() => _showEnhancement = true);
+                            },
                           ),
-                          onPressed: () {
-                            context.reader.setupHint.value = false;
-                            openOrClose();
-                            setState(() => _showEnhancement = true);
-                          },
                         ),
                         IconButton(
                           tooltip: 'Close'.tl,
                           icon: const Icon(Icons.close),
-                          onPressed: () =>
-                              context.reader.setupHint.value = false,
+                          onPressed: context.reader.dismissEnhancementHint,
                         ),
                       ],
                     ),
@@ -369,6 +374,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                 child: SingleChildScrollView(
                   child: EnhancementPanel(
                     changes: context.reader.enhancementPageChanges,
+                    initialSelection: _initialEnhancement,
                   ),
                 ),
               ),
@@ -733,7 +739,9 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   void _endComparison() {
+    _initialEnhancement = null;
     for (final page in context.reader.visibleEnhancements.values) {
+      page.holdOriginal(false);
       if (page.comparing) page.compareAt(null);
     }
   }
@@ -1160,6 +1168,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           if (key.startsWith('sr') ||
               scopeChanged ||
               key == 'deviceSpecificSettings') {
+            _endComparison();
             _showEnhancement = false;
             update();
           }

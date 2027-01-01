@@ -1,7 +1,15 @@
-import 'dart:io';
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
 import 'package:path/path.dart' as p;
+import 'package:venera_plus/components/message.dart';
+import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/file_system.dart'
+    show bytesToReadableString;
+import 'package:venera_plus/foundation/image_enhancement/managed_install.dart';
+import 'package:venera_plus/foundation/image_enhancement/model_archive.dart';
 import 'package:venera_plus/foundation/log.dart';
 
 import 'package:dio/dio.dart' show CancelToken;
@@ -14,217 +22,441 @@ import 'package:venera_plus/foundation/image_enhancement/models.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
-import 'setting_components.dart';
+String get _selected => appdata.settings['srEngine'] as String;
+String _name(String engine) => engine == 'waifu2x' ? 'waifu2x' : 'Real-CUGAN';
+int _size(String engine) => engine == 'waifu2x'
+    ? ModelArchive.windowsLength
+    : ModelArchive.realcuganLength;
 
-/// The reader and settings observe the same user-initiated transfer.
+typedef _Selection = ({String engine, String exe, String models});
+_Selection _selection(String engine) => (
+  engine: _selected,
+  exe: appdata.settings[EnhancementModels.executableKey(engine)] as String,
+  models: appdata.settings[EnhancementModels.modelsKey(engine)] as String,
+);
+
+ManagedInstall? _managed(String engine, _Selection selection) =>
+    selection.exe.isEmpty
+    ? null
+    : ManagedInstall.open(
+        EnhancementModels.local.root,
+        File(selection.exe),
+        engine,
+      );
+
+/// 只回滚本次仍在生效的改动，不覆盖等待保存时用户做出的其他选择。
+Future<void> _saveSettings(
+  Map<String, String> updates, {
+  bool sync = false,
+}) async {
+  final previous = {for (final key in updates.keys) key: appdata.settings[key]};
+  for (final entry in updates.entries) {
+    if (entry.value != previous[entry.key]) {
+      appdata.settings[entry.key] = entry.value;
+    }
+  }
+  final expected = appdata.dataWriteGeneration + 1;
+  try {
+    await appdata.saveData(sync);
+  } catch (error, stack) {
+    // 主文件和同步投影分别写入。主文件已提交时保留本机选择。
+    try {
+      final primary = File(p.join(App.dataPath, 'appdata.json'));
+      final data = jsonDecode(primary.readAsStringSync())['settings'];
+      if (data is Map &&
+          updates.entries.every((e) {
+            final value = data.containsKey(e.key)
+                ? data[e.key]
+                : (e.key == 'srEngine' ? 'waifu2x' : '');
+            return value == e.value;
+          })) {
+        Log.error('AI settings projection', error, stack);
+        return;
+      }
+    } catch (_) {
+      // 无法读取主文件时不视为已提交。
+    }
+    for (final entry in updates.entries) {
+      if (appdata.settings[entry.key] == entry.value &&
+          previous[entry.key] != entry.value) {
+        appdata.settings[entry.key] = previous[entry.key];
+      }
+    }
+    if (appdata.dataWriteGeneration != expected) {
+      try {
+        await appdata.saveData(false);
+      } catch (repairError, repairStack) {
+        Log.error('AI settings rollback', repairError, repairStack);
+      }
+    }
+    rethrow;
+  }
+}
+
+final _transfer = _SetupTransfer();
+
+/// 阅读器和设置页共享同一个用户主动发起的操作，关闭面板不影响传输。
+class _SetupTransfer extends ChangeNotifier {
+  String? engine;
+  CancelToken? token;
+  int received = 0;
+  int speed = 0;
+  ({String engine, String message})? failure;
+  bool get busy => engine != null;
+
+  Future<void> install(
+    BuildContext context,
+    String target,
+    ComicPreset preset,
+    String? family, {
+    Future<File> Function(CancelToken)? completion,
+  }) async {
+    if (busy) return;
+    final before = _selection(target);
+    final old = _managed(target, before);
+    if (before.models.isNotEmpty || (before.exe.isNotEmpty && old == null)) {
+      var confirmed = false;
+      await showConfirmDialog(
+        context: context,
+        title: 'Replace manual paths?'.tl,
+        content:
+            'Use the official package instead? Your local files will be kept.'
+                .tl,
+        onConfirm: () => confirmed = true,
+      );
+      if (!confirmed ||
+          !context.mounted ||
+          busy ||
+          before != _selection(target)) {
+        return;
+      }
+    }
+    final cancellation = CancelToken();
+    engine = target;
+    token = cancellation;
+    received = speed = 0;
+    failure = null;
+    notifyListeners();
+    void guard() {
+      if (_selection(target) != before && !cancellation.isCancelled) {
+        cancellation.cancel();
+      }
+    }
+
+    appdata.settings.addListener(guard);
+    final watch = Stopwatch()..start();
+    var last = 0;
+    void progress(int bytes) {
+      final now = watch.elapsedMilliseconds;
+      if (now - last < 250 && bytes != _size(target)) return;
+      speed = (bytes - received) * 1000 ~/ (now - last).clamp(1, now + 1);
+      received = bytes;
+      last = now;
+      notifyListeners();
+    }
+
+    File? published;
+    var saved = false;
+    try {
+      if (target == 'realcugan' && family != null) {
+        modelWeight(target, family, preset);
+      }
+      final exe = await (completion != null
+          ? completion(cancellation)
+          : EnhancementModels.local.install(
+              target,
+              cancellation,
+              progress: progress,
+            ));
+      published = exe;
+      if (cancellation.isCancelled || _selection(target) != before) return;
+      appdata.settings.removeListener(guard);
+      token = null;
+      notifyListeners();
+      await _saveSettings({
+        EnhancementModels.executableKey(target): exe.path,
+        EnhancementModels.modelsKey(target): '',
+        'srEngine': target,
+      });
+      saved = true;
+      if (before.models.isEmpty && old != null) await old.remove();
+    } catch (error, stack) {
+      if (!cancellation.isCancelled) {
+        Log.error('AI tool setup', error, stack);
+        failure = (
+          engine: target,
+          message: switch (error) {
+            FormatException() => 'Package verification failed. Please retry.',
+            EnhancementIssue.preset || EnhancementIssue.family =>
+              'This model family does not support this preset',
+            _ when published != null => 'Could not save AI tool settings.',
+            _ =>
+              'Could not set up the selected AI tool. Check your connection and storage, then retry.',
+          },
+        );
+      }
+    } finally {
+      appdata.settings.removeListener(guard);
+      if (!saved && published != null && completion == null) {
+        await ManagedInstall.open(
+          EnhancementModels.local.root,
+          published,
+          target,
+        )?.remove();
+      }
+      engine = null;
+      token = null;
+      notifyListeners();
+    }
+  }
+
+  Future<void> change(
+    BuildContext context,
+    String target, {
+    bool remove = false,
+  }) async {
+    if (busy) return;
+    final before = _selection(target);
+    final old = before.models.isEmpty ? _managed(target, before) : null;
+    final params = {'engine': _name(target)};
+    if (remove) {
+      var confirmed = false;
+      await showConfirmDialog(
+        context: context,
+        title: old != null
+            ? 'Uninstall @engine?'.tlParams(params)
+            : 'Disconnect @engine?'.tlParams(params),
+        content: old != null
+            ? 'Only verified app-installed files will be removed. Files referenced by a backup will be kept until it expires.'
+                  .tl
+            : 'Your local files will be kept.'.tl,
+        onConfirm: () => confirmed = true,
+      );
+      if (!confirmed ||
+          !context.mounted ||
+          busy ||
+          _selection(target) != before) {
+        return;
+      }
+    }
+    engine = target;
+    failure = null;
+    notifyListeners();
+    try {
+      await _saveSettings({
+        if (remove) ...{
+          EnhancementModels.executableKey(target): '',
+          EnhancementModels.modelsKey(target): '',
+        } else
+          'srEngine': target,
+      });
+      if (remove && old != null && !await old.remove() && context.mounted) {
+        context.showMessage(
+          message: 'Files still in use or referenced by a backup were kept.'.tl,
+        );
+      }
+    } catch (error, stack) {
+      Log.error('AI tool settings', error, stack);
+      if (context.mounted) {
+        context.showMessage(message: 'Could not save AI tool settings.'.tl);
+      }
+    } finally {
+      engine = null;
+      notifyListeners();
+    }
+  }
+}
+
+class _Progress extends StatelessWidget {
+  const _Progress(this.engine);
+  final String engine;
+
+  @override
+  Widget build(BuildContext context) {
+    final token = _transfer.token;
+    if (token == null) return const LinearProgressIndicator();
+    final fraction = _transfer.received / _size(engine);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        LinearProgressIndicator(value: fraction),
+        Text(
+          fraction == 1
+              ? 'Verifying package…'.tl
+              : '${(fraction * 100).toStringAsFixed(1)}% · ${bytesToReadableString(_transfer.speed)}/s',
+        ),
+        TextButton.icon(
+          onPressed: () => token.cancel(),
+          icon: const Icon(Icons.cancel_outlined),
+          label: Text('Cancel download'.tl),
+        ),
+      ],
+    );
+  }
+}
+
 class WaifuSetup extends StatelessWidget {
-  const WaifuSetup({super.key}) : _completion = null;
+  const WaifuSetup({
+    super.key,
+    this.preset = ComicPreset.mangaLine,
+    this.family,
+  }) : _completion = null;
   @visibleForTesting
   const WaifuSetup.withCompletion(
     Future<File> Function(CancelToken) completion, {
     super.key,
-  }) : _completion = completion;
+  }) : _completion = completion,
+       preset = ComicPreset.mangaLine,
+       family = null;
   final Future<File> Function(CancelToken)? _completion;
-  static final _active = ValueNotifier<CancelToken?>(null);
-  static String get _engine => appdata.settings['srEngine'] as String;
-  static String get _key => EnhancementModels.executableKey(_engine);
-  static bool get _available {
-    final engine = _engine;
-    return modelFamilies.containsKey(engine) &&
-        appdata.settings[_key] == '' &&
-        appdata.settings[EnhancementModels.modelsKey(engine)] == '';
-  }
+  final ComicPreset preset;
+  final String? family;
 
-  static bool? _committed(String path, String engine) {
-    try {
-      final primary = File(p.join(App.dataPath, 'appdata.json'));
-      if (!primary.existsSync()) return false;
-      final data = jsonDecode(primary.readAsStringSync());
-      return data['settings'][EnhancementModels.executableKey(engine)] == path;
-    } catch (_) {
-      // An unreadable primary is not evidence that the install is unreferenced.
-      return null;
-    }
-  }
-
-  static bool _referencesDirectory(Directory parent, dynamic settings) {
-    for (final engine in modelFamilies.keys) {
-      for (final key in [
-        EnhancementModels.executableKey(engine),
-        EnhancementModels.modelsKey(engine),
-      ]) {
-        final path = settings[key];
-        if (path == null || path == '') continue;
-        if (path is! String ||
-            p.equals(path, parent.path) ||
-            p.isWithin(parent.path, path)) {
-          return true;
+  @override
+  Widget build(BuildContext context) {
+    if (!ExternalCliImageEnhancer.supported) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: Listenable.merge([appdata.settings, _transfer]),
+      builder: (context, _) {
+        final target = _selected;
+        final selection = _selection(target);
+        final other = target == 'waifu2x' ? 'realcugan' : 'waifu2x';
+        final active = _transfer.engine;
+        if (active != null) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [Text(_name(active)), _Progress(active)],
+          );
         }
-      }
-    }
-    return false;
-  }
-
-  static void _discardUnselected(File exe, int generation, String engine) {
-    final parent = exe.parent;
-    final root = EnhancementModels.local.root;
-    final programName = '$engine-ncnn-vulkan.exe';
-    if (p.basename(exe.path) != programName ||
-        !p.equals(parent.parent.path, root.path) ||
-        !RegExp(
-          '^' + RegExp.escape(engine) + r'-[0-9]+-[a-zA-Z0-9_]+$',
-        ).hasMatch(p.basename(parent.path)) ||
-        generation != appdata.dataWriteGeneration ||
-        _referencesDirectory(parent, appdata.settings)) {
-      return;
-    }
-    try {
-      // Check the durable tool and model paths too. A queued save that was
-      // corrected may have left its previous snapshot in the backup.
-      for (final name in ['appdata.json', 'appdata.json.bak']) {
-        final file = File(p.join(App.dataPath, name));
-        if (FileSystemEntity.typeSync(file.path, followLinks: false) ==
-            FileSystemEntityType.notFound) {
-          continue;
-        }
-        final data = jsonDecode(file.readAsStringSync());
-        if (data is! Map ||
-            data['settings'] is! Map ||
-            _referencesDirectory(parent, data['settings'])) {
-          return;
-        }
-      }
-      if (FileSystemEntity.typeSync(parent.path, followLinks: false) ==
-          FileSystemEntityType.directory) {
-        parent.deleteSync(recursive: true);
-      }
-    } catch (error, stack) {
-      Log.error('Unselected waifu2x installation', error, stack);
-    }
-  }
-
-  Future<void> _install(BuildContext context) async {
-    if (!_available || _active.value != null) return;
-    final engine = _engine;
-    final token = CancelToken();
-    _active.value = token;
-    void guardSelection() {
-      if (!_available && !token.isCancelled) token.cancel();
-    }
-
-    appdata.settings.addListener(guardSelection);
-    File? published;
-    final startedAt = appdata.dataWriteGeneration;
-    int? beforeActivation;
-    try {
-      final exe =
-          await (_completion ??
-              (engine == 'realcugan'
-                  ? EnhancementModels.local.installRealcugan
-                  : EnhancementModels.local.installWaifu2x))(token);
-      published = exe;
-      if (!_available || token.isCancelled) {
-        if (_completion == null) _discardUnselected(exe, startedAt, engine);
-        return;
-      }
-      appdata.settings.removeListener(guardSelection);
-      // The adjacent models-cunet is auto-detected. A single local setting
-      // change activates both files together and invalidates open readers.
-      beforeActivation = appdata.dataWriteGeneration;
-      appdata.settings[_key] = exe.path;
-      await appdata.saveData(false);
-    } catch (error, stack) {
-      if (published != null) {
-        if (_committed(published.path, engine) == true) {
-          // saveData writes primary and projection independently. A failed
-          // projection cannot roll back a durable device-local activation.
-          Log.error('waifu2x settings projection', error, stack);
-          return;
-        }
-        if (appdata.settings[_key] == published.path) {
-          appdata.settings[_key] = '';
-        }
-        // A second snapshot may already contain the tentative path. Queue
-        // the latest live settings behind it, including any manual changes.
-        final expected = beforeActivation == null ? null : beforeActivation + 1;
-        if (appdata.dataWriteGeneration != expected) {
-          final correction = appdata.dataWriteGeneration + 1;
-          try {
-            await appdata.saveData(false);
-            if (_committed(published.path, engine) == false &&
-                _completion == null) {
-              _discardUnselected(published, correction, engine);
-            }
-          } catch (repairError, repairStack) {
-            Log.error('waifu2x rollback save', repairError, repairStack);
-          }
-        } else if (_completion == null && expected != null) {
-          _discardUnselected(published, expected, engine);
-        }
-      }
-      if (!token.isCancelled && context.mounted) {
-        context.showMessage(
-          message: error is FormatException
-              ? 'Package verification failed. Please retry.'.tl
-              : 'Could not set up the selected AI tool. Check your connection and storage, then retry.'
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_transfer.failure?.engine == target)
+              Text(_transfer.failure!.message.tl),
+            if (selection.exe.isEmpty && selection.models.isEmpty) ...[
+              Text(
+                (target == 'realcugan'
+                        ? 'Official GitHub ZIP · 46.0 MB · Real-CUGAN 20220728 with SE, Pro and Nose models. Runs locally when enabled.'
+                        : 'Official GitHub ZIP · 35.5 MB · waifu2x 20250915 + CUNet. Runs locally when enabled.')
                     .tl,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              FilledButton.tonalIcon(
+                icon: const Icon(Icons.download_outlined),
+                label: Text(
+                  target == 'realcugan'
+                      ? 'Download and set up Real-CUGAN'.tl
+                      : 'Download and set up waifu2x'.tl,
+                ),
+                onPressed: () => _transfer.install(
+                  context,
+                  target,
+                  preset,
+                  family,
+                  completion: _completion,
+                ),
+              ),
+            ] else ...[
+              TextButton.icon(
+                icon: const Icon(Icons.build_outlined),
+                label: Text('Repair or reinstall'.tl),
+                onPressed: () => _transfer.install(
+                  context,
+                  target,
+                  preset,
+                  family,
+                  completion: _completion,
+                ),
+              ),
+            ],
+            _ToolStatus(
+              engine: other,
+              preset: preset,
+              family: family,
+              selection: _selection(other),
+              builder: (context, issue) => issue == null
+                  ? TextButton(
+                      onPressed: () => _transfer.change(context, other),
+                      child: Text(
+                        'Use @engine'.tlParams({'engine': _name(other)}),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ],
         );
-      }
-    } finally {
-      appdata.settings.removeListener(guardSelection);
-      _active.value = null;
+      },
+    );
+  }
+}
+
+/// 仅在路径或预设变化时重新检查，避免下载进度刷新导致重复读取模型。
+class _ToolStatus extends StatefulWidget {
+  const _ToolStatus({
+    required this.engine,
+    required this.preset,
+    required this.family,
+    required this.selection,
+    required this.builder,
+  });
+  final String engine;
+  final ComicPreset preset;
+  final String? family;
+  final _Selection selection;
+  final Widget Function(BuildContext, EnhancementIssue?) builder;
+
+  @override
+  State<_ToolStatus> createState() => _ToolStatusState();
+}
+
+class _ToolStatusState extends State<_ToolStatus> {
+  Future<EnhancementIssue?> _check() => EnhancementModels.local.inspect(
+    widget.engine,
+    widget.preset,
+    widget.family,
+  );
+  late Future<EnhancementIssue?> _status = _check();
+
+  @override
+  void didUpdateWidget(_ToolStatus oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.engine != oldWidget.engine ||
+        widget.selection.exe != oldWidget.selection.exe ||
+        widget.selection.models != oldWidget.selection.models ||
+        widget.family != oldWidget.family ||
+        widget.preset != oldWidget.preset) {
+      _status = _check();
     }
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([appdata.settings, _active]),
-    builder: (context, _) {
-      if (!_available || !ExternalCliImageEnhancer.supported) {
-        return const SizedBox.shrink();
-      }
-      final active = _active.value;
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            (_engine == 'realcugan'
-                    ? 'Official GitHub ZIP · Real-CUGAN 20220728 with SE, Pro and Nose models. Runs locally when enabled.'
-                    : 'Official GitHub ZIP · 35.5 MB · waifu2x 20250915 + CUNet. Runs locally when enabled.')
-                .tl,
-            textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          FilledButton.tonalIcon(
-            icon: Icon(
-              active == null ? Icons.download_outlined : Icons.cancel_outlined,
-            ),
-            label: Text(
-              active == null
-                  ? (_engine == 'realcugan'
-                        ? 'Download and set up Real-CUGAN'.tl
-                        : 'Download and set up waifu2x'.tl)
-                  : 'Cancel download'.tl,
-            ),
-            onPressed: active == null
-                ? () => _install(context)
-                : () => active.cancel(),
-          ),
-        ],
-      );
-    },
+  Widget build(BuildContext context) => FutureBuilder<EnhancementIssue?>(
+    future: _status,
+    builder: (context, snapshot) => widget.builder(
+      context,
+      snapshot.connectionState != ConnectionState.done
+          ? EnhancementIssue.unavailable
+          : snapshot.hasError
+          ? EnhancementIssue.invalid
+          : snapshot.data,
+    ),
   );
 }
 
-/// Local-only paths are deliberately outside the comic/device override maps.
+/// 本机路径不参与漫画和设备的覆盖设置。
 class EnhancementToolSettings extends StatefulWidget {
   const EnhancementToolSettings({
     super.key,
     required this.changed,
     required this.preset,
+    this.family,
+    this.enabled = true,
     this.importPackage,
   });
+  final bool enabled;
   final ComicPreset preset;
+  final String? family;
   final Future<Directory?> Function(String engine, ComicPreset preset)?
   importPackage;
   final ValueChanged<String>? changed;
@@ -236,33 +468,34 @@ class EnhancementToolSettings extends StatefulWidget {
 
 class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
   bool _importing = false;
-  late Future<bool> _ready;
-  late (String, String, String) _observed;
+  late String _editing = _selected;
+  late Map<String, String> _observed;
+  final _owned = <String, bool>{};
 
-  (String, String, String) _selection() {
-    final engine = appdata.settings['srEngine'] as String;
-    return (
-      engine,
-      appdata.settings[EnhancementModels.executableKey(engine)] as String,
-      appdata.settings[EnhancementModels.modelsKey(engine)] as String,
-    );
-  }
+  bool _isManaged(String engine) => _owned.putIfAbsent(
+    engine,
+    () => _managed(engine, _selection(engine)) != null,
+  );
+  final _versions = <String, int>{};
+  int _advance(String key) =>
+      _versions.update(key, (n) => n + 1, ifAbsent: () => 1);
 
-  Future<bool> _check() async {
-    try {
-      await EnhancementModels.local.resolve(widget.preset);
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
+  Map<String, String> _paths() => {
+    'srEngine': _selected,
+    for (final engine in modelFamilies.keys) ...{
+      EnhancementModels.executableKey(engine): _selection(engine).exe,
+      EnhancementModels.modelsKey(engine): _selection(engine).models,
+    },
+  };
 
   @override
   void initState() {
     super.initState();
-    _observed = _selection();
-    _ready = _check();
+    _observed = _paths();
     appdata.settings.addListener(_settingsChanged);
+    if (ExternalCliImageEnhancer.supported) {
+      unawaited(ManagedInstall.cleanPending(EnhancementModels.local.root));
+    }
   }
 
   @override
@@ -271,35 +504,32 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
     super.dispose();
   }
 
-  @override
-  void didUpdateWidget(EnhancementToolSettings oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.preset != oldWidget.preset) _ready = _check();
-  }
-
   void _settingsChanged() {
-    final selection = _selection();
-    if (mounted && selection != _observed) {
-      _observed = selection;
-      setState(() {
-        _ready = _check();
-      });
+    final next = _paths();
+    final changed = next.keys
+        .where((key) => next[key] != _observed[key])
+        .toList();
+    if (changed.isEmpty) return;
+    _owned.clear();
+    setState(() => _observed = next);
+    for (final key in changed) {
+      widget.changed?.call(key);
     }
   }
 
-  final _versions = <String, int>{};
-  int _advance(String key) =>
-      _versions.update(key, (n) => n + 1, ifAbsent: () => 1);
-
   Future<void> _save(String key, String value) async {
-    appdata.settings[key] = value;
-    setState(() {});
-    widget.changed?.call(key);
-    await appdata.saveData();
+    try {
+      await _saveSettings({key: value}, sync: true);
+    } catch (error, stack) {
+      Log.error('AI tool manual settings', error, stack);
+      if (mounted) {
+        context.showMessage(message: 'Could not save AI tool settings.'.tl);
+      }
+    }
   }
 
   Future<void> _edit(String key, String title, bool folder) async {
-    final engine = appdata.settings['srEngine'] as String;
+    final engine = _editing;
     if (folder) _advance(key);
     final value = await showDialog<String>(
       context: context,
@@ -357,9 +587,9 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
   }
 
   Future<void> _import(String key) async {
-    final engine = appdata.settings['srEngine'] as String;
+    final engine = _editing;
     final version = _advance(key);
-    final before = appdata.settings[key];
+    final before = _selection(engine);
     setState(() => _importing = true);
     try {
       final dir = await (widget.importPackage ?? _pickPackage)(
@@ -369,7 +599,8 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
       if (mounted &&
           dir != null &&
           version == _versions[key] &&
-          appdata.settings[key] == before) {
+          engine == _editing &&
+          _selection(engine) == before) {
         await _save(key, dir.path);
       }
     } catch (error) {
@@ -379,9 +610,147 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
     }
   }
 
+  Widget _tool(String engine) {
+    final selection = _selection(engine);
+    return _ToolStatus(
+      engine: engine,
+      preset: widget.preset,
+      family: widget.family,
+      selection: selection,
+      builder: (context, issue) {
+        final checking = issue == EnhancementIssue.unavailable;
+        final configured =
+            selection.exe.isNotEmpty || selection.models.isNotEmpty;
+        final empty = !configured && issue == EnhancementIssue.missingTool;
+        final managed = selection.models.isEmpty && _isManaged(engine);
+        final ready = issue == null;
+        final incompatible = issue == EnhancementIssue.preset;
+        final name = _name(engine);
+        final status = checking
+            ? 'Checking AI tools…'.tl
+            : ready
+            ? (engine == _selected
+                  ? (widget.enabled ? 'In use'.tl : 'Selected'.tl)
+                  : 'Installed'.tl)
+            : incompatible
+            ? 'This model family does not support this preset'.tl
+            : empty
+            ? 'Not configured'.tl
+            : 'Damaged'.tl;
+        final failed = _transfer.failure?.engine == engine;
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 12,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(name, style: Theme.of(context).textTheme.titleMedium),
+                  Text(
+                    status,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: ready && engine == _selected
+                          ? Theme.of(context).colorScheme.primary
+                          : null,
+                    ),
+                  ),
+                ],
+              ),
+              Text(
+                engine == 'waifu2x'
+                    ? 'CUNet · Line art and screen tones · 35.5 MB'.tl
+                    : 'SE, Pro, Nose · Color comics and scans · 46.0 MB'.tl,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              if (!ready && !checking && engine == _selected && widget.enabled)
+                Text(
+                  'AI tools not configured. The original stays visible.'.tl,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              if (_transfer.engine == engine)
+                _Progress(engine)
+              else if (!checking) ...[
+                if (failed)
+                  Text(
+                    _transfer.failure!.message.tl,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (ready && engine != _selected)
+                      FilledButton.tonal(
+                        onPressed: _transfer.busy
+                            ? null
+                            : () => _transfer.change(context, engine),
+                        child: Text('Use @engine'.tlParams({'engine': name})),
+                      ),
+                    if (empty)
+                      FilledButton.tonalIcon(
+                        icon: const Icon(Icons.download_outlined),
+                        onPressed: _transfer.busy
+                            ? null
+                            : () => _transfer.install(
+                                context,
+                                engine,
+                                widget.preset,
+                                widget.family,
+                              ),
+                        label: Text(
+                          failed
+                              ? 'Retry'.tl
+                              : widget.enabled
+                              ? 'Download and enable'.tl
+                              : 'Download'.tl,
+                        ),
+                      )
+                    else if (!incompatible)
+                      TextButton.icon(
+                        icon: const Icon(Icons.build_outlined),
+                        onPressed: _transfer.busy
+                            ? null
+                            : () => _transfer.install(
+                                context,
+                                engine,
+                                widget.preset,
+                                widget.family,
+                              ),
+                        label: Text(
+                          failed ? 'Retry'.tl : 'Repair or reinstall'.tl,
+                        ),
+                      ),
+                    if (configured)
+                      TextButton(
+                        onPressed: _transfer.busy
+                            ? null
+                            : () => _transfer.change(
+                                context,
+                                engine,
+                                remove: true,
+                              ),
+                        child: Text(
+                          managed ? 'Uninstall'.tl : 'Remove configuration'.tl,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final engine = appdata.settings['srEngine'] as String;
+    final engine = _editing;
+    final selection = _selection(engine);
     final modelKey = EnhancementModels.modelsKey(engine);
     Widget pathTile(String title, String key, bool folder) {
       final value = appdata.settings[key] as String;
@@ -399,52 +768,71 @@ class _EnhancementToolSettingsState extends State<EnhancementToolSettings> {
       );
     }
 
-    return Column(
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SelectSetting(
-          title: 'Local AI engine'.tl,
-          settingKey: 'srEngine',
-          optionTranslation: const {
-            'waifu2x': 'waifu2x',
-            'realcugan': 'Real-CUGAN',
-          },
-          onChanged: () {
-            setState(() {});
-            widget.changed?.call('srEngine');
-          },
-        ),
-        if (ExternalCliImageEnhancer.supported) ...[
-          FutureBuilder<bool>(
-            future: _ready,
-            builder: (context, snapshot) => Text(
-              snapshot.connectionState != ConnectionState.done
-                  ? 'Checking AI tools…'.tl
-                  : snapshot.data == true
-                  ? 'AI tools configured'.tl
-                  : 'AI tools not configured. The original stays visible.'.tl,
-              textAlign: TextAlign.center,
+        if (ExternalCliImageEnhancer.supported)
+          ListenableBuilder(
+            listenable: _transfer,
+            builder: (context, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Text(
+                    'Downloads include the engine and models from GitHub. Images are processed on this device.'
+                        .tl,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                for (final id in modelFamilies.keys) _tool(id),
+              ],
             ),
           ),
-          const WaifuSetup(),
-        ],
-        pathTile(
-          'Trusted executable (.exe)'.tl,
-          EnhancementModels.executableKey(engine),
-          false,
-        ),
-        pathTile('Model folder (optional)'.tl, modelKey, true),
-        ListTile(
-          title: Text('Import model ZIP'.tl),
-          subtitle: Text(
-            'Only matching .param and .bin files. Verify the SHA-256 with the publisher.'
-                .tl,
-          ),
-          trailing: _importing
-              ? const CircularProgressIndicator()
-              : const Icon(Icons.file_open_outlined),
-          onTap: _importing ? null : () => _import(modelKey),
+        ExpansionTile(
+          title: Text('Advanced settings'.tl),
+          initiallyExpanded:
+              selection.models.isNotEmpty ||
+              (selection.exe.isNotEmpty && !_isManaged(engine)),
+          children: [
+            ListTile(
+              title: Text('Edit paths for'.tl),
+              trailing: Select(
+                current: _name(engine),
+                values: modelFamilies.keys.map(_name).toList(),
+                onTap: (index) {
+                  _advance(modelKey);
+                  setState(
+                    () => _editing = modelFamilies.keys.elementAt(index),
+                  );
+                },
+              ),
+            ),
+            pathTile(
+              'Trusted executable (.exe)'.tl,
+              EnhancementModels.executableKey(engine),
+              false,
+            ),
+            pathTile('Model folder (optional)'.tl, modelKey, true),
+            ListTile(
+              title: Text('Import model ZIP'.tl),
+              subtitle: Text(
+                'Only matching .param and .bin files. Verify the SHA-256 with the publisher.'
+                    .tl,
+              ),
+              trailing: _importing
+                  ? const CircularProgressIndicator()
+                  : const Icon(Icons.file_open_outlined),
+              onTap: _importing ? null : () => _import(modelKey),
+            ),
+          ],
         ),
       ],
+    );
+    return LayoutBuilder(
+      builder: (_, constraints) => constraints.hasBoundedHeight
+          ? SingleChildScrollView(child: content)
+          : content,
     );
   }
 }

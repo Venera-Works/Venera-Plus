@@ -377,6 +377,47 @@ void main() {
     },
   );
 
+  testWidgets('切换 AI 引擎后，旧下载即使完成也不能写入新引擎配置', (tester) async {
+    App.dataPath = temp.path;
+    App.cachePath = temp.path;
+    appdata.settings['language'] = 'en-US';
+    appdata.settings['srEngine'] = 'waifu2x';
+    appdata.settings['srWaifu2xExecutable'] = '';
+    appdata.settings['srWaifu2xModels'] = '';
+    appdata.settings['srRealcuganExecutable'] = '';
+    appdata.settings['srRealcuganModels'] = '';
+    late CancelToken cancellation;
+    late Completer<File> release;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WaifuSetup.withCompletion((token) {
+            cancellation = token;
+            return release.future;
+          }),
+        ),
+      ),
+    );
+    final start = downloadAction(tester);
+    final before = appdata.dataWriteGeneration;
+    await runWidgetIo(tester, () async {
+      release = Completer<File>();
+      final pending = Future<void>.sync(start);
+      appdata.settings['srEngine'] = 'realcugan';
+      release.complete(File(p.join(temp.path, ModelArchive.program)));
+      await pending;
+    });
+    await tester.pump();
+    expect(cancellation.isCancelled, isTrue);
+    expect(appdata.settings['srEngine'], 'realcugan');
+    expect(appdata.settings['srWaifu2xExecutable'], isEmpty);
+    expect(appdata.settings['srRealcuganExecutable'], isEmpty);
+    expect(appdata.settings['srRealcuganModels'], isEmpty);
+    expect(appdata.dataWriteGeneration, before);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, skip: !ExternalCliImageEnhancer.supported);
+
   for (final outcome in [
     'manual',
     'primary failure',

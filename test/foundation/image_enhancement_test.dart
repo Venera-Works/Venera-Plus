@@ -25,6 +25,7 @@ import 'package:venera_plus/foundation/appdata_sync_policy.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/image_enhancement/cache.dart';
 import 'package:venera_plus/foundation/image_enhancement/models.dart';
+import 'package:venera_plus/foundation/image_enhancement/quality.dart';
 import 'package:venera_plus/foundation/image_enhancement/scheduler.dart';
 import 'package:venera_plus/network/app_dio.dart';
 import 'package:venera_plus/network/images.dart'
@@ -149,6 +150,7 @@ class _IdleReader extends Fake implements ReaderState {
   @override
   Object readerSetting(String key) => switch (key) {
     'srPreset' => ComicPreset.mangaLine.name,
+    'srQuality' => 'balanced',
     'preloadImageCount' => 1,
     _ => throw ArgumentError.value(key, 'key'),
   };
@@ -867,6 +869,104 @@ void main() {
       }
       return image;
     }
+
+    test('画质档解析保留旧去噪设置，手动目录优先于本机模型族', () {
+      final settings = <String, dynamic>{
+        'srEngine': 'realcugan',
+        'srPreset': 'colorWebtoon',
+        'srModelFamily': 'models-pro',
+        'srSharpness': 85,
+      };
+      SrQuality read() => SrQuality.fromSettings((key) => settings[key]);
+      final balanced = read();
+      expect(balanced.name, 'balanced');
+      expect(balanced.preset, ComicPreset.colorWebtoon);
+      expect(balanced.sharpness, greaterThan(0));
+      expect(balanced.family, isNull);
+      settings['srQuality'] = 'original';
+      expect(read().preset, ComicPreset.mangaLine);
+      expect(read().sharpness, 0);
+      settings['srQuality'] = 'clear';
+      expect(read().sharpness, greaterThan(balanced.sharpness));
+      settings['srQuality'] = 'restore';
+      expect(read().preset, ComicPreset.legacyScan);
+      settings['srQuality'] = 'custom';
+      expect(read().sharpness, 85);
+      expect(read().family, 'models-pro');
+      settings['srPreset'] = 'legacyScan';
+      expect(read().family, isNull);
+      expect(read().packageFamily, isNull);
+      settings['srPreset'] = 'colorWebtoon';
+      settings['srRealcuganModels'] = 'manual';
+      expect(read().family, isNull);
+      expect(read().packageFamily, 'models-pro');
+      settings['srRealcuganModels'] = '';
+      settings['srEngine'] = 'waifu2x';
+      expect(read().family, isNull);
+      expect(
+        () => Settings.validateValue('srSharpness', 101),
+        throwsFormatException,
+      );
+      expect(
+        () => Settings.validateValue('srQuality', 'unknown'),
+        throwsFormatException,
+      );
+    });
+
+    test('不同画质隔离缓存，原味保持输出，锐化保留透明像素和强边缘', () async {
+      final page = rgba(16, 24)..setPixelRgba(1, 1, 40, 50, 60, 96);
+      final bytes = img.encodePng(page);
+      final result = rgba(32, 48);
+      for (final pixel in result) {
+        final gray = pixel.x == 8
+            ? 210
+            : pixel.x > 20
+            ? 0
+            : 200;
+        pixel.setRgba(gray, gray, gray, pixel.x == 4 ? 96 : 255);
+      }
+      output = img.encodePng(result);
+      Future<EnhancementResult> render(String name) {
+        final quality = SrQuality.fromSettings(
+          (key) => key == 'srQuality' ? name : 'mangaLine',
+        );
+        return scheduler
+            .request(
+              bytes,
+              EnhancementMode.ai2x,
+              quality.preset,
+              ExternalCliImageEnhancer(
+                engine: cli.engine,
+                executable: cli.executable,
+                models: cli.models,
+                modelId: cli.modelId,
+                sharpness: quality.sharpness,
+                temporaryRoot: cli.temporaryRoot,
+                startProcess: cli.startProcess,
+              ),
+            )
+            .result;
+      }
+
+      final original = await render('original');
+      final balanced = await render('balanced');
+      final clear = await render('clear');
+      expect(original.bytes, orderedEquals(output));
+      expect({original.key, balanced.key, clear.key}, hasLength(3));
+      final mild = img.decodePng(balanced.bytes!)!;
+      final strong = img.decodePng(clear.bytes!)!;
+      expect(mild.getPixel(8, 16).r, greaterThan(210));
+      expect(strong.getPixel(8, 16).r, greaterThan(mild.getPixel(8, 16).r));
+      expect(strong.getPixel(20, 16).r, 200);
+      expect(strong.getPixel(21, 16).r, 0);
+      expect(strong.getPixel(4, 16).a, 96);
+      expect(strong.getPixel(4, 16).r, 200);
+      expect(strong.getPixel(5, 16).r, 200);
+      final hit = await render('balanced');
+      expect(hit.cached, isTrue);
+      expect(hit.bytes, orderedEquals(balanced.bytes!));
+      expect(inputs, hasLength(3));
+    });
 
     test('opaque RGBA reaches the CLI as RGB with unchanged colors', () async {
       final page = rgba(16, 24);

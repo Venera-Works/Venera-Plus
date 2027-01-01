@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
-import 'enhancement.dart';
+import 'package:venera_plus/foundation/image_enhancement/quality.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/code.dart';
@@ -14,6 +14,9 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
+
+import 'enhancement.dart';
+import 'storage.dart' show EnhancementCacheLimitSetting;
 
 class ReaderSettings extends StatefulWidget {
   const ReaderSettings({
@@ -59,6 +62,21 @@ class _ReaderSettingsState extends State<ReaderSettings> {
       }
       return appdata.settings.getDeviceReaderSetting(settingKey);
     }
+
+    void enhancementChanged(String key) {
+      if (!mounted) return;
+      setState(() {});
+      widget.onChanged?.call(key);
+    }
+
+    final quality = SrQuality.fromSettings(settingValue);
+    final aiEnabled = settingValue('srEnabled') == true;
+    final tools = EnhancementToolSettings(
+      changed: enhancementChanged,
+      preset: quality.preset,
+      family: quality.packageFamily,
+      enabled: aiEnabled,
+    );
 
     final effectiveReaderMode = comicId != null && sourceKey != null
         ? appdata.settings.resolveReaderMode(comicId, sourceKey)
@@ -633,7 +651,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                       .tl
                 : 'Crisp is available. AI 2× requires Windows x64.'.tl,
           ),
-          value: settingValue('srEnabled') == true,
+          value: aiEnabled,
           onChanged: (value) {
             appdata.settings.setActiveReaderSetting(
               comicId,
@@ -642,31 +660,89 @@ class _ReaderSettingsState extends State<ReaderSettings> {
               value,
             );
             appdata.saveData();
-            setState(() {});
-            widget.onChanged?.call('srEnabled');
+            enhancementChanged('srEnabled');
           },
         ).toSliver(),
-        if (settingValue('srEnabled') == true &&
-            ExternalCliImageEnhancer.supported) ...[
+        if (ExternalCliImageEnhancer.supported && !aiEnabled)
+          ExpansionTile(
+            title: Text('Manage AI engines'.tl),
+            children: [tools],
+          ).toSliver(),
+        if (ExternalCliImageEnhancer.supported && aiEnabled) ...[
+          tools.toSliver(),
           SelectSetting(
-            title: 'Comic preset'.tl,
-            settingKey: 'srPreset',
-            optionTranslation: {
-              'mangaLine': 'Line art and screen tones'.tl,
-              'colorWebtoon': 'Color webtoons'.tl,
-              'legacyScan': 'Low-resolution scans'.tl,
-            },
+            title: 'Upscaling quality'.tl,
+            settingKey: 'srQuality',
+            help:
+                'Original detail preserves screen tones. Balanced adds mild sharpening. Enhanced clarity emphasizes text and lines. Scan restoration reduces noise. Custom lets you adjust each option.'
+                    .tl,
+            optionTranslation: SrQuality.labels.map(
+              (k, v) => MapEntry(k, v.tl),
+            ),
             comicId: isEnabledSpecificSettings ? comicId : null,
             comicSource: isEnabledSpecificSettings ? sourceKey : null,
             useDeviceSettings: useDeviceSpecificSettings,
-            onChanged: () {
-              setState(() {});
-              widget.onChanged?.call('srPreset');
-            },
+            onChanged: () => enhancementChanged('srQuality'),
           ).toSliver(),
-          EnhancementToolSettings(
-            changed: widget.onChanged,
-            preset: ComicPreset.values.byName(settingValue('srPreset')),
+          if (quality.name == 'balanced' || quality.name == 'custom')
+            SelectSetting(
+              title: 'Denoising preset'.tl,
+              settingKey: 'srPreset',
+              optionTranslation: {
+                'mangaLine': 'Line art and screen tones'.tl,
+                'colorWebtoon': 'Color webtoons'.tl,
+                'legacyScan': 'Low-resolution scans'.tl,
+              },
+              comicId: isEnabledSpecificSettings ? comicId : null,
+              comicSource: isEnabledSpecificSettings ? sourceKey : null,
+              useDeviceSettings: useDeviceSpecificSettings,
+              onChanged: () => enhancementChanged('srPreset'),
+            ).toSliver(),
+          if (quality.name == 'custom') ...[
+            if (appdata.settings['srRealcuganModels'] == '')
+              SelectSetting(
+                title: 'Real-CUGAN model family'.tl,
+                settingKey: 'srModelFamily',
+                help:
+                    'SE supports all presets. Pro supports line art and color. Nose supports line art only. Applies to this device.'
+                        .tl,
+                optionTranslation: {
+                  'auto': 'Auto'.tl,
+                  for (final entry in const {
+                    'models-se': 'SE',
+                    'models-pro': 'Pro',
+                    'models-nose': 'Nose',
+                  }.entries)
+                    if (realcuganPresets[entry.key]!.contains(quality.preset))
+                      entry.key: entry.value
+                    else if (entry.key == appdata.settings['srModelFamily'])
+                      entry.key: 'Auto for this preset'.tl,
+                },
+                onChanged: () => enhancementChanged('srModelFamily'),
+              ).toSliver(),
+            SliderSetting(
+              title: 'Detail sharpening'.tl,
+              settingsIndex: 'srSharpness',
+              min: 0,
+              max: 100,
+              interval: 5,
+              comicId: isEnabledSpecificSettings ? comicId : null,
+              comicSource: isEnabledSpecificSettings ? sourceKey : null,
+              useDeviceSettings: useDeviceSpecificSettings,
+              onCommit: (value) async {
+                appdata.settings.setActiveReaderSetting(
+                  comicId,
+                  sourceKey,
+                  'srSharpness',
+                  value.round(),
+                );
+                enhancementChanged('srSharpness');
+                await appdata.saveData();
+              },
+            ).toSliver(),
+          ],
+          EnhancementCacheLimitSetting(
+            onChanged: () => setState(() {}),
           ).toSliver(),
         ],
         SettingPartTitle(title: 'Image'.tl, icon: Icons.image_outlined),

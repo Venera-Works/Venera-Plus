@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/features/settings/enhancement.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
+import 'package:venera_plus/foundation/image_enhancement/quality.dart';
 import 'gallery_page_plan.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
@@ -36,7 +37,7 @@ String _reason(EnhancementIssue issue) => switch (issue) {
   EnhancementIssue.canceled => 'Enhancement canceled'.tl,
 };
 
-String _status(ComicImageState page) {
+String enhancementStatusText(ComicImageState page) {
   final state = page.enhancementStatus.value;
   final size = state.size;
   if (state.busy) {
@@ -58,14 +59,26 @@ String _status(ComicImageState page) {
     final action = failed ? 'Failed'.tl : 'Skipped'.tl;
     return '${'Original image'.tl} · $action · $reason';
   }
-  final label = page.comparing
-      ? 'Slide to compare'.tl
-      : page.showingAi
-      ? 'AI 2× displayed'.tl
-      : 'Crisp'.tl;
+  final engine = page.enhancementEngine;
+  final quality = SrQuality.labels[page.enhancementQuality];
+  // 调度器已按原始像素和倍率校验输出，逆算可避开阅读器缩略解码尺寸和半页裁切。
+  final output = '${size.width} × ${size.height}';
+  final input =
+      '${size.width ~/ state.mode.scale} × ${size.height ~/ state.mode.scale}';
   final cost = state.cached ? 'Cached result'.tl : '${state.ms} ms';
-  final result = '$label · ${size.width} × ${size.height} · $cost';
-  return reason == null ? result : '$result · $reason';
+  return [
+    if (page.showingAi) ...[
+      page.comparing ? 'Slide to compare'.tl : 'AI 2× displayed'.tl,
+      if (engine != null) engine == 'realcugan' ? 'Real-CUGAN' : engine,
+      if (quality != null) quality.tl,
+      '$input → $output',
+    ] else ...[
+      'Crisp'.tl,
+      output,
+    ],
+    cost,
+    ?reason,
+  ].join(' · ');
 }
 
 /// A compact status opens the full controls. It only occupies toolbar space
@@ -93,7 +106,7 @@ class EnhancementSummary extends StatelessWidget {
             onPressed: onOpen,
             icon: const Icon(Icons.auto_fix_high_outlined, size: 18),
             label: Text(
-              _status(page),
+              enhancementStatusText(page),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
@@ -105,15 +118,21 @@ class EnhancementSummary extends StatelessWidget {
 }
 
 class EnhancementPanel extends StatefulWidget {
-  const EnhancementPanel({super.key, required this.changes});
+  const EnhancementPanel({
+    super.key,
+    required this.changes,
+    this.initialSelection,
+  });
   final Listenable changes;
+  final EnhancementSlot? initialSelection;
 
   @override
   State<EnhancementPanel> createState() => _EnhancementPanelState();
 }
 
 class _EnhancementPanelState extends State<EnhancementPanel> {
-  EnhancementSlot? _selected;
+  late EnhancementSlot? _selected = widget.initialSelection;
+  bool _showDetails = false;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -147,11 +166,7 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
               reader.visibleEnhancements[entry.key] == entry.value &&
               entry.value.slot == entry.key &&
               entry.value.visibleInReader;
-          final preset =
-              ComicPreset.values
-                  .where((v) => v.name == reader.readerSetting('srPreset'))
-                  .firstOrNull ??
-              ComicPreset.mangaLine;
+          final quality = reader.automaticEnhancement.quality;
           return ListenableBuilder(
             listenable: Listenable.merge([
               page.enhancementStatus,
@@ -167,6 +182,9 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                 EnhancementIssue.preset,
                 EnhancementIssue.paused,
                 EnhancementIssue.process,
+                EnhancementIssue.hung,
+                EnhancementIssue.timeout,
+                EnhancementIssue.output,
               }.contains(status.issue);
               Widget choice(EnhancementMode mode, String label) => ChoiceChip(
                 selected: status.mode == mode,
@@ -177,6 +195,7 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                     return;
                   }
                   _selected = selected.key;
+                  _showDetails = false;
                   reader.automaticEnhancement.choose(page, mode);
                 },
                 label: Text(label),
@@ -196,6 +215,7 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                               if (candidate.key != _selected &&
                                   valid(candidate)) {
                                 page.compareAt(null);
+                                page.holdOriginal(false);
                                 setState(() => _selected = candidate.key);
                               }
                             },
@@ -225,25 +245,71 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                     ],
                   ),
                   Text(
-                    _status(page),
+                    enhancementStatusText(page),
                     style: Theme.of(context).textTheme.bodySmall,
                     textAlign: TextAlign.center,
                   ),
                   if (page.showingAi) ...[
-                    TextButton.icon(
-                      icon: const Icon(Icons.compare),
-                      label: Text(
-                        page.comparing
-                            ? 'End comparison'.tl
-                            : 'Slide to compare'.tl,
-                      ),
-                      onPressed: () {
-                        if (valid(selected)) {
-                          _selected = selected.key;
-                          page.compareAt(page.comparing ? null : 0.5);
-                        }
-                      },
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        TextButton.icon(
+                          icon: const Icon(Icons.compare),
+                          label: Text(
+                            page.comparing
+                                ? 'End comparison'.tl
+                                : 'Slide to compare'.tl,
+                          ),
+                          onPressed: () {
+                            if (valid(selected)) {
+                              _selected = selected.key;
+                              page.compareAt(page.comparing ? null : 0.5);
+                            }
+                          },
+                        ),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            key: ObjectKey(page),
+                            behavior: HitTestBehavior.opaque,
+                            onTapDown: (_) {
+                              if (valid(selected)) {
+                                _selected = selected.key;
+                                page.holdOriginal(true);
+                              }
+                            },
+                            onTapUp: (_) => page.holdOriginal(false),
+                            onTapCancel: () => page.holdOriginal(false),
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Text(
+                                'Hold to view original'.tl,
+                                style: Theme.of(context).textTheme.labelLarge
+                                    ?.copyWith(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.primary,
+                                    ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          icon: Icon(
+                            _showDetails ? Icons.zoom_out : Icons.zoom_in,
+                          ),
+                          label: Text('Compare details'.tl),
+                          onPressed: () {
+                            if (!valid(selected)) return;
+                            _selected = selected.key;
+                            setState(() => _showDetails = !_showDetails);
+                          },
+                        ),
+                      ],
                     ),
+                    if (_showDetails)
+                      EnhancementDetails(key: ObjectKey(page), page: page),
                     if (page.comparing)
                       Directionality(
                         textDirection: TextDirection.ltr,
@@ -268,14 +334,39 @@ class _EnhancementPanelState extends State<EnhancementPanel> {
                     TextButton(
                       onPressed: () {
                         if (valid(selected)) {
-                          page.reloadAndEnhance(preset, reader.enhancements);
+                          page.reloadAndEnhance(
+                            quality.preset,
+                            reader.enhancements,
+                          );
                         }
                       },
                       child: Text('Reload this page and enhance'.tl),
+                    )
+                  else if (const {
+                    EnhancementIssue.sourceBudget,
+                    EnhancementIssue.texture,
+                    EnhancementIssue.timeout,
+                    EnhancementIssue.process,
+                    EnhancementIssue.output,
+                    EnhancementIssue.canceled,
+                  }.contains(status.issue))
+                    TextButton(
+                      onPressed: () {
+                        if (valid(selected)) {
+                          reader.automaticEnhancement.choose(
+                            page,
+                            page.retryMode,
+                          );
+                        }
+                      },
+                      child: Text('Retry'.tl),
                     ),
                   if (ExternalCliImageEnhancer.supported) ...[
                     if (setup) ...[
-                      const WaifuSetup(),
+                      WaifuSetup(
+                        preset: quality.preset,
+                        family: quality.packageFamily,
+                      ),
                       TextButton(
                         onPressed: context.readerScaffold.openSetting,
                         child: Text('Configure AI tools'.tl),

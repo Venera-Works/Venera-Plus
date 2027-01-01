@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'dart:typed_data';
 import 'package:venera_plus/foundation/image_enhancement/residency.dart';
@@ -402,6 +403,14 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   bool get showingAi =>
       _showEnhanced && enhancementStatus.value.mode == EnhancementMode.ai2x;
   bool get comparing => comparison.value != null;
+  bool _holdingOriginal = false;
+  bool get holdingOriginal => _holdingOriginal;
+
+  // 暂看原图只改变绘制图层，保留当前滑块位置、增强纹理和缩放控制器。
+  void holdOriginal(bool held) {
+    if (!activeForEnhancement || _holdingOriginal == held || !showingAi) return;
+    setState(() => _holdingOriginal = held);
+  }
 
   void compareAt(double? fraction) {
     if (!activeForEnhancement || (fraction != null && !showingAi)) return;
@@ -409,7 +418,10 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     setState(() => comparison.value = fraction);
   }
 
-  (EnhancementMode, String, String, int, ComicPreset)? _retainedIdentity;
+  AiIdentity? _retainedIdentity;
+  String? get enhancementEngine => _retainedIdentity?.$2;
+  String? _retainedQuality;
+  String? get enhancementQuality => _retainedQuality;
   ui.Image? _enhanced;
   EnhancementSubscription? _subscription;
   int _requestId = 0;
@@ -440,6 +452,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   void _replaceEnhanced(ui.Image? next) {
     final old = _enhanced;
     _enhanced = next;
+    if (next == null) _retainedQuality = null;
     if (old != null) {
       SchedulerBinding.instance.addPostFrameCallback((_) => old.dispose());
     }
@@ -447,6 +460,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   void _cancelEnhancement() {
     _requestId++;
+    _holdingOriginal = false;
     comparison.value = null;
     inferring.value = false;
     _cancelReload();
@@ -584,6 +598,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           cached: false,
           size: null,
         );
+        _reader?.offerEnhancementResult(this);
       },
     );
     _reloadStream = stream;
@@ -642,6 +657,9 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     final id = _requestId;
     final previous = enhancementStatus.value;
     final wasEnhanced = _showEnhanced;
+    final quality = mode == EnhancementMode.ai2x
+        ? _reader?.automaticEnhancement.quality
+        : null;
     final clock = Stopwatch()..start();
     final generation = scheduler.generation;
     final epoch = scheduler.cache.writeEpoch;
@@ -692,6 +710,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         preset,
       );
       if (_retainedIdentity == identity && _enhanced != null) {
+        _retainedQuality = quality?.name;
         _textures.hidden.remove(this);
         _cancelDecodeRequest();
         setState(() {
@@ -803,6 +822,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       setState(() {
         _replaceEnhanced(image);
         _retainedIdentity = identity;
+        _retainedQuality = quality?.name;
         enhancementStatus.value = (
           mode: mode,
           busy: false,
@@ -848,6 +868,9 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       _scheduleDecodeUpgrade();
     } finally {
       if (id == _requestId) _releasePreparing();
+      if (current() && mode == EnhancementMode.ai2x) {
+        _reader?.offerEnhancementResult(this);
+      }
     }
   }
 
@@ -1627,7 +1650,9 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         if (_imageInfo != null) {
           // Both wide-page painters derive source rects from these actual
           // texture pixels. Only the destination uses the first-frame size.
-          final painted = _showEnhanced ? _enhanced! : _imageInfo!.image;
+          final painted = _showEnhanced && !holdingOriginal
+              ? _enhanced!
+              : _imageInfo!.image;
           final imageSize = Size(
             painted.width.toDouble(),
             painted.height.toDouble(),
@@ -1696,7 +1721,7 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
           Widget result = layer(painted);
           final split = comparison.value;
-          if (showingAi && split != null) {
+          if (showingAi && !holdingOriginal && split != null) {
             final display = hasSinglePart
                 ? wideImagePartDisplaySize(imageSize, widget.wideImagePart)
                 : shouldSplit
@@ -1837,6 +1862,177 @@ class ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       ),
     );
   }
+}
+
+/// 两侧使用相同的归一化取景位置，只在面板内接收拖动。
+class EnhancementDetails extends StatefulWidget {
+  const EnhancementDetails({super.key, required this.page});
+  final ComicImageState page;
+
+  @override
+  State<EnhancementDetails> createState() => _EnhancementDetailsState();
+}
+
+class _EnhancementDetailsState extends State<EnhancementDetails> {
+  Offset _position = const Offset(0.5, 0.5);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        Scrollable.ensureVisible(
+          context,
+          alignment: 0.8,
+          duration: const Duration(milliseconds: 160),
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text('Original image'.tl, textAlign: TextAlign.center),
+            ),
+            Expanded(child: Text('AI 2×'.tl, textAlign: TextAlign.center)),
+          ],
+        ),
+        SizedBox(
+          height: 128,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final size = constraints.biggest;
+              void move(Offset point) {
+                if (size.isEmpty) return;
+                setState(() {
+                  _position = Offset(
+                    (point.dx / size.width).clamp(0.0, 1.0),
+                    (point.dy / size.height).clamp(0.0, 1.0),
+                  );
+                });
+              }
+
+              return MouseRegion(
+                cursor: SystemMouseCursors.move,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: (event) => move(event.localPosition),
+                  onPanStart: (event) => move(event.localPosition),
+                  onPanUpdate: (event) => move(event.localPosition),
+                  child: CustomPaint(
+                    size: size,
+                    painter: _DetailPainter(
+                      widget.page,
+                      _position,
+                      Directionality.of(context),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        Text(
+          'Drag to compare details'.tl,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+}
+
+class _DetailPainter extends CustomPainter {
+  const _DetailPainter(this.page, this.position, this.direction);
+  final ComicImageState page;
+  final Offset position;
+  final TextDirection direction;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // 在绘制时借用页面当前纹理，不让对照面板持有已释放的图像句柄。
+    if (!page.activeForEnhancement || !page.showingAi || size.width <= 2) {
+      return;
+    }
+    final original = page._imageInfo?.image;
+    if (original == null) return;
+    final enhanced = page._enhanced!;
+    final widget = page.widget;
+    final imageSize = Size(
+      enhanced.width.toDouble(),
+      enhanced.height.toDouble(),
+    );
+    final wide = shouldSplitWideImage(page._layoutSize ?? imageSize);
+    final part = wide
+        ? widget.wideImagePart ?? GalleryImagePart.full
+        : GalleryImagePart.full;
+    final split =
+        wide && widget.splitWideImage && part == GalleryImagePart.full;
+    final display = split
+        ? splitWideImageDisplaySize(imageSize)
+        : wideImagePartDisplaySize(imageSize, part);
+    final pane = Size((size.width - 2) / 2, size.height);
+    final scale = math.max(
+      1.0,
+      3.0 * math.max(pane.width / display.width, pane.height / display.height),
+    );
+    final extent = display * scale;
+    final origin = Offset(
+      (pane.width - extent.width) * position.dx,
+      (pane.height - extent.height) * position.dy,
+    );
+    final paint = Paint()
+      ..filterQuality = widget.filterQuality
+      ..invertColors = page._invertColors;
+    if (widget.color != null) {
+      paint.colorFilter = ColorFilter.mode(
+        widget.color!,
+        widget.colorBlendMode ?? BlendMode.srcIn,
+      );
+    }
+
+    void draw(ui.Image image, double left) {
+      final pixels = Size(image.width.toDouble(), image.height.toDouble());
+      canvas.save();
+      canvas.translate(left, 0);
+      canvas.clipRect(Offset.zero & pane);
+      if (split) {
+        final halves = splitWideImageSourceRects(
+          pixels,
+          invert:
+              widget.splitWideImageInvert ^
+              (widget.matchTextDirection && direction == TextDirection.rtl),
+        );
+        final half = Size(extent.width, extent.height / 2);
+        canvas.drawImageRect(image, halves[0], origin & half, paint);
+        canvas.drawImageRect(
+          image,
+          halves[1],
+          origin.translate(0, half.height) & half,
+          paint,
+        );
+      } else {
+        canvas.drawImageRect(
+          image,
+          wideImagePartSourceRect(pixels, part),
+          origin & extent,
+          paint,
+        );
+      }
+      canvas.restore();
+    }
+
+    draw(original, 0);
+    draw(enhanced, pane.width + 2);
+  }
+
+  @override
+  bool shouldRepaint(_DetailPainter oldDelegate) => true;
 }
 
 class _SplitWideImage extends StatelessWidget {

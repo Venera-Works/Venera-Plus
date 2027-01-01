@@ -12,6 +12,7 @@ import 'package:venera_plus/network/app_dio.dart';
 
 import 'backend.dart';
 import 'model_archive.dart';
+import 'managed_install.dart';
 
 class EnhancementModels {
   EnhancementModels(this.root);
@@ -32,6 +33,7 @@ class EnhancementModels {
     String expected,
     CancelToken token, {
     Dio? client,
+    void Function(int)? progress,
     int maxBytes = modelPackageLimit,
     Future<RandomAccessFile> Function(File)? openPart,
   }) async {
@@ -107,6 +109,7 @@ class EnhancementModels {
           size += chunk.length;
           if (size > limit) throw const FormatException('Package too large');
           await output.writeFrom(chunk);
+          progress?.call(size);
           token.checkModelDownload();
         }
         token.checkModelDownload();
@@ -157,38 +160,49 @@ class EnhancementModels {
     }
   }
 
-  /// Only invoked by the explicit Windows setup action. Keep both the ZIP
-  /// and the unpublished tree private, including when another reader is open.
-  Future<File> installWaifu2x(CancelToken token) async {
-    if (!ExternalCliImageEnhancer.supported) throw EnhancementIssue.unsupported;
+  Future<File> install(
+    String engine,
+    CancelToken token, {
+    void Function(int)? progress,
+  }) async {
+    if (!ExternalCliImageEnhancer.supported ||
+        !modelFamilies.containsKey(engine)) {
+      throw EnhancementIssue.unsupported;
+    }
+    final waifu = engine == 'waifu2x';
+    final package = waifu
+        ? ModelArchive.windowsPackage
+        : ModelArchive.realcuganPackage;
+    final version = waifu ? '20250915' : '20220728';
     await root.create(recursive: true);
-    final staging = await root.createTemp('.waifu2x-');
-    final directory = staging.path;
-    final target = p.join(
-      root.path,
-      'waifu2x-20250915-${p.basename(directory).split('-').last}',
-    );
+    final staging = await root.createTemp('.$engine-');
+    final name = '$engine-$version-${p.basename(staging.path).split('-').last}';
+    final target = p.join(root.path, name);
     try {
+      token.checkModelDownload();
       final file = await EnhancementModels(staging).download(
         Uri.https(
           'github.com',
-          '/nihui/waifu2x-ncnn-vulkan/releases/download/20250915/${ModelArchive.windowsPackage}.zip',
+          '/nihui/$engine-ncnn-vulkan/releases/download/$version/$package.zip',
         ),
-        ModelArchive.windowsDigest,
+        waifu ? ModelArchive.windowsDigest : ModelArchive.realcuganDigest,
         token,
-        maxBytes: ModelArchive.windowsLength,
+        maxBytes: waifu
+            ? ModelArchive.windowsLength
+            : ModelArchive.realcuganLength,
+        progress: progress,
       );
       token.checkModelDownload();
       final path = file.path;
-      final extracted = p.join(directory, 'verified');
-      await Isolate.run(() => _extractWindows(path, extracted));
+      final extracted = p.join(staging.path, 'verified');
+      await Isolate.run(() => _extractOfficial(engine, path, extracted, name));
       token.checkModelDownload();
       if (FileSystemEntity.typeSync(target, followLinks: false) !=
           FileSystemEntityType.notFound) {
         throw const FileSystemException('Install location exists');
       }
       Directory(extracted).renameSync(target);
-      return File(p.join(target, ModelArchive.program));
+      return File(p.join(target, '$engine-ncnn-vulkan.exe'));
     } finally {
       try {
         await staging.delete(recursive: true);
@@ -198,74 +212,31 @@ class EnhancementModels {
     }
   }
 
-  Future<File> installRealcugan(CancelToken token) async {
-    if (!ExternalCliImageEnhancer.supported) {
-      throw EnhancementIssue.unsupported;
-    }
-    await root.create(recursive: true);
-    final staging = await root.createTemp('.realcugan-');
-    final directory = staging.path;
-    final target = p.join(
-      root.path,
-      'realcugan-20220728-' + p.basename(directory).split('-').last,
-    );
-    try {
-      final file = await EnhancementModels(staging).download(
-        Uri.https(
-          'github.com',
-          '/nihui/realcugan-ncnn-vulkan/releases/download/20220728/' +
-              ModelArchive.realcuganPackage +
-              '.zip',
-        ),
-        ModelArchive.realcuganDigest,
-        token,
-      );
-      token.checkModelDownload();
-      final extracted = p.join(directory, 'verified');
-      await Isolate.run(() => _extractRealcugan(file.path, extracted));
-      token.checkModelDownload();
-      if (FileSystemEntity.typeSync(target, followLinks: false) !=
-          FileSystemEntityType.notFound) {
-        throw const FileSystemException('Install location exists');
-      }
-      Directory(extracted).renameSync(target);
-      return File(p.join(target, 'realcugan-ncnn-vulkan.exe'));
-    } finally {
-      try {
-        await staging.delete(recursive: true);
-      } on FileSystemException catch (error, stack) {
-        Log.error('Enhancement staging cleanup', error, stack);
-      }
-    }
-  }
-
-  static void _extractRealcugan(String path, String destination) {
-    final archive = ModelArchive.realcuganWindowsRelease(
-      File(path).readAsBytesSync(),
-    );
-    archive.extract(Directory(destination));
-    for (final family in ['models-se', 'models-pro', 'models-nose']) {
-      final presets = switch (family) {
-        'models-se' => ComicPreset.values,
-        'models-pro' => [ComicPreset.mangaLine, ComicPreset.colorWebtoon],
-        _ => [ComicPreset.mangaLine],
-      };
-      for (final preset in presets) {
-        checkWeights('realcugan', p.join(destination, family), preset);
-      }
-    }
-  }
-
-  static void _extractWindows(String path, String destination) {
+  static void _extractOfficial(
+    String engine,
+    String path,
+    String destination,
+    String name,
+  ) {
     final file = File(path);
-    if (file.lengthSync() != ModelArchive.windowsLength) {
+    final waifu = engine == 'waifu2x';
+    if (file.lengthSync() !=
+        (waifu ? ModelArchive.windowsLength : ModelArchive.realcuganLength)) {
       throw const FormatException('Unexpected download size');
     }
-    final archive = ModelArchive.windowsRelease(file.readAsBytesSync());
-    archive.extract(Directory(destination));
-    for (final preset in ComicPreset.values) {
-      checkWeights('waifu2x', p.join(destination, archive.family), preset);
+    final bytes = file.readAsBytesSync();
+    final archive = waifu
+        ? ModelArchive.windowsRelease(bytes)
+        : ModelArchive.realcuganWindowsRelease(bytes);
+    final folder = Directory(destination);
+    archive.extract(folder);
+    for (final family in waifu ? [archive.family] : modelFamilies[engine]!) {
+      final presets = waifu ? ComicPreset.values : realcuganPresets[family]!;
+      for (final preset in presets) {
+        checkWeights(engine, p.join(destination, family), preset);
+      }
     }
+    ManagedInstall.record(folder, name, engine);
   }
 
   Future<Directory> importZip(
@@ -363,20 +334,79 @@ class EnhancementModels {
   static String modelsKey(String engine) =>
       engine == 'waifu2x' ? 'srWaifu2xModels' : 'srRealcuganModels';
 
-  Future<ExternalCliImageEnhancer> resolve(ComicPreset preset) {
+  Future<ExternalCliImageEnhancer> resolve(
+    ComicPreset preset, {
+    int sharpness = 0,
+    String? family,
+  }) {
     final engine = appdata.settings['srEngine'] as String;
     final exe = appdata.settings[executableKey(engine)] as String;
     final models = appdata.settings[modelsKey(engine)] as String;
     final base = root.path;
-    return Isolate.run(() => _resolve(base, engine, exe, models, preset));
+    return Isolate.run(() {
+      final (program, folder) = _locate(
+        base,
+        engine,
+        exe,
+        models,
+        preset,
+        family,
+      );
+      final managed = ManagedInstall.open(Directory(base), program, engine);
+      final identity = _identity(program, folder, managed: managed);
+      final programPath = program.path;
+      final folderPath = folder.path;
+      return ExternalCliImageEnhancer(
+        engine: engine,
+        executable: programPath,
+        models: folderPath,
+        modelId: identity,
+        sharpness: sharpness,
+        isCurrent: () => _matches(programPath, folderPath, identity),
+      );
+    });
   }
 
-  static ExternalCliImageEnhancer _resolve(
+  Future<EnhancementIssue?> inspect(
+    String engine,
+    ComicPreset preset,
+    String? family,
+  ) {
+    final exe = appdata.settings[executableKey(engine)] as String;
+    final models = appdata.settings[modelsKey(engine)] as String;
+    final base = root.path;
+    return Isolate.run(() {
+      try {
+        final (program, folder) = _locate(
+          base,
+          engine,
+          exe,
+          models,
+          preset,
+          family,
+        );
+        final managed = ManagedInstall.open(Directory(base), program, engine);
+        if (managed != null) {
+          if (!managed.intact()) return EnhancementIssue.missingModel;
+        } else {
+          _identity(program, folder);
+        }
+        return null;
+      } on EnhancementIssue catch (issue) {
+        return issue;
+      } on FileSystemException {
+        return EnhancementIssue.missingModel;
+      }
+    });
+  }
+
+  static (File, Directory) _locate(
     String base,
     String engine,
     String exe,
     String models,
     ComicPreset preset,
+    String? family,
   ) {
     final name = '$engine-ncnn-vulkan.exe';
     final program = exe.isNotEmpty
@@ -392,11 +422,14 @@ class EnhancementModels {
         !program.existsSync()) {
       throw EnhancementIssue.missingTool;
     }
+    final preferred = engine == 'realcugan' && models.isEmpty ? family : null;
+    if (preferred != null) modelWeight(engine, preferred, preset);
     final folder = models.isNotEmpty
         ? Directory(p.normalize(models))
         : [
             for (final dir in [program.parent.path, p.join(base, engine), base])
-              for (final family in modelFamilies[engine]!)
+              for (final family
+                  in preferred == null ? modelFamilies[engine]! : [preferred])
                 Directory(p.join(dir, family)),
           ].firstWhere(
             (dir) => dir.existsSync(),
@@ -406,16 +439,7 @@ class EnhancementModels {
       throw EnhancementIssue.missingModel;
     }
     checkWeights(engine, folder.path, preset);
-    final identity = _identity(program, folder);
-    final programPath = program.path;
-    final folderPath = folder.path;
-    return ExternalCliImageEnhancer(
-      engine: engine,
-      executable: program.path,
-      models: folder.path,
-      modelId: identity,
-      isCurrent: () => _matches(programPath, folderPath, identity),
-    );
+    return (program, folder);
   }
 
   static Future<bool> _matches(
@@ -426,19 +450,36 @@ class EnhancementModels {
     () => _identity(File(program), Directory(folder)) == identity,
   );
 
-  static String _identity(File program, Directory folder) {
+  static String _identity(
+    File program,
+    Directory folder, {
+    ManagedInstall? managed,
+  }) {
     if (program.lengthSync() > modelPackageLimit) {
       throw EnhancementIssue.missingTool;
+    }
+    final executable = sha256.convert(program.readAsBytesSync()).toString();
+    final weights = _fingerprints(folder);
+    // 推理只核对当前工具和正在使用的权重，完整安装清单由管理页检查。
+    if (managed != null) {
+      if (managed.hashes[p.basename(program.path)] != executable ||
+          !managed.runtimeIntact()) {
+        throw EnhancementIssue.missingTool;
+      }
+      if (p.equals(folder.parent.path, managed.directory.path)) {
+        final prefix = '${p.basename(folder.path)}/';
+        for (final entry in managed.hashes.entries) {
+          if (entry.key.startsWith(prefix) &&
+              weights[entry.key.substring(prefix.length)] != entry.value) {
+            throw EnhancementIssue.missingModel;
+          }
+        }
+      }
     }
     return sha256
         .convert(
           utf8.encode(
-            jsonEncode([
-              program.path,
-              sha256.convert(program.readAsBytesSync()).toString(),
-              folder.path,
-              _fingerprints(folder),
-            ]),
+            jsonEncode([program.path, executable, folder.path, weights]),
           ),
         )
         .toString();

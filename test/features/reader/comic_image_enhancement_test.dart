@@ -298,6 +298,74 @@ void main() {
     },
   );
 
+  testWidgets('按住查看原图后恢复当前 AI 图，旧页的释放事件不改变新页', (tester) async {
+    Future<ComicImageState> showPage(int width) async {
+      final bytes = img.encodePng(img.Image(width: width, height: 48));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: ComicImage(
+              key: ValueKey(width),
+              image: MemoryImage(bytes),
+              width: 96,
+              height: 144,
+              fit: BoxFit.contain,
+            ),
+          ),
+        ),
+      );
+      final page = tester.state<ComicImageState>(find.byType(ComicImage));
+      await _wait(tester, page, () => page.readyForAutoReading);
+      await runWidgetIo(
+        tester,
+        () => page.enhance(
+          EnhancementMode.ai2x,
+          ComicPreset.mangaLine,
+          scheduler,
+          backend: backend,
+        ),
+      );
+      await tester.pump();
+      expect(page.showingAi, isTrue);
+      return page;
+    }
+
+    int? width() => tester.widget<RawImage>(find.byType(RawImage)).image?.width;
+    final first = await showPage(24);
+    expect(width(), 48);
+    first.holdOriginal(true);
+    await tester.pump();
+    expect(width(), 24);
+    first.holdOriginal(false);
+    await tester.pump();
+    expect(width(), 48);
+    first.compareAt(0.35);
+    first.holdOriginal(true);
+    await tester.pump();
+    expect(width(), 24);
+    first.holdOriginal(false);
+    await tester.pump();
+    expect(first.comparison.value, 0.35);
+    expect(find.byType(RawImage), findsNWidgets(2));
+    expect(backend.calls, 1);
+    first.holdOriginal(true);
+    await tester.pump();
+    final second = await showPage(32);
+    expect(first.mounted, isFalse);
+    expect(second.holdingOriginal, isFalse);
+    expect(width(), 64);
+    second.holdOriginal(true);
+    first.holdOriginal(false);
+    await tester.pump();
+    expect(width(), 32);
+    second.holdOriginal(false);
+    await tester.pump();
+    expect(width(), 64);
+    expect(backend.calls, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'clones share one texture and pressure releases hidden or detached pages',
     (tester) async {

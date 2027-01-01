@@ -1,9 +1,11 @@
 import 'screen_awake.dart';
 import 'automatic_enhancement.dart';
+import 'enhancement_panel.dart' show enhancementStatusText;
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/image_enhancement/scheduler.dart';
 import 'package:venera_plus/foundation/image_enhancement/residency.dart';
 import 'package:venera_plus/foundation/image_enhancement/models.dart';
+import 'package:venera_plus/foundation/image_enhancement/quality.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'system_bars.dart';
 import 'diagnostics_dialog.dart';
@@ -211,21 +213,69 @@ class ReaderState extends State<Reader>
   bool get automaticEnhancementActive =>
       _configuration.enabled && _foreground && _routeActive && !isLoading;
   final setupHint = FrameValue(false);
+  final enhancementHint = FrameValue<({EnhancementSlot slot, String text})?>(
+    null,
+  );
+  Timer? _hintTimer;
   bool _setupOffered = false;
+  bool _successShown = false;
+  bool _problemShown = false;
 
-  void offerEnhancementSetup(ComicImageState page) {
-    if (_setupOffered ||
-        !automaticEnhancementActive ||
-        !visibleEnhancements.containsValue(page)) {
+  void dismissEnhancementHint() {
+    _hintTimer?.cancel();
+    _hintTimer = null;
+    setupHint.value = false;
+    enhancementHint.value = null;
+  }
+
+  void offerEnhancementResult(ComicImageState page) {
+    if (_toolbarOpen ||
+        !eligibleForEnhancement(page) ||
+        visibleEnhancements[page.slot] != page) {
       return;
     }
-    _setupOffered = true;
-    setupHint.value = true;
+    final issue = page.enhancementStatus.value.issue;
+    final setup = const {
+      EnhancementIssue.missingTool,
+      EnhancementIssue.missingModel,
+      EnhancementIssue.family,
+      EnhancementIssue.preset,
+    }.contains(issue);
+    // 每次阅读只提示一次成功、配置缺失和其他问题。双页同时完成时优先展示问题。
+    if (setup) {
+      if (_setupOffered) return;
+      _setupOffered = true;
+    } else if (issue != null) {
+      if (_problemShown ||
+          setupHint.value ||
+          issue == EnhancementIssue.canceled) {
+        return;
+      }
+      _problemShown = true;
+    } else {
+      if (_successShown || !page.showingAi || enhancementHint.value != null) {
+        return;
+      }
+      _successShown = true;
+    }
+    _hintTimer?.cancel();
+    setupHint.value = setup;
+    // 双页布局可能在首帧后重新解码。提示只记录完成时的结果，不持有页面和纹理。
+    enhancementHint.value = (
+      slot: page.slot!,
+      text: issue == EnhancementIssue.missingTool
+          ? 'AI tools not configured. Tap to set up.'.tl
+          : enhancementStatusText(page),
+    );
+    _hintTimer = Timer(
+      Duration(seconds: issue == null ? 3 : 6),
+      dismissEnhancementHint,
+    );
   }
 
   void toolsResolved(ComicImageState page) {
-    if (automaticEnhancementActive && visibleEnhancements.containsValue(page)) {
-      setupHint.value = false;
+    if (setupHint.value && visibleEnhancements.containsValue(page)) {
+      dismissEnhancementHint();
     }
   }
 
@@ -265,6 +315,10 @@ class ReaderState extends State<Reader>
     visibleEnhancements
       ..clear()
       ..addAll(next);
+    final hint = enhancementHint.value;
+    if (hint != null && !setupHint.value && !next.containsKey(hint.slot)) {
+      dismissEnhancementHint();
+    }
     enhancementPageChanges.value++;
   }
 
@@ -288,18 +342,27 @@ class ReaderState extends State<Reader>
   late ({
     bool enabled,
     Object? preset,
+    SrQuality quality,
     String engine,
     String exe,
     String models,
   })
   _configuration;
 
-  ({bool enabled, Object? preset, String engine, String exe, String models})
+  ({
+    bool enabled,
+    Object? preset,
+    SrQuality quality,
+    String engine,
+    String exe,
+    String models,
+  })
   _readEnhancementConfiguration() {
     final engine = appdata.settings['srEngine'] as String;
     return (
       enabled: readerSetting('srEnabled') == true,
       preset: readerSetting('srPreset'),
+      quality: automaticEnhancement.quality,
       engine: engine,
       exe: appdata.settings[EnhancementModels.executableKey(engine)] as String,
       models: appdata.settings[EnhancementModels.modelsKey(engine)] as String,
@@ -311,9 +374,9 @@ class ReaderState extends State<Reader>
     final old = _configuration;
     if (next == old) return;
     _configuration = next;
-    setupHint.value = false;
     invalidateEnhancements(
       configurationChanged:
+          old.quality != next.quality ||
           old.engine != next.engine ||
           old.models != next.models ||
           old.exe != next.exe,
@@ -409,6 +472,7 @@ class ReaderState extends State<Reader>
   }
 
   void invalidateEnhancements({bool configurationChanged = false}) {
+    dismissEnhancementHint();
     automaticEnhancement.invalidate(
       keepChoices:
           (!_foreground || !_routeActive) &&
@@ -1205,6 +1269,8 @@ class ReaderState extends State<Reader>
     resetPageAnimation();
     enhancementSources.onCapacity = null;
     enhancementTextures.onCapacity = null;
+    _hintTimer?.cancel();
+    enhancementHint.dispose();
     setupHint.dispose();
     automaticEnhancement.dispose();
     _enhancements?.invalidate();

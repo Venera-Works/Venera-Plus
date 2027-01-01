@@ -36,6 +36,34 @@ Future<List<Object>> clearStorageCaches(
   return errors;
 }
 
+class EnhancementCacheLimitSetting extends StatelessWidget {
+  const EnhancementCacheLimitSetting({super.key, required this.onChanged});
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context) => CallbackSetting(
+    title: 'Image enhancement cache limit'.tl,
+    subtitle: "${appdata.settings['srCacheMiB']} MiB",
+    actionTitle: 'Set'.tl,
+    callback: () => showInputDialog(
+      context: context,
+      title: 'Image enhancement cache limit'.tl,
+      hintText: '1–16384 MiB',
+      inputValidator: RegExp(r'^\d+$'),
+      onConfirm: (value) {
+        final limit = int.tryParse(value);
+        if (limit == null || limit < 1 || limit > 16384) {
+          return '1–16384 MiB';
+        }
+        appdata.settings['srCacheMiB'] = limit;
+        appdata.saveData();
+        if (context.mounted) onChanged();
+        return null;
+      },
+    ),
+  );
+}
+
 class StorageSettings extends StatefulWidget {
   const StorageSettings({super.key});
 
@@ -487,26 +515,8 @@ class _StorageSettingsState extends State<StorageSettings> {
             ),
           ),
         ).toSliver(),
-        CallbackSetting(
-          title: 'Image enhancement cache limit'.tl,
-          subtitle: "${appdata.settings['srCacheMiB']} MiB",
-          actionTitle: 'Set'.tl,
-          callback: () => showInputDialog(
-            context: context,
-            title: 'Image enhancement cache limit'.tl,
-            hintText: '1–16384 MiB',
-            inputValidator: RegExp(r'^\d+$'),
-            onConfirm: (value) {
-              final limit = int.tryParse(value);
-              if (limit == null || limit < 1 || limit > 16384) {
-                return '1–16384 MiB';
-              }
-              appdata.settings['srCacheMiB'] = limit;
-              appdata.saveData();
-              setState(() {});
-              return null;
-            },
-          ),
+        EnhancementCacheLimitSetting(
+          onChanged: () => setState(() {}),
         ).toSliver(),
         CallbackSetting(
           title: 'Clear Cache'.tl,

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
@@ -56,6 +57,12 @@ const modelFamilies = {
   'realcugan': ['models-se', 'models-pro', 'models-nose'],
 };
 
+const realcuganPresets = {
+  'models-se': ComicPreset.values,
+  'models-pro': [ComicPreset.mangaLine, ComicPreset.colorWebtoon],
+  'models-nose': [ComicPreset.mangaLine],
+};
+
 ({String stem, int noise}) modelWeight(
   String engine,
   String family,
@@ -72,11 +79,12 @@ const modelFamilies = {
     );
   }
   // nihui/realcugan-ncnn-vulkan 20220728 maps -1 to conservative, 0 to no-denoise.
+  if (!realcuganPresets[family]!.contains(preset)) {
+    throw EnhancementIssue.preset;
+  }
   if (family == 'models-nose') {
-    if (preset != ComicPreset.mangaLine) throw EnhancementIssue.preset;
     return (stem: 'up2x-no-denoise', noise: 0);
   }
-  if (family == 'models-pro' && noise == 1) throw EnhancementIssue.preset;
   return (
     stem: switch (noise) {
       -1 => 'up2x-conservative',
@@ -302,19 +310,105 @@ class CrispImageEnhancer implements ImageEnhancerBackend {
   }
 }
 
+/// 在校验过的 CLI 输出上原地增强。没有可增强的细节时复用原始编码。
+Uint8List? sharpenAiOutput(img.Image frame, int sharpness) {
+  // 只处理工具的常规 8 位输出，避免调色板索引被改写或高位深损失精度。
+  if (frame.hasPalette ||
+      frame.format != img.Format.uint8 ||
+      frame.width < 3 ||
+      frame.height < 3) {
+    return null;
+  }
+  final pixels = frame.toUint8List();
+  final channels = frame.numChannels;
+  final colors = channels >= 3 ? 3 : 1;
+  final alpha = frame.hasAlpha;
+  final stride = frame.rowStride;
+  final width = frame.width;
+
+  // 三行原始亮度轮换，写回不会污染相邻像素，也不需要复制整张输出。
+  void readRow(int y, Int16List row) {
+    var i = y * stride;
+    for (var x = 0; x < width; x++, i += channels) {
+      if (alpha && pixels[i + colors] != 255) {
+        row[x] = -256;
+      } else if (colors == 1) {
+        row[x] = pixels[i];
+      } else {
+        final luma = 77 * pixels[i] + 150 * pixels[i + 1] + 29 * pixels[i + 2];
+        row[x] = (luma + 128) >> 8;
+      }
+    }
+  }
+
+  var top = Int16List(width);
+  var middle = Int16List(width);
+  var bottom = Int16List(width);
+  readRow(0, top);
+  readRow(1, middle);
+  var changed = false;
+  for (var y = 1; y < frame.height - 1; y++) {
+    readRow(y + 1, bottom);
+    for (var x = 1; x < width - 1; x++) {
+      final value = middle[x];
+      if (value < 0) continue;
+      final left = value - middle[x - 1];
+      final right = value - middle[x + 1];
+      final up = value - top[x];
+      final down = value - bottom[x];
+      final gradient = max(
+        max(left.abs(), right.abs()),
+        max(up.abs(), down.abs()),
+      );
+      // 跳过透明边界、强边缘和孤立的亮暗网点。
+      if (gradient == 0 ||
+          gradient >= 64 ||
+          (left > 0 && right > 0 && up > 0 && down > 0) ||
+          (left < 0 && right < 0 && up < 0 && down < 0)) {
+        continue;
+      }
+      // 中等梯度逐步减弱增益，避免描出亮边。均衡、清晰分别限幅 6、12 个灰阶。
+      final detail = (left + right + up + down).clamp(-48, 48);
+      final weight = gradient <= 36 ? 28 : 64 - gradient;
+      const divisor = 240 * 28;
+      final amount =
+          (detail.abs() * sharpness * weight + divisor ~/ 2) ~/ divisor;
+      if (amount == 0) continue;
+      final delta = detail < 0 ? -amount : amount;
+      final start = y * stride + x * channels;
+      for (var i = start; i < start + colors; i++) {
+        pixels[i] = (pixels[i] + delta).clamp(0, 255);
+      }
+      changed = true;
+    }
+    final previous = top;
+    top = middle;
+    middle = bottom;
+    bottom = previous;
+  }
+  return changed ? img.encodePng(frame, level: 2) : null;
+}
+
 class ExternalCliImageEnhancer implements ImageEnhancerBackend {
   ExternalCliImageEnhancer({
     required this.engine,
     required this.executable,
     required this.models,
-    required this.modelId,
+    required String modelId,
+    int sharpness = 0,
     this.timeout = const Duration(seconds: 45),
     this.grace = const Duration(seconds: 3),
     this.startProcess,
     this.temporaryRoot,
     this.deleteJob,
     this.isCurrent,
-  });
+  }) : sharpness = RangeError.checkValueInInterval(
+         sharpness,
+         0,
+         100,
+         'sharpness',
+       ),
+       modelId = sharpness == 0 ? modelId : '$modelId:detail-1:$sharpness';
 
   static Future<void>? _draining;
   static bool get draining => _draining != null;
@@ -338,6 +432,7 @@ class ExternalCliImageEnhancer implements ImageEnhancerBackend {
   final String engine;
   @override
   final String modelId;
+  final int sharpness;
   final String executable;
   final String models;
   final Duration timeout;

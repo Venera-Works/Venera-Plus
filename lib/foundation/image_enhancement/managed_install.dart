@@ -1,0 +1,238 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/log.dart';
+
+import 'backend.dart';
+import 'model_archive.dart';
+import 'models.dart';
+
+/// 安装回执仅用于核对本应用提取的文件。文件名始终取自固定发行版清单。
+class ManagedInstall {
+  ManagedInstall._(this.directory, this.hashes);
+
+  final Directory directory;
+  final Map<String, String> hashes;
+  static const _receipt = '.venera-install.json';
+  static const _pending = '.venera-remove.json';
+
+  static File _file(Directory dir, String name) =>
+      File(p.joinAll([dir.path, ...name.split('/')]));
+
+  static bool _regular(FileSystemEntity entity) =>
+      FileSystemEntity.typeSync(entity.path, followLinks: false) ==
+      (entity is Directory
+          ? FileSystemEntityType.directory
+          : FileSystemEntityType.file);
+
+  static String _hash(File file) =>
+      sha256.convert(file.readAsBytesSync()).toString();
+
+  static void record(Directory dir, String name, String engine) {
+    _file(dir, _receipt).writeAsStringSync(
+      jsonEncode({
+        'directory': name,
+        'files': {
+          for (final path in ModelArchive.releaseFiles(engine))
+            path: _hash(_file(dir, path)),
+        },
+      }),
+      flush: true,
+    );
+  }
+
+  static ManagedInstall? open(Directory root, File exe, String engine) {
+    final dir = exe.parent;
+    if (!p.equals(dir.parent.path, root.path) ||
+        p.basename(exe.path) != '$engine-ncnn-vulkan.exe' ||
+        !RegExp(
+          '^${RegExp.escape(engine)}-[0-9]+-[a-zA-Z0-9_]+\$',
+        ).hasMatch(p.basename(dir.path))) {
+      return null;
+    }
+    try {
+      if (!_regular(root) || !_regular(dir)) return null;
+      final receipt = [
+        _file(dir, _receipt),
+        _file(dir, _pending),
+      ].where(_regular).firstOrNull;
+      if (receipt == null || receipt.lengthSync() > 16384) return null;
+      final data = jsonDecode(receipt.readAsStringSync());
+      if (data is! Map || data['directory'] != p.basename(dir.path)) {
+        return null;
+      }
+      final files = data['files'];
+      final allowed = ModelArchive.releaseFiles(engine);
+      if (files is! Map ||
+          files.length != allowed.length ||
+          !allowed.every(
+            (key) =>
+                files[key] is String &&
+                RegExp(r'^[a-f0-9]{64}$').hasMatch(files[key]),
+          )) {
+        return null;
+      }
+      return ManagedInstall._(dir, Map<String, String>.from(files));
+    } on FileSystemException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  bool runtimeIntact() {
+    final dll = _file(directory, 'vcomp140.dll');
+    return _regular(dll) &&
+        dll.lengthSync() <= modelPackageLimit &&
+        _hash(dll) == hashes['vcomp140.dll'];
+  }
+
+  bool intact() {
+    var size = 0;
+    for (final entry in hashes.entries) {
+      final file = _file(directory, entry.key);
+      if (!_regular(file.parent) || !_regular(file)) return false;
+      size += file.lengthSync();
+      if (size > modelPackageLimit || _hash(file) != entry.value) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _referenced(dynamic settings) {
+    for (final id in modelFamilies.keys) {
+      for (final key in [
+        EnhancementModels.executableKey(id),
+        EnhancementModels.modelsKey(id),
+      ]) {
+        final value = settings[key];
+        if (value == null || value == '') continue;
+        if (value is! String) return true;
+        final path = p.normalize(p.absolute(value));
+        if (p.equals(path, directory.path) ||
+            p.isWithin(directory.path, path)) {
+          return true;
+        }
+        if (FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound) {
+          final resolved = File(path).resolveSymbolicLinksSync();
+          final real = directory.resolveSymbolicLinksSync();
+          if (p.equals(real, resolved) || p.isWithin(real, resolved)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  bool _canRemove() {
+    if (_referenced(appdata.settings)) return false;
+    for (final name in ['appdata.json', 'appdata.json.bak']) {
+      final file = File(p.join(App.dataPath, name));
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        continue;
+      }
+      if (!_regular(file)) return false;
+      final data = jsonDecode(file.readAsStringSync());
+      if (data is! Map ||
+          data['settings'] is! Map ||
+          _referenced(data['settings'])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// 设置备份仍引用旧安装时只标记，在后续进入管理页时重新核对。
+  Future<bool> remove() async {
+    try {
+      final marker = _file(directory, _receipt);
+      final pending = _file(directory, _pending);
+      if (!_regular(directory.parent) || !_regular(directory)) return false;
+      if (_regular(marker)) {
+        if (FileSystemEntity.typeSync(pending.path, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+          return false;
+        }
+        marker.renameSync(pending.path);
+      }
+      final generation = appdata.dataWriteGeneration;
+      await appdata.waitForQueuedDataSaves();
+      if (generation != appdata.dataWriteGeneration || !_canRemove()) {
+        return false;
+      }
+      final matches = await Isolate.run(() {
+        final files = <String, FileStat>{};
+        var size = 0;
+        for (final entry in hashes.entries) {
+          final file = _file(directory, entry.key);
+          if (!_regular(file.parent) || !_regular(file)) continue;
+          final stat = file.statSync();
+          size += stat.size;
+          if (size > modelPackageLimit) break;
+          if (_hash(file) == entry.value) files[entry.key] = stat;
+        }
+        return files;
+      });
+      if (generation != appdata.dataWriteGeneration ||
+          !_regular(directory.parent) ||
+          !_regular(directory) ||
+          !_regular(pending) ||
+          !_canRemove()) {
+        return false;
+      }
+      final folders = <String>{};
+      for (final entry in matches.entries) {
+        final file = _file(directory, entry.key);
+        if (!_regular(file.parent) || !_regular(file)) continue;
+        final stat = file.statSync();
+        if (stat.size != entry.value.size ||
+            stat.modified != entry.value.modified ||
+            stat.changed != entry.value.changed) {
+          continue;
+        }
+        file.deleteSync();
+        if (entry.key.contains('/')) folders.add(file.parent.path);
+      }
+      for (final path in folders) {
+        final dir = Directory(path);
+        if (_regular(dir) && dir.listSync(followLinks: false).isEmpty) {
+          dir.deleteSync();
+        }
+      }
+      pending.deleteSync();
+      if (directory.listSync(followLinks: false).isNotEmpty) return false;
+      directory.deleteSync();
+      return true;
+    } catch (error, stack) {
+      Log.error('AI tool cleanup', error, stack);
+      return false;
+    }
+  }
+
+  static Future<void> cleanPending(Directory root) async {
+    try {
+      if (!_regular(root)) return;
+      for (final dir
+          in root.listSync(followLinks: false).whereType<Directory>()) {
+        if (!_regular(_file(dir, _pending))) continue;
+        final engine = p.basename(dir.path).split('-').first;
+        if (!modelFamilies.containsKey(engine)) continue;
+        await open(
+          root,
+          _file(dir, '$engine-ncnn-vulkan.exe'),
+          engine,
+        )?.remove();
+      }
+    } on FileSystemException catch (error, stack) {
+      Log.error('AI tool cleanup', error, stack);
+    }
+  }
+}

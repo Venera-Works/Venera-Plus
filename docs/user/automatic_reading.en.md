@@ -4,9 +4,19 @@
 
 ## Reader Settings
 
-Open reader preferences from **Settings → Reader** or the **Settings** button in the reader bottom toolbar. Options are organized into six groups: **Layout**, **Interaction**, **Automatic reading**, **Display**, **Chapters**, and **Images**.
+Open reader preferences from **Settings → Reader** or the **Settings** button in the reader bottom toolbar. You can adjust layout, interaction, automatic reading, display, chapters, page enhancements and images.
 
 Use **Scope** at the top of the panel to enable per-device or per-comic overrides, evaluated in order: **Per-comic > Per-device > Global**.
+
+## Upscaling and comparing pages
+
+On Windows x64, enable **Settings → Reader → Compare page enhancements → Automatic AI 2×**. Choose **Download and enable** for waifu2x or Real-CUGAN. Each download includes the engine and models. You can track progress, cancel or retry. The app activates the package after verification and processes images locally. You can switch to an installed engine or open **Manage AI engines** when automatic upscaling is off.
+
+**Balanced** uses your denoising preset and adds mild sharpening. **Original detail** preserves screen tones, **Enhanced clarity** emphasizes text and lines, and **Scan restoration** targets noisy scans. **Custom** lets you adjust denoising, sharpening and the Real-CUGAN model family. A manually selected model folder takes priority. Engine paths, models and the cache limit stay on this device.
+
+Each page displays the original first. Open the reader toolbar to see the engine, quality, input and output dimensions, processing time or cache status. If the original remains visible, check the reason, retry or configure an engine. Once the AI image appears, select a page or half-page and use **Hold to view original**, **Slide to compare** or **Compare details**. Drag inside the detail view to inspect the same region on both sides. Saving and sharing use the original. Other platforms support manual, same-size **Crisp** enhancement.
+
+Use **Repair or reinstall** to replace an installation. Uninstalling removes only verified app-managed files. Files referenced by a settings backup remain until the backup is replaced. **Remove configuration** keeps files from older installations and manual paths.
 
 ## Start and configure automatic reading
 

@@ -609,8 +609,7 @@ class Appdata with Init {
       'searchHistoryDisplayMode',
       'aggregateSearchMode',
       'aggregateSources',
-      'srEnabled',
-      'srPreset',
+      ...Settings._readerEnhancement,
       'comicSpecificSettings',
       'deviceSpecificSettings',
     ]) {
@@ -1070,6 +1069,9 @@ class Settings with ChangeNotifier {
     'showImagePixelDimensions': false,
     'srEnabled': false,
     'srPreset': 'mangaLine',
+    'srQuality': 'balanced',
+    'srSharpness': 30,
+    'srModelFamily': 'auto',
     'srEngine': 'waifu2x',
     'srWaifu2xExecutable': '',
     'srWaifu2xModels': '',
@@ -1164,7 +1166,12 @@ class Settings with ChangeNotifier {
       key == 'showChapterDividers' && value is! bool ? true : value;
 
   static const _scopes = {'deviceSpecificSettings', 'comicSpecificSettings'};
-  static const _readerEnhancement = {'srEnabled', 'srPreset'};
+  static const _readerEnhancement = {
+    'srEnabled',
+    'srPreset',
+    'srQuality',
+    'srSharpness',
+  };
   static final _enhancementKey = RegExp(r'^sr[A-Z]');
 
   static void _validateReaderField(String key, dynamic value) {
@@ -1268,6 +1275,22 @@ class Settings with ChangeNotifier {
     }
     if ((key == 'srEngine' &&
             !const {'waifu2x', 'realcugan'}.contains(value)) ||
+        (key == 'srModelFamily' &&
+            !const {
+              'auto',
+              'models-se',
+              'models-pro',
+              'models-nose',
+            }.contains(value)) ||
+        (key == 'srQuality' &&
+            !const {
+              'original',
+              'balanced',
+              'clear',
+              'restore',
+              'custom',
+            }.contains(value)) ||
+        (key == 'srSharpness' && (value is! int || value < 0 || value > 100)) ||
         (key == 'srPreset' &&
             !const {
               'mangaLine',
@@ -1323,7 +1346,9 @@ class Settings with ChangeNotifier {
   }
 
   void operator []=(String key, dynamic value) {
-    if (_readerEnhancement.contains(key)) validateValue(key, value);
+    if (_readerEnhancement.contains(key) || key == 'srModelFamily') {
+      validateValue(key, value);
+    }
     if (_scopes.contains(key)) value = syncValue(key, value);
     _data[key] = key == 'initialPage'
         ? normalizeStartupPage(value)
@@ -1349,7 +1374,7 @@ class Settings with ChangeNotifier {
       for (final entry in values.entries)
         entry.key: syncValue(entry.key, entry.value),
     };
-    for (final key in _readerEnhancement) {
+    for (final key in const {..._readerEnhancement, 'srModelFamily'}) {
       if (normalized.containsKey(key)) validateValue(key, normalized[key]);
     }
     _readDefaults.clear();

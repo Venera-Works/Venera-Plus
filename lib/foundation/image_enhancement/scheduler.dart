@@ -349,19 +349,26 @@ class ImageEnhancementScheduler {
     }
   }
 
-  static Future<bool> _valid(
+  static Future<Uint8List?> _validateOutput(
     Uint8List bytes,
     Dimensions expected,
     EnhancementLimits limits, {
     required bool requireOpaque,
+    int sharpness = 0,
+    SendPort? worker,
   }) => Isolate.run(() {
+    worker?.send(Isolate.current);
     try {
       final image = decodeStill(bytes, limits, 1);
-      return image.width == expected.width &&
-          image.height == expected.height &&
-          (!requireOpaque || isOpaqueFrame(image));
+      if (image.width != expected.width ||
+          image.height != expected.height ||
+          (requireOpaque && !isOpaqueFrame(image))) {
+        return null;
+      }
+      if (sharpness == 0) return bytes;
+      return sharpenAiOutput(image, sharpness) ?? bytes;
     } catch (_) {
-      return false;
+      return null;
     }
   });
 
@@ -435,13 +442,13 @@ class ImageEnhancementScheduler {
       if (stale()) return missing;
       final bytes = await cache.read(job.key);
       if (bytes == null || stale()) return missing;
-      final valid = await _valid(
+      final valid = await _validateOutput(
         bytes,
         size,
         job.limits,
         requireOpaque: job.requireOpaque,
       );
-      if (!valid || stale()) return missing;
+      if (valid == null || stale()) return missing;
       // A queued hit can outlive the resolved files. Verify once per shared
       // restore after reading/validating the image and before publishing it.
       final backend = job.backend;
@@ -521,12 +528,13 @@ class ImageEnhancementScheduler {
       if (!waifu) cached = await readCache();
       token.check();
       if (cached != null &&
-          await _valid(
-            cached,
-            dimensions,
-            job.limits,
-            requireOpaque: requireOpaque,
-          )) {
+          await _validateOutput(
+                cached,
+                dimensions,
+                job.limits,
+                requireOpaque: requireOpaque,
+              ) !=
+              null) {
         if (backend is ExternalCliImageEnhancer) {
           await backend.verifyIdentity();
         }
@@ -544,9 +552,9 @@ class ImageEnhancementScheduler {
         }
       };
       token.check();
-      final Uint8List output;
+      final Uint8List raw;
       try {
-        output = backend is ExternalCliImageEnhancer && png != null
+        raw = backend is ExternalCliImageEnhancer && png != null
             ? await backend.enhancePrepared(job.source, job.preset, token, png)
             : await backend.enhance(job.source, job.preset, token);
       } finally {
@@ -561,15 +569,32 @@ class ImageEnhancementScheduler {
         await backend.verifyIdentity();
       }
       token.check();
-      if (!await _valid(
-        output,
-        dimensions,
-        job.limits,
-        requireOpaque: requireOpaque,
-      )) {
-        throw EnhancementIssue.output;
+      final sharpness = backend is ExternalCliImageEnhancer
+          ? backend.sharpness
+          : 0;
+      // 缓存命中只校验。新结果复用同一次解码，取消时及时停止滤镜与编码。
+      final worker = sharpness > 0 ? ReceivePort() : null;
+      worker?.listen((message) {
+        final isolate = message as Isolate;
+        unawaited(
+          token.signal.then((_) => isolate.kill(priority: Isolate.immediate)),
+        );
+      });
+      final Uint8List? output;
+      try {
+        output = await _validateOutput(
+          raw,
+          dimensions,
+          job.limits,
+          requireOpaque: requireOpaque,
+          sharpness: sharpness,
+          worker: worker?.sendPort,
+        );
+      } finally {
+        worker?.close();
       }
       token.check();
+      if (output == null) throw EnhancementIssue.output;
       _failures.remove(identity);
       running = false;
       try {

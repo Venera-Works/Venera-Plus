@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/image_enhancement/models.dart';
+import 'package:venera_plus/foundation/image_enhancement/quality.dart';
 import 'package:venera_plus/foundation/image_enhancement/residency.dart';
 import 'package:venera_plus/foundation/image_enhancement/scheduler.dart';
 
@@ -42,16 +43,23 @@ class AutomaticEnhancement {
       reader.mounted &&
       ExternalCliImageEnhancer.supported &&
       reader.automaticEnhancementActive;
-  ComicPreset get preset =>
-      ComicPreset.values.byName(reader.readerSetting('srPreset'));
+  SrQuality get quality => SrQuality.fromSettings(reader.readerSetting);
+  ComicPreset get preset => quality.preset;
   Future<ExternalCliImageEnhancer> resolve() {
     // Coalesce a spread's lookup, not the next navigation or manual retry.
     final pending = _backend;
     if (pending != null) return pending;
     late final Future<ExternalCliImageEnhancer> lookup;
-    lookup = EnhancementModels.local.resolve(preset).whenComplete(() {
-      if (identical(lookup, _backend)) _backend = null;
-    });
+    final selected = quality;
+    lookup = EnhancementModels.local
+        .resolve(
+          selected.preset,
+          sharpness: selected.sharpness,
+          family: selected.family,
+        )
+        .whenComplete(() {
+          if (identical(lookup, _backend)) _backend = null;
+        });
     return _backend = lookup;
   }
 
@@ -93,14 +101,6 @@ class AutomaticEnhancement {
     final frame = page.sourceFrame;
     if (frame != null) _halves.remove(frame)?.$2.cancel();
     if (page.sourceIdentity == _next && _prefetch != null) _cancelPrefetch();
-    if (const {
-      EnhancementIssue.missingTool,
-      EnhancementIssue.missingModel,
-      EnhancementIssue.family,
-      EnhancementIssue.preset,
-    }.contains(page.enhancementStatus.value.issue)) {
-      reader.offerEnhancementSetup(page);
-    }
     // The last conflicting lease may have ended while a disk-only lookup
     // was still busy. Its capacity notification then preceded this status.
     if (page.enhancementStatus.value.issue == EnhancementIssue.sourceBudget &&
@@ -376,16 +376,16 @@ class AutomaticEnhancement {
     }
     _attemptedBackground.add(key);
     try {
+      final choice = preset;
       final backend = await resolve();
       if (revision != _revision || !_idleAllowed || _next != key) return;
       final bytes = reader.enhancementSources.read(key);
       if (bytes == null) return;
       final frame = reader.enhancementSources.frameOf(key);
-      final choice = preset;
       final sub = _prefetch = reader.enhancements.request(
         bytes,
         EnhancementMode.ai2x,
-        preset,
+        choice,
         backend,
         manual: false,
         background: true,
