@@ -4317,7 +4317,9 @@ void main() {
           ),
         );
         expect(reenabledSave.onPressed, isNotNull);
-        await tester.pump(const Duration(milliseconds: 300));
+        // Flutter 在 addTearDown 前检查挂起的计时器，需先释放限流冷却订阅。
+        await tester.pumpWidget(const SizedBox.shrink());
+        await runWidgetIo(tester, RemoteLibrarySource.resetCacheForTesting);
       },
       skip: !isSqliteAvailable(),
     );
