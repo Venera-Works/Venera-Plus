@@ -20,8 +20,8 @@ dependencies:
       url: https://github.com/Venera-Works/Venera-flutter_qjs
       ref: 6db68c29e7c26c81502c4b4c95275a2644770c2a
   crypto: ^3.0.8
-  dio: ^5.11.1
-  html: ^0.15.7
+  dio: ^5.12.0
+  html: ^0.15.8
   pointycastle: ^4.0.0
   url_launcher: ^6.3.3
   path: ^1.9.0
@@ -36,8 +36,8 @@ dependencies:
       url: https://github.com/venera-app/flutter.widgets
       ref: 09e756b1f1b04e6298318d99ec20a787fb360f59
       path: packages/scrollable_positioned_list
-  flutter_reorderable_grid_view: ^5.7.0
-  uuid: ^4.6.0
+  flutter_reorderable_grid_view: ^5.10.0
+  uuid: ^4.7.0
   desktop_webview_window:
     git:
       url: https://github.com/venera-app/flutter_desktop_webview
@@ -82,11 +82,11 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   yaml: ^3.1.4
-  enough_convert: ^1.7.1
+  enough_convert: ^1.7.4
   display_mode: ^0.0.2
-  flutter_staggered_grid_view: ^0.7.0
-  archive: ^4.7.1
-  image: ^4.13.1
+  flutter_staggered_grid_view: ^0.9.0
+  archive: ^4.8.3
+  image: ^4.15.1
   pdfrx: ^2.4.7
   ffi: ^2.2.0
   pdfium_dart: ^0.2.5
