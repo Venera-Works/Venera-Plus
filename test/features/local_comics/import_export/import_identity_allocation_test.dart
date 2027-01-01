@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
+import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/import_export/import_export.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -94,6 +95,55 @@ void main() {
       expect(manager.find('82', ComicType.local)?.title, 'Fresh B');
     },
   );
+
+  test('单本和批量导入避开仅保留在阅读历史中的 ID', () async {
+    final history = sqlite3.open('${root.path}/history.db');
+    try {
+      HistorySyncData.ensureSchema(history);
+      void retainHistory(String id) {
+        history.execute(
+          'INSERT INTO history (id, type, title, page) VALUES (?, ?, ?, ?)',
+          [id, ComicType.local.value, 'Original $id', 50],
+        );
+      }
+
+      retainHistory('1');
+      final single = _comic('0', 'Single');
+      Directory(single.baseDir).createSync();
+      File('${single.baseDir}/1.png').writeAsBytesSync(
+        base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==',
+        ),
+      );
+      await const ImportComic().registerComic(single);
+      expect(manager.find('2', ComicType.local)?.title, 'Single');
+
+      final allocated = <ComicType, BigInt>{};
+      retainHistory('3');
+      expect(
+        manager.addBatchImportedComic(_comic('0', 'Batch A'), allocated),
+        '4',
+      );
+      // 批次已缓存最大 ID 后，下一候选 ID 又被历史记录占用。
+      retainHistory('5');
+      expect(
+        manager.addBatchImportedComic(_comic('0', 'Batch B'), allocated),
+        '6',
+      );
+
+      for (final id in ['1', '3', '5']) {
+        expect(manager.find(id, ComicType.local), isNull);
+        final row = history.select(
+          'SELECT title, page FROM history WHERE id = ? AND type = ?',
+          [id, ComicType.local.value],
+        ).single;
+        expect(row['title'], 'Original $id');
+        expect(row['page'], 50);
+      }
+    } finally {
+      history.close();
+    }
+  });
 
   test(
     'allocation reads the favorites beside its own open local database',

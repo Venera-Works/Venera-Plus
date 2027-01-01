@@ -28,6 +28,50 @@ void main() {
     expect(androidStatusBarPadding(normal), same(normal));
   });
 
+  testWidgets('主导航侧栏移出屏幕后不参与焦点遍历，重新展开恢复', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 800);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: NaviPane(
+          paneItems: [
+            PaneItemEntry(
+              label: 'Home',
+              icon: Icons.home_outlined,
+              activeIcon: Icons.home,
+            ),
+            PaneItemEntry(
+              label: 'Library',
+              icon: Icons.book_outlined,
+              activeIcon: Icons.book,
+            ),
+          ],
+          paneActions: const [],
+          pageBuilder: (_) => const SizedBox.shrink(),
+          observer: NaviObserver(),
+          navigatorKey: GlobalKey<NavigatorState>(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final icon = find.descendant(
+      of: find.byType(SingleChildScrollView),
+      matching: find.byIcon(Icons.home),
+    );
+    for (final width in [390.0, 880.0, 1400.0, 390.0]) {
+      tester.view.physicalSize = Size(width, 800);
+      await tester.pumpAndSettle();
+      final node = Focus.of(tester.element(icon));
+      final visible = width > 390;
+      expect(node.canRequestFocus, visible);
+      expect(node.enclosingScope!.traversalDescendants.contains(node), visible);
+      node.requestFocus();
+      await tester.pump();
+      expect(node.hasFocus, visible);
+    }
+  });
+
   testWidgets('桌面侧栏首项避开标题栏，隐藏标题栏后收回留白', (tester) async {
     const titleBarHeight = 36.0;
     tester.view.physicalSize = const Size(1400, 900);

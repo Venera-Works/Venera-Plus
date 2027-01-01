@@ -13,9 +13,12 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
+import 'package:venera_plus/features/local_comics/import_export/import_export.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/res.dart';
+import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/network/cloudflare.dart';
 import 'package:venera_plus/network/images.dart';
 
 import '../../support/sqlite.dart';
@@ -537,6 +540,127 @@ void main() {
         manager = LocalManager();
         await manager.init();
       }
+
+      test(
+        'pause immediately cancels a cover awaiting its first byte',
+        () async {
+          final started = Completer<CancelToken>();
+          final pending = Completer<Uint8List>();
+          addTearDown(ImageDownloader.debugResetSourceImageLoading);
+          addTearDown(CacheManager.resetForTesting);
+          ImageDownloader.configureSourceImageLoading(
+            thumbnailLoadingConfig: (_, _) => {
+              'loadBytes': (CancelToken token) {
+                started.complete(token);
+                return pending.future;
+              },
+            },
+          );
+          final task = imageTask('cover-pause');
+          manager.addTask(task);
+          final token = await started.future.timeout(_queueDeadline);
+          task.pause();
+          await token.whenCancel.timeout(const Duration(seconds: 1));
+          await task.debugResumeFuture!.timeout(const Duration(seconds: 1));
+          expect(task.isPaused, isTrue);
+          pending.complete(png);
+          await pumpEventQueue();
+          expect(task.cover, 'cover.png');
+        },
+      );
+
+      test('cover failure logs only a stable category', () async {
+        addTearDown(ImageDownloader.debugResetSourceImageLoading);
+        addTearDown(CacheManager.resetForTesting);
+        const url =
+            'https://example.invalid/signed-private-path?custom=secret-token';
+        var attempts = 0;
+        ImageDownloader.configureSourceImageLoading(
+          thumbnailLoadingConfig: (_, _) => {
+            'loadBytes': (CancelToken token) async {
+              attempts++;
+              throw CloudflareException(url);
+            },
+          },
+        );
+        final muted = Log.isMuted;
+        Log.isMuted = false;
+        addTearDown(() => Log.isMuted = muted);
+        Log.clear();
+        final task = imageTask('cover-blocked');
+        manager.addTask(task);
+        await task.debugResumeFuture!.timeout(_queueDeadline);
+        expect(attempts, 1);
+        final logs = Log.logs
+            .where((item) => item.title == 'Download cover')
+            .single;
+        expect(logs.content, 'cloudflare (HTTP 403)');
+        expect(Log.logs.join(), isNot(contains('signed-private-path')));
+        expect(Log.logs.join(), isNot(contains('secret-token')));
+        expect(task.message, isNot(contains(url)));
+      });
+
+      testWidgets('下载目录重导入保留分组、章名和页序，缺失或损坏索引时按目录读取', (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorKey: App.rootNavigatorKey,
+            home: const Scaffold(),
+          ),
+        );
+        await runWidgetIo(tester, () async {
+          const id = 'grouped-download';
+          configureImages(
+            (_, chapter) async =>
+                Res(chapter == 'z:1' ? ['first', 'second'] : ['last']),
+          );
+          final task = ImagesDownloadTask(
+            source: ComicSource.find(sourceKey)!,
+            comicId: id,
+            comic: ComicDetails.fromJson({
+              'title': id,
+              'cover': 'cover.png',
+              'tags': <String, List<String>>{},
+              'sourceKey': sourceKey,
+              'comicId': id,
+              'chapters': {
+                '正篇': {'z:1': '第一话'},
+                '番外': {'a': '后记'},
+              },
+            }),
+          );
+          manager.addTask(task);
+          await task.pendingCleanup.timeout(_queueDeadline);
+          final downloaded = manager.find(id, task.comicType)!;
+          final index = File('${downloaded.baseDir}/venera_chapters.json');
+          manager.removeComic(downloaded);
+          expect(await const ImportComic().localDownloads(), isTrue);
+          final book = manager.getComics(LocalSortType.name).single;
+          expect(book.chapters!.groups, ['正篇', '番外']);
+          expect(book.chapters!.getGroup('正篇'), {'z_1': '第一话'});
+          expect(book.chapters!.getGroup('番外'), {'a': '后记'});
+          expect(book.downloadedChapters, ['z_1', 'a']);
+          final pages = await manager.getImages(book.id, book.comicType, 1);
+          expect(pages.map((page) => page.replaceAll('\\', '/')), [
+            endsWith('/z_1/0.png'),
+            endsWith('/z_1/1.png'),
+          ]);
+          final last = await manager.getImages(book.id, book.comicType, 2);
+          expect(last.single.replaceAll('\\', '/'), endsWith('/a/0.png'));
+          manager.removeComic(book);
+          for (final damaged in [true, false]) {
+            if (damaged) {
+              await index.writeAsString('{');
+            } else {
+              await index.delete();
+            }
+            expect(await const ImportComic().localDownloads(), isTrue);
+            final fallback = manager.getComics(LocalSortType.name).single;
+            expect(fallback.chapters!.allChapters, {'a': 'a', 'z_1': 'z_1'});
+            manager.removeComic(fallback);
+          }
+        });
+        await tester.pumpAndSettle();
+      });
 
       test('分项补页只请求选中章节和页，失败、重启与全部补齐保留未选记录', () async {
         const id = 'targeted-repair';

@@ -195,7 +195,7 @@ class CookieJarSql {
         var cookie = Cookie.fromSetCookieValue(header);
         cookies.add(cookie);
       } catch (_) {
-        Log.warning("Network", "Invalid cookie header: $header");
+        Log.warning("Network", "Invalid Set-Cookie header");
         continue;
       }
     }
@@ -408,7 +408,7 @@ class CookieJarSql {
   }
 
   void dispose() {
-    _db.dispose();
+    _db.close();
   }
 }
 
@@ -448,8 +448,8 @@ class CookieManagerSql extends Interceptor {
         }
         options.headers["cookie"] = cookies;
       }
-    } catch (e, s) {
-      Log.error("Network", "Failed to load cookies: $e", s);
+    } catch (_) {
+      Log.error("Network", "Failed to load cookies");
     }
     handler.next(options);
   }
@@ -461,8 +461,8 @@ class CookieManagerSql extends Interceptor {
         response.requestOptions.uri,
         response.headers["set-cookie"] ?? [],
       );
-    } catch (e, s) {
-      Log.error("Network", "Failed to save cookies: $e", s);
+    } catch (_) {
+      Log.error("Network", "Failed to save cookies");
     }
     handler.next(response);
   }

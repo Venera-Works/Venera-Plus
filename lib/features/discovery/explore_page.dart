@@ -1638,7 +1638,11 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
       Future<void>.sync(onRefresh).whenComplete(() {
         if (mounted && identical(data, currentData)) {
           setState(() => _isRefreshing = false);
-          reloadHandler?.call();
+          // 云端漫画库已按实际索引变更通知列表，失败后再次加载会触发首次扫描。
+          if (currentData.changeListenable == null ||
+              RemoteLibraryEngines.forSearch(widget.sourceKey) == null) {
+            reloadHandler?.call();
+          }
         }
       }),
     );

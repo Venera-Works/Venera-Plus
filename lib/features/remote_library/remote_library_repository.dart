@@ -98,11 +98,17 @@ class RemoteLibraryRootIndex {
   const RemoteLibraryRootIndex({
     required this.rootPath,
     required this.directories,
+    this.preserveIds = const {},
+    this.failedDirectories = const {},
   });
 
   final String rootPath;
   final List<RemoteLibraryRemoteDirectory> directories;
+  final Set<String> preserveIds;
+  final Map<String, String> failedDirectories;
 }
+
+typedef RemoteRootFailure = ({String message, Map<String, String> directories});
 
 class RemoteLibraryRepository {
   RemoteLibraryRepository._();
@@ -228,8 +234,13 @@ class RemoteLibraryRepository {
     error,
   ]);
 
-  Future<Map<String, String>> rootFailures(String configKey) =>
+  Future<Map<String, RemoteRootFailure>> rootFailureDetails(String configKey) =>
       _request(_RemoteLibraryOperation.rootFailures, [configKey]);
+
+  Future<Map<String, String>> rootFailures(String configKey) async =>
+      (await rootFailureDetails(
+        configKey,
+      )).map((root, failure) => MapEntry(root, failure.message));
 
   /// 移除的根保留成员与快照，重新选中后即使刷新失败也能使用旧缓存。
   Future<void> removeRootsExcept(
@@ -263,6 +274,13 @@ class RemoteLibraryRepository {
 
   Future<bool> hasDirectoryIndex(String configKey) =>
       _request(_RemoteLibraryOperation.hasDirectoryIndex, [configKey]);
+
+  /// 首次扫描的最后一处故障恢复后标记索引可用，不推进全库同步时间。
+  Future<void> initializeRecoveredIndex(String configKey, List<String> roots) =>
+      _request(_RemoteLibraryOperation.initializeRecoveredIndex, [
+        configKey,
+        roots,
+      ]);
 
   Future<void> setLastSuccessfulSync(String configKey, int timestamp) =>
       _request(_RemoteLibraryOperation.setLastSuccessfulSync, [

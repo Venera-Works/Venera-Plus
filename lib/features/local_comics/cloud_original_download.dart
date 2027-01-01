@@ -416,6 +416,9 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
       final transfer = _CloudOriginalTransfer(
         directory: stage,
         size: file.size,
+        chunkSize: file.canResume && file.archive?.isPdf == false
+            ? 16 * 1024 * 1024
+            : 2 * 1024 * 1024,
         fetch: (offset, length) => retry.run(() async {
           final bytes = await engine.readOriginalDownloadRange(
             plan,
@@ -976,8 +979,24 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
           }
         }
       } else {
-        for (final page in _orderedArchivePages(pages)) {
-          if (!available.contains(page)) await verifyPage(page, read, entries);
+        final pending = _orderedArchivePages(
+          pages,
+        ).where((page) => !available.contains(page));
+        final prefetchEnds = file.canResume
+            ? _zipPrefetchEnds([
+                for (final page in pending) ?entries[page],
+              ], file.size)
+            : const <String, int>{};
+        for (final page in pending) {
+          final end = prefetchEnds[page];
+          await verifyPage(
+            page,
+            end == null
+                ? read
+                : (offset, length) =>
+                      transfer.read(offset, length, prefetchEnd: end),
+            entries,
+          );
         }
         if (pages.isEmpty ||
             pages.values
@@ -1083,6 +1102,25 @@ class CloudOriginalDownloadTask extends DownloadTask with _TransferSpeedMixin {
           if (selected.contains(chapter.key)) ...chapter.value,
       ...pages.values.expand((entries) => entries),
     };
+  }
+
+  // 仅按物理位置合并相邻页，不改变历史页优先的校验和发布顺序。
+  Map<String, int> _zipPrefetchEnds(List<RemoteZipEntry> entries, int size) {
+    if (entries.isEmpty) return const {};
+    final first = entries.first;
+    entries.sort((a, b) => a.localHeaderOffset.compareTo(b.localHeaderOffset));
+    final ends = <String, int>{};
+    var nextHeader = size;
+    var runEnd = size;
+    for (final entry in entries.reversed) {
+      // 文件名、扩展字段及描述符预留 4 KiB。更大的间隔留到最后补齐，
+      // 实际数据边界仍由 readEntry 解析本地头，超出预留时按需续读。
+      final limit = entry.localHeaderOffset + 30 + entry.compressedSize + 4096;
+      if (limit < nextHeader) runEnd = limit;
+      ends[entry.name] = entry == first ? math.min(limit, nextHeader) : runEnd;
+      nextHeader = entry.localHeaderOffset;
+    }
+    return ends;
   }
 
   String _localChapterId(String chapter) =>

@@ -187,7 +187,17 @@ class Appdata with Init {
   /// wrote its snapshot successfully.
   Future<bool> waitForQueuedDataSaves() => _lastDataSave;
 
-  ({List<String> keys, Map<String, dynamic> values})? _preservedSaveSettings;
+  ({
+    List<String> keys,
+    Map<String, dynamic> values,
+    Map<String, dynamic> schedule,
+  })?
+  _preservedSaveSettings;
+
+  Map<String, dynamic> _captureSyncSchedule() => {
+    'webdavSyncMode': appdataSyncMode(implicitData),
+    'webdavSyncIntervalMinutes': appdataSyncIntervalMinutes(implicitData),
+  };
 
   /// Keeps committed values and absent keys in snapshots while a draft is used
   /// in memory. The returned callback releases the preservation.
@@ -201,6 +211,7 @@ class Appdata with Init {
     final preserved = (
       keys: List<String>.unmodifiable(keys),
       values: _copySettingsMap(committed),
+      schedule: _captureSyncSchedule(),
     );
     _preservedSaveSettings = preserved;
     return () {
@@ -229,20 +240,38 @@ class Appdata with Init {
     unawaited(Future.sync(() => handler(domains: domains)));
   }
 
+  void notifySettingsChanged() {
+    if (isAppDataSyncDomainEnabled(implicitData, 'setting')) {
+      _notifySyncDataChanges({'setting'});
+    }
+  }
+
   Map<String, dynamic> _captureAppDataSnapshot() => _copySettingsMap(toJson());
 
   Map<String, dynamic> _captureSyncDataSnapshot() =>
       _projectSyncData(_captureAppDataSnapshot());
 
-  Map<String, dynamic> _projectSyncData(Map<String, dynamic> snapshot) {
+  Map<String, dynamic> _projectSyncData(
+    Map<String, dynamic> snapshot, [
+    Map<String, dynamic>? schedule,
+  ]) {
     final savedSettings = snapshot['settings'] as Map<String, dynamic>;
-    final disabled = getDisabledAppDataSyncFields(savedSettings);
     return {
       ...snapshot,
-      'settings': <String, dynamic>{
-        for (final entry in savedSettings.entries)
-          if (!disabled.contains(entry.key)) entry.key: entry.value,
-      },
+      'settings': _projectSyncSettings(savedSettings, schedule),
+    };
+  }
+
+  Map<String, dynamic> _projectSyncSettings(
+    Map<String, dynamic> values, [
+    Map<String, dynamic>? schedule,
+  ]) {
+    final disabled = getDisabledAppDataSyncFields(values);
+    return {
+      for (final entry in values.entries)
+        if (!disabled.contains(entry.key)) entry.key: entry.value,
+      for (final entry in (schedule ?? _captureSyncSchedule()).entries)
+        if (!disabled.contains(entry.key)) entry.key: entry.value,
     };
   }
 
@@ -285,6 +314,8 @@ class Appdata with Init {
   Future<void> saveData([bool sync = true]) {
     final snapshot = _captureAppDataSnapshot();
     final preserved = _preservedSaveSettings;
+    // 排队的保存与配置提交共享已提交的调度，失败时不能把草稿写入同步基线。
+    final schedule = preserved?.schedule ?? _captureSyncSchedule();
     _dataWriteGeneration++;
     final write = _enqueueWrite(() async {
       // The queue resolves the draft outcome before any following save uses
@@ -299,7 +330,7 @@ class Appdata with Init {
           }
         }
       }
-      final syncJson = _projectSyncData(snapshot);
+      final syncJson = _projectSyncData(snapshot, schedule);
       final previous = _lastSyncDataSnapshot;
       final primary = File(FilePath.join(App.dataPath, 'appdata.json'));
       final projection = File(FilePath.join(App.dataPath, 'syncdata.json'));
@@ -329,6 +360,7 @@ class Appdata with Init {
     final preserved = _preservedSaveSettings;
     if (preserved == null) throw StateError('No settings draft to commit');
     final snapshot = _captureAppDataSnapshot();
+    final schedule = _captureSyncSchedule();
     final savedSettings = snapshot['settings'] as Map<String, dynamic>;
     final committedValues = {
       for (final key in preserved.keys)
@@ -337,7 +369,7 @@ class Appdata with Init {
     _dataWriteGeneration++;
     return _enqueueWrite(() async {
       ensureCurrent();
-      final syncJson = _projectSyncData(snapshot);
+      final syncJson = _projectSyncData(snapshot, schedule);
       await _writeAppDataCommit(
         jsonEncode(snapshot),
         jsonEncode(syncJson),
@@ -346,6 +378,7 @@ class Appdata with Init {
       preserved.values
         ..clear()
         ..addAll(committedValues);
+      preserved.schedule.addAll(schedule);
       _lastSyncDataSnapshot = syncJson;
     });
   }
@@ -477,16 +510,7 @@ class Appdata with Init {
   /// Exports settings that are permitted by sync safety policies.
   Map<String, dynamic> exportSyncSettings() {
     settings._materializeChangedDefaults();
-    final disabled = getDisabledSyncFields(forExport: true);
-    final result = <String, dynamic>{};
-    for (final entry in settings._data.entries) {
-      if (disabled.contains(entry.key) ||
-          entry.key == appdataObsoleteSyncSetting) {
-        continue;
-      }
-      result[entry.key] = entry.value;
-    }
-    return result;
+    return _projectSyncSettings(settings._data);
   }
 
   /// Validates known setting roots against their existing default value types.
@@ -625,22 +649,20 @@ class Appdata with Init {
         }
       }
 
-      List<String> customDisableSync = splitField(
-        this.settings["disableSyncFields"] as String,
-      );
-
-      final archiveSyncEnabled =
-          this.settings["backupWebdavSyncEnabled"] == true;
+      final disabled = getDisabledSyncFields();
 
       // A legacy snapshot has no role marker. Do not inherit this device's
       // binding when replacing its favorites database.
       if (!settings.containsKey('readingFolder') &&
-          !customDisableSync.contains('readingFolder')) {
+          !disabled.contains('readingFolder')) {
         this.settings._data.remove('readingFolder');
       }
       for (var key in settings.keys) {
-        if (key == appdataObsoleteSyncSetting ||
-            key == appdataObsoleteComicLibrarySyncSetting) {
+        // 同步通道和调度由本地导入在账号合并后单独恢复。
+        if (key == 'syncRemoteLocation' ||
+            key == 'webdavSyncMode' ||
+            key == 'webdavSyncIntervalMinutes' ||
+            disabled.contains(key)) {
           continue;
         }
         if ((key == 'blockedWordRules' &&
@@ -649,19 +671,12 @@ class Appdata with Init {
                 !settings.containsKey('blockedCommentWords'))) {
           continue;
         }
-        if (appdataArchiveSyncFields.contains(key)) {
-          if (archiveSyncEnabled) {
-            this.settings[key] = settings[key];
-          }
-          continue;
-        }
-        if (appdataComicLibrarySyncFields.contains(key)) {
-          if (isSettingSyncAllowed(key)) {
-            this.settings[key] = settings[key];
-          }
-          continue;
-        }
-        if (isSettingSyncAllowed(key)) {
+        if (key == 'backupRemoteLocation') {
+          final location = parseAppDataRemoteLocation(settings[key]);
+          if (settings[key] != null && location == null) continue;
+          this.settings['backupWebdav'] = const [];
+          this.settings[key] = location?.toJson();
+        } else {
           this.settings[key] = settings[key];
         }
       }
@@ -733,12 +748,12 @@ class Appdata with Init {
   @override
   Future<void> doInit() async {
     var dataPath = App.dataPath;
+    await _loadImplicitData(dataPath);
     await _loadAppData(dataPath);
     if ((settings["deviceId"] as String).isEmpty) {
       settings._data["deviceId"] = const Uuid().v4();
       await saveData(false);
     }
-    await _loadImplicitData(dataPath);
   }
 
   @visibleForTesting
@@ -835,7 +850,10 @@ class Appdata with Init {
     for (final entry in rawSettings.entries) {
       if (entry.key is String &&
           entry.key != appdataObsoleteSyncSetting &&
-          entry.key != appdataObsoleteComicLibrarySyncSetting) {
+          entry.key != appdataObsoleteComicLibrarySyncSetting &&
+          entry.key != 'webdavSyncMode' &&
+          entry.key != 'webdavSyncIntervalMinutes' &&
+          entry.key != appdataObsoleteArchiveSyncSetting) {
         final value = entry.key == 'initialPage'
             ? normalizeStartupPage(entry.value)
             : Settings._normalizeDisplayPreference(
@@ -1078,7 +1096,6 @@ class Settings with ChangeNotifier {
     'webdavProxyEnabled': true,
     'backupWebdav': [], // empty means not configured
     'backupWebdavPath': '/venera_backup/',
-    'backupWebdavSyncEnabled': false,
     'webdavComicLibrary': [], // empty means not configured
     'webdavComicLibraryPath': '/venera_comics/',
     'webdavComicLibraryAutoSync': true,
