@@ -3873,10 +3873,12 @@ void main() {
       (call) async => [localFile.path],
     );
     var networkDisabled = false;
+    final original = _PendingCoverLoad();
     ImageDownloader.configureSourceImageLoading(
       thumbnailLoadingConfig: (_, path) => {
         'loadBytes': (CancelToken _) async {
           if (networkDisabled) throw StateError('offline');
+          if (path == cover) await original.waitForUpdate();
           return ops.files[path]!;
         },
       },
@@ -3899,6 +3901,7 @@ void main() {
 
     await tester.pumpWidget(fixture.page);
     await _waitForText(tester, 'Read');
+    await original.prepare(tester, cover, diskKeyWithCid);
     await tester.tap(
       find.ancestor(
         of: _cachedCoverWithUrl(cover),
@@ -3919,7 +3922,7 @@ void main() {
     final versionBefore = ThumbnailCacheVersion.of(cover, fixture.sourceKey);
 
     final errorNotice = pendingNotice = Completer<String>();
-    await tester.tap(find.byTooltip('Replace cover'));
+    await original.replace(tester, ops, beforeProvider, oldBytes);
     expect(
       await _pumpAsyncWork(tester, errorNotice.future),
       contains('Could not replace cover'),
@@ -3940,6 +3943,22 @@ void main() {
       expect(await beforeProvider.loadOriginalBytes(), oldBytes);
     });
     expect(await _decodedImageSize(tester, beforeProvider), const Size(10, 14));
+    await _waitForRenderedRawImage(
+      tester,
+      find.descendant(
+        of: find.byType(PhotoView),
+        matching: find.byType(RawImage),
+      ),
+      expectedWidth: 10,
+      expectedHeight: 14,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(PhotoView),
+        matching: find.byType(AnimatedImage),
+      ),
+      findsNothing,
+    );
 
     // 验证并发抢占保护：若已有更新的 ThumbnailCacheUpdate 接管，旧 rollback 不得覆盖新版本。
     const concurrentPath = '/manga/concurrent/cover.png';
@@ -4362,8 +4381,7 @@ void main() {
             throw scenario.error;
           };
 
-        final localFile = File('${App.cachePath}/uncertain-cover.png')
-          ..writeAsBytesSync(newBytes);
+        var pickCount = 0;
         const picker = MethodChannel('plugins.flutter.io/file_selector');
         final messenger = tester.binding.defaultBinaryMessenger;
         final imageCache = PaintingBinding.instance.imageCache;
@@ -4401,13 +4419,22 @@ void main() {
           'pass',
         ];
         appdata.settings['webdavComicLibraryPath'] = '/manga/';
-        messenger.setMockMethodCallHandler(
-          picker,
-          (call) async => [localFile.path],
-        );
+        messenger.setMockMethodCallHandler(picker, (call) async {
+          // 选择结果释放后会清理临时文件，每次选择都使用独立路径。
+          final file = File(
+            '${App.cachePath}/uncertain-cover-${pickCount++}.png',
+          )..writeAsBytesSync(newBytes);
+          return [file.path];
+        });
+        final original = scenario.error is TimeoutException
+            ? _PendingCoverLoad()
+            : null;
         ImageDownloader.configureSourceImageLoading(
           thumbnailLoadingConfig: (_, path) => {
-            'loadBytes': (CancelToken _) async => ops.files[path]!,
+            'loadBytes': (CancelToken _) async {
+              if (path == cover) await original?.waitForUpdate();
+              return ops.files[path]!;
+            },
           },
         );
 
@@ -4428,6 +4455,7 @@ void main() {
 
         await tester.pumpWidget(fixture.page);
         await _waitForText(tester, 'Read');
+        await original?.prepare(tester, cover, diskKeyWithCid);
         await tester.tap(
           find.ancestor(
             of: _cachedCoverWithUrl(cover),
@@ -4460,7 +4488,15 @@ void main() {
         );
 
         final errorNotice = pendingNotice = Completer<String>();
-        await tester.tap(find.byTooltip('Replace cover'));
+        if (original == null) {
+          expect(
+            await _decodedImageSize(tester, oldProvider),
+            const Size(10, 14),
+          );
+          await tester.tap(find.byTooltip('Replace cover'));
+        } else {
+          await original.replace(tester, ops, oldProvider, oldBytes);
+        }
         expect(
           await _pumpAsyncWork(tester, errorNotice.future),
           contains('Could not replace cover'),
@@ -4479,15 +4515,42 @@ void main() {
           expect(await CacheManager().findCache(diskKeyWithoutCid), isNull);
         });
 
-        // 查看器不得保留旧图且保存按钮禁用，提供可重试入口。
-        expect(find.byType(PhotoView), findsNothing);
-        final saveButton = tester.widget<IconButton>(
-          find.byWidgetPredicate(
-            (widget) => widget is IconButton && widget.tooltip == 'Save Image',
-          ),
+        final saveButton = find.byWidgetPredicate(
+          (widget) => widget is IconButton && widget.tooltip == 'Save Image',
         );
-        expect(saveButton.onPressed, isNull);
-        expect(find.text('Retry'), findsOneWidget);
+        void expectUncertainCover() {
+          expect(find.byType(PhotoView), findsNothing);
+          expect(tester.widget<IconButton>(saveButton).onPressed, isNull);
+          expect(find.text('Retry'), findsOneWidget);
+        }
+
+        expectUncertainCover();
+        if (original != null) {
+          // 第二次上传被拒绝，不能据此认定第一次超时的上传也未生效。
+          final afterTimeout = ThumbnailCacheVersion.of(
+            cover,
+            fixture.sourceKey,
+          );
+          ops.onUpload = (_, remotePath) async {
+            throw RemoteLibraryAuthenticationException(
+              remotePath,
+              statusCode: 403,
+            );
+          };
+          final rejectedNotice = pendingNotice = Completer<String>();
+          await tester.tap(find.byTooltip('Replace cover'));
+          expect(
+            await _pumpAsyncWork(tester, rejectedNotice.future),
+            contains('WebDAV authentication or permission failed for $cover'),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(
+            ThumbnailCacheVersion.of(cover, fixture.sourceKey),
+            same(afterTimeout),
+          );
+          expectUncertainCover();
+        }
 
         // 服务端恢复后点击 Retry 可重新查询并恢复查看器与保存能力。
         ops.files[cover] = newBytes;
@@ -4503,18 +4566,84 @@ void main() {
         );
         expect(find.byType(PhotoView), findsOneWidget);
         expect(await _firstPixelRgb(tester, recoveredRawImage), (50, 170, 210));
-        final reenabledSave = tester.widget<IconButton>(
-          find.byWidgetPredicate(
-            (widget) => widget is IconButton && widget.tooltip == 'Save Image',
-          ),
-        );
-        expect(reenabledSave.onPressed, isNotNull);
+        expect(tester.widget<IconButton>(saveButton).onPressed, isNotNull);
         // Flutter 在 addTearDown 前检查挂起的计时器，需先释放限流冷却订阅。
         await tester.pumpWidget(const SizedBox.shrink());
         await runWidgetIo(tester, RemoteLibrarySource.resetCacheForTesting);
       },
       skip: !isSqliteAvailable(),
     );
+  }
+}
+
+/// 详情缩略图与原图可能同尺寸。先保留已解码的缩略图，再独立控制原图响应。
+class _PendingCoverLoad {
+  final _started = Completer<void>();
+  final _release = Completer<void>();
+
+  Future<void> waitForUpdate() {
+    if (!_started.isCompleted) _started.complete();
+    return _release.future;
+  }
+
+  Future<void> prepare(
+    WidgetTester tester,
+    String cover,
+    String diskKey,
+  ) async {
+    await _waitForRenderedRawImage(
+      tester,
+      find.descendant(
+        of: _cachedCoverWithUrl(cover),
+        matching: find.byType(RawImage),
+      ),
+      expectedWidth: 10,
+      expectedHeight: 14,
+    );
+    await runWidgetIo(tester, () => CacheManager().delete(diskKey));
+  }
+
+  Future<void> replace(
+    WidgetTester tester,
+    _CoverActionOps ops,
+    CachedImageProvider provider,
+    Uint8List bytes,
+  ) async {
+    await _pumpAsyncWork(tester, _started.future);
+    // 原图已经开始读取，恢复两种缓存键的原有测试前提。
+    await runWidgetIo(
+      tester,
+      () => CacheManager().writeCache(provider.diskCacheKey, bytes),
+    );
+    final uploadStarted = Completer<void>();
+    final finishUpload = Completer<void>();
+    final upload = ops.onUpload!;
+    ops.onUpload = (local, remote) async {
+      uploadStarted.complete();
+      await finishUpload.future;
+      await upload(local, remote);
+    };
+    try {
+      await tester.tap(find.byTooltip('Replace cover'));
+      await _pumpAsyncWork(tester, uploadStarted.future);
+      final cache = PaintingBinding.instance.imageCache;
+      expect(cache.statusForKey(provider).pending, isTrue);
+      expect(
+        ThumbnailCacheVersion.of(
+          provider.url,
+          provider.sourceKey,
+        ).pendingUpdate,
+        isNotNull,
+      );
+      _release.complete();
+      await tester.pump();
+      expect(cache.containsKey(provider), isFalse);
+      expect(tester.takeException(), isNull);
+    } finally {
+      ops.onUpload = upload;
+      if (!_release.isCompleted) _release.complete();
+      finishUpload.complete();
+    }
   }
 }
 

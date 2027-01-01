@@ -118,7 +118,7 @@ abstract mixin class ComicPageActions {
                 cid: updated.id,
               ),
         hasCustomCover: _hasRemoteCustomCover(updated, updated.cover),
-        uncertain: false,
+        kind: ComicCoverUpdateKind.confirmed,
       );
     } catch (error, stackTrace) {
       Log.error('Remote Library cover refresh', error, stackTrace);
@@ -228,7 +228,9 @@ abstract mixin class ComicPageActions {
             : const RemoteLibraryCoverUpdateFailure.uncertain();
         switch (failure.kind) {
           case RemoteLibraryCoverUpdateFailureKind.remoteUnchanged:
+            final restoringCover = cacheUpdate.owns(target.cover);
             cacheUpdate.rollback();
+            if (restoringCover && pageContext.mounted) applyRemoteCoverUpdate();
             if (pageContext.mounted && rootContext.mounted) {
               rootContext.showMessage(
                 message: errorMessage.tlParams({
@@ -236,7 +238,12 @@ abstract mixin class ComicPageActions {
                 }),
               );
             }
-            return null;
+            if (!restoringCover) return null;
+            return (
+              imageProvider: null,
+              hasCustomCover: _hasRemoteCustomCover(target, target.cover),
+              kind: ComicCoverUpdateKind.rolledBack,
+            );
           case RemoteLibraryCoverUpdateFailureKind.uploadedButRefreshFailed:
             final confirmedCover = failure.cover!;
             coverChanged = true;
@@ -266,7 +273,7 @@ abstract mixin class ComicPageActions {
                 cid: target.id,
               ),
               hasCustomCover: _hasRemoteCustomCover(target, confirmedCover),
-              uncertain: false,
+              kind: ComicCoverUpdateKind.confirmed,
             );
           case RemoteLibraryCoverUpdateFailureKind.uncertain:
             await _publishRemoteCoverCache(cacheUpdate, target.id);
@@ -283,7 +290,7 @@ abstract mixin class ComicPageActions {
             return (
               imageProvider: null,
               hasCustomCover: _hasRemoteCustomCover(target, target.cover),
-              uncertain: true,
+              kind: ComicCoverUpdateKind.uncertain,
             );
         }
       }
@@ -325,7 +332,7 @@ abstract mixin class ComicPageActions {
                 cid: target.id,
               ),
         hasCustomCover: _hasRemoteCustomCover(target, result.cover),
-        uncertain: false,
+        kind: ComicCoverUpdateKind.confirmed,
       );
     } catch (error, stackTrace) {
       Log.error('Remote Library cover update', error, stackTrace);
