@@ -14,6 +14,7 @@ import 'package:venera_plus/app_runtime/app_runtime.dart';
 import 'package:venera_plus/app_shell/app_shell.dart';
 import 'package:venera_plus/features/app_update/app_update.dart';
 import 'package:venera_plus/features/reader/reader.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/routing/app_links.dart';
@@ -462,6 +463,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           title: "VeneraPlus",
           home: home,
           debugShowCheckedModeBanner: false,
+          themeAnimationDuration:
+              appdata.settings.getDeviceReaderSetting('eInkRefreshEnabled') ==
+                  true
+              ? Duration.zero
+              : kThemeAnimationDuration,
           theme: getTheme(primary, secondary, tertiary, Brightness.light),
           navigatorKey: App.rootNavigatorKey,
           navigatorObservers: [_readerSystemBarsObserver],
@@ -525,9 +531,17 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                 );
               }
               return _SystemUiProvider(
-                Material(
-                  color: App.isLinux ? Colors.transparent : null,
-                  child: widget,
+                AnimationPolicy(
+                  listenable: appdata.settings,
+                  animationsDisabled: () =>
+                      appdata.settings.getDeviceReaderSetting(
+                        'eInkRefreshEnabled',
+                      ) ==
+                      true,
+                  child: Material(
+                    color: App.isLinux ? Colors.transparent : null,
+                    child: widget,
+                  ),
                 ),
               );
             }

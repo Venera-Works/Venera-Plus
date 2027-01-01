@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 
 import 'consts.dart';
@@ -108,13 +109,21 @@ class FlyoutState extends State<Flyout> {
     final anchor = overlay.globalToLocal(
       renderBox.localToGlobal(renderBox.size.bottomLeft(Offset.zero)),
     );
+    final animationPolicy = AnimationPolicy.maybeOf(context);
+    final themes = InheritedTheme.capture(from: context, to: navigator.context);
     navigator.push(
       PageRouteBuilder(
         fullscreenDialog: true,
         barrierDismissible: true,
         opaque: false,
-        transitionDuration: fastAnimationDuration,
-        reverseTransitionDuration: fastAnimationDuration,
+        transitionDuration: AnimationPolicy.durationOf(
+          context,
+          fastAnimationDuration,
+        ),
+        reverseTransitionDuration: AnimationPolicy.durationOf(
+          context,
+          fastAnimationDuration,
+        ),
         pageBuilder: (context, animation, secondaryAnimation) {
           final insets =
               MediaQuery.paddingOf(context) +
@@ -127,12 +136,17 @@ class FlyoutState extends State<Flyout> {
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: navigator.pop,
-                child: AnimatedBuilder(
-                  animation: animation,
+                child: ListenableBuilder(
+                  listenable: Listenable.merge([
+                    animation,
+                    animationPolicy?.listenable,
+                  ]),
                   builder: (context, child) {
                     return ColoredBox(
                       color: Colors.black.withValues(
-                        alpha: 0.3 * animation.value,
+                        alpha: animationPolicy?.animationsDisabled() == true
+                            ? 0
+                            : 0.3 * animation.value,
                       ),
                     );
                   },
@@ -147,7 +161,7 @@ class FlyoutState extends State<Flyout> {
                       begin: const Offset(0, -0.05),
                       end: Offset.zero,
                     ).animate(animation),
-                    child: widget.flyoutBuilder(context),
+                    child: themes.wrap(Builder(builder: widget.flyoutBuilder)),
                   ),
                 ),
               ),
@@ -206,19 +220,23 @@ class FlyoutContent extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: borderRadius,
-        boxShadow: [
-          BoxShadow(
-            color: colors.shadow.withValues(alpha: 0.18),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        boxShadow: AnimationPolicy.disabledOf(context)
+            ? null
+            : [
+                BoxShadow(
+                  color: colors.shadow.withValues(alpha: 0.18),
+                  blurRadius: 16,
+                  offset: const Offset(0, 4),
+                ),
+              ],
       ),
       child: BlurEffect(
         borderRadius: borderRadius,
         blur: 10,
         child: Material(
-          color: colors.surfaceContainerHigh.withValues(alpha: 0.96),
+          color: AnimationPolicy.disabledOf(context)
+              ? colors.surface
+              : colors.surfaceContainerHigh.withValues(alpha: 0.96),
           shape: RoundedRectangleBorder(
             borderRadius: borderRadius,
             side: BorderSide(color: colors.outlineVariant),

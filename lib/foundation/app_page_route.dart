@@ -21,6 +21,7 @@ class AppPageRoute<T> extends PageRoute<T> with _AppRouteTransitionMixin {
     this.enableIOSGesture = true,
     this.preventRebuild = true,
     this.animatePreviousPage = true,
+    this.animationsDisabled,
   }) {
     assert(opaque);
   }
@@ -54,9 +55,16 @@ class AppPageRoute<T> extends PageRoute<T> with _AppRouteTransitionMixin {
 
   final bool animatePreviousPage;
 
+  final bool Function()? animationsDisabled;
+
+  @override
+  bool get animationsAreDisabled => animationsDisabled?.call() == true;
+
   @override
   bool canTransitionFrom(TransitionRoute<dynamic> previousRoute) {
-    return animatePreviousPage && super.canTransitionFrom(previousRoute);
+    return !animationsAreDisabled &&
+        animatePreviousPage &&
+        super.canTransitionFrom(previousRoute);
   }
 }
 
@@ -66,7 +74,19 @@ mixin _AppRouteTransitionMixin<T> on PageRoute<T> {
   Widget buildContent(BuildContext context);
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 300);
+  Duration get transitionDuration =>
+      animationsAreDisabled ? Duration.zero : const Duration(milliseconds: 300);
+
+  @override
+  Duration get reverseTransitionDuration => transitionDuration;
+
+  bool get animationsAreDisabled;
+
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = reverseTransitionDuration;
+    return super.didPop(result);
+  }
 
   @override
   Color? get barrierColor => null;
@@ -129,6 +149,15 @@ mixin _AppRouteTransitionMixin<T> on PageRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (enableIOSGesture && App.isIOS) {
+      child = IOSBackGestureDetector(
+        gestureWidth: _kBackGestureWidth,
+        enabledCallback: () => _isPopGestureEnabled<T>(this),
+        onStartPopGesture: () => _startPopGesture(this),
+        child: child,
+      );
+    }
+    if (animationsAreDisabled) return child;
     PageTransitionsBuilder builder;
     if (App.isAndroid) {
       builder = PredictiveBackPageTransitionsBuilder();
@@ -141,14 +170,7 @@ mixin _AppRouteTransitionMixin<T> on PageRoute<T> {
       context,
       animation,
       secondaryAnimation,
-      enableIOSGesture && App.isIOS
-          ? IOSBackGestureDetector(
-              gestureWidth: _kBackGestureWidth,
-              enabledCallback: () => _isPopGestureEnabled<T>(this),
-              onStartPopGesture: () => _startPopGesture(this),
-              child: child,
-            )
-          : child,
+      child,
     );
   }
 

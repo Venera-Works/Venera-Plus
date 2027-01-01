@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
@@ -53,7 +54,10 @@ class Select extends StatelessWidget {
     final value = await showMenu<int>(
       context: context,
       useRootNavigator: true,
-      elevation: 3,
+      popUpAnimationStyle: AnimationPolicy.disabledOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
       color: colors.surfaceContainerHigh,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       clipBehavior: Clip.antiAlias,
@@ -178,7 +182,7 @@ class _FilterChipFixedWidthState extends State<FilterChipFixedWidth> {
         onTap: () => widget.onSelected(true),
         borderRadius: const BorderRadius.all(Radius.circular(8)),
         child: AnimatedContainer(
-          duration: fastAnimationDuration,
+          duration: AnimationPolicy.durationOf(context, fastAnimationDuration),
           decoration: BoxDecoration(
             border: Border.all(color: Theme.of(context).colorScheme.outline),
             borderRadius: const BorderRadius.all(Radius.circular(8)),
@@ -208,7 +212,10 @@ class _FilterChipFixedWidthState extends State<FilterChipFixedWidth> {
       child: Stack(
         children: [
           AnimatedPositioned(
-            duration: fastAnimationDuration,
+            duration: AnimationPolicy.durationOf(
+              context,
+              fastAnimationDuration,
+            ),
             left: selected ? (iconSize + gap) : (iconSize + gap) / 2,
             child: widget.label,
           ),
@@ -288,6 +295,12 @@ class _AnimatedCheckIconState extends State<AnimatedCheckIcon>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (AnimationPolicy.disabledOf(context)) controller.value = 1;
+  }
+
+  @override
   void dispose() {
     controller.dispose();
     super.dispose();
@@ -316,7 +329,7 @@ class OptionChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedContainer(
-      duration: fastAnimationDuration,
+      duration: AnimationPolicy.durationOf(context, fastAnimationDuration),
       decoration: BoxDecoration(
         color: isSelected
             ? context.colorScheme.secondaryContainer

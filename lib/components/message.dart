@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -100,7 +101,7 @@ class _ToastOverlay extends StatelessWidget {
     return Material(
       color: Theme.of(context).colorScheme.inverseSurface,
       borderRadius: BorderRadius.circular(8),
-      elevation: 2,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 2,
       textStyle: ts.withColor(Theme.of(context).colorScheme.onInverseSurface),
       child: IconTheme(
         data: IconThemeData(
@@ -240,6 +241,9 @@ class OverlayWidgetState extends State<OverlayWidget> {
 void showDialogMessage(BuildContext context, String title, String message) {
   showDialog(
     context: context,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) => ContentDialog(
       title: title,
       content: Text(message).paddingHorizontal(16),
@@ -264,6 +268,9 @@ Future<void> showConfirmDialog({
 }) {
   return showDialog(
     context: context,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) => ContentDialog(
       title: title,
       content: Text(content).paddingHorizontal(16).paddingVertical(8),
@@ -357,6 +364,16 @@ LoadingDialogController showLoadingDialog(
     context: context,
     barrierDismissible: allowCancel && barrierDismissible,
     allowUserPop: canPop,
+    barrierColor: AnimationPolicy.disabledOf(context)
+        ? Colors.transparent
+        : Colors.black54,
+    themes: InheritedTheme.capture(
+      from: context,
+      to: Navigator.of(context, rootNavigator: true).context,
+    ),
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     onBlockedPop: allowCancel ? requestCancel : null,
     builder: (context) {
       return PopScope<void>(
@@ -376,7 +393,9 @@ LoadingDialogController showLoadingDialog(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   LinearProgressIndicator(
-                    value: controller._progress,
+                    value:
+                        controller._progress ??
+                        (AnimationPolicy.disabledOf(context) ? 0.5 : null),
                     backgroundColor: context.colorScheme.surfaceContainer,
                   ),
                   if (progressDetails != null) ...[
@@ -426,6 +445,9 @@ class _LoadingDialogRoute extends DialogRoute<void> {
     required super.builder,
     required super.barrierDismissible,
     required this.allowUserPop,
+    super.themes,
+    super.animationStyle,
+    required super.barrierColor,
     this.onBlockedPop,
   });
 
@@ -482,7 +504,10 @@ class ContentDialog extends StatelessWidget {
         Flexible(
           child: SingleChildScrollView(
             child: AnimatedSize(
-              duration: const Duration(milliseconds: 200),
+              duration: AnimationPolicy.durationOf(
+                context,
+                const Duration(milliseconds: 200),
+              ),
               alignment: Alignment.topCenter,
               child: this.content,
             ),
@@ -523,7 +548,9 @@ class ContentDialog extends StatelessWidget {
     return Dialog(
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: context.brightness == Brightness.dark
+        side:
+            AnimationPolicy.disabledOf(context) ||
+                context.brightness == Brightness.dark
             ? BorderSide(color: context.colorScheme.outlineVariant)
             : BorderSide.none,
       ),
@@ -535,8 +562,10 @@ class ContentDialog extends StatelessWidget {
         minWidth: math.max(0.0, math.min(300.0, context.width - 32)),
         maxWidth: 520,
       ),
-      elevation: 2,
-      shadowColor: context.colorScheme.shadow,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 2,
+      shadowColor: AnimationPolicy.disabledOf(context)
+          ? Colors.transparent
+          : context.colorScheme.shadow,
       backgroundColor: context.colorScheme.surface,
       child: IntrinsicWidth(
         child: MediaQuery.removePadding(
@@ -564,6 +593,9 @@ Future<void> showInputDialog({
   Uint8List? imageData,
 }) => showDialog<void>(
   context: context,
+  animationStyle: AnimationPolicy.disabledOf(context)
+      ? AnimationStyle.noAnimation
+      : null,
   builder: (context) => _InputDialog(
     title: title,
     hintText: hintText,
@@ -704,6 +736,9 @@ void showInfoDialog({
 }) {
   showDialog(
     context: context,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) {
       return ContentDialog(
         title: title,

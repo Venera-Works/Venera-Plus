@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -546,6 +547,10 @@ class _AppTabBarState extends State<AppTabBar> {
       0.0,
       scrollController.position.maxScrollExtent,
     );
+    if (AnimationPolicy.disabledOf(context)) {
+      scrollController.jumpTo(scrollOffset);
+      return;
+    }
     scrollController.animateTo(
       scrollOffset,
       duration: const Duration(milliseconds: 200),
@@ -554,7 +559,10 @@ class _AppTabBarState extends State<AppTabBar> {
   }
 
   void onTabClicked(int i) {
-    _controller.animateTo(i);
+    _controller.animateTo(
+      i,
+      duration: AnimationPolicy.disabledOf(context) ? Duration.zero : null,
+    );
   }
 
   Widget buildTab(int i) {
