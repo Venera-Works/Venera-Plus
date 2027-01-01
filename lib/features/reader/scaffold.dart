@@ -1005,6 +1005,9 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         id: reader.cid,
         sourceKey: reader.type.sourceKey,
         title: reader.widget.name,
+        originalChapters: reader.epubCatalogPending
+            ? reader.widget.chapters
+            : reader.currentChapters,
       );
       if (selected == null || !mounted) return;
       switched = true;

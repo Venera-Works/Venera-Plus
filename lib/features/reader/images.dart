@@ -339,6 +339,7 @@ class ReaderImagesState extends State<ReaderImages> {
   Widget build(BuildContext context) {
     if (reader.isLoading) {
       load();
+      if (reader.images == null) return const ReaderEntryLoading();
       return const ReaderStatusFrame(
         child: Center(child: CircularProgressIndicator()),
       );

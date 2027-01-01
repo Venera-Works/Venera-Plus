@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/features/favorites/favorites_manager.dart';
+import 'package:venera_plus/features/favorites/favorites_page.dart';
 import 'package:venera_plus/features/favorites/local_favorites_page.dart';
 import 'package:venera_plus/features/favorites/reading_favorites_view.dart';
 import 'package:venera_plus/features/favorites/side_bar.dart';
@@ -87,6 +88,42 @@ void main() {
     onFolderSelected: (_, folder) => onChange?.call(folder!),
     updateFolderList: () {},
   );
+
+  testWidgets('隐藏收藏侧栏不可聚焦，弹出的抽屉与宽屏常驻侧栏可以聚焦', (tester) async {
+    final previous = Map<String, dynamic>.of(appdata.implicitData);
+    addTearDown(() => appdata.implicitData = previous);
+    appdata.implicitData['favoriteFolder'] = {
+      'name': _parent,
+      'isNetwork': false,
+    };
+    await mount(tester, const FavoritesPage());
+    Finder search(Finder sidebar) =>
+        find.descendant(of: sidebar, matching: find.byIcon(Icons.search));
+    final sidebars = find.byType(FavoritesFolderSidebar, skipOffstage: false);
+    Future<void> check(Finder target, bool visible) async {
+      final node = Focus.of(tester.element(search(target)));
+      expect(node.canRequestFocus, visible);
+      expect(node.enclosingScope!.traversalDescendants.contains(node), visible);
+      node.requestFocus();
+      await tester.pump();
+      expect(node.hasFocus, visible);
+    }
+
+    await check(sidebars, false);
+    await tester.tap(find.byTooltip('Folders'));
+    await tester.pumpAndSettle();
+    expect(sidebars, findsNWidgets(2));
+    await check(sidebars.last, true);
+    App.rootNavigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    await check(sidebars, false);
+    tester.view.physicalSize = const Size(1000, 720);
+    await tester.pumpAndSettle();
+    await check(sidebars, true);
+    tester.view.physicalSize = const Size(320, 720);
+    await tester.pumpAndSettle();
+    await check(sidebars, false);
+  });
 
   testWidgets(
     'rename prefills and selects the original name and preserves the folder ID',

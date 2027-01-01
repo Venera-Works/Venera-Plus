@@ -89,7 +89,7 @@ Future<void> _withManager(
         );
         seed(db);
       } finally {
-        db.dispose();
+        db.close();
       }
     }
     manager = LocalFavoritesManager();
@@ -396,6 +396,25 @@ void main() {
           },
         );
       }
+
+      test('阅读未收藏漫画不触发同步，已收藏漫画移动后才通知', () async {
+        await _withManager((manager) async {
+          manager.createFolder('books');
+          final first = _favorite('first');
+          final second = _favorite('second');
+          manager.addComic('books', first);
+          manager.addComic('books', second);
+          appdata.settings['moveFavoriteAfterRead'] = 'start';
+          final last = manager.getFolderComics('books').last;
+          var changes = 0;
+          manager.addListener(() => changes++);
+          manager.onRead('missing', last.type);
+          expect(changes, 0);
+          manager.onRead(last.id, last.type);
+          expect(manager.getFolderComics('books').first.id, last.id);
+          expect(changes, 1);
+        });
+      });
 
       test(
         'opening an old chapter retains updates until the new chapter completes',

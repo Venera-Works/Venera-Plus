@@ -12,6 +12,23 @@ void main() {
     }
   });
 
+  test('刷新内置源、内存注册表和可用版本只更新界面', () async {
+    var changes = 0;
+    void changed() => changes++;
+    manager.syncChanges.addListener(changed);
+    addTearDown(() => manager.syncChanges.removeListener(changed));
+    final website = _WebsiteSource();
+    manager.add(website);
+    configureRuntimeComicSourcesProvider(() => [_source('library')]);
+    await manager.refreshRuntimeSources();
+    manager.updateAvailableUpdates({website.key: '2.0'});
+    expect(manager.availableUpdates[website.key], '2.0');
+    manager.clearSourceUpdate(website.key);
+    expect(manager.find('library'), isNotNull);
+    manager.remove(website.key);
+    expect(changes, 0);
+  });
+
   test(
     'runtime source creation, replacement and removal preserve website sources and live sessions',
     () async {

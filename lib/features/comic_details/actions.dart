@@ -625,6 +625,7 @@ abstract mixin class ComicPageActions {
         id: comic.id,
         sourceKey: comic.sourceKey,
         title: comic.title,
+        originalChapters: comic.chapters,
       );
       if (selected != null && pageContext.mounted) {
         replaceSourcePage(selected);

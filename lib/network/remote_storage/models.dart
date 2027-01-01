@@ -192,11 +192,26 @@ class RemoteLibrary {
       account?.backend != StorageBackend.openlist ||
       account?.driver != '115 Open';
 
+  // 迁移需要保留只有账号引用的旧记录，挂载时才要求完整身份和目录。
+  bool get isMountable =>
+      id.trim().isNotEmpty &&
+      sourceKey.trim().isNotEmpty &&
+      accountId.trim().isNotEmpty &&
+      directories.isNotEmpty;
+
+  List<String> get _normalizedDirectories {
+    // 空白路径会被通用目录规范化逻辑转换为根目录，不能扩大扫描范围。
+    if (directories.any((path) => path.trim().isEmpty)) {
+      throw const FormatException('Empty remote library directory');
+    }
+    return normalizeRemoteDirectories(directories);
+  }
+
   RemoteLibrary normalized() => RemoteLibrary(
     id: id,
     sourceKey: sourceKey,
     accountId: accountId,
-    directories: normalizeRemoteDirectories(directories),
+    directories: _normalizedDirectories,
     name: name,
     autoRefresh: autoRefresh,
     refreshIntervalMinutes: refreshIntervalMinutes,
@@ -222,21 +237,32 @@ class RemoteLibrary {
     'id': id,
     'sourceKey': sourceKey,
     'accountId': accountId,
-    'directories': normalizeRemoteDirectories(directories),
+    'directories': _normalizedDirectories,
     'name': name,
     'autoRefresh': autoRefresh,
     'refreshIntervalMinutes': refreshIntervalMinutes,
   };
 
+  static RemoteLibrary? tryRead(Object? row) {
+    if (row is! Map) return null;
+    final interval = row['refreshIntervalMinutes'];
+    if (interval is num && !interval.isFinite) return null;
+    try {
+      return RemoteLibrary.fromJson(row);
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
   factory RemoteLibrary.fromJson(Map<Object?, Object?> json) => RemoteLibrary(
     id: json['id'] as String? ?? '',
     sourceKey: json['sourceKey'] as String? ?? '',
     accountId: json['accountId'] as String? ?? '',
-    directories: (json['directories'] as List? ?? const [])
-        .whereType<String>()
-        .toList(),
+    directories: (json['directories'] as List? ?? const []).cast<String>(),
     name: json['name'] as String? ?? '',
-    autoRefresh: json['autoRefresh'] != false,
+    autoRefresh: json['autoRefresh'] as bool? ?? true,
     refreshIntervalMinutes:
         (json['refreshIntervalMinutes'] as num?)?.toInt() ?? 360,
   ).normalized();

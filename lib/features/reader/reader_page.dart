@@ -53,6 +53,32 @@ extension ReaderContext on BuildContext {
       findAncestorStateOfType<ReaderScaffoldState>()!;
 }
 
+class ReaderEntryLoading extends StatelessWidget {
+  const ReaderEntryLoading({
+    super.key,
+    this.child = const Center(child: CircularProgressIndicator()),
+  });
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          child,
+          const PositionedDirectional(
+            top: 4,
+            start: 8,
+            child: SafeArea(child: BackButton()),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class ReaderStatusFrame extends StatelessWidget {
   const ReaderStatusFrame({super.key, required this.child});
 
@@ -576,8 +602,13 @@ class ReaderState extends State<Reader>
       !isLoading &&
       _isCurrentReaderRoute;
 
+  VoidCallback? _endArchiveReading;
+
   @override
   void initState() {
+    _endArchiveReading = RemoteLibraryEngines.forSearch(
+      sourceKey,
+    )?.beginArchiveReading(cid);
     focusNode.addListener(_onReaderFocusChanged);
     mode = ReaderMode.fromKey(
       appdata.settings.getReaderSetting(cid, type.sourceKey, 'readerMode'),
@@ -950,6 +981,7 @@ class ReaderState extends State<Reader>
 
   @override
   void dispose() {
+    _endArchiveReading?.call();
     stopKeyboardPaging();
     focusNode.removeListener(_onReaderFocusChanged);
     resetPageAnimation();
@@ -970,6 +1002,7 @@ class ReaderState extends State<Reader>
       () async {
         await _readingSession.dispose();
         await HistoryManager().flushReadingProgress(id: cid, type: type);
+        await ReadingSessionTracker.onReaderClosed?.call();
       }().catchError((Object error, StackTrace stackTrace) {
         Log.error('Reader', 'Failed to finish reading: $error', stackTrace);
       }),
@@ -1067,7 +1100,7 @@ class ReaderState extends State<Reader>
       );
     }
     if (!_readingProgressResolutionComplete) {
-      return ReaderStatusFrame(
+      return ReaderEntryLoading(
         child: Center(
           child: CircularProgressIndicator(
             value: readerReducesMotion(cid, type.sourceKey) ? .5 : null,

@@ -40,7 +40,7 @@ class _ReaderWithLoadingState
   int get maxAutoRetries => 0;
 
   @override
-  Widget buildLoading() => ReaderStatusFrame(
+  Widget buildLoading() => ReaderEntryLoading(
     child: Center(
       child: SizedBox.square(
         dimension: 32,

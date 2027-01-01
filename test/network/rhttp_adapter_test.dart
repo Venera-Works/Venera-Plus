@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rhttp/rhttp.dart' as rhttp;
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/network/app_dio.dart';
+import 'package:venera_plus/network/image_http3_fallback.dart';
 
 const _url = 'https://example.invalid/comic.cbz';
 
@@ -24,7 +25,13 @@ class _CancelToken extends rhttp.CancelToken {
 }
 
 class _Adapter extends RHttpAdapter {
-  _Adapter(this.respond);
+  _Adapter(this.respond, {this.settingsGate, super.imageSource});
+
+  final Completer<rhttp.ClientSettings>? settingsGate;
+
+  @override
+  Future<rhttp.ClientSettings> get settings =>
+      settingsGate?.future ?? Future.value(const rhttp.ClientSettings());
 
   final Future<rhttp.HttpResponse> Function(RequestOptions options) respond;
   final token = _CancelToken();
@@ -33,10 +40,11 @@ class _Adapter extends RHttpAdapter {
   rhttp.CancelToken createCancelToken() => token;
 
   @override
-  Future<rhttp.HttpResponse> request(
+  Future<rhttp.HttpResponse> performRequest(
     RequestOptions options,
     Stream<Uint8List>? requestStream,
     rhttp.CancelToken cancelToken,
+    rhttp.ClientSettings configured,
   ) => respond(options);
 }
 
@@ -417,6 +425,48 @@ void main() {
     },
   );
 
+  test('cancel during proxy lookup never cancels an unbound token', () async {
+    for (final image in [true, false]) {
+      final gate = Completer<rhttp.ClientSettings>();
+      final cancel = Completer<void>();
+      var sends = 0;
+      final adapter = _Adapter(
+        (_) async {
+          sends++;
+          return _response(const Stream.empty());
+        },
+        settingsGate: gate,
+        imageSource: image ? 'source' : null,
+      );
+      final options = RequestOptions(
+        path: _url,
+        extra: {
+          if (image) ...{
+            'allowImageHttp3Fallback': true,
+            imageHeaderTimeoutKey: defaultImageHeaderTimeout,
+          },
+        },
+      );
+      final failure = expectLater(
+        adapter
+            .fetch(options, null, cancel.future)
+            .timeout(const Duration(seconds: 1)),
+        throwsA(
+          isA<DioException>().having(CancelToken.isCancel, 'cancel', true),
+        ),
+      );
+      await pumpEventQueue();
+      cancel.complete();
+      await failure;
+      expect(gate.isCompleted, isFalse);
+      expect(adapter.token.calls, 0);
+      gate.complete(const rhttp.ClientSettings());
+      await pumpEventQueue();
+      expect(sends, 0);
+      expect(adapter.token.calls, 0);
+    }
+  });
+
   test(
     'cancellation before response delivery also closes a late native body',
     () async {
@@ -425,7 +475,11 @@ void main() {
         await body.started.future;
         final delivered = Completer<rhttp.HttpResponse>();
         final cancel = Completer<void>();
-        final adapter = _Adapter((_) => delivered.future);
+        final sent = Completer<void>();
+        final adapter = _Adapter((_) {
+          sent.complete();
+          return delivered.future;
+        });
         adapter.token.onCancel = () async {
           await body.cancel();
           throw AnyhowException('STREAM_CANCEL_ERROR');
@@ -435,6 +489,7 @@ void main() {
           null,
           cancel.future,
         );
+        await sent.future;
         cancel.complete();
         await adapter.token.started.future;
         delivered.complete(_response(body.stream));

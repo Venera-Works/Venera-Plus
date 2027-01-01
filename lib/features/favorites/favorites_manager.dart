@@ -418,7 +418,7 @@ class LocalFavoritesManager with ChangeNotifier {
     _updateCheckTimes.clear();
     counts.clear();
     if (_databaseOpen) {
-      _db.dispose();
+      _db.close();
       _databaseOpen = false;
     }
   }
@@ -492,6 +492,7 @@ class LocalFavoritesManager with ChangeNotifier {
             _refreshHashedIds(folderNames);
             return;
           }
+          if (mapEquals(_hashedIds, value)) return;
           _hashedIds = value;
           notifyListeners();
         },
@@ -585,7 +586,7 @@ class LocalFavoritesManager with ChangeNotifier {
         }
         return hashedIds;
       } finally {
-        db.dispose();
+        db.close();
       }
     });
   }
@@ -732,7 +733,7 @@ class LocalFavoritesManager with ChangeNotifier {
         );
         return rows.map((element) => FavoriteItem.fromRow(element)).toList();
       } finally {
-        db.dispose();
+        db.close();
       }
     });
   }
@@ -767,7 +768,7 @@ class LocalFavoritesManager with ChangeNotifier {
         }
         return res.toList();
       } finally {
-        db.dispose();
+        db.close();
       }
     });
   }
@@ -951,6 +952,7 @@ class LocalFavoritesManager with ChangeNotifier {
     """,
       [source, networkFolder, folder],
     );
+    notifyListeners();
   }
 
   bool isLinkedToNetworkFolder(
@@ -1458,6 +1460,7 @@ class LocalFavoritesManager with ChangeNotifier {
     if (_isClosed || appdata.settings['moveFavoriteAfterRead'] == 'none') {
       return;
     }
+    var changed = false;
     for (final folder in folderNames) {
       final qf = quoteSqlIdentifier(folder);
       var rows = _db.select("select * from $qf where id == ? and type == ?;", [
@@ -1495,9 +1498,10 @@ class LocalFavoritesManager with ChangeNotifier {
           """,
           [newTime, id, type.value],
         );
+        changed = true;
       }
     }
-    notifyListeners();
+    if (changed) notifyListeners();
   }
 
   List<FavoriteItem> searchInFolder(String folder, String keyword) {

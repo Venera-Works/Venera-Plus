@@ -31,6 +31,103 @@ class LocalComicMetadata {
   static final _bindings = <String, Future<void>>{};
   static final _writes = <String, Future<void>>{};
 
+  // 独立于用户的 metadata.json。目录名用于本地寻址，源 ID 和展示名只作索引。
+  static const _chapterIndex = 'venera_chapters.json';
+  static const _chapterFormat = 'venera-plus-chapters-1';
+
+  static Future<void> saveDownloadedChapters(LocalComic comic) async {
+    final catalog = comic.chapters;
+    if (catalog == null) return;
+    final root = Directory(comic.baseDir);
+    try {
+      if (await FileSystemEntity.type(root.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        return;
+      }
+      final existing = await _SidecarSnapshot.read(
+        root.joinFile(_chapterIndex),
+      );
+      final document = existing.document;
+      if (existing.present && document?['format'] != _chapterFormat) return;
+
+      final remaining = {
+        ...comic.downloadedChapters,
+        ...comic.incompleteChapters.keys,
+      };
+      final rows = <Map<String, dynamic>>[];
+      for (final group in catalog.isGrouped ? catalog.groups : const ['']) {
+        final chapters = catalog.isGrouped
+            ? catalog.getGroup(group)
+            : catalog.allChapters;
+        for (final chapter in chapters.entries) {
+          if (!remaining.remove(chapter.key)) continue;
+          rows.add({
+            'id': chapter.key,
+            'directory': LocalManager.getChapterDirectoryName(chapter.key),
+            'title': chapter.value,
+            if (catalog.isGrouped) 'group': group,
+          });
+        }
+      }
+      // 追加下载时，源端可能已将旧章节从目录移除。
+      if (document?['chapters'] case final List previous) {
+        for (final row in previous.whereType<Map<String, dynamic>>()) {
+          if (remaining.remove(row['id'])) rows.add(row);
+        }
+      }
+      final content = jsonEncode({'format': _chapterFormat, 'chapters': rows});
+      if (content == existing.content) return;
+      await _writeSidecar(existing, content, () async {
+        final current = LocalManager().find(comic.id, comic.comicType);
+        if (current == null ||
+            current.baseDir != root.path ||
+            current.createdAt.millisecondsSinceEpoch !=
+                comic.createdAt.millisecondsSinceEpoch) {
+          throw StateError('This local comic has changed'.tl);
+        }
+      });
+    } catch (error, stack) {
+      // 图片已入库，辅助索引写入失败不能使队列重复下载。
+      Log.error('Download chapter index', error, stack);
+    }
+  }
+
+  static Future<ComicChapters> readDownloadedChapters(
+    Directory directory,
+    Iterable<String> folders,
+  ) async {
+    final index = await _SidecarSnapshot.read(
+      directory.joinFile(_chapterIndex),
+    );
+    final document = index.document;
+    final remaining = folders.toSet();
+    final groups = <String, Map<String, String>>{};
+    var grouped = false;
+    if (document?['format'] == _chapterFormat &&
+        document?['chapters'] is List) {
+      for (final row in document!['chapters'] as List) {
+        if (row is! Map) continue;
+        final folder = row['directory'];
+        final title = row['title'];
+        final group = row['group'];
+        // 不以外部索引构造路径，只接受实际扫描到的有图片的目录。
+        if (folder is! String ||
+            title is! String ||
+            title.trim().isEmpty ||
+            group != null && group is! String ||
+            !remaining.remove(folder)) {
+          continue;
+        }
+        if (group is String) grouped = true;
+        (groups[group as String? ?? ''] ??= {})[folder] = title;
+      }
+    }
+    for (final folder in remaining) {
+      (groups[''] ??= {})[folder] = folder;
+    }
+    return grouped ? ComicChapters.grouped(groups) : ComicChapters(groups['']!);
+  }
+
   static BangumiService get _bangumi => BangumiService();
 
   /// 刷新本地索引，另行调度后续的 Bangumi 请求。
@@ -714,7 +811,7 @@ Future<bool> _writeSidecar(
   _SidecarSnapshot existing,
   String content,
   Future<void> Function() ensureCurrent, {
-  required Future<File?> Function() findArchiveSidecar,
+  Future<File?> Function()? findArchiveSidecar,
 }) async {
   final target = existing.file;
   final targetPath = target.path;
@@ -727,7 +824,7 @@ Future<bool> _writeSidecar(
     if (await temporary.length() != bytes.length) {
       throw FileSystemException('Incomplete metadata write', temporary.path);
     }
-    final activeArchiveSidecar = await findArchiveSidecar();
+    final activeArchiveSidecar = await findArchiveSidecar?.call();
     if (activeArchiveSidecar != null) {
       if (!existing.present) return false;
       if (activeArchiveSidecar.path != targetPath) {

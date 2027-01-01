@@ -339,7 +339,7 @@ class ImportComic {
               LocalFavoritesManager().createFolder(folderName);
             }
           }
-          db.dispose();
+          db.close();
 
           //Android specific
           var cache = FilePath.join(App.cachePath, dbFile.name);
@@ -806,20 +806,25 @@ class ImportComic {
       Log.info("Import Comic", "Comic already exists: $name");
       return null;
     }
-    final chapterTitles = <String, String>{};
+    ComicChapters? catalog;
     final pageCounts = <String, int>{};
     if (layout.useChapterDirectories) {
       for (final chapter in layout.chapters) {
-        chapterTitles[chapter.title] = chapter.title;
         pageCounts[chapter.title] = chapter.pages.length;
       }
+      catalog = await LocalComicMetadata.readDownloadedChapters(
+        directory,
+        pageCounts.keys,
+      );
     } else if (metadata.chapters case final chapters?
         when chapters.isNotEmpty) {
+      final chapterTitles = <String, String>{};
       for (final (index, chapter) in chapters.indexed) {
         final id = '$localComicRangeChapterPrefix$index';
         chapterTitles[id] = chapter.title;
         pageCounts[id] = chapter.end - chapter.start + 1;
       }
+      catalog = ComicChapters(chapterTitles);
     } else {
       pageCounts[''] = layout.rootPages.length;
     }
@@ -831,10 +836,10 @@ class ImportComic {
           : subtitle,
       tags: {...?tags, ...metadata.tags}.toList(),
       directory: directoryPath,
-      chapters: chapterTitles.isEmpty ? null : ComicChapters(chapterTitles),
+      chapters: catalog,
       cover: coverPath,
       comicType: ComicType.local,
-      downloadedChapters: chapterTitles.keys.toList(),
+      downloadedChapters: catalog?.ids.toList() ?? const [],
       createdAt: createTime != null && createTime.millisecondsSinceEpoch > 0
           ? createTime
           : DateTime.now(),

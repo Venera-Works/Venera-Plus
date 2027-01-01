@@ -271,7 +271,16 @@ Future<Uint8List> _readRemoteOriginalDownloadRange(
       engine._state.originalReaders[file] ??
       await _verifyOriginalDownloadFile(engine, config, file, token);
   try {
-    final bytes = await reader.read(offset, length, cancelToken: token);
+    final bytes = file.kind == RemoteOriginalDownloadFileKind.archive
+        ? await engine._readArchiveDownloadRange(
+            config,
+            file,
+            reader,
+            offset,
+            length,
+            token,
+          )
+        : await reader.read(offset, length, cancelToken: token);
     for (final check in file._checks) {
       final start = check.offset - offset;
       final end = start + check.length;
@@ -313,7 +322,6 @@ Future<RemoteRangeReader> _verifyOriginalDownloadFile(
     size: file.size,
     expectedETag: file._eTag,
     expectedModifiedAt: file._modifiedAt,
-    originalDownload: true,
     refreshOnFirstLink: true,
   );
   await reader.probe(cancelToken: token);
@@ -343,26 +351,36 @@ Future<void> _streamRemoteOriginalDownloadFile(
     size: file.size,
     expectedETag: file._eTag,
     expectedModifiedAt: file._modifiedAt,
-    originalDownload: true,
     refreshOnFirstLink: true,
   );
   final checks = file._checks.map(_OriginalStreamCheck.new).toList();
   var offset = 0;
   Future<void>? writing;
+  final isArchive = file.kind == RemoteOriginalDownloadFileKind.archive;
+  Future<void> stream() => reader.readWholeFile(
+    (chunk) async {
+      if (token.isCancelled) throw token.cancelError!;
+      final end = offset + chunk.length;
+      for (final check in checks) {
+        check.include(chunk, offset, end);
+      }
+      offset = end;
+      await (writing = write(chunk));
+    },
+    allowWholeFile: !isArchive,
+    cancelToken: token,
+  );
   try {
-    await reader.readWholeFile(
-      (chunk) async {
-        if (token.isCancelled) throw token.cancelError!;
-        final end = offset + chunk.length;
-        for (final check in checks) {
-          check.include(chunk, offset, end);
-        }
-        offset = end;
-        await (writing = write(chunk));
-      },
-      allowWholeFile: file.kind != RemoteOriginalDownloadFileKind.archive,
-      cancelToken: token,
-    );
+    if (isArchive) {
+      await engine._serializeArchiveBody(
+        config,
+        file.sourcePath,
+        token,
+        stream,
+      );
+    } else {
+      await stream();
+    }
   } finally {
     // 请求取消可能早于正在处理的磁盘写入，退出前等这一次写入结束。
     if (token.isCancelled) await writing?.catchError((Object _) {});
@@ -787,7 +805,6 @@ class _OriginalDownloadPlanner {
           config,
           path,
           size: (entry.size ?? 0) > 0 ? entry.size : null,
-          originalDownload: true,
         )
         .probe(allowWholeFile: !isArchive, cancelToken: token);
     final size = probe.size;
@@ -799,7 +816,6 @@ class _OriginalDownloadPlanner {
       size: size,
       expectedETag: eTag,
       expectedModifiedAt: modifiedAt,
-      originalDownload: true,
     );
     final checks = <(int, int), _OriginalRangeCheck>{};
     void saveCheck(int offset, Uint8List bytes) {

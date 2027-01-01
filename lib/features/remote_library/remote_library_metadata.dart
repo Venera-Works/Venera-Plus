@@ -9,6 +9,9 @@ class _RemoteLibraryMetadataPipeline {
   Timer? _metadataRetryTimer;
   final _completions =
       <({int generation, String comicId}), Future<void> Function()>{};
+  final _coverPriority = <({int generation, String comicId})>{};
+  final _startedCompletions = <String>{};
+  final _coverDirectoryReads = <String, Future<List<RemoteLibraryEntry>>>{};
   final _scrapes = <String, Future<void> Function()>{};
   final _scrapeKeys = <String>{};
   final _discoveryPauses = <_RemoteLibrarySyncRun>{};
@@ -45,6 +48,10 @@ class _RemoteLibraryMetadataPipeline {
 
   void discardObsoleteTasks(int generation) {
     _completions.removeWhere((key, _) => key.generation != generation);
+    _coverPriority.clear();
+    _startedCompletions.clear();
+    _coverDirectoryReads.clear();
+    _discoveryPauses.removeWhere((run) => run.generation != generation);
     _releaseCompletionWaiters();
     final prefix = '$generation:';
     _scrapes.removeWhere((key, _) {
@@ -60,7 +67,81 @@ class _RemoteLibraryMetadataPipeline {
 
   void resumeAfterDiscovery(_RemoteLibrarySyncRun run) {
     _discoveryPauses.remove(run);
+    if (_engine._isSynchronizationCurrent(run)) {
+      _enqueueCachedCovers(_engine._config);
+    }
     _pump();
+  }
+
+  void prioritizeCovers(
+    RemoteLibraryConfig config,
+    List<RemoteLibraryCachedComic> rows,
+    int generation,
+  ) {
+    if (!_engine._captureMetadataContext(config, generation)()) return;
+    _coverPriority.clear();
+    for (final row in rows) {
+      if (row.cover.isNotEmpty ||
+          row.isReady ||
+          _startedCompletions.contains(row.id)) {
+        continue;
+      }
+      _coverPriority.add((generation: generation, comicId: row.id));
+    }
+    // 发现期间等待扫描提供目录内容，避免为同一作品重新列目录。
+    if (_engine._state.syncRun == null) _enqueueCachedCovers(config);
+    _pump();
+  }
+
+  void _enqueueCachedCovers(RemoteLibraryConfig config) {
+    if (_coverPriority.isEmpty) return;
+    // 中断扫描后，磁盘可能只有摘要，当前队列里没有对应任务。
+    for (final key in _coverPriority) {
+      if (_completions.containsKey(key)) continue;
+      final id = key.comicId;
+      final isCurrent = _engine._captureMetadataContext(config, key.generation);
+      _completions[key] = () async {
+        if (!isCurrent()) return;
+        final snapshot = await _engine._loadSnapshot(
+          config,
+          id,
+          summaryOnly: true,
+          background: true,
+        );
+        if (!isCurrent()) return;
+        _engine._notifyMetadataSubject(config, id, snapshot.bangumiSubjectId);
+        if (snapshot.cover.isNotEmpty) _engine._notifyContent();
+      };
+    }
+    _engine._updateSyncActivity();
+  }
+
+  Future<List<RemoteLibraryEntry>> readCoverDirectory(
+    RemoteLibraryConfig config,
+    String directory,
+  ) {
+    Future<List<RemoteLibraryEntry>> load() async {
+      // 根目录刚刚读取失败时，旧摘要只使用本地目录，避免逐本重复访问故障网盘。
+      if (_engine._state.failedRoots.keys.any(directory.startsWith)) {
+        final cached = await _engine._readCachedDirectories(config, [
+          directory,
+        ]);
+        return cached[directory] ??
+            (throw const _RemoteSynchronizationObsoleteException());
+      }
+      return _engine._readDirectory(config, directory, useCache: true);
+    }
+
+    final key = jsonEncode([config.cacheKey, directory]);
+    return _coverDirectoryReads.putIfAbsent(key, () {
+      late final Future<List<RemoteLibraryEntry>> read;
+      read = load().whenComplete(() {
+        if (identical(_coverDirectoryReads[key], read)) {
+          _coverDirectoryReads.remove(key);
+        }
+      });
+      return read;
+    });
   }
 
   void enqueueCompletion(
@@ -69,7 +150,10 @@ class _RemoteLibraryMetadataPipeline {
     RemoteLibraryRemoteDirectory directory,
     _RemoteLibrarySyncRun run,
   ) {
-    if (!_engine._isSynchronizationCurrent(run)) return;
+    if (!_engine._isSynchronizationCurrent(run) ||
+        _startedCompletions.contains(directory.id)) {
+      return;
+    }
     final key = (generation: run.generation, comicId: directory.id);
     _completions[key] = () async {
       _engine._throwIfSynchronizationObsolete(run);
@@ -315,13 +399,23 @@ class _RemoteLibraryMetadataPipeline {
   }
 
   void _pump() {
-    if (_engine._state.disposed || _discoveryPauses.isNotEmpty) return;
-    while (_completionWorkers.length < 2 && _completions.isNotEmpty) {
-      final key = _completions.keys.first;
+    if (_engine._state.disposed) return;
+    final discovering = _discoveryPauses.isNotEmpty;
+    // 扫描期间仅给当前页缺封面的作品留一个后台任务，刮削仍等扫描结束。
+    while (_completionWorkers.length < (discovering ? 1 : 2) &&
+        _completions.isNotEmpty) {
+      final priority = _coverPriority
+          .where(_completions.containsKey)
+          .firstOrNull;
+      if (discovering && priority == null) return;
+      final key = priority ?? _completions.keys.first;
+      _coverPriority.remove(key);
+      _startedCompletions.add(key.comicId);
       final action = _completions.remove(key)!;
       _completionWorkers.add(key.generation);
       _startWorker(action, completionGeneration: key.generation);
     }
+    if (discovering) return;
     while (_scrapeWorkers < 2 && _scrapes.isNotEmpty) {
       final key = _scrapes.keys.first;
       final action = _scrapes.remove(key)!;
@@ -508,6 +602,8 @@ class _RemoteLibraryMetadataPipeline {
     _metadataRetryTimer?.cancel();
     _snapshotTimer?.cancel();
     _completions.clear();
+    _coverPriority.clear();
+    _startedCompletions.clear();
     _releaseCompletionWaiters();
     _scrapes.clear();
     _pendingSnapshots.clear();

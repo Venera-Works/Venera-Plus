@@ -1,5 +1,7 @@
 part of 'remote_library_engine.dart';
 
+enum _ChildReadFailure { missing, transient }
+
 class _RemoteLibraryScanner {
   _RemoteLibraryScanner(this._engine);
   final RemoteLibraryEngine _engine;
@@ -24,6 +26,7 @@ class _RemoteLibraryScanner {
     bool force = false,
     bool automatic = false,
     bool deep = true,
+    List<String>? roots,
   }) {
     final state = _engine._state;
     final config = _engine._config;
@@ -43,16 +46,23 @@ class _RemoteLibraryScanner {
     final ready = Completer<Res<bool>>();
     late final _RemoteLibrarySyncRun run;
     final complete = Future<Res<bool>>.microtask(
-      () => RemoteReadContext(
-        priority: RemoteReadPriority.background,
-      ).run(() => _scanRoots(config, run, ready, automatic: automatic)),
+      () => RemoteReadContext(priority: RemoteReadPriority.background).run(
+        () => _scanRoots(
+          config,
+          run,
+          ready,
+          automatic: automatic,
+          roots: roots ?? config.directories,
+        ),
+      ),
     );
     run = _RemoteLibrarySyncRun(
       configurationIdentity: _engine._configurationIdentity(config),
       generation: state.syncGeneration,
       indexReady: ready.future,
       complete: complete,
-      refresh: force,
+      retrying: roots != null,
+      refresh: force || roots != null,
       deep: deep,
     );
     state.syncRun = run;
@@ -69,6 +79,7 @@ class _RemoteLibraryScanner {
     _RemoteLibrarySyncRun run,
     Completer<Res<bool>> ready, {
     required bool automatic,
+    required List<String> roots,
   }) async {
     if (!_engine._isSynchronizationCurrent(run)) {
       ready.complete(const Res(true));
@@ -77,8 +88,7 @@ class _RemoteLibraryScanner {
     final state = _engine._state;
     final scheduler = _engine._archiveAccount(config).scheduler;
     final rootPhases = {
-      for (final root in config.directories)
-        root: RemoteLibrarySyncPhase.listingRoots,
+      for (final root in roots) root: RemoteLibrarySyncPhase.listingRoots,
     };
     final newComics = <String>{};
     final reusedDirectories = <String>{};
@@ -132,19 +142,26 @@ class _RemoteLibraryScanner {
       final previous = await _engine._cache.versions(config.cacheKey);
       _engine._throwIfSynchronizationObsolete(run);
       state.lastSuccessfulSync = previousLastSync;
-      state.failedRoots = await _engine._cache.rootFailures(config.cacheKey);
+      final failures = await _engine._configuredRootFailures(config);
       _engine._throwIfSynchronizationObsolete(run);
+      state.failedRoots = failures;
       progress();
       final previousRootEntries = await _engine._readCachedDirectories(
         config,
-        config.directories.map(normalizeRemoteDirectory),
+        roots.map(normalizeRemoteDirectory),
       );
       _engine._throwIfSynchronizationObsolete(run);
 
       // 各根先独立推进，慢根不会挡住其他根的首批发现。
       await Future.wait(
-        config.directories.map((root) async {
+        roots.map((root) async {
           final rootConfig = _engine._configFor(root);
+          final priorFailure = state.failedRoots[root];
+          final recovering = priorFailure != null;
+          final retryPaths = run.retrying && priorFailure != null
+              ? priorFailure.directories.keys.toSet()
+              : const <String>{};
+          final failedDirectories = <String, String>{};
           final batch = _RemoteLibrarySummaryBatch(
             _engine,
             rootConfig,
@@ -154,17 +171,33 @@ class _RemoteLibraryScanner {
             },
           );
           try {
-            final entries = await _engine._readDirectory(
-              rootConfig,
-              root,
-              refresh: run.refresh,
-              useCache: automatic && !run.refresh,
-              previousRootEntries: previousRootEntries,
-              onCacheHit: () => reuseDirectory(root),
-            );
-            _engine._throwIfSynchronizationObsolete(run);
             final oldEntries =
                 previousRootEntries[normalizeRemoteDirectory(root)];
+            final entries =
+                (retryPaths.isNotEmpty ? oldEntries : null) ??
+                await _engine._readDirectory(
+                  rootConfig,
+                  root,
+                  refresh: run.refresh || recovering,
+                  useCache: automatic && !run.refresh && !recovering,
+                  previousRootEntries: previousRootEntries,
+                  onCacheHit: () => reuseDirectory(root),
+                );
+            _engine._throwIfSynchronizationObsolete(run);
+            // 顶层可能聚合为同一作品时，必须保留完整的版本目录参与判定。
+            final children = _sortedDirectories(entries);
+            final isolateBranches =
+                retryPaths.isNotEmpty &&
+                !_hasMetadataFile(entries) &&
+                !children.every(
+                  (child) => isRemoteComicEditionDirectory(child.name),
+                );
+            final branches = <String>{
+              if (isolateBranches)
+                for (final path in retryPaths)
+                  if (path.startsWith(root) && path.length > root.length)
+                    '$root${path.substring(root.length).split('/').first}/',
+            };
             final previousRootDirs = {
               for (final entry in oldEntries ?? const <RemoteLibraryEntry>[])
                 if (entry.isDirectory) entry.name: entry,
@@ -175,7 +208,11 @@ class _RemoteLibraryScanner {
             final priority = <RemoteLibraryEntry>[];
             final ordinary = <RemoteLibraryEntry>[];
             final reusable = <String>{};
-            for (final directory in _sortedDirectories(entries)) {
+            for (final directory in children) {
+              if (branches.isNotEmpty &&
+                  !branches.contains('$root${directory.name}/')) {
+                continue;
+              }
               final old = previousRootDirs[directory.name];
               final sameVersion = old?._hasSameVersion(directory) == true;
               if (sameVersion || previouslyIndexed.contains(directory.name)) {
@@ -184,6 +221,7 @@ class _RemoteLibraryScanner {
                 priority.add(directory);
               }
               if (run.refresh &&
+                  !recovering &&
                   !run.deep &&
                   sameVersion &&
                   directory._hasVersion) {
@@ -191,14 +229,19 @@ class _RemoteLibraryScanner {
               }
             }
             run.reusableRootChildren[rootConfig.remotePath] = reusable;
-            var sequence = 0;
+            var sequence = branches.isEmpty ? 0 : previous.length;
             final discovered = await _discoverComicDirectories(
               rootConfig,
               rootEntries: entries,
               syncRun: run,
               priorityDirectories: priority,
               ordinaryDirectories: ordinary,
-              useCache: automatic,
+              useCache: automatic && !recovering,
+              wasIndexed: previous.containsKey,
+              failedDirectories: failedDirectories,
+              retryPaths: retryPaths,
+              partialRoot: branches.isNotEmpty,
+              refresh: run.refresh || recovering,
               onDirectoryReused: reuseDirectory,
               onPhaseChanged: (phase) {
                 if (rootPhases[root] == phase) return;
@@ -254,20 +297,34 @@ class _RemoteLibraryScanner {
             );
             await batch.flush();
             _engine._throwIfSynchronizationObsolete(run);
-            final index = [
-              for (var i = 0; i < discovered.length; i++)
+            final index = <RemoteLibraryRemoteDirectory>[];
+            for (final (i, comic) in discovered.indexed) {
+              final id = _engine._stableComicPath(rootConfig, comic.id);
+              index.add(
                 RemoteLibraryRemoteDirectory(
-                  id: _engine._stableComicPath(rootConfig, discovered[i].id),
-                  sortIndex: i,
-                  eTag: discovered[i].eTag,
-                  modifiedAt: discovered[i].modifiedAt,
-                  sourceModifiedAt: discovered[i].sourceModifiedAt,
+                  id: id,
+                  sortIndex: branches.isEmpty
+                      ? i
+                      : previous[id]?.sortIndex ?? previous.length + i,
+                  eTag: comic.eTag,
+                  modifiedAt: comic.modifiedAt,
+                  sourceModifiedAt: comic.sourceModifiedAt,
                 ),
-            ];
+              );
+            }
             // 在排队最终索引前固定排序，随后提交的后台快照使用同一顺序。
             for (final directory in index) {
               state.sortIndexes[directory.id] = directory.sortIndex;
             }
+            final contentChanged =
+                index.isNotEmpty ||
+                (previous.isNotEmpty &&
+                    await _engine._cache.count(
+                          config.cacheKey,
+                          roots: config.remoteLibrary == null ? null : [root],
+                        ) >
+                        0);
+            _engine._throwIfSynchronizationObsolete(run);
             if (config.remoteLibrary == null) {
               await _engine._cache.replaceDirectoryIndex(
                 config.cacheKey,
@@ -276,26 +333,60 @@ class _RemoteLibraryScanner {
             } else {
               await _engine._cache.replaceRootDirectoryIndex(
                 config.cacheKey,
-                RemoteLibraryRootIndex(rootPath: root, directories: index),
+                RemoteLibraryRootIndex(
+                  rootPath: root,
+                  directories: index,
+                  failedDirectories: failedDirectories,
+                  preserveIds: {
+                    if (failedDirectories.isNotEmpty || branches.isNotEmpty)
+                      for (final id in previous.keys)
+                        if (branches.isNotEmpty &&
+                                !_overlaps(rootConfig, id, branches) ||
+                            _overlaps(rootConfig, id, failedDirectories.keys))
+                          id,
+                  },
+                ),
               );
             }
             _engine._throwIfSynchronizationObsolete(run);
-            state.failedRoots.remove(root);
-            _engine._notifyContent(immediate: true);
-            if (!ready.isCompleted) ready.complete(const Res(true));
+            if (failedDirectories.isEmpty) {
+              state.failedRoots.remove(root);
+            } else {
+              final message = failedDirectories.values.first;
+              state.failedRoots[root] = (
+                message: message,
+                directories: failedDirectories,
+              );
+              failed += failedDirectories.length;
+              failure ??= Res.error(message);
+            }
+            if (contentChanged) _engine._notifyContent(immediate: true);
+            if (index.isNotEmpty && !ready.isCompleted) {
+              ready.complete(const Res(true));
+            }
           } on _RemoteSynchronizationObsoleteException {
             rethrow;
           } catch (error, stackTrace) {
             _engine._throwIfSynchronizationObsolete(run);
             await batch.flush();
+            _engine._throwIfSynchronizationObsolete(run);
             failed++;
-            failure ??= Res.error(error.toString());
-            state.failedRoots[root] = error.toString();
-            if (config.remoteLibrary != null) {
+            final reason = error is DioException && CancelToken.isCancel(error)
+                ? error.error ?? error
+                : error;
+            failure ??= Res.error(reason.toString());
+            // 整体请求失败时保留原子目录记录，下一次仍能精准重试。
+            if (retryPaths.isEmpty) {
+              state.failedRoots[root] = (
+                message: reason.toString(),
+                directories: const {},
+              );
+            }
+            if (config.remoteLibrary != null && retryPaths.isEmpty) {
               await _engine._cache.markRootFailure(
                 config.cacheKey,
                 root,
-                error.toString(),
+                reason.toString(),
               );
             }
             Log.error('Remote Library scan', error, stackTrace);
@@ -310,7 +401,15 @@ class _RemoteLibraryScanner {
       _engine._throwIfSynchronizationObsolete(run);
       await _engine._flushDirectoryCache();
       _engine._throwIfSynchronizationObsolete(run);
-      if (failure == null) {
+      if (failure == null && run.retrying) {
+        if (previousLastSync == 0) {
+          await _engine._cache.initializeRecoveredIndex(
+            config.cacheKey,
+            config.directories,
+          );
+          _engine._throwIfSynchronizationObsolete(run);
+        }
+      } else if (failure == null) {
         final now = DateTime.now().millisecondsSinceEpoch;
         await _engine._cache.setLastSuccessfulSync(config.cacheKey, now);
         _engine._throwIfSynchronizationObsolete(run);
@@ -319,7 +418,10 @@ class _RemoteLibraryScanner {
       final result = failure ?? const Res<bool>(true);
       if (!ready.isCompleted) ready.complete(result);
       progress(isSyncing: false, errorMessage: failure?.errorMessage);
-      _engine._notifyContent(immediate: true);
+      // 空库扫描失败只更新状态，避免列表把失败通知当成新的首次加载。
+      if (failure == null || run.hasPublished) {
+        _engine._notifyContent(immediate: true);
+      }
       return result;
     } on _RemoteSynchronizationObsoleteException {
       if (!ready.isCompleted) ready.complete(const Res(true));
@@ -333,8 +435,36 @@ class _RemoteLibraryScanner {
       }
       return result;
     } finally {
+      if (run.retrying &&
+          _engine._isSynchronizationCurrent(run) &&
+          state.scanToken.isCancelled) {
+        state.scanToken = CancelToken();
+      }
       _engine._metadata.resumeAfterDiscovery(run);
     }
+  }
+
+  static bool _validSegment(String name) =>
+      name.isNotEmpty &&
+      name != '.' &&
+      name != '..' &&
+      !name.contains('/') &&
+      !name.contains('\\');
+
+  bool _overlaps(
+    RemoteLibraryConfig config,
+    String id,
+    Iterable<String> paths,
+  ) {
+    // 失败子树内的作品都需保留。父级的平铺分卷和单个压缩包不依赖子目录。
+    final work = id.startsWith(remoteComicWorkPrefix)
+        ? RemoteComicWork.location(id)
+        : null;
+    final path = work?.directory ?? config.childDirectoryPath(id);
+    final aggregate = work?.family == null && !_engine._isArchiveId(id);
+    return paths.any(
+      (other) => path.startsWith(other) || aggregate && other.startsWith(path),
+    );
   }
 
   Set<String> _previousRootDirectoryNames(
@@ -380,6 +510,11 @@ class _RemoteLibraryScanner {
     required List<RemoteLibraryEntry> priorityDirectories,
     required List<RemoteLibraryEntry> ordinaryDirectories,
     required bool useCache,
+    required bool Function(String id) wasIndexed,
+    required bool refresh,
+    required Map<String, String> failedDirectories,
+    required Set<String> retryPaths,
+    required bool partialRoot,
     required void Function(String path) onDirectoryReused,
     required void Function(RemoteLibrarySyncPhase phase) onPhaseChanged,
     required Future<void> Function() onPriorityDiscovered,
@@ -420,9 +555,12 @@ class _RemoteLibraryScanner {
             await _engine._readDirectory(
               config,
               path,
-              refresh: syncRun.refresh,
-              useCache: useCache && !syncRun.refresh,
-              useStaleCache: reuseCache && depth > 0,
+              refresh: refresh,
+              useCache: useCache && !refresh,
+              // 重用父目录和健康兄弟的列表，失败子树始终访问远端。
+              useStaleCache:
+                  reuseCache && depth > 0 ||
+                  retryPaths.isNotEmpty && !retryPaths.any(path.startsWith),
               onCacheHit: () => onDirectoryReused(path),
             ),
       );
@@ -442,6 +580,122 @@ class _RemoteLibraryScanner {
       }
       inspectedDirectories++;
       return directoryReads[path] = fetchDirectory(path, depth);
+    }
+
+    // 同一父目录只强制刷新一次，确认子目录确实消失后才移除旧成员。
+    final vanished = <String>{};
+    final refreshedParents = <String, Future<List<RemoteLibraryEntry>?>>{};
+
+    _ChildReadFailure? httpFailure(int status) => switch (status) {
+      404 => _ChildReadFailure.missing,
+      408 || >= 500 && < 600 => _ChildReadFailure.transient,
+      _ => null,
+    };
+
+    _ChildReadFailure? failureKind(Object error) {
+      if (error is TimeoutException) return _ChildReadFailure.transient;
+      if (error is RemoteStorageException) {
+        if (error.isAuthorizationFailure || error.isRateLimited) return null;
+        final code = error.code;
+        if (code == 'timeout') return _ChildReadFailure.transient;
+        if (code == 'not_found') return _ChildReadFailure.missing;
+        final status = int.tryParse(code ?? '');
+        if (status != null) return httpFailure(status);
+        // WebDAV 无响应时状态码被转成字符串 "null"，实际超时类型在 cause 中。
+        if (code != null && code != 'null' && code != 'operation_failed') {
+          return null;
+        }
+        if (error.cause case final DioException cause) {
+          return failureKind(cause);
+        }
+        if (error.cause is TimeoutException) return _ChildReadFailure.transient;
+        final message = error.message.trim().toLowerCase();
+        if (error.isNotFound || message == 'not found') {
+          return _ChildReadFailure.missing;
+        }
+        if (config.remoteStore?.account.backend == StorageBackend.openlist &&
+            message == 'operation failed') {
+          return _ChildReadFailure.transient;
+        }
+      }
+      if (error is DioException && !CancelToken.isCancel(error)) {
+        final status = error.response?.statusCode;
+        if (status != null) return httpFailure(status);
+        if (error.type == DioExceptionType.connectionTimeout ||
+            error.type == DioExceptionType.sendTimeout ||
+            error.type == DioExceptionType.receiveTimeout ||
+            error.error is TimeoutException) {
+          return _ChildReadFailure.transient;
+        }
+      }
+      return null;
+    }
+
+    Future<List<RemoteLibraryEntry>?> refreshParent(String path) async {
+      try {
+        return await _engine._readDirectory(config, path, refresh: true);
+      } catch (error) {
+        // 无法核实删除时仍重试子目录，鉴权、限流及取消等错误继续向上抛出。
+        if (failureKind(error) == null) rethrow;
+        return null;
+      }
+    }
+
+    Future<List<RemoteLibraryEntry>?> readChild(
+      String parentId,
+      String name,
+      int depth,
+    ) async {
+      final id = _joinRelativeDirectoryPath(parentId, name);
+      final parent = config._discoveryDirectoryPath(parentId);
+      final path = '$parent$name/';
+      if (vanished.contains(id) || failedDirectories.containsKey(path)) {
+        return null;
+      }
+      if (!_validSegment(name)) {
+        if (config.remoteLibrary == null) {
+          throw const FormatException('Invalid remote directory name');
+        }
+        failedDirectories[path] = 'Invalid remote directory name';
+        return null;
+      }
+      var retry = false;
+      while (true) {
+        try {
+          if (!retry) return await readDirectory(id, depth);
+          final entries = await _engine._readDirectory(
+            config,
+            path,
+            refresh: true,
+          );
+          _engine._throwIfSynchronizationObsolete(syncRun);
+          return directoryReads[path] = List<RemoteLibraryEntry>.of(entries);
+        } catch (error) {
+          _engine._throwIfSynchronizationObsolete(syncRun);
+          final kind = failureKind(error);
+          if (config.remoteLibrary == null || kind == null) rethrow;
+          if (kind == _ChildReadFailure.missing) {
+            final siblings = await refreshedParents.putIfAbsent(
+              parent,
+              () => refreshParent(parent),
+            );
+            _engine._throwIfSynchronizationObsolete(syncRun);
+            bool matches(RemoteLibraryEntry item) =>
+                item.isDirectory && item.name == name;
+            if (siblings != null && !siblings.any(matches)) {
+              vanished.add(id);
+              final local = directoryReads[parent];
+              if (local is List<RemoteLibraryEntry>) local.removeWhere(matches);
+              return null;
+            }
+          }
+          if (retry) {
+            failedDirectories[path] = error.toString();
+            return null;
+          }
+          retry = true;
+        }
+      }
     }
 
     Future<_RemoteDiscoveredDirectory> publishWork(
@@ -481,7 +735,7 @@ class _RemoteLibraryScanner {
               1;
     }
 
-    Future<_RemoteDiscoveredDirectory?> directoryWork(
+    Future<List<_RemoteDiscoveredDirectory>?> directoryWork(
       String id,
       List<RemoteLibraryEntry> entries,
       int depth,
@@ -517,9 +771,14 @@ class _RemoteLibraryScanner {
           ? [...priorityDirectories, ...ordinaryDirectories]
           : children;
 
+      var incomplete = false;
       Future<bool> probeChild(RemoteLibraryEntry child) async {
         final childId = _joinRelativeDirectoryPath(id, child.name);
-        final childEntries = await readDirectory(childId, depth + 1);
+        final childEntries = await readChild(id, child.name, depth + 1);
+        if (childEntries == null) {
+          if (!vanished.contains(childId)) incomplete = true;
+          return true;
+        }
         final files = _engine._archiveFiles(childEntries);
         if (_sortedDirectories(childEntries).isNotEmpty ||
             _imageEntries(
@@ -563,13 +822,15 @@ class _RemoteLibraryScanner {
       volumes.addAll([
         for (final child in children) ...?childVolumes[child.name],
       ]);
-      if (volumes.length < 2) return null;
+      if (!incomplete && volumes.length < 2) return null;
       final work = RemoteComicWork(
         directory: path,
         title: _directoryName(path),
         volumes: separateRemoteComicEditions(volumes),
       );
-      return publishWork(work, entries);
+      // 已聚合的作品缺少版本时由旧索引保留，不再把其余版本拆成独立作品。
+      if (incomplete) return wasIndexed(work.id) ? const [] : null;
+      return [await publishWork(work, entries)];
     }
 
     Future<List<_RemoteDiscoveredDirectory>> archives(
@@ -654,9 +915,11 @@ class _RemoteLibraryScanner {
           ? RemoteLibrarySyncPhase.scanningCatalog
           : RemoteLibrarySyncPhase.scanningPriority,
     );
-    final rootWork = await directoryWork('', rootEntries, -1);
-    if (rootWork != null) return [rootWork];
-    result.addAll(await archives(rootEntries, ''));
+    if (!partialRoot) {
+      final rootWork = await directoryWork('', rootEntries, -1);
+      if (rootWork != null) return rootWork;
+      result.addAll(await archives(rootEntries, ''));
+    }
 
     Future<List<_RemoteDiscoveredDirectory>> scan({
       required RemoteLibraryEntry directory,
@@ -668,7 +931,7 @@ class _RemoteLibraryScanner {
     }) async {
       _engine._throwIfSynchronizationObsolete(syncRun);
       final work = await directoryWork(id, entries, depth);
-      if (work != null) return [...?knownArchives, work];
+      if (work != null) return [...?knownArchives, ...work];
       final archiveComics = knownArchives ?? await archives(entries, id);
       if (archiveComics.length == 1) {
         final archiveWork = archiveComics.single.work;
@@ -682,6 +945,13 @@ class _RemoteLibraryScanner {
       Future<List<_RemoteDiscoveredDirectory>> current({
         Map<String, List<RemoteLibraryEntry>> childEntries = const {},
       }) async {
+        // 章节列表不完整时保留原作品，避免用残缺或空白的目录摘要覆盖快照。
+        final currentPath = config._discoveryDirectoryPath(id);
+        if (failedDirectories.keys.any(
+          (path) => path.startsWith(currentPath),
+        )) {
+          return [...archiveComics, ...chapterArchives];
+        }
         final listedChildren = entries
             .where((entry) => entry.isDirectory && !_isIgnoredEntry(entry.name))
             .expand((child) {
@@ -762,7 +1032,8 @@ class _RemoteLibraryScanner {
         throttleEvery: 0,
         run: (child) async {
           final childId = _joinRelativeDirectoryPath(id, child.name);
-          final childEntries = await readDirectory(childId, depth + 1);
+          final childEntries = await readChild(id, child.name, depth + 1);
+          if (childEntries == null) return;
           _engine._throwIfSynchronizationObsolete(syncRun);
           final pages = _imageEntries(
             childEntries,
@@ -809,7 +1080,7 @@ class _RemoteLibraryScanner {
 
       if (!isCategory) {
         final children = [
-          for (final child in childDirectories) pendingChildren[child.name]!,
+          for (final child in childDirectories) ?pendingChildren[child.name],
         ];
         final childEntriesMap = {
           for (final child in children) child.directory.name: child.entries,
@@ -834,9 +1105,10 @@ class _RemoteLibraryScanner {
             );
             return current(childEntries: childEntriesMap);
           }
-        } else if (childDirectories.every(
-          (child) => _looksLikeChapterName(child.name),
-        )) {
+        } else if (children.isNotEmpty &&
+            children.every(
+              (child) => _looksLikeChapterName(child.directory.name),
+            )) {
           Log.info(
             'Remote Library',
             'Treating "$id" as comic root because all child directory names match chapter naming',
@@ -861,7 +1133,8 @@ class _RemoteLibraryScanner {
           throttleEvery: 0,
           run: (directory) async {
             final id = directory.name;
-            final entries = await readDirectory(id, 0);
+            final entries = await readChild('', id, 0);
+            if (entries == null) return;
             _engine._throwIfSynchronizationObsolete(syncRun);
             result.addAll(
               await scan(
