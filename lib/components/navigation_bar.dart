@@ -207,7 +207,7 @@ class NaviPaneState extends State<NaviPane>
                 left: _kFoldedSideBarWidth * ((value - 2.0).clamp(-1.0, 0.0)),
                 top: 0,
                 bottom: 0,
-                child: buildLeft(),
+                child: ExcludeFocus(excluding: value < 2, child: buildLeft()),
               ),
               Positioned.fill(
                 left:

@@ -96,13 +96,22 @@ class _SyncActionButtonState extends State<SyncActionButton>
       await widget.onConfigure();
       return;
     }
+    final pause = _sync.pauseReason;
     final action = await showDialog<_SyncAction>(
       context: context,
       builder: (dialogContext) => ContentDialog(
         title: 'Sync Data'.tl,
         content: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text('Choose a sync action'.tl),
+          child: Text(
+            pause == null
+                ? 'Choose a sync action'.tl
+                : [
+                    pause,
+                    'Upload to keep local data, or download to restore from the cloud.'
+                        .tl,
+                  ].join('\n\n'),
+          ),
         ),
         actions: [
           TextButton(

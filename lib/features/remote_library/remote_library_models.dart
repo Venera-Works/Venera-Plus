@@ -43,21 +43,8 @@ class RemoteComicLibraryRegistry {
   static const legacyAccountMigrationKey =
       'remoteComicLibraryLegacyAccountMigrated';
 
-  static List<RemoteLibrary> read() {
-    final value = appdata.settings[settingsKey];
-    if (value is! List) return const [];
-    return value
-        .whereType<Map>()
-        .map((item) => RemoteLibrary.fromJson(item))
-        .where(
-          (item) =>
-              item.id.isNotEmpty &&
-              item.sourceKey.isNotEmpty &&
-              item.accountId.isNotEmpty &&
-              item.directories.isNotEmpty,
-        )
-        .toList(growable: false);
-  }
+  static List<RemoteLibrary> read() =>
+      RemoteStorageAccounts.instance.mountableLibraries;
 
   static RemoteLibrary? findBySourceKey(String sourceKey) {
     for (final library in read()) {
@@ -68,15 +55,12 @@ class RemoteComicLibraryRegistry {
 
   static Future<void> save(RemoteLibrary library) async {
     final normalized = library.normalized();
-    if (normalized.id.isEmpty ||
-        normalized.sourceKey.isEmpty ||
-        normalized.accountId.isEmpty ||
-        normalized.directories.isEmpty) {
+    if (!normalized.isMountable) {
       throw ArgumentError(
         'A comic library needs an id, source key, account and directory',
       );
     }
-    final libraries = read().toList();
+    final libraries = read();
     final index = libraries.indexWhere((item) => item.id == normalized.id);
     if (index >= 0) {
       // IDs and source keys are immutable once a library exists.
@@ -87,26 +71,16 @@ class RemoteComicLibraryRegistry {
           'A library cannot change source or account identity',
         );
       }
-      libraries[index] = normalized;
-    } else {
-      if (libraries.any((item) => item.sourceKey == normalized.sourceKey)) {
-        throw ArgumentError('Comic library source key already exists');
-      }
-      libraries.add(normalized);
+    } else if (libraries.any(
+      (item) => item.sourceKey == normalized.sourceKey,
+    )) {
+      throw ArgumentError('Comic library source key already exists');
     }
-    appdata.settings[settingsKey] = [
-      for (final item in libraries) item.toJson(),
-    ];
-    await appdata.saveData(false);
+    await RemoteStorageAccounts.instance.saveLibrary(normalized);
   }
 
-  static Future<void> remove(String libraryId) async {
-    final libraries = read().where((item) => item.id != libraryId).toList();
-    appdata.settings[settingsKey] = [
-      for (final item in libraries) item.toJson(),
-    ];
-    await appdata.saveData(false);
-  }
+  static Future<void> remove(String libraryId) =>
+      RemoteStorageAccounts.instance.removeLibrary(libraryId);
 
   /// Creates stable values once. Directory reordering and later edits only
   /// use [RemoteLibrary.copyWith], so they never create new comic identities.
@@ -157,7 +131,7 @@ class RemoteComicLibraryRegistry {
           }
         }
         if (matching == null) {
-          await storage.save(
+          await storage.saveAccount(
             StorageAccount(
               id: existing.accountId,
               backend: StorageBackend.webdav,
@@ -169,6 +143,7 @@ class RemoteComicLibraryRegistry {
                 'password': legacy.pass,
               },
             ),
+            sync: false,
           );
         } else {
           await storage.saveLibrary(
@@ -181,6 +156,7 @@ class RemoteComicLibraryRegistry {
               autoRefresh: existing.autoRefresh,
               refreshIntervalMinutes: existing.refreshIntervalMinutes,
             ),
+            sync: false,
           );
         }
       }
@@ -198,7 +174,7 @@ class RemoteComicLibraryRegistry {
     final accountId =
         'legacy-${sha256.convert(utf8.encode(jsonEncode([legacy.url, legacy.user.trim()])))}';
     if (RemoteStorageAccounts.instance.account(accountId) == null) {
-      await RemoteStorageAccounts.instance.save(
+      await storage.saveAccount(
         StorageAccount(
           id: accountId,
           backend: StorageBackend.webdav,
@@ -210,9 +186,10 @@ class RemoteComicLibraryRegistry {
             'password': legacy.pass,
           },
         ),
+        sync: false,
       );
     }
-    await RemoteStorageAccounts.instance.saveLibrary(
+    await storage.saveLibrary(
       RemoteLibrary(
         id: legacy.libraryId,
         sourceKey: RemoteLibrarySource.sourceKey,
@@ -226,6 +203,7 @@ class RemoteComicLibraryRegistry {
                 ?.toInt() ??
             360,
       ),
+      sync: false,
     );
     appdata.settings[legacyMigrationKey] = true;
     appdata.settings[legacyAccountMigrationKey] = true;
@@ -972,6 +950,7 @@ class _RemoteLibrarySyncRun {
     required this.generation,
     required this.indexReady,
     required this.complete,
+    required this.retrying,
     this.refresh = false,
     this.deep = true,
   });
@@ -980,6 +959,7 @@ class _RemoteLibrarySyncRun {
   final int generation;
   final Future<Res<bool>> indexReady;
   final Future<Res<bool>> complete;
+  final bool retrying;
   final bool refresh;
   final bool deep;
   final reusableRootChildren = <String, Set<String>>{};

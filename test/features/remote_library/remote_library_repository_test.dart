@@ -386,6 +386,101 @@ void main() {
       expect(await repository.count(key), 1);
     });
 
+    test('旧根状态表升级后保留错误和同步时间，损坏的子目录记录按整根失败处理', () async {
+      final path = '${dataDir.path}/remote_library.db';
+      _withDatabase(path, (db) {
+        db.execute('''
+          CREATE TABLE remote_library_root_state (
+            config_key TEXT NOT NULL,root_path TEXT NOT NULL,
+            last_successful_sync INTEGER NOT NULL DEFAULT 0,last_error TEXT,
+            PRIMARY KEY(config_key,root_path));
+          INSERT INTO remote_library_root_state VALUES ('library','/A/',123,'offline');
+        ''');
+      });
+      expect(await repository.rootFailures(key), {'/A/': 'offline'});
+      await repository.replaceRootDirectoryIndex(
+        key,
+        const RemoteLibraryRootIndex(
+          rootPath: '/A/',
+          directories: [],
+          failedDirectories: {'/A/B/': 'missing'},
+        ),
+      );
+      await repository.close();
+      _withDatabase(path, (db) {
+        expect(
+          db
+              .select(
+                'SELECT last_successful_sync FROM remote_library_root_state',
+              )
+              .single['last_successful_sync'],
+          123,
+        );
+        db.execute(
+          "UPDATE remote_library_root_state SET failed_directories_json='bad json'",
+        );
+      });
+      final failure = (await repository.rootFailureDetails(key))['/A/']!;
+      expect(failure.message, 'missing');
+      expect(failure.directories, isEmpty);
+      await repository.markRootFailure(key, '/A/', 'offline again');
+      expect(await repository.rootFailures(key), {'/A/': 'offline again'});
+    });
+
+    test('首次重试仅在当前所有根都有成功记录后初始化，不更新全库同步时间', () async {
+      const roots = ['/A/', '/B/'];
+      await repository.replaceRootDirectoryIndex(key, _index('/A/', ['good']));
+      await repository.initializeRecoveredIndex(key, roots);
+      expect(await repository.hasDirectoryIndex(key), isFalse);
+      await repository.markRootFailure(key, '/B/', 'offline');
+      await repository.markRootFailure(key, '/removed/', 'offline');
+      await repository.initializeRecoveredIndex(key, roots);
+      expect(await repository.hasDirectoryIndex(key), isFalse);
+      await repository.replaceRootDirectoryIndex(key, _index('/B/', []));
+      await repository.initializeRecoveredIndex(key, roots);
+      await repository.close();
+      expect(await repository.hasDirectoryIndex(key), isTrue);
+      expect(await repository.lastSuccessfulSync(key), 0);
+      expect(await repository.count(key, roots: roots), 1);
+      expect(await repository.rootFailures(key), {'/removed/': 'offline'});
+    });
+
+    test('部分扫描仅保留原有根成员，失败路径跨重启保留且成功后清空', () async {
+      await repository.upsertSnapshots(key, [
+        for (final id in ['keep', 'removed', 'other']) _comic(id),
+      ]);
+      await repository.replaceRootDirectoryIndex(
+        key,
+        _index('/A/', ['keep', 'removed']),
+      );
+      await repository.replaceRootDirectoryIndex(key, _index('/B/', ['other']));
+      await repository.replaceRootDirectoryIndex(
+        key,
+        const RemoteLibraryRootIndex(
+          rootPath: '/A/',
+          directories: [
+            RemoteLibraryRemoteDirectory(id: 'added', sortIndex: 1),
+          ],
+          preserveIds: {'keep', 'other'},
+          failedDirectories: {'/A/keep/': 'not found'},
+        ),
+      );
+      await repository.close();
+      expect(await repository.count(key, roots: ['/A/']), 2);
+      expect(await repository.count(key, roots: ['/B/']), 1);
+      expect((await repository.rootFailureDetails(key))['/A/']!.directories, {
+        '/A/keep/': 'not found',
+      });
+      expect(
+        (await repository.find(key, 'keep'))!.snapshot,
+        _comic('keep').snapshot,
+      );
+      await repository.replaceRootDirectoryIndex(key, _index('/A/', ['added']));
+      expect(await repository.rootFailureDetails(key), isEmpty);
+      expect(await repository.count(key, roots: ['/A/']), 1);
+      expect(await repository.find(key, 'keep'), isNotNull);
+    });
+
     test('根成员差量更新保留其他失败根和缓存，索引不提前覆盖快照版本', () async {
       await repository.upsertSnapshots(key, [
         _comic('keep'),

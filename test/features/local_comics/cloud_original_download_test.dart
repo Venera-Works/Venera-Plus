@@ -19,6 +19,7 @@ import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/image_provider/reader_image.dart';
 import 'package:venera_plus/foundation/missing_download_page.dart';
 import 'package:venera_plus/network/images.dart';
@@ -75,6 +76,8 @@ void main() {
     final root = await Directory.systemTemp.createTemp('cloud-original-test-');
     addTearDown(() => root.delete(recursive: true));
     App.dataPath = App.cachePath = root.path;
+    CacheManager.debugDisableInitialScan = true;
+    addTearDown(CacheManager.resetForTesting);
     final library = await Directory(p.join(root.path, 'comics')).create();
     await File(p.join(root.path, 'local_path')).writeAsString(library.path);
     cloud = await _LoopbackArchiveStore.start();
@@ -780,6 +783,75 @@ void main() {
       expect(attempts, 3);
       expect(second.isPausedByUser, isTrue);
     }, heldWrite);
+  });
+
+  test('在线读图后原件下载和暂停续传只复核版本，不重复传输同版 ZIP 正文', () async {
+    final book = cloud.files[_originalId] = await _ZipFixture.create(
+      1,
+      separatePages: true,
+    );
+    final pages = await engine.loadComicPages(_originalId, null);
+    expect(pages.success, isTrue, reason: pages.errorMessage);
+    final close = engine.beginArchiveReading(_originalId);
+    try {
+      final config = await engine.getImageLoadingConfig(
+        pages.data.first,
+        _originalId,
+        '',
+      );
+      final load =
+          config['loadBytes'] as Future<Uint8List> Function(CancelToken);
+      expect(await load(CancelToken()).timeout(_deadline), book.pages.first);
+      // 首页交付时后台响应可能仍在写后续块，等整件落盘再离开阅读器。
+      final timer = Stopwatch()..start();
+      while (CacheManager().currentSize < book.bytes.length &&
+          timer.elapsed < _deadline) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(
+        CacheManager().currentSize,
+        greaterThanOrEqualTo(book.bytes.length),
+      );
+    } finally {
+      close();
+    }
+
+    final start = cloud.requests.length;
+    final task = enqueue(_originalId);
+    late Future<void> pause;
+    void pauseOnceReadable() {
+      if (manager.find(task.id, task.comicType)?.isIncomplete != true) return;
+      task.removeListener(pauseOnceReadable);
+      pause = manager.pauseTask(task);
+    }
+
+    task.addListener(pauseOnceReadable);
+    await task.pendingCleanup.timeout(_deadline);
+    expect(task.isPausedByUser, isTrue, reason: task.message);
+    await pause.timeout(_deadline);
+    expect(task.progress, greaterThan(0));
+    expect(task.progress, lessThan(1));
+    final partial = shelved(task);
+    final keys = await manager.getImages(partial.id, partial.comicType, 1);
+    expect(
+      await ImageDownloader.readLocalComicImage(keys.first),
+      book.pages.first,
+    );
+    expect(keys.last, startsWith(missingCloudOriginalPagePrefix));
+    final initial = cloud.requests.sublist(start);
+    _expectInspection(initial, book);
+    expect(initial, hasLength(book.inspectionReads.length));
+
+    final resumed = await reconnectAndFinish(task);
+    _expectInspection(resumed, book);
+    expect(resumed, hasLength(book.inspectionReads.length));
+    expect(
+      resumed.map((r) => r.ifUnmodifiedSince),
+      everyElement(book.validator),
+    );
+    final complete = shelved(task);
+    expect(await complete.originalFile!.readAsBytes(), book.bytes);
+    await expectPages(complete, 1, book);
   });
 
   test('断网重启后书架保留原页序并且只补齐缺失的 ZIP 区段', () async {

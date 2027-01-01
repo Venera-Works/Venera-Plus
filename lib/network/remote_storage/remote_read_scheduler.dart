@@ -46,6 +46,7 @@ class RemoteReadScheduler {
     this.failDuringCooldown = false,
     DateTime? cooldownUntil,
     this.onCooldown,
+    this.beforeDispatch,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now,
        _cooldownSteps = List.unmodifiable(cooldownSteps ?? const <Duration>[]),
@@ -63,6 +64,17 @@ class RemoteReadScheduler {
   }
 
   static final _schedulerZoneKey = Object();
+  final Future<void> Function()? beforeDispatch;
+  bool _checkingNetwork = false;
+  bool get isExecuting {
+    final current =
+        Zone.current[_schedulerZoneKey]
+            as (RemoteReadScheduler, _RemoteReadRequest<dynamic>)?;
+    return current != null &&
+        identical(current.$1, this) &&
+        !current.$2.result.isCompleted;
+  }
+
   final int maxConcurrent;
   final Duration minInterval;
   final Duration? backgroundMinInterval;
@@ -141,6 +153,7 @@ class RemoteReadScheduler {
     Future<T> Function() action, {
     CancelToken? cancelToken,
     RemoteReadContext? context,
+    bool waitForActiveOnCancel = false,
   }) {
     if (cancelToken?.isCancelled == true) {
       return Future<T>.error(cancelToken!.cancelError!);
@@ -158,8 +171,10 @@ class RemoteReadScheduler {
     cancelToken?.whenCancel.then((error) {
       final current = reference.target;
       if (current == null || current.result.isCompleted) return;
-      current.cancel(error);
-      if (_queue.remove(current)) _schedulePump();
+      final queued = _queue.remove(current);
+      // 流式写入必须等已开始的回调退出，调用方才能安全关闭文件。
+      if (queued || !waitForActiveOnCancel) current.cancel(error);
+      if (queued) _schedulePump();
     });
     _schedulePump();
     return request.result.future;
@@ -233,7 +248,30 @@ class RemoteReadScheduler {
     });
   }
 
-  void _pump() {
+  Future<void> _awaitNetwork() async {
+    _checkingNetwork = true;
+    final waiting = _queue.toSet();
+    try {
+      await beforeDispatch!();
+    } catch (error, stack) {
+      // 此次检查超时只影响开始时已排队的请求，后来者重新检查网络。
+      _queue.removeWhere((request) {
+        if (!waiting.contains(request)) return false;
+        if (!request.result.isCompleted) {
+          request.result.completeError(error, stack);
+        }
+        return true;
+      });
+      _schedulePump();
+      return;
+    } finally {
+      _checkingNetwork = false;
+    }
+    // 放行前重新计算取消、优先级、冷却及前后台间隔。
+    _pump(networkChecked: true);
+  }
+
+  void _pump({bool networkChecked = false}) {
     _timer?.cancel();
     _timer = null;
     for (final context in _waitingOnBackgroundInterval) {
@@ -298,6 +336,11 @@ class RemoteReadScheduler {
         });
         return;
       }
+      if (beforeDispatch != null && !networkChecked) {
+        if (!_checkingNetwork) unawaited(_awaitNetwork());
+        return;
+      }
+      networkChecked = false;
       final request = _queue.removeAt(next);
       _active++;
       final nextStart = now.add(minInterval);

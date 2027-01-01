@@ -8,6 +8,55 @@ import 'package:venera_plus/network/remote_storage/remote_read_scheduler.dart';
 import 'package:venera_plus/network/remote_storage/remote_file_store.dart';
 
 void main() {
+  test('网络检查超时不清空后来请求，取消和冷却仍可阻止派发', () {
+    fakeAsync((clock) {
+      final checks = <Completer<void>>[];
+      final scheduler = RemoteReadScheduler(
+        beforeDispatch: () {
+          final check = Completer<void>();
+          checks.add(check);
+          return check.future;
+        },
+        failDuringCooldown: true,
+        now: () => _initialTime.add(clock.elapsed),
+      );
+      final sent = <String>[];
+      final errors = <Object>[];
+      void enqueue(String id, [CancelToken? token]) {
+        _captureError(
+          scheduler.run(() async => sent.add(id), cancelToken: token),
+          errors,
+        );
+      }
+
+      enqueue('old');
+      clock.flushMicrotasks();
+      clock.elapse(const Duration(milliseconds: 3900));
+      scheduler.run(() async => sent.add('new'));
+      final token = CancelToken();
+      enqueue('cancelled', token);
+      clock.flushMicrotasks();
+      checks.single.completeError(TimeoutException('offline'));
+      clock.flushMicrotasks();
+      expect(errors.single, isA<TimeoutException>());
+      expect(sent, isEmpty);
+      expect(checks, hasLength(2));
+      token.cancel();
+      checks.last.complete();
+      clock.flushMicrotasks();
+      expect(errors.last, isA<DioException>());
+      expect(sent, ['new']);
+      enqueue('blocked');
+      clock.elapse(const Duration(seconds: 1));
+      expect(checks, hasLength(3));
+      scheduler.defer(retryAfter: '30');
+      checks.last.complete();
+      clock.flushMicrotasks();
+      expect((errors.last as RemoteStorageException).isRateLimited, isTrue);
+      expect(sent, ['new']);
+    });
+  });
+
   test('限流停止账号队列并保留冷却时间，到期后允许新请求', () {
     fakeAsync((async) {
       final saved = <DateTime>[];

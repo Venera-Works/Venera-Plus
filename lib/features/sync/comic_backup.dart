@@ -6,6 +6,7 @@ import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/appdata_sync_policy.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/local_comics/import_export/import_export.dart';
 import 'package:venera_plus/features/local_comics/local_storage_guard.dart';
@@ -109,16 +110,14 @@ class BackupConfig {
     );
   }
 
-  static RemoteLocation? get remoteLocation {
-    final raw = appdata.settings['backupRemoteLocation'];
-    if (raw is! Map) return null;
-    final location = RemoteLocation.fromJson(raw);
-    return location.accountId.isEmpty ? null : location;
-  }
+  static RemoteLocation? get remoteLocation =>
+      parseAppDataRemoteLocation(appdata.settings['backupRemoteLocation']);
 
   static Future<void> saveToSettings(BackupConfig config) async {
-    if (!config.isValid && config.user.isEmpty && config.pass.isEmpty) {
-      appdata.settings['backupWebdav'] = [];
+    appdata.settings['backupRemoteLocation'] = config.location?.toJson();
+    if (config.location != null ||
+        (!config.isValid && config.user.isEmpty && config.pass.isEmpty)) {
+      appdata.settings['backupWebdav'] = const [];
     } else {
       appdata.settings['backupWebdav'] = [
         config.url.trim(),
@@ -127,7 +126,7 @@ class BackupConfig {
       ];
     }
     appdata.settings['backupWebdavPath'] = config.remotePath;
-    await appdata.saveData(false);
+    await appdata.saveData();
   }
 
   String remoteFilePath(String fileName, {String? directory}) {

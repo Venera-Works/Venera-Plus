@@ -11,7 +11,7 @@ import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 final _storage = RemoteStorageAccounts.instance;
 
 bool _isPageTitleUsedElsewhere(String title, RemoteLibrary? library) =>
-    _storage.libraries.any(
+    _storage.mountableLibraries.any(
       (item) => item.id != library?.id && item.name == title,
     ) ||
     ComicSourceManager().all().any(
@@ -284,6 +284,7 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
     String libraryId,
     RemoteLibraryEngine engine, {
     required bool deep,
+    bool failedOnly = false,
   }) async {
     if (_refreshing.contains(libraryId) || engine.syncStatus.value.isSyncing) {
       return;
@@ -293,7 +294,9 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
       _refreshErrors.remove(libraryId);
     });
     try {
-      final result = await engine.synchronize(force: true, deep: deep);
+      final result = failedOnly
+          ? await engine.retryFailedRoots()
+          : await engine.synchronize(force: true, deep: deep);
       if (result.error && engine.syncStatus.value.errorMessage == null) {
         _refreshErrors[libraryId] = result.errorMessage ?? 'Failed';
       }
@@ -308,7 +311,7 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
     return ListenableBuilder(
       listenable: Listenable.merge([_storage, ComicSourceManager()]),
       builder: (context, _) {
-        final libraries = _storage.libraries;
+        final libraries = _storage.mountableLibraries;
         if (libraries.isEmpty) {
           final theme = Theme.of(context);
           final color = theme.colorScheme.onSurfaceVariant;
@@ -351,7 +354,7 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
               final refreshing =
                   (status?.isSyncing ?? false) ||
                   _refreshing.contains(library.id);
-              final failures = engine?.failedRoots ?? const <String, String>{};
+              final failures = engine?.failedPaths ?? const <String>{};
               final error = status?.errorMessage ?? _refreshErrors[library.id];
               return ListTile(
                 leading: const Icon(Icons.folder_open_outlined),
@@ -377,6 +380,32 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
                         ),
                         maxLines: 3,
                         overflow: TextOverflow.ellipsis,
+                      ),
+                    if (!refreshing && failures.isNotEmpty && engine != null)
+                      Wrap(
+                        children: [
+                          TextButton.icon(
+                            key: ValueKey('retry-library-roots-${library.id}'),
+                            onPressed: () => _refresh(
+                              library.id,
+                              engine,
+                              deep: true,
+                              failedOnly: true,
+                            ),
+                            icon: const Icon(Icons.refresh),
+                            label: Text('Retry failed scans'.tl),
+                          ),
+                          TextButton(
+                            onPressed: () => showInfoDialog(
+                              context: context,
+                              title: library.name,
+                              content: failures.join('\n'),
+                            ),
+                            child: Text(
+                              '${'View details'.tl} (${failures.length})',
+                            ),
+                          ),
+                        ],
                       ),
                   ],
                 ),

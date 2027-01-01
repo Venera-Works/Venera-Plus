@@ -173,13 +173,44 @@ class OpenListFileStore implements RemoteFileStore {
     this.waitForInitialization,
     this.tasks,
     this.prepareAccount,
+    this.dispatch,
     this.checkBinding,
     this.hasAuthProtocol,
     this.onAuthResult,
     this.canCheckBaidu,
     this.checkBaidu,
   });
+  final Future<Map<String, dynamic>> Function(
+    Future<Map<String, dynamic>> Function() send,
+  )?
+  dispatch;
   final OpenListTasks? tasks;
+
+  Future<Map<String, dynamic>> _dispatchTask(
+    String taskId,
+    Future<Map<String, dynamic>> Function() send,
+  ) async {
+    final schedule = dispatch;
+    if (schedule == null) return send();
+    final cancelled = Completer<void>();
+    _initializationWaits[taskId] = cancelled;
+    try {
+      return await Future.any<Map<String, dynamic>>([
+        schedule(() {
+          _initializationWaits.remove(taskId);
+          if (cancelled.isCompleted || !_activeTasks.contains(taskId)) {
+            throw _cancelledError;
+          }
+          _throwIfCancelled(taskId);
+          return send();
+        }),
+        cancelled.future.then((_) => throw _cancelledError),
+      ]);
+    } finally {
+      _initializationWaits.remove(taskId);
+    }
+  }
+
   final Future<bool> Function(bool readOnly)? prepareAccount;
   final void Function()? checkBinding;
   final bool Function()? hasAuthProtocol;
@@ -318,19 +349,20 @@ class OpenListFileStore implements RemoteFileStore {
         );
         _throwIfCancelled(taskId);
         final check = !checked && readOnly && (canCheckBaidu?.call() ?? false);
-        Future<Map<String, dynamic>> submit(bool defer) async {
-          checkBinding?.call();
-          final submitted = taskId;
-          tasks?.start(submitted, () => _requestCancel(submitted));
-          _submittedTasks.add(taskId);
-          final data = await _data(method, {
-            ...request,
-            'taskId': taskId,
-            if (defer) 'defer_baidu_refresh': true,
-          });
-          _throwIfCancelled(taskId);
-          return data;
-        }
+        Future<Map<String, dynamic>> submit(bool defer) =>
+            _dispatchTask(taskId, () async {
+              checkBinding?.call();
+              final submitted = taskId;
+              tasks?.start(submitted, () => _requestCancel(submitted));
+              _submittedTasks.add(taskId);
+              final data = await _data(method, {
+                ...request,
+                'taskId': taskId,
+                if (defer) 'defer_baidu_refresh': true,
+              });
+              _throwIfCancelled(taskId);
+              return data;
+            });
 
         try {
           return await submit(check);
@@ -391,18 +423,23 @@ class OpenListFileStore implements RemoteFileStore {
       onProgress?.call(RemoteTransferProgress(taskId: taskId, completed: 0));
       await _waitForInitialization(taskId);
       _throwIfCancelled(taskId);
-      checkBinding?.call();
-      tasks?.start(taskId, () => _requestCancel(taskId));
-      _submittedTasks.add(taskId);
+      final submitted = _dispatchTask(taskId, () {
+        checkBinding?.call();
+        tasks?.start(taskId, () => _requestCancel(taskId));
+        _submittedTasks.add(taskId);
+        return _data(method, {...request, 'taskId': taskId});
+      });
       final cancelled = Completer<void>();
       _transferCancels[taskId] = cancelled;
-      final terminal = _pollTransfer(taskId, method, request, onProgress);
+      final terminal = _pollTransfer(taskId, submitted, onProgress);
       try {
         await Future.any([terminal, cancelled.future]);
         _throwIfCancelled(taskId);
       } finally {
         _transferCancels.remove(taskId);
-        if (_cancelledTasks.contains(taskId) || _unresolved.contains(taskId)) {
+        if (_submittedTasks.contains(taskId) &&
+            (_cancelledTasks.contains(taskId) ||
+                _unresolved.contains(taskId))) {
           tasks?.cancel(taskId);
           _draining.add(taskId);
           unawaited(_drainCancelled(taskId, terminal));
@@ -456,11 +493,10 @@ class OpenListFileStore implements RemoteFileStore {
 
   Future<void> _pollTransfer(
     String taskId,
-    String method,
-    Map<String, dynamic> request,
+    Future<Map<String, dynamic>> submitted,
     void Function(RemoteTransferProgress)? onProgress,
   ) async {
-    await _data(method, {...request, 'taskId': taskId});
+    await submitted;
     var cancelledChecks = 0;
     while (_submittedTasks.contains(taskId) && tasks?.closed != true) {
       final Map<String, dynamic> status;
