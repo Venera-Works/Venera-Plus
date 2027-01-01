@@ -102,6 +102,7 @@ void main() {
   late LoadComicFunc loadDetails;
   late ComicDetails details;
   late File image;
+  late Rect rootRect;
   var infoCalls = 0;
   var pageCalls = 0;
 
@@ -245,13 +246,19 @@ void main() {
       await runWidgetIo(tester, histories.flushReadingProgress);
     });
     await tester.pumpAndSettle();
-    expect(tester.getSize(find.byKey(nested)).width, 602);
+    // Linux 窗框会占用边缘空间，以根导航区为准，书架还需扣除折叠侧栏。
+    rootRect = tester.getRect(find.byKey(App.rootNavigatorKey));
+    const foldedRailWidth = 72.0;
+    expect(
+      tester.getSize(find.byKey(nested)).width,
+      rootRect.width - foldedRailWidth,
+    );
     expect(find.byIcon(Icons.home).hitTestable(), findsOneWidget);
     return (nested, observer);
   }
 
   void expectFullscreen(WidgetTester tester, Finder page) {
-    expect(tester.getRect(page), const Rect.fromLTWH(0, 0, 674, 896));
+    expect(tester.getRect(page), rootRect);
     expect(find.byIcon(Icons.home).hitTestable(), findsNothing);
   }
 
@@ -298,7 +305,7 @@ void main() {
                 true,
       );
       expectFullscreen(tester, find.byType(Reader));
-      expect(tester.getSize(find.byType(ReaderScaffold)).width, 674);
+      expect(tester.getSize(find.byType(ReaderScaffold)).width, rootRect.width);
       expect(pageCalls, 1);
       await returnToShelf(tester, nested, observer);
       expect(tester.takeException(), isNull);
@@ -380,7 +387,10 @@ void main() {
             find.text('Retry').evaluate().isNotEmpty,
       );
       await tester.pump(const Duration(milliseconds: 350));
-      expect(tester.getSize(find.byType(ComicPage)).width, 602);
+      expect(
+        tester.getSize(find.byType(ComicPage)).width,
+        tester.getSize(find.byKey(nested)).width,
+      );
       expect(find.byIcon(Icons.home).hitTestable(), findsOneWidget);
       expect(App.rootNavigatorKey.currentState!.canPop(), isFalse);
       expect(observer.routes, hasLength(2));
