@@ -60,7 +60,10 @@ Under **Settings → AI services**, add an OpenAI-compatible service with its ba
 3. Preview how the library scanner would group the resulting files. Preview makes no remote changes. After confirmation, the app rechecks file versions, verifies the results and refreshes the library. Existing metadata is preserved. Deselect any works whose personal records cannot be mapped reliably after a merge, split or change in volume order.
 4. Check **Organization history** in the top bar. If a batch stops, some changes may already have taken effect. Check the files before scanning again. Completed move-only batches can be reversed if file versions still match. New metadata and empty folders are kept.
 
-**Storage support.** WebDAV requires exclusive creation. Moves also require strong ETags and MOVE with overwrite disabled. The pinned OpenList beta.13 core supports metadata creation, renaming and moving files on Baidu Netdisk and OneDrive. Other drivers and older cores without these capabilities support preview only. Baidu rechecks source versions immediately before submission, so avoid concurrent changes on other devices.
+The pinned OpenList **beta.15** core supports creating metadata, renaming files and moving files on Baidu Netdisk, 115, 123 Cloud, Quark Drive, OneDrive and Google Drive. WebDAV requires exclusive creation. Moves also require strong ETags and MOVE with overwrite disabled. If the core does not advertise support for a drive, the app offers preview only.
+
+- **Duplicate names** can make a path ambiguous. Resolve them on the drive and scan again. Google Drive allows duplicate names. Shortcuts reserve their names, but the organizer leaves them in place and does not follow them.
+- **During organization**, avoid changing files on other devices. Baidu can only recheck the source version before submitting a request. On 115, 123 Cloud and Quark Drive, moving and renaming a file may take two steps. New metadata may also start as a temporary file. If the operation stops, check the original path, any intermediate path shown in **Organization history** and the destination before scanning again.
 
 ## Refresh, caches, and rate limits
 

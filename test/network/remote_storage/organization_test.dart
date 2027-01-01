@@ -22,9 +22,12 @@ const _source = RemoteEntry(
   organizationVersion: 'native1',
 );
 
+const _idDrivers = ['115 Open', '123 Open', 'Quark', 'GoogleDrive'];
+
 class _Rpc implements OpenListRpcClient {
-  _Rpc(this.version);
+  _Rpc(this.version, {this.idDirectories});
   final int? version;
+  final bool? idDirectories;
   final writes = <Map<String, dynamic>>[];
   @override
   Future<Map<String, dynamic>> invoke(
@@ -38,6 +41,13 @@ class _Rpc implements OpenListRpcClient {
           if (version != null) 'organization_protocol': version,
           'organization_drivers': {
             'BaiduNetdisk': {'create': true, 'move': true},
+            if (idDirectories != null)
+              for (final driver in _idDrivers)
+                driver: {
+                  'create': true,
+                  'move': true,
+                  if (idDirectories!) 'idDirectories': true,
+                },
           },
         },
       };
@@ -47,8 +57,42 @@ class _Rpc implements OpenListRpcClient {
         'data': {'accounts': []},
       };
     }
+    if (method == 'listForOrganization') {
+      return {
+        'data': {
+          'entries': [
+            {
+              'name': 'A.cbz',
+              'path': '/A.cbz',
+              'isDirectory': false,
+              'organizationVersion': 'source-id',
+            },
+            {
+              'name': 'Shortcut',
+              'path': '/Shortcut',
+              'isDirectory': false,
+              'organizationBlocked': true,
+            },
+          ],
+        },
+      };
+    }
+    if (method == 'mkdirForOrganization') {
+      writes.add(request);
+      return {
+        'data': {'created': true},
+      };
+    }
     if (method == 'moveForOrganization') {
       writes.add(request);
+      if (idDirectories == true) {
+        return {
+          'error': {
+            'code': 'organization_unconfirmed',
+            'organizationPath': '/dest/A.cbz',
+          },
+        };
+      }
       return {
         'data': {'moved': true},
       };
@@ -176,6 +220,63 @@ void main() {
       }
       manager.release(store);
       manager.release(other);
+      await manager.close();
+    }
+  });
+
+  test('四种 ID 网盘仅在内核声明专用目录能力后才可写入，中断保留路径且不重放', () async {
+    final dir = await Directory.systemTemp.createTemp('organization-id-');
+    App.dataPath = dir.path;
+    addTearDown(() => dir.delete(recursive: true));
+    for (final enabled in [false, true]) {
+      final rpc = _Rpc(1, idDirectories: enabled);
+      final manager = RemoteStorageAccounts(openListRpc: rpc);
+      await manager.initialize(dataDir: dir.path);
+      for (final driver in _idDrivers) {
+        final store = manager.open(
+          StorageAccount(
+            id: driver,
+            backend: StorageBackend.openlist,
+            driver: driver,
+            name: driver,
+            authorization: const {},
+          ),
+        );
+        expect(await store.organizationCapabilities(), (
+          create: enabled,
+          move: enabled,
+        ));
+        if (!enabled) {
+          await expectLater(
+            store.mkdirForOrganization('/dest/'),
+            throwsA(isA<RemoteStorageException>()),
+          );
+          await expectLater(
+            store.moveForOrganization(_source, '/dest/B.cbz'),
+            throwsA(isA<RemoteStorageException>()),
+          );
+          expect(rpc.writes, isEmpty);
+        } else {
+          final entries = await store.listForOrganization('/');
+          expect(entries.first.organizationVersion, 'source-id');
+          expect(entries.last.organizationBlocked, isTrue);
+          expect(store.canMoveForOrganization(entries.last), isFalse);
+          await store.mkdirForOrganization('/dest/');
+          expect(rpc.writes.single['path'], '/dest');
+          await expectLater(
+            store.moveForOrganization(entries.first, '/dest/B.cbz'),
+            throwsA(
+              isA<RemoteStorageException>()
+                  .having((e) => e.code, 'code', 'organization_unconfirmed')
+                  .having((e) => e.organizationPath, 'path', '/dest/A.cbz'),
+            ),
+          );
+          expect(rpc.writes, hasLength(2));
+          expect(rpc.writes.last['sourceVersion'], 'source-id');
+          rpc.writes.clear();
+        }
+        manager.release(store);
+      }
       await manager.close();
     }
   });

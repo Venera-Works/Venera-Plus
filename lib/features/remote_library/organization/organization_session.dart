@@ -73,7 +73,7 @@ class OrganizationSession {
   ]) async {
     _checkDirectory(directory);
     final entries = await _run(
-      () => _store.list(directory, refresh: true),
+      () => _store.listForOrganization(directory),
       token,
     );
     final result = <RemoteEntry>[];
@@ -84,7 +84,7 @@ class OrganizationSession {
           entry.name.contains('/') ||
           (entry.path != path &&
               !(entry.isDirectory && entry.path == '$path/')) ||
-          !names.add(entry.name)) {
+          !names.add(entry.name.toLowerCase())) {
         throw FormatException(
           'Invalid or ambiguous remote path: @path'.tlParams({'path': path}),
         );
@@ -229,6 +229,7 @@ class OrganizationSession {
             entry.eTag,
             entry.modifiedAt,
             entry.organizationVersion,
+            entry.organizationBlocked,
           ),
       };
       if (!mapEquals(versions(_listing[path]!), versions(await _read(path)))) {
@@ -354,7 +355,7 @@ class OrganizationSession {
         try {
           for (final directory in plan.createDirectories) {
             attempted = true;
-            await _run(() => _store.mkdir(directory));
+            await _run(() => _store.mkdirForOrganization(directory));
             if ((await _read(directory)).isNotEmpty) {
               throw StateError(
                 'Directory changed. Scan again: @path'.tlParams({
@@ -390,12 +391,33 @@ class OrganizationSession {
           await log.finish(plan.changes.map((c) => actual[c.destination]!));
         } catch (error) {
           // 网络超时后写入结果可能未知，绝不自动重放，也不伪造撤销记录。
-          await log.interrupted(verified);
+          final hint = error is RemoteStorageException
+              ? error.organizationPath
+              : null;
+          final location = hint != null && _roots.any(hint.startsWith)
+              ? hint
+              : null;
+          await log.interrupted(verified, location);
+          final reason =
+              (verified
+                      ? 'Remote files verified. Local record migration or logging failed. Check organization history.'
+                      : 'Stopped after @count confirmed operations. Check organization history and rescan.')
+                  .tlParams({'count': completed});
           throw StateError(
-            (verified
-                    ? 'Remote files verified. Local record migration or logging failed. Check organization history.'
-                    : 'Stopped after @count confirmed operations. Check organization history and rescan.')
-                .tlParams({'count': completed}),
+            [
+              reason,
+              if (error is RemoteStorageException &&
+                  const {
+                    'source_changed',
+                    'conflict',
+                    'organization_unconfirmed',
+                  }.contains(error.code))
+                error.message,
+              if (location != null)
+                'Check this intermediate path: @path'.tlParams({
+                  'path': location,
+                }),
+            ].join('\n'),
           );
         }
       });

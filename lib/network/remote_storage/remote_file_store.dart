@@ -11,6 +11,7 @@ class RemoteEntry {
     this.modifiedAt,
     this.eTag,
     this.organizationVersion,
+    this.organizationBlocked = false,
   });
   final String name;
   final String path;
@@ -21,6 +22,9 @@ class RemoteEntry {
 
   /// 由支持整理的内核生成，独立于 HTTP 的条件请求和缓存标识。
   final String? organizationVersion;
+
+  /// 例如 Google Drive 快捷方式。仅保留名称参与冲突检查。
+  final bool organizationBlocked;
 }
 
 class RemoteTextFile {
@@ -77,6 +81,12 @@ abstract interface class OrganizationRemoteFileStore
   Future<void> createOrganizationText(String path, String content);
 }
 
+/// 使用目录 ID 的网盘需要逐级确认唯一父目录，不能复用普通浏览的缓存和快捷方式解析。
+abstract interface class OrganizationDirectoryStore implements RemoteFileStore {
+  Future<List<RemoteEntry>> listForOrganization(String directory);
+  Future<void> mkdirForOrganization(String directory);
+}
+
 bool validOrganizationPath(String path) =>
     path.startsWith('/') &&
     !path.contains(RegExp(r'[\\\x00-\x1f\x7f]')) &&
@@ -86,6 +96,20 @@ bool validOrganizationPath(String path) =>
         .every((part) => part.isNotEmpty && part != '.' && part != '..');
 
 extension RemoteFileOrganization on RemoteFileStore {
+  Future<List<RemoteEntry>> listForOrganization(String directory) {
+    final store = this;
+    return store is OrganizationDirectoryStore
+        ? store.listForOrganization(directory)
+        : store.list(directory, refresh: true);
+  }
+
+  Future<void> mkdirForOrganization(String directory) {
+    final store = this;
+    return store is OrganizationDirectoryStore
+        ? store.mkdirForOrganization(directory)
+        : store.mkdir(directory);
+  }
+
   Future<OrganizationCapabilities> organizationCapabilities() async {
     final store = this;
     if (store is OrganizationRemoteFileStore) {
@@ -97,6 +121,7 @@ extension RemoteFileOrganization on RemoteFileStore {
   /// 预览时还需检查账号的 move 能力，执行时由各后端重新核对源。
   bool canMoveForOrganization(RemoteEntry source) =>
       !source.isDirectory &&
+      !source.organizationBlocked &&
       validOrganizationPath(source.path) &&
       source.path.split('/').last == source.name &&
       switch (account.backend) {
@@ -163,6 +188,7 @@ class RemoteStorageException implements Exception {
     this.retryAfter,
     this.retryAt,
     this.structured = false,
+    this.organizationPath,
   });
   final String message;
   final String? code;
@@ -170,6 +196,7 @@ class RemoteStorageException implements Exception {
   final String? retryAfter;
   final DateTime? retryAt;
   final bool structured;
+  final String? organizationPath;
   bool get isNotFound =>
       code == 'not_found' ||
       code == '404' ||

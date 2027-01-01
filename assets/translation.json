@@ -1,5 +1,9 @@
 {
   "zh_CN": {
+    "More than one item matches this path or the destination already exists.": "路径存在重名项，或目标已存在。",
+    "The source has changed. Scan the directory again.": "源文件已变化，请重新扫描目录。",
+    "The cloud service did not confirm the file change.": "网盘未确认文件变更。",
+    "Check this intermediate path: @path": "请检查操作的中间路径：@path",
     "Select the parent work folder before applying changes: @path": "请选中上级作品目录再执行整理：@path",
     "Metadata updates are pending for @title.": "《@title》有待写入的元数据，请先完成更新。",
     "AI organization": "AI 整理",
@@ -1841,6 +1845,10 @@
     "Restored the old storage path. No files were deleted.": "已恢复旧存储路径，未删除文件。"
   },
   "zh_TW": {
+    "More than one item matches this path or the destination already exists.": "路徑有同名項目，或目標已存在。",
+    "The source has changed. Scan the directory again.": "來源檔案已變更，請重新掃描目錄。",
+    "The cloud service did not confirm the file change.": "雲端硬碟未確認檔案變更。",
+    "Check this intermediate path: @path": "請檢查操作的中間路徑：@path",
     "Select the parent work folder before applying changes: @path": "請選取上層作品目錄後再執行整理：@path",
     "Metadata updates are pending for @title.": "《@title》有待寫入的中繼資料，請先完成更新。",
     "AI organization": "AI 整理",

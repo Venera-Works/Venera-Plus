@@ -55,8 +55,10 @@ class OrganizationLog {
 
   Future<void> createdDirectory(String path) => _append({'created': path});
   Future<void> completed(String path) => _append({'completed': path});
-  Future<void> interrupted(bool verified) =>
-      _append({'state': verified ? 'local' : 'stopped'});
+  Future<void> interrupted(bool verified, String? intermediate) => _append({
+    'state': verified ? 'local' : 'stopped',
+    'intermediate': ?intermediate,
+  });
   Future<void> finish(Iterable<RemoteEntry> files) => _append({
     'state': 'done',
     'versions': {for (final file in files) file.path: _version(file)},
@@ -84,6 +86,7 @@ class _Record {
     this.changes,
     this.done,
     this.state,
+    this.intermediate,
     this.versions,
   );
   final DateTime time;
@@ -91,6 +94,7 @@ class _Record {
   final Map<String, String?> changes;
   final Set<String> done;
   final String? state;
+  final String? intermediate;
   final Map<String, String?> versions;
 
   static Future<_Record> read(File file) async {
@@ -99,10 +103,12 @@ class _Record {
     final completed = <String>{};
     final versions = <String, String?>{};
     String? status;
+    String? intermediate;
     for (final row in rows.skip(1)) {
       final data = jsonDecode(row) as Map;
       if (data['completed'] case final String path) completed.add(path);
       if (data['state'] case final String state) status = state;
+      if (data['intermediate'] case final String path) intermediate = path;
       if (data['versions'] case final Map map) {
         versions.addAll(Map<String, String?>.from(map));
       }
@@ -113,6 +119,7 @@ class _Record {
       Map<String, String?>.from(first['changes'] as Map),
       completed,
       status,
+      intermediate,
       versions,
     );
   }
@@ -269,6 +276,15 @@ class _HistoryItemState extends State<_HistoryItem> {
           '$state · ${record.done.length}/${record.changes.length}',
         ),
         children: [
+          if (record.intermediate case final location?)
+            ListTile(
+              leading: const Icon(Icons.warning_amber_outlined),
+              title: SelectableText(
+                'Check this intermediate path: @path'.tlParams({
+                  'path': location,
+                }),
+              ),
+            ),
           if (record.reversible)
             TextButton.icon(
               onPressed: () => widget.onUndo(record),

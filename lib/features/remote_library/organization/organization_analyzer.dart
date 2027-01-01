@@ -91,6 +91,7 @@ class OrganizationAnalyzer {
               .toLowerCase();
       if (!_existing.add(key)) _ambiguous.add(key);
       if (!entry.isDirectory) _files.add(key);
+      if (entry.organizationBlocked) continue;
       if (path
           .substring(root.length)
           .split('/')

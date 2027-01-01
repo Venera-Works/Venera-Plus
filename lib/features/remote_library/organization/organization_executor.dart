@@ -15,13 +15,14 @@ Map<String, List<RemoteLibraryEntry>> organizationTree(
   for (final folder in listing.entries)
     folder.key: [
       for (final entry in folder.value)
-        RemoteLibraryEntry(
-          name: entry.name,
-          isDirectory: entry.isDirectory,
-          modifiedAt: entry.modifiedAt,
-          eTag: entry.eTag,
-          size: entry.size,
-        ),
+        if (!entry.organizationBlocked)
+          RemoteLibraryEntry(
+            name: entry.name,
+            isDirectory: entry.isDirectory,
+            modifiedAt: entry.modifiedAt,
+            eTag: entry.eTag,
+            size: entry.size,
+          ),
     ],
 };
 
@@ -132,7 +133,8 @@ class OrganizationProjection {
         metadata.add(dest);
       } else {
         final path = source.path;
-        if (change.content != null ||
+        if (source.organizationBlocked ||
+            change.content != null ||
             !path.startsWith(root) ||
             files[path] != source ||
             moves.containsKey(path) ||

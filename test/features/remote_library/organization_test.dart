@@ -40,6 +40,7 @@ class _Store implements OrganizationRemoteFileStore {
   final texts = <String, String>{};
   final writes = <String>[];
   String? failMove;
+  String? intermediate;
   void add(String path, {String tag = '"1"', int size = 900}) {
     final dir = path.endsWith('/');
     files[path] = RemoteEntry(
@@ -74,7 +75,19 @@ class _Store implements OrganizationRemoteFileStore {
     RemoteEntry source,
     String destination,
   ) async {
-    if (destination == failMove) throw const RemoteStorageException('移动失败');
+    if (destination == failMove) {
+      if (intermediate case final path?) {
+        files.remove(source.path);
+        add(path);
+        writes.add(path);
+        throw RemoteStorageException(
+          '移动结果未确认',
+          code: 'organization_unconfirmed',
+          organizationPath: path,
+        );
+      }
+      throw const RemoteStorageException('移动失败');
+    }
     if (files.containsKey(destination) ||
         files[source.path]?.eTag != source.eTag) {
       throw StateError('冲突');
@@ -345,6 +358,86 @@ void main() {
     await session.execute(changes, onProgress: (_) {});
     expect(store.writes, ['/library/作者/甲/metadata.json']);
     expect(store.texts['/library/作者/乙/metadata.json'], '{"title":"用户自定义"}');
+  }, skip: !isSqliteAvailable());
+
+  test('同名路径拒绝扫描，快捷方式只占用名称且不能作为整理源或目标', () async {
+    store
+      ..add('/library/A.cbz')
+      ..add('/library/a.cbz');
+    await expectLater(scan(), throwsFormatException);
+    store.files.remove('/library/a.cbz');
+    const shortcut = RemoteEntry(
+      name: 'B.cbz',
+      path: '/library/B.cbz',
+      isDirectory: false,
+      organizationBlocked: true,
+      eTag: '"1"',
+    );
+    store.files[shortcut.path] = shortcut;
+    final files = await scan();
+    expect(session.canMove(shortcut), isFalse);
+    for (final change in [
+      OrganizationChange(
+        groupId: 'A',
+        source: files.first,
+        destination: shortcut.path,
+      ),
+      OrganizationChange(
+        groupId: 'B',
+        source: shortcut,
+        destination: '/library/C.cbz',
+      ),
+    ]) {
+      await expectLater(session.preview([change]), throwsFormatException);
+    }
+    expect(store.writes, isEmpty);
+  });
+
+  test('两步移动中断后记录中间路径，不将其标为完成或继续执行原计划', () async {
+    const intermediate = '/library/dest/A.cbz';
+    store
+      ..add('/library/A.cbz')
+      ..add('/library/B.cbz')
+      ..add('/library/dest/')
+      ..failMove = '/library/dest/New A.cbz'
+      ..intermediate = intermediate;
+    final files = await scan();
+    final changes = [
+      for (final file in files.where((f) => !f.isDirectory))
+        OrganizationChange(
+          groupId: file.name,
+          source: file,
+          destination: '/library/dest/New ${file.name}',
+        ),
+    ];
+    await session.preview(changes);
+    await expectLater(
+      session.execute(changes, onProgress: (_) {}),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains(intermediate),
+        ),
+      ),
+    );
+    expect(session.needsRescan, isTrue);
+    await expectLater(
+      session.execute(changes, onProgress: (_) {}),
+      throwsStateError,
+    );
+    expect(store.writes, [intermediate]);
+    expect(store.files.containsKey('/library/B.cbz'), isTrue);
+    final log =
+        await Directory(
+              '${dir.path}/organization',
+            ).list(recursive: true).where((entry) => entry is File).single
+            as File;
+    final events = (await log.readAsLines())
+        .map((line) => jsonDecode(line) as Map)
+        .toList();
+    expect(events.last, {'state': 'stopped', 'intermediate': intermediate});
+    expect(events.any((item) => item.containsKey('completed')), isFalse);
   }, skip: !isSqliteAvailable());
 
   test('后续移动失败时停止写入，仅迁移已核实成功的作品记录', () async {

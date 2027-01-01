@@ -1016,7 +1016,11 @@ class RemoteStorageAccounts with ChangeNotifier {
           await ensureInitialized();
           checkBinding();
           final supported = _organizationDrivers[account.driver];
-          if (supported is! Map) return noOrganizationCapabilities;
+          if (supported is! Map ||
+              openListOrganizationIdDrivers.contains(account.driver) &&
+                  supported['idDirectories'] != true) {
+            return noOrganizationCapabilities;
+          }
           return (
             create: supported['create'] == true,
             move: supported['move'] == true,
@@ -4574,7 +4578,10 @@ class _OperationTimes {
 }
 
 class _StatusTrackingStore
-    implements ConditionalRemoteFileStore, OrganizationRemoteFileStore {
+    implements
+        ConditionalRemoteFileStore,
+        OrganizationRemoteFileStore,
+        OrganizationDirectoryStore {
   _StatusTrackingStore(
     this._delegate,
     this._version,
@@ -4677,6 +4684,14 @@ class _StatusTrackingStore
   @override
   Future<OrganizationCapabilities> organizationCapabilities() =>
       _delegate.organizationCapabilities();
+
+  @override
+  Future<List<RemoteEntry>> listForOrganization(String directory) =>
+      _run(() => _delegate.listForOrganization(directory));
+
+  @override
+  Future<void> mkdirForOrganization(String directory) =>
+      _organize(() => _delegate.mkdirForOrganization(directory));
 
   Future<void> _organize(Future<void> Function() operation) {
     Future<void> send() {
