@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/effects.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 const int readerBrightnessMin = 20;
@@ -78,7 +79,8 @@ class ReaderBrightnessControl extends StatelessWidget {
           value: enabled,
           onChanged: onEnabledChanged,
         ),
-        AnimatedSize(
+        AnimationPolicy.animatedSize(
+          context,
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOut,
           child: enabled

@@ -9,6 +9,7 @@ import 'package:sqlite3/sqlite3.dart';
 import 'package:uuid/uuid.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
 import 'package:venera_plus/foundation/image_provider/cover_image_cache.dart';
@@ -29,6 +30,7 @@ import 'incomplete_chapter.dart';
 import 'cloud_original_local.dart';
 import 'local_comic_document.dart';
 import 'local_comic_image.dart';
+import 'local_comic_metadata.dart';
 import 'local_comic_metadata_rules.dart';
 import 'local_comic_volume_work.dart';
 import 'package:venera_plus/foundation/missing_download_page.dart';
@@ -266,6 +268,7 @@ class LocalComic with HistoryMixin implements Comic {
         author: subtitle,
         tags: tags,
       ),
+      animationsDisabled: readerMotionPreference(id, sourceKey),
     );
   }
 
@@ -833,30 +836,25 @@ class LocalManager with ChangeNotifier {
     ImageDownloader.configureLocalDocumentImageReader(readLocalComicPage);
   }
 
-  String findValidId(ComicType type) => _withFavoriteIdTables(
-    (favorites, tables) =>
-        (_highestNumericId(type, favorites, tables) + BigInt.one).toString(),
+  String findValidId(ComicType type) => _withImportIdTables(
+    type,
+    (tables) => (_highestNumericId(type, tables) + BigInt.one).toString(),
   );
 
-  /// 批次内沿用已分配的最大 ID，插入前仍检查两个库的当前记录。
+  /// 批次内沿用已分配的最大 ID，插入前仍检查本地库、收藏和保留的历史。
   String addBatchImportedComic(
     LocalComic comic,
     Map<ComicType, BigInt> allocatedIds,
   ) {
     final type = comic.comicType;
-    final next = _withFavoriteIdTables((favorites, tables) {
+    final next = _withImportIdTables(type, (tables) {
       // 锁住本地库的写入，防止另一连接在冲突检查后占用 ID。
       _db.execute('BEGIN IMMEDIATE');
       try {
         var last = allocatedIds[type];
         if (last == null ||
-            _isImportIdTaken(
-              (last + BigInt.one).toString(),
-              type,
-              favorites,
-              tables,
-            )) {
-          last = _highestNumericId(type, favorites, tables);
+            _isImportIdTaken((last + BigInt.one).toString(), type, tables)) {
+          last = _highestNumericId(type, tables);
         }
         final next = last + BigInt.one;
         final id = next.toString();
@@ -877,8 +875,7 @@ class LocalManager with ChangeNotifier {
   bool _isImportIdTaken(
     String id,
     ComicType type,
-    Database? favorites,
-    List<String> tables,
+    List<({Database db, String table})> tables,
   ) {
     final key = [id, type.value];
     return _db
@@ -888,9 +885,9 @@ class LocalManager with ChangeNotifier {
             )
             .isNotEmpty ||
         tables.any(
-          (table) => favorites!
+          (entry) => entry.db
               .select(
-                'SELECT 1 FROM $table WHERE id = ? AND type = ? LIMIT 1',
+                'SELECT 1 FROM ${entry.table} WHERE id = ? AND type = ? LIMIT 1',
                 key,
               )
               .isNotEmpty,
@@ -899,8 +896,7 @@ class LocalManager with ChangeNotifier {
 
   BigInt _highestNumericId(
     ComicType type,
-    Database? favorites,
-    List<String> tables,
+    List<({Database db, String table})> tables,
   ) {
     var highest = BigInt.zero;
     void includeIds(ResultSet rows) {
@@ -913,50 +909,62 @@ class LocalManager with ChangeNotifier {
     includeIds(
       _db.select('SELECT id FROM comics WHERE comic_type = ?', [type.value]),
     );
-    for (final table in tables) {
+    for (final entry in tables) {
       includeIds(
-        favorites!.select('SELECT id FROM $table WHERE type = ?', [type.value]),
+        entry.db.select('SELECT id FROM ${entry.table} WHERE type = ?', [
+          type.value,
+        ]),
       );
     }
     return highest;
   }
 
-  T _withFavoriteIdTables<T>(
-    T Function(Database? favorites, List<String> tables) action,
+  T _withImportIdTables<T>(
+    ComicType type,
+    T Function(List<({Database db, String table})> tables) action,
   ) {
     final databasePath =
         _db
                 .select('PRAGMA database_list;')
                 .singleWhere((row) => row['name'] == 'main')['file']
             as String;
-    final favoritesPath = FilePath.join(
-      File(databasePath).parent.path,
-      'local_favorite.db',
-    );
-    final favoritesKind = FileSystemEntity.typeSync(favoritesPath);
-    if (favoritesKind == FileSystemEntityType.notFound) return action(null, []);
-    if (favoritesKind != FileSystemEntityType.file) {
-      throw FileSystemException(
-        'Favorites database is unavailable',
-        favoritesPath,
-      );
-    }
-    // 收藏迁移可以先于本地索引恢复，每次读取当前磁盘上的收藏库。
-    final favorites = sqlite3.open(favoritesPath, mode: OpenMode.readOnly);
+    final directory = File(databasePath).parent.path;
+    final databases = <Database>[];
+    final tables = <({Database db, String table})>[];
+    // 收藏和历史可能先于本地索引恢复，直接读取同目录下的持久化记录。
     try {
-      favorites.execute('BEGIN');
-      final rows = favorites.select(
-        "SELECT name FROM sqlite_master WHERE type = 'table';",
-      );
-      final tables = [
-        for (final row in rows)
-          if (row['name'] case final String table
-              when !isInternalFavoriteTable(table))
-            quoteSqlIdentifier(table),
-      ];
-      return action(favorites, tables);
+      for (final name in [
+        'local_favorite.db',
+        if (type == ComicType.local) 'history.db',
+      ]) {
+        final path = FilePath.join(directory, name);
+        final kind = FileSystemEntity.typeSync(path);
+        if (kind == FileSystemEntityType.notFound) continue;
+        if (kind != FileSystemEntityType.file) {
+          throw FileSystemException('Database is unavailable', path);
+        }
+        final db = sqlite3.open(path, mode: OpenMode.readOnly);
+        databases.add(db);
+        db.execute('BEGIN');
+        if (name == 'history.db') {
+          tables.add((db: db, table: 'history'));
+          continue;
+        }
+        final rows = db.select(
+          "SELECT name FROM sqlite_master WHERE type = 'table';",
+        );
+        for (final row in rows) {
+          final table = row['name'] as String;
+          if (!isInternalFavoriteTable(table)) {
+            tables.add((db: db, table: quoteSqlIdentifier(table)));
+          }
+        }
+      }
+      return action(tables);
     } finally {
-      favorites.close();
+      for (final db in databases) {
+        db.close();
+      }
     }
   }
 
@@ -1924,15 +1932,23 @@ class LocalManager with ChangeNotifier {
     }
   }
 
-  void publishIncompleteTask(DownloadTask task) {
-    _writeComic(task.toLocalComic(), null, downloadOutput: task.path);
+  Future<void> publishDownloadedTask(DownloadTask task) async {
+    final comic = task.toLocalComic();
+    _writeComic(comic, null, downloadOutput: task.path);
+    // 已入库的文件不能在等待索引写入或队列交接时被取消操作清理。
+    task.keepDownloadedOutput();
+    if (task is ImagesDownloadTask && comic.hasChapters) {
+      // 入库后读取合并结果，保留此前已下载和待补页的章节。
+      final saved = find(comic.id, comic.comicType)!;
+      await LocalComicMetadata.saveDownloadedChapters(saved);
+    }
   }
 
   Future<void> retainIncompleteTask(
     DownloadTask task, {
     bool alreadyPublished = false,
   }) async {
-    if (!alreadyPublished) publishIncompleteTask(task);
+    if (!alreadyPublished) await publishDownloadedTask(task);
     _downloadTransition = task.pendingCleanup;
     _resumeNextDownloadTask();
     notifyListeners();
@@ -1961,11 +1977,30 @@ class LocalManager with ChangeNotifier {
       identical(activeDownloadTask, task) ||
       !downloadingTasks.any((entry) => identical(entry, task));
 
-  bool isDownloading(String id, ComicType type) {
-    return downloadingTasks.any(
-      (element) => element.id == id && element.comicType == type,
-    );
+  DownloadTask? downloadFor(
+    String id,
+    ComicType type, {
+    bool includeFinishing = false,
+  }) {
+    bool matches(DownloadTask task) => task.id == id && task.comicType == type;
+    final finishing = _downloadHandoff?.completedTask;
+    if (includeFinishing && finishing != null && matches(finishing)) {
+      return finishing;
+    }
+    return downloadingTasks.where(matches).firstOrNull;
   }
+
+  bool isDownloading(String id, ComicType type) =>
+      downloadFor(id, type) != null;
+
+  bool isDownloadDirectoryBusy(LocalComic comic) =>
+      _queueIncomplete ||
+      downloadWaitingForStorage ||
+      downloadsWithUnfinishedOutput.any(
+        (task) =>
+            task.id == comic.id && task.comicType == comic.comicType ||
+            task.path != null && p.equals(task.path!, comic.baseDir),
+      );
 
   ({Directory directory, LocalComic? local}) findValidDirectory(
     String id,
@@ -1994,7 +2029,7 @@ class LocalManager with ChangeNotifier {
   }
 
   Future<void> completeTask(DownloadTask task) async {
-    _writeComic(task.toLocalComic(), null, downloadOutput: task.path);
+    await publishDownloadedTask(task);
     await dequeueCompletedTask(task);
   }
 

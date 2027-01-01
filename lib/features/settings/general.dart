@@ -3,12 +3,12 @@ import 'package:local_auth/local_auth.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/window_hotkey_scope.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/navigation_settings.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 
 import 'setting_components.dart';
 import 'window_hotkey_setting.dart';
@@ -27,11 +27,11 @@ class _GeneralSettingsState extends State<GeneralSettings> {
         ? WindowHotkeyScope.maybeOf(context)
         : null;
     return SmoothCustomScrollView(
-      slivers: [
+      slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('General'.tl)),
         SettingPartTitle(title: 'Basics'.tl, icon: Icons.tune),
         SelectSetting(
-          title: 'Language'.tl,
+          entry: SettingEntry.language,
           settingKey: 'language',
           optionTranslation: {
             'system': 'System'.tl,
@@ -40,9 +40,9 @@ class _GeneralSettingsState extends State<GeneralSettings> {
             'en-US': 'English',
           },
           onChanged: App.forceRebuild,
-        ).toSliver(),
+        ),
         SelectSetting(
-          title: 'Startup Page'.tl,
+          entry: SettingEntry.initialPage,
           settingKey: 'initialPage',
           optionTranslation: {
             StartupPage.home.id: 'Home'.tl,
@@ -51,11 +51,11 @@ class _GeneralSettingsState extends State<GeneralSettings> {
             StartupPage.browse.id: 'Explore / Browse'.tl,
             StartupPage.categories.id: 'Explore / Categories'.tl,
           },
-        ).toSliver(),
+        ),
         if (!App.isLinux) ...[
           SettingPartTitle(title: 'Security'.tl, icon: Icons.lock_outline),
           SwitchSetting(
-            title: 'App Lock'.tl,
+            entry: SettingEntry.authorizationRequired,
             settingKey: 'authorizationRequired',
             onChanged: () async {
               if (appdata.settings['authorizationRequired'] != true) return;
@@ -71,13 +71,15 @@ class _GeneralSettingsState extends State<GeneralSettings> {
                 setState(() {});
               }
             },
-          ).toSliver(),
+          ),
         ],
         if (windowHotkey != null) ...[
           SettingPartTitle(title: 'Window'.tl, icon: Icons.window),
-          WindowHotkeySetting(controller: windowHotkey).toSliver(),
+          WindowHotkeySetting(
+            controller: windowHotkey,
+          ).markSetting(context, SettingEntry.windowHotkey),
         ],
-      ],
+      ]),
     );
   }
 }

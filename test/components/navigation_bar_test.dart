@@ -72,6 +72,74 @@ void main() {
     }
   });
 
+  testWidgets('Windows 最小化恢复时侧栏直接就位，正常调整宽度仍有动画', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1440, 900);
+    addTearDown(tester.view.reset);
+    const content = ValueKey('content');
+    final minimized = ValueNotifier(false);
+    addTearDown(minimized.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder(
+          valueListenable: minimized,
+          builder: (context, isMinimized, child) {
+            final data = MediaQuery.of(context);
+            // 模拟 150% 缩放下的最小化尺寸，内容区仍保留原来的布局约束。
+            return MediaQuery(
+              data: isMinimized
+                  ? data.copyWith(size: const Size(221 / 1.5, 30 / 1.5))
+                  : data,
+              child: child!,
+            );
+          },
+          child: NaviPane(
+            paneItems: [
+              PaneItemEntry(
+                label: '书库',
+                icon: Icons.book_outlined,
+                activeIcon: Icons.book,
+              ),
+            ],
+            paneActions: const [],
+            pageBuilder: (_) => const SizedBox.expand(key: content),
+            observer: NaviObserver(),
+            navigatorKey: GlobalKey<NavigatorState>(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final pane = tester.state<NaviPaneState>(find.byType(NaviPane));
+    double contentLeft() => tester.getTopLeft(find.byKey(content)).dx;
+
+    for (final maximize in [false, true]) {
+      final before = contentLeft();
+      pane.onWindowMinimize();
+      minimized.value = true;
+      await tester.pumpAndSettle();
+      expect(contentLeft(), before);
+
+      minimized.value = false;
+      tester.view.physicalSize = Size(maximize ? 1440 : 880, 900);
+      if (maximize) {
+        pane.onWindowMaximize();
+      } else {
+        pane.onWindowRestore();
+      }
+      await tester.pump();
+      expect(contentLeft(), maximize ? 224 : 72);
+      expect(pane.controller.isAnimating, isFalse);
+    }
+
+    tester.view.physicalSize = const Size(880, 900);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(contentLeft(), inExclusiveRange(72, 224));
+    await tester.pumpAndSettle();
+    expect(contentLeft(), 72);
+  });
+
   testWidgets('桌面侧栏首项避开标题栏，隐藏标题栏后收回留白', (tester) async {
     const titleBarHeight = 36.0;
     tester.view.physicalSize = const Size(1400, 900);

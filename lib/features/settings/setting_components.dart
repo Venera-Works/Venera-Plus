@@ -4,10 +4,13 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/components/setting_tile.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -17,7 +20,7 @@ import 'package:venera_plus/foundation/widget_utils.dart';
 class SwitchSetting extends StatefulWidget {
   const SwitchSetting({
     super.key,
-    required this.title,
+    required this.entry,
     required this.settingKey,
     this.onChanged,
     this.onChangedImmediately,
@@ -28,7 +31,9 @@ class SwitchSetting extends StatefulWidget {
     this.enabled = true,
   });
 
-  final String title;
+  final SettingEntry entry;
+
+  String get title => entry.title;
 
   final String settingKey;
 
@@ -66,14 +71,18 @@ class _SwitchSettingState extends State<SwitchSetting> {
 
     assert(value is bool);
 
+    final control = Switch(
+      key: AnimationPolicy.disabledOf(context) ? ValueKey(value) : null,
+      value: value,
+      onChanged: widget.enabled ? _changeValue : null,
+    );
     return ListTile(
       enabled: widget.enabled,
       title: SettingTitle(title: widget.title, help: widget.help),
-      trailing: Switch(
-        value: value,
-        onChanged: widget.enabled ? _changeValue : null,
-      ),
-    );
+      trailing: context.modernTheme != null && widget.enabled
+          ? ModernPress(child: control)
+          : control,
+    ).markSetting(context, widget.entry);
   }
 
   void _changeValue(bool value) {
@@ -101,7 +110,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
 class SelectSetting extends StatelessWidget {
   const SelectSetting({
     super.key,
-    required this.title,
+    required this.entry,
     required this.settingKey,
     required this.optionTranslation,
     this.onChanged,
@@ -111,7 +120,9 @@ class SelectSetting extends StatelessWidget {
     this.useDeviceSettings = false,
   });
 
-  final String title;
+  final SettingEntry entry;
+
+  String get title => entry.title;
 
   final String settingKey;
 
@@ -187,7 +198,7 @@ class SelectSetting extends StatelessWidget {
           }
         },
       ),
-    );
+    ).markSetting(context, entry);
   }
 }
 
@@ -222,15 +233,42 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
   @override
   Widget build(BuildContext context) {
     final value = widget.getValue();
+    final modern = context.modernTheme != null;
+    final title = SettingTitle(title: widget.title, help: widget.help);
+    final selection = widget.optionTranslation[value] ?? 'None'.tl;
 
-    return ListTile(
-      title: SettingTitle(title: widget.title, help: widget.help),
-      subtitle: Text(widget.optionTranslation[value] ?? 'None'.tl),
-      trailing: const Icon(Icons.arrow_drop_down),
+    final tile = ListTile(
+      // 空间足够时把当前值放在行尾，长文本和大字号自动换到下一行。
+      title: modern
+          ? OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              spacing: 12,
+              children: [
+                title,
+                AnimatedSwitcher(
+                  duration: AnimationPolicy.durationOf(
+                    context,
+                    ModernTheme.feedback,
+                  ),
+                  child: Text(
+                    selection,
+                    key: ValueKey(value),
+                    style: Theme.of(context).listTileTheme.subtitleTextStyle,
+                  ),
+                ),
+              ],
+            )
+          : title,
+      subtitle: modern ? null : Text(selection),
+      horizontalTitleGap: modern ? 8 : null,
+      trailing: modern
+          ? const Icon(Icons.keyboard_arrow_down, size: 20)
+          : const Icon(Icons.arrow_drop_down),
       onTap: widget.optionTranslation.isEmpty
           ? null
           : () => _selectOption(value),
     );
+    return modern && tile.onTap != null ? ModernPress(child: tile) : tile;
   }
 
   Future<void> _selectOption(Object? value) async {
@@ -244,9 +282,17 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
     final selection = await showMenu<String>(
       context: context,
       useRootNavigator: true,
-      elevation: 3,
-      color: colors.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      popUpAnimationStyle:
+          (context.modernTheme == null
+              ? AnimationPolicy.disabledOf(context)
+              : AnimationPolicy.reduceMotionOf(context))
+          ? AnimationStyle.noAnimation
+          : null,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
+      color: context.modernTheme == null ? colors.surfaceContainerHigh : null,
+      shape: context.modernTheme == null
+          ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))
+          : null,
       clipBehavior: Clip.antiAlias,
       constraints: BoxConstraints(
         minWidth: math.min(136.0, maxWidth),
@@ -321,19 +367,22 @@ class _EndSelectorSelectSettingState extends State<_EndSelectorSelectSetting> {
   Widget build(BuildContext context) {
     final options = widget.optionTranslation;
     final value = widget.getValue();
+    final selector = Select(
+      current: options[value],
+      values: options.values.toList(),
+      selectedIndex: options.keys.toList().indexWhere((key) => key == value),
+      minWidth: 64,
+      onTap: (index) {
+        setState(() => widget.setValue(options.keys.elementAt(index)));
+        appdata.saveData();
+        widget.onChanged?.call();
+      },
+    );
     return ListTile(
       title: SettingTitle(title: widget.title, help: widget.help),
-      trailing: Select(
-        current: options[value],
-        values: options.values.toList(),
-        selectedIndex: options.keys.toList().indexWhere((key) => key == value),
-        minWidth: 64,
-        onTap: (index) {
-          setState(() => widget.setValue(options.keys.elementAt(index)));
-          appdata.saveData();
-          widget.onChanged?.call();
-        },
-      ),
+      trailing: context.modernTheme != null && options.isNotEmpty
+          ? ModernPress(child: selector)
+          : selector,
     );
   }
 }
@@ -341,7 +390,7 @@ class _EndSelectorSelectSettingState extends State<_EndSelectorSelectSetting> {
 class SliderSetting extends StatefulWidget {
   const SliderSetting({
     super.key,
-    required this.title,
+    required this.entry,
     required this.settingsIndex,
     required this.interval,
     required this.min,
@@ -354,7 +403,9 @@ class SliderSetting extends StatefulWidget {
     this.valueFormatter,
   });
 
-  final String title;
+  final SettingEntry entry;
+
+  String get title => entry.title;
 
   final String settingsIndex;
 
@@ -486,39 +537,55 @@ class _SliderSettingState extends State<SliderSetting> {
               )..layout();
               final width = painter.width.ceilToDouble();
               painter.dispose();
-              return SizedBox(
+              final modern = context.modernTheme;
+              final label = SizedBox(
                 width: width,
                 child: Text(
                   formatValue(value),
-                  style: ts.s12,
+                  style: modern == null
+                      ? ts.s12
+                      : ts.s12.withColor(
+                          context.colorScheme.onPrimaryContainer,
+                        ),
                   textAlign: TextAlign.end,
                 ),
+              );
+              if (modern == null) return label;
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: ShapeDecoration(
+                  color: context.colorScheme.primaryContainer,
+                  shape: const StadiumBorder(),
+                ),
+                child: label,
               );
             },
           ),
         ],
       ),
-    );
+    ).markSetting(context, widget.entry);
   }
 }
 
 class PopupWindowSetting extends StatelessWidget {
   const PopupWindowSetting({
     super.key,
-    required this.title,
+    required this.entry,
     required this.builder,
     this.subtitle,
   });
 
   final Widget Function() builder;
 
-  final String title;
+  final SettingEntry entry;
+
+  String get title => entry.title;
 
   final String? subtitle;
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
+    final tile = ListTile(
       title: Text(title),
       subtitle: subtitle == null ? null : Text(subtitle!),
       trailing: const Icon(Icons.arrow_right),
@@ -526,6 +593,8 @@ class PopupWindowSetting extends StatelessWidget {
         showPopUpWidget(App.rootContext, builder());
       },
     );
+    return (context.modernTheme == null ? tile : ModernPress(child: tile))
+        .markSetting(context, entry);
   }
 }
 
@@ -670,6 +739,9 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
     var selected = <String>[];
     showDialog(
       context: context,
+      animationStyle: AnimationPolicy.disabledOf(context)
+          ? AnimationStyle.noAnimation
+          : null,
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setState) {
@@ -771,7 +843,7 @@ class CallbackSetting extends StatelessWidget {
       title: Text(title),
       subtitle: subtitle == null ? null : Text(subtitle!),
       trailing: FilledButton.tonal(
-        style: actionButtonStyle,
+        style: context.modernTheme == null ? actionButtonStyle : null,
         onPressed: isLoading ? null : callback,
         child: ButtonLoadingContent(
           isLoading: isLoading,
@@ -779,6 +851,103 @@ class CallbackSetting extends StatelessWidget {
         ),
       ),
       onTap: isLoading ? null : callback,
+    );
+  }
+}
+
+/// 首项为页面顶栏，后续按 SettingPartTitle 分组。阅读和存储页直接传入
+/// sliver，保留动态行的动画和布局，不为收起的行单独插入分隔线。
+List<Widget> settingsSlivers(
+  BuildContext context,
+  List<Widget> items, {
+  bool sliverRows = false,
+}) {
+  final modern = context.modernTheme;
+  if (modern == null && sliverRows) return items;
+
+  final result = <Widget>[items.first];
+  var rows = <Widget>[];
+  void finishGroup() {
+    if (rows.isEmpty) return;
+    if (modern == null) {
+      result.addAll(rows.map((row) => row.toSliver()));
+    } else if (sliverRows) {
+      result.add(
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          sliver: DecoratedSliver(
+            decoration: BoxDecoration(
+              color: context.colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(modern.panelRadius),
+              border: Border.all(
+                color: context.colorScheme.outlineVariant.withValues(alpha: .6),
+              ),
+            ),
+            sliver: SliverMainAxisGroup(slivers: rows),
+          ),
+        ),
+      );
+    } else {
+      result.add(SettingsPanel(children: rows).toSliver());
+    }
+    rows = <Widget>[];
+  }
+
+  for (final item in items.skip(1)) {
+    if (item is SettingPartTitle) {
+      finishGroup();
+      result.add(item);
+    } else {
+      if (modern != null && result.length == 1 && rows.isEmpty) {
+        result.add(const SliverToBoxAdapter(child: SizedBox(height: 16)));
+      }
+      rows.add(item);
+    }
+  }
+  finishGroup();
+  if (modern != null) {
+    result.add(const SliverToBoxAdapter(child: SizedBox(height: 20)));
+  }
+  return result;
+}
+
+class SettingsPanel extends StatelessWidget {
+  const SettingsPanel({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final modern = context.modernTheme;
+    final outline = context.colorScheme.outlineVariant;
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      semanticContainer: false,
+      clipBehavior: modern == null ? null : Clip.antiAlias,
+      shape: modern == null
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(modern.panelRadius),
+              side: BorderSide(color: outline.withValues(alpha: .6)),
+            ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                thickness: 1,
+                indent: 16,
+                endIndent: 16,
+                color: modern == null
+                    ? outline
+                    : outline.withValues(alpha: .65),
+              ),
+            children[i],
+          ],
+        ],
+      ),
     );
   }
 }
@@ -792,6 +961,40 @@ class SettingPartTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (context.modernTheme != null) {
+      return SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
+          child: Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: context.colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(
+                  icon,
+                  size: 18,
+                  color: context.colorScheme.onPrimaryContainer,
+                ),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return SliverToBoxAdapter(
       child: Container(
         padding: const EdgeInsets.only(left: 16, top: 16, bottom: 8),

@@ -210,6 +210,111 @@ void main() {
       });
     });
 
+    test('本地换机恢复同步与归档位置和调度，清理旧通道基线，旧档缺字段不覆盖', () async {
+      final previousImplicit = appdata.implicitData;
+      DataSync.resetForTesting();
+      DataSync.debugDisableWindowCloseHandler = true;
+      addTearDown(() {
+        DataSync.resetForTesting();
+        appdata.implicitData = previousImplicit;
+      });
+      appdata.implicitData = {
+        'webdavSyncMode': 'manual',
+        'webdavSyncIntervalMinutes': 30,
+        'webdavLastBackup': {'target': 'old', 'name': '1-10.venera'},
+        'webdavSyncTarget': 'old',
+      };
+      const account = StorageAccount(
+        id: 'drive',
+        backend: StorageBackend.webdav,
+        driver: 'webdav',
+        name: 'My WebDAV',
+        authorization: {
+          'url': 'https://drive.test/dav',
+          'user': 'local',
+          'password': 'test',
+        },
+      );
+      const location = RemoteLocation(accountId: 'drive', directory: '/Sync/');
+      const backup = RemoteLocation(accountId: 'drive', directory: '/Archive/');
+      await archive.writeAsString(
+        jsonEncode({
+          'settings': {
+            remoteStorageAccountsSetting: [account.toJson()],
+            'syncRemoteLocation': location.toJson(),
+            'backupRemoteLocation': backup.toJson(),
+            'webdavSyncMode': 'realtime',
+            'webdavSyncIntervalMinutes': 15,
+            'webdavSyncPending': false,
+            'deviceId': 'from-other-device',
+          },
+        }),
+      );
+      final sync = DataSync();
+      expect(await sync.importLocalBackup(archive), isTrue);
+      expect(appdata.settings['syncRemoteLocation'], location.toJson());
+      expect(appdata.settings['backupRemoteLocation'], backup.toJson());
+      expect(appdata.settings['deviceId'], isNot('from-other-device'));
+      expect(DataSync.mode, DataSyncMode.realtime);
+      expect(DataSync.intervalMinutes, 15);
+      expect(sync.needsInitialTransfer(location), isTrue);
+      expect(sync.pauseReason, isNotNull);
+      expect((await sync.downloadData(force: false)).data, isTrue);
+      expect(sync.hasPendingChanges, isTrue);
+      expect(appdata.implicitData, isNot(contains('webdavLastBackup')));
+      expect(appdata.settings['lastSyncTime'], 0);
+      await archive.writeAsString(
+        jsonEncode({
+          'settings': {'cacheSize': 789},
+        }),
+      );
+      expect(await sync.importLocalBackup(archive), isTrue);
+      expect(appdata.settings['syncRemoteLocation'], location.toJson());
+      expect(appdata.settings['backupRemoteLocation'], backup.toJson());
+      expect(DataSync.mode, DataSyncMode.realtime);
+      expect(DataSync.intervalMinutes, 15);
+    });
+
+    test('本地恢复写入调度失败时回滚配置和运行状态', () async {
+      final previousImplicit = appdata.implicitData;
+      appdata.implicitData = {
+        'webdavSyncMode': 'manual',
+        'webdavSyncIntervalMinutes': 60,
+      };
+      addTearDown(() => appdata.implicitData = previousImplicit);
+      final before = appdata.settings['cacheSize'];
+      await archive.writeAsString(
+        jsonEncode({
+          'settings': {
+            'cacheSize': 789,
+            'webdavSyncMode': 'realtime',
+            'webdavSyncIntervalMinutes': 15,
+          },
+        }),
+      );
+      await expectLater(
+        importAppData(
+          archive,
+          restoreSyncPreferences: true,
+          onSyncPreferencesRestored: () async {
+            expect(DataSync.mode, DataSyncMode.realtime);
+            appdata.implicitData['webdavSyncTarget'] = 'draft';
+            throw StateError('write failed');
+          },
+        ),
+        throwsStateError,
+      );
+      expect(appdata.settings['cacheSize'], before);
+      expect(
+        (jsonDecode(await primary.readAsString())['settings']
+            as Map)['cacheSize'],
+        isNot(789),
+      );
+      expect(DataSync.mode, DataSyncMode.manual);
+      expect(DataSync.intervalMinutes, 60);
+      expect(appdata.implicitData, isNot(contains('webdavSyncTarget')));
+    });
+
     test('整包导入同刷新凭据的兑换保护，旧 valid 不清除，后继可恢复', () async {
       const local = StorageAccount(
         id: 'same-id',
@@ -425,103 +530,120 @@ void main() {
     );
   });
 
-  test(
-    'cloud-account snapshots merge same-name accounts and retain local authorization',
-    () async {
-      final root = Directory.systemTemp.createTempSync(
-        'venera-account-import-',
-      );
-      String? previousDataPath;
-      String? previousCachePath;
-      try {
-        previousDataPath = App.dataPath;
-      } catch (_) {}
-      try {
-        previousCachePath = App.cachePath;
-      } catch (_) {}
-      final previousSettings = Map<String, dynamic>.from(
-        appdata.toJson()['settings'] as Map,
-      );
-      App.dataPath = Directory(p.join(root.path, 'data')).path;
-      App.cachePath = Directory(p.join(root.path, 'cache')).path;
-      await Directory(App.dataPath).create();
-      await Directory(App.cachePath).create();
-      addTearDown(() async {
-        configureAppDataArchiveExtractorForTesting(null);
-        registerAppDataSettingsChangedHandler(null);
-        appdata.settings.replaceAll(previousSettings);
-        await appdata.saveData(false);
-        App.dataPath = previousDataPath ?? Directory.systemTemp.path;
-        App.cachePath = previousCachePath ?? Directory.systemTemp.path;
-        await root.delete(recursive: true);
-      });
-      const local = StorageAccount(
-        id: 'z-local-sync',
-        backend: StorageBackend.openlist,
-        driver: 'GoogleDrive',
-        name: 'Local sync',
-        authorization: {'refresh_token': 'local-valid-token'},
-      );
-      const incoming = StorageAccount(
-        id: 'unused-cloud',
-        backend: StorageBackend.openlist,
-        driver: 'BaiduNetdisk',
-        name: 'Unused cloud',
-        authorization: {'refresh_token': 'incoming-token'},
-      );
-      final remote = local.copyWith(
-        id: 'a-remote-sync',
-        authorization: {'refresh_token': 'remote-old-token'},
-      );
-      const library = RemoteLibrary(
-        id: 'existing-library',
-        sourceKey: 'existing-source',
-        accountId: 'a-remote-sync',
-        directories: ['/Comics/'],
-        name: 'Library',
-      );
-      final syncLocation = {'accountId': local.id, 'directory': '/Local sync/'};
-      appdata.settings.replaceAll({
-        remoteStorageAccountsSetting: [local.toJson()],
-        'syncRemoteLocation': syncLocation,
-      });
+  test('云端恢复归并账号并保留本机同步通道、调度及授权', () async {
+    final root = Directory.systemTemp.createTempSync('venera-account-import-');
+    String? previousDataPath;
+    String? previousCachePath;
+    try {
+      previousDataPath = App.dataPath;
+    } catch (_) {}
+    try {
+      previousCachePath = App.cachePath;
+    } catch (_) {}
+    final previousSettings = Map<String, dynamic>.from(
+      appdata.toJson()['settings'] as Map,
+    );
+    App.dataPath = Directory(p.join(root.path, 'data')).path;
+    App.cachePath = Directory(p.join(root.path, 'cache')).path;
+    await Directory(App.dataPath).create();
+    await Directory(App.cachePath).create();
+    addTearDown(() async {
+      configureAppDataArchiveExtractorForTesting(null);
+      registerAppDataSettingsChangedHandler(null);
+      appdata.settings.replaceAll(previousSettings);
       await appdata.saveData(false);
-      var refreshed = false;
-      registerAppDataSettingsChangedHandler(() => refreshed = true);
-      configureAppDataArchiveExtractorForTesting((archive, destination) async {
-        await File(p.join(destination.path, 'appdata.json')).writeAsString(
-          jsonEncode({
-            'settings': {
-              'dataVersion': 1,
-              remoteStorageAccountsSetting: [
-                remote.toJson(),
-                incoming.toJson(),
-              ],
-              remoteLibrariesSetting: [library.toJson()],
+      App.dataPath = previousDataPath ?? Directory.systemTemp.path;
+      App.cachePath = previousCachePath ?? Directory.systemTemp.path;
+      await root.delete(recursive: true);
+    });
+    const local = StorageAccount(
+      id: 'z-local-sync',
+      backend: StorageBackend.openlist,
+      driver: 'GoogleDrive',
+      name: 'Local sync',
+      authorization: {'refresh_token': 'local-valid-token'},
+    );
+    const incoming = StorageAccount(
+      id: 'unused-cloud',
+      backend: StorageBackend.openlist,
+      driver: 'BaiduNetdisk',
+      name: 'Unused cloud',
+      authorization: {'refresh_token': 'incoming-token'},
+    );
+    final remote = local.copyWith(
+      id: 'a-remote-sync',
+      authorization: {...local.authorization, 'access_token': 'different'},
+    );
+    const library = RemoteLibrary(
+      id: 'existing-library',
+      sourceKey: 'existing-source',
+      accountId: 'a-remote-sync',
+      directories: ['/Comics/'],
+      name: 'Library',
+    );
+    final previousImplicit = Map<String, dynamic>.of(appdata.implicitData);
+    addTearDown(() => appdata.implicitData = previousImplicit);
+    appdata.implicitData.addAll({
+      'webdavSyncMode': 'manual',
+      'webdavSyncIntervalMinutes': 60,
+    });
+    final syncLocation = {'accountId': local.id, 'directory': '/Local sync/'};
+    appdata.settings.replaceAll({
+      remoteStorageAccountsSetting: [local.toJson()],
+      'syncRemoteLocation': syncLocation,
+    });
+    await appdata.saveData(false);
+    var refreshed = false;
+    registerAppDataSettingsChangedHandler(() => refreshed = true);
+    configureAppDataArchiveExtractorForTesting((archive, destination) async {
+      await File(p.join(destination.path, 'appdata.json')).writeAsString(
+        jsonEncode({
+          'settings': {
+            'dataVersion': 1,
+            remoteStorageAccountsSetting: [remote.toJson(), incoming.toJson()],
+            remoteLibrariesSetting: [library.toJson()],
+            'syncRemoteLocation': {
+              'accountId': incoming.id,
+              'directory': '/Other/',
             },
-          }),
-        );
-      });
+            'backupRemoteLocation': {
+              'accountId': remote.id,
+              'directory': '/Archives/',
+            },
+            'webdavSyncMode': 'scheduled',
+            'webdavSyncIntervalMinutes': 5,
+          },
+        }),
+      );
+    });
 
-      await importAppData(File(p.join(root.path, 'snapshot.venera')));
+    await importAppData(File(p.join(root.path, 'snapshot.venera')));
 
-      final storage = RemoteStorageAccounts.instance;
-      expect(storage.accounts, hasLength(2));
-      expect(storage.account(remote.id)?.authorization, local.authorization);
-      expect(storage.account(incoming.id)?.toJson(), incoming.toJson());
-      expect(appdata.settings['syncRemoteLocation'], {
-        ...syncLocation,
-        'accountId': remote.id,
-      });
-      expect(storage.libraries.single.toJson(), library.toJson());
-      expect(refreshed, isTrue);
-      await appdata.loadDataForTesting(App.dataPath);
-      expect(storage.accounts, hasLength(2));
-      expect(storage.account(remote.id)?.authorization, local.authorization);
-      expect(storage.libraries.single.toJson(), library.toJson());
-      expect(storage.account(incoming.id)?.toJson(), incoming.toJson());
-    },
-  );
+    final storage = RemoteStorageAccounts.instance;
+    expect(storage.accounts, hasLength(2));
+    expect(storage.account(local.id)?.authorization, local.authorization);
+    expect(storage.account(incoming.id)?.toJson(), incoming.toJson());
+    expect(appdata.settings['syncRemoteLocation'], syncLocation);
+    expect(appdata.settings['backupRemoteLocation'], {
+      'accountId': local.id,
+      'directory': '/Archives/',
+    });
+    expect(DataSync.mode, DataSyncMode.manual);
+    expect(DataSync.intervalMinutes, 60);
+    expect(storage.libraries.single.toJson(), {
+      ...library.toJson(),
+      'accountId': local.id,
+    });
+    expect(refreshed, isTrue);
+    await appdata.loadDataForTesting(App.dataPath);
+    expect(storage.accounts, hasLength(2));
+    expect(storage.account(local.id)?.authorization, local.authorization);
+    expect(storage.libraries.single.toJson(), {
+      ...library.toJson(),
+      'accountId': local.id,
+    });
+    expect(storage.account(incoming.id)?.toJson(), incoming.toJson());
+  });
 
   group(
     'App data transfer with native ZIP',
@@ -1375,6 +1497,56 @@ void main() {
         },
       );
 
+      test('本地备份文件在新设备恢复账号、同步计划和两个目录，不带入原设备的运行状态', () async {
+        const account = StorageAccount(
+          id: 'backup-drive',
+          backend: StorageBackend.webdav,
+          driver: 'webdav',
+          name: 'WebDAV',
+          authorization: {
+            'url': 'https://example.com/dav/',
+            'user': 'reader',
+            'password': 'example',
+          },
+        );
+        final syncLocation = {'accountId': account.id, 'directory': '/Sync/'};
+        final backupLocation = {
+          'accountId': account.id,
+          'directory': '/Archive/',
+        };
+        appdata.settings[remoteStorageAccountsSetting] = [account.toJson()];
+        appdata.settings['syncRemoteLocation'] = syncLocation;
+        appdata.settings['backupRemoteLocation'] = backupLocation;
+        appdata.settings['deviceId'] = 'source-device';
+        appdata.implicitData = {
+          'webdavSyncMode': 'scheduled',
+          'webdavSyncIntervalMinutes': 60,
+          'webdavSyncTarget': 'source-target',
+          'webdavLastBackup': {'name': 'old.venera'},
+        };
+        await appdata.saveData(false);
+        final backup = await exportAppData(false);
+
+        appdata.settings[remoteStorageAccountsSetting] = [];
+        appdata.settings.remove('syncRemoteLocation');
+        appdata.settings.remove('backupRemoteLocation');
+        appdata.settings['deviceId'] = 'new-device';
+        appdata.implicitData = {};
+        await appdata.saveData(false);
+        final sync = DataSync();
+        expect(await sync.importLocalBackup(backup), isTrue);
+        final restored = RemoteStorageAccounts.instance.account(account.id);
+        expect(restored?.authorization, account.authorization);
+        expect(appdata.settings['syncRemoteLocation'], syncLocation);
+        expect(appdata.settings['backupRemoteLocation'], backupLocation);
+        expect(appdata.settings['deviceId'], 'new-device');
+        expect(DataSync.mode, DataSyncMode.scheduled);
+        expect(DataSync.intervalMinutes, 60);
+        expect(appdata.implicitData['webdavSyncTarget'], '');
+        expect(appdata.implicitData, isNot(contains('webdavLastBackup')));
+        expect(sync.pauseReason, isNotNull);
+      });
+
       test(
         'a deleted cloud account stays deleted through a two-device snapshot round trip',
         () async {
@@ -1642,17 +1814,16 @@ void main() {
 
           now = now.add(const Duration(minutes: 15));
           expect((await sync.uploadData()).success, isTrue);
-          expect(server.snapshotNames, hasLength(1));
-          expect(server.snapshotNames, isNot(contains(firstName)));
-          server.files.remove(server.snapshotNames.single);
-          for (var day = 0; day < 10; day++) {
-            server.files['$day-1.venera'] = Uint8List(1);
+          expect(server.snapshotNames, hasLength(3));
+          expect(server.snapshotNames, contains(firstName));
+          for (var version = 4; version <= 10; version++) {
+            expect((await sync.uploadData()).success, isTrue);
           }
           server.files['keep.txt'] = Uint8List(1);
           now = now.add(const Duration(minutes: 15));
           expect((await sync.uploadData()).success, isTrue);
           expect(server.snapshotNames, hasLength(10));
-          expect(server.files.containsKey('0-1.venera'), isFalse);
+          expect(server.files.containsKey(firstName), isFalse);
           expect(server.files.containsKey('keep.txt'), isTrue);
           expect(server.rootFiles.containsKey('$day-0.venera'), isTrue);
           expect(server.rootFiles.containsKey('999999-999.venera'), isTrue);
@@ -1679,6 +1850,141 @@ void main() {
         configureHistoryDataChangedHandler(DataSync().onDataChanged);
         addTearDown(() => configureHistoryDataChangedHandler(null));
         return server;
+      }
+
+      test('换设备时旧快照已轮转，可信继承链允许恢复，刷新漫画源不会反向上传', () async {
+        final server = await readingSyncServer();
+        final sync = DataSync();
+        var now = DateTime(2026, 11, 17, 12);
+        DataSync.debugNow = () => now;
+        appdata.settings['cacheSize'] = 512;
+        expect((await sync.uploadData()).success, isTrue);
+        final first = appdata.implicitData['webdavLastBackup'] as Map;
+        appdata.implicitData['webdavSyncMode'] = 'realtime';
+        for (var version = 2; version <= 11; version++) {
+          now = now.add(const Duration(minutes: 16));
+          appdata.settings['cacheSize'] = 512 + version;
+          sync.onDataChanged();
+          await sync.flushRealtimeUpload();
+          expect(sync.lastError, isNull);
+          if (version == 6) {
+            // 换到另一台设备下载后继续上传，也必须继承更早的记录。
+            appdata.implicitData.remove('webdavLastBackup');
+            expect((await sync.downloadData()).success, isTrue);
+            expect(sync.hasPendingChanges, isFalse);
+          }
+        }
+        expect(server.snapshotNames, hasLength(10));
+        expect(server.files.containsKey(first['name']), isFalse);
+
+        // 模拟另一端停留在首份快照，未产生任何本机编辑。
+        appdata.implicitData['webdavLastBackup'] = first;
+        appdata.settings['dataVersion'] = 1;
+        appdata.settings['cacheSize'] = 512;
+        await appdata.saveData(false);
+        registerAppDataSettingsChangedHandler(
+          ComicSourceManager().refreshRuntimeSources,
+        );
+        server.requests.clear();
+        final result = await sync.downloadData(force: false);
+        expect(result.success, isTrue, reason: result.errorMessage);
+        expect(appdata.settings['cacheSize'], 523);
+        expect(appdata.settings['dataVersion'], 11);
+        expect(sync.hasPendingChanges, isFalse);
+        expect(sync.pauseReason, isNull);
+        await sync.flushRealtimeUpload();
+        expect(server.requests.where((r) => r.startsWith('PUT ')), isEmpty);
+      });
+
+      for (final conflict in ['无', '同一偏好', '云端历史']) {
+        test('两端同时修改时只合并能证明安全的独立偏好，冲突类型为$conflict', () async {
+          final server = await readingSyncServer();
+          final sync = DataSync();
+          appdata.settings['cacheSize'] = 512;
+          appdata.settings['theme_mode'] = 'system';
+          expect((await sync.uploadData()).success, isTrue);
+          final first = appdata.implicitData['webdavLastBackup'] as Map;
+          appdata.settings['cacheSize'] = 1024;
+          if (conflict == '云端历史') _addHistory('remote', 'Remote');
+          expect((await sync.uploadData()).success, isTrue);
+          final second = appdata.implicitData['webdavLastBackup'] as Map;
+
+          appdata.implicitData['webdavLastBackup'] = first;
+          appdata.settings['dataVersion'] = 1;
+          appdata.settings['cacheSize'] = conflict == '同一偏好' ? 2048 : 512;
+          appdata.settings['theme_mode'] = 'dark';
+          _addHistory('local', 'Local');
+          await appdata.saveData();
+          expect(sync.hasPendingChanges, isTrue);
+          server.requests.clear();
+          final result = await sync.downloadData(force: false);
+          final writes = server.requests.where((r) => r.startsWith('PUT '));
+          expect(_historyTitle('local'), 'Local');
+          expect(appdata.settings['theme_mode'], 'dark');
+          if (conflict == '无') {
+            expect(result.success, isTrue, reason: result.errorMessage);
+            expect(writes, hasLength(1));
+            expect(appdata.settings['cacheSize'], 1024);
+            expect(appdata.settings['dataVersion'], 3);
+            expect(sync.hasPendingChanges, isFalse);
+            final backup = appdata.implicitData['webdavLastBackup'];
+            expect(backup['ancestors'].first['digest'], second['digest']);
+            final extracted = await _extractServerSnapshot(
+              server,
+              backup['name'],
+              root,
+            );
+            final merged = jsonDecode(
+              await File(p.join(extracted.path, 'appdata.json')).readAsString(),
+            );
+            expect(merged['settings']['cacheSize'], 1024);
+            expect(merged['settings']['theme_mode'], 'dark');
+          } else {
+            expect(result.error, isTrue);
+            expect(sync.pauseReason, isNotNull);
+            expect(writes, isEmpty);
+            expect(
+              appdata.settings['cacheSize'],
+              conflict == '同一偏好' ? 2048 : 512,
+            );
+            expect(appdata.implicitData['webdavLastBackup'], first);
+            expect(sync.hasPendingChanges, isTrue);
+          }
+        });
+      }
+
+      for (final problem in ['摘要不符', '本机有修改', '存在同版本分支', '手动覆盖未继承']) {
+        test('基线缺失且$problem时保留本机数据并暂停', () async {
+          final server = await readingSyncServer();
+          final sync = DataSync();
+          appdata.settings['cacheSize'] = 512;
+          expect((await sync.uploadData()).success, isTrue);
+          final first = appdata.implicitData['webdavLastBackup'] as Map;
+          if (problem == '手动覆盖未继承') {
+            appdata.implicitData.remove('webdavLastBackup');
+          }
+          appdata.settings['cacheSize'] = 1024;
+          expect((await sync.uploadData()).success, isTrue);
+          server.files.remove(first['name']);
+          if (problem == '存在同版本分支') {
+            server.files['2-2-peer.venera'] = server.files.values.single;
+          }
+          appdata.implicitData['webdavLastBackup'] = {
+            ...first,
+            if (problem == '摘要不符') 'digest': '0' * 64,
+          };
+          appdata.settings['dataVersion'] = 1;
+          appdata.settings['cacheSize'] = 512;
+          await appdata.saveData(false);
+          if (problem == '本机有修改') sync.onDataChanged();
+          server.requests.clear();
+          expect((await sync.downloadData(force: false)).error, isTrue);
+          expect(appdata.settings['cacheSize'], 512);
+          expect(appdata.settings['dataVersion'], 1);
+          expect(sync.pauseReason, isNotNull);
+          expect(sync.hasPendingChanges, problem == '本机有修改');
+          expect(server.requests.where((r) => r.startsWith('PUT ')), isEmpty);
+        });
       }
 
       for (final edit in ['page', 'duration', 'favorite']) {

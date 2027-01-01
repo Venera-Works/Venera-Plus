@@ -9,6 +9,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_exit.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
+import 'package:window_manager/window_manager.dart' show WindowListener;
 
 Widget _app() => MaterialApp(
   navigatorKey: App.rootNavigatorKey,
@@ -35,6 +36,56 @@ void main() {
     Log.isMuted = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('window_manager'), null);
+  });
+
+  testWidgets('Linux 虚拟窗框铺满主题背景，只有普通窗口启用边缘缩放', (tester) async {
+    const surface = Color(0xff355164);
+    const content = Key('content');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          colorScheme: const ColorScheme.light(surface: surface),
+        ),
+        home: const VirtualWindowFrame(
+          child: ColoredBox(
+            key: content,
+            color: Colors.transparent,
+            child: SizedBox.expand(),
+          ),
+        ),
+      ),
+    );
+    final frame = find.byType(VirtualWindowFrame);
+    final listener = tester.state(frame) as WindowListener;
+    final body = find.byKey(content);
+    final background = find.ancestor(
+      of: body,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is ColoredBox && widget.color == surface,
+      ),
+    );
+    final edge = body.hitTestable(at: const Alignment(0.995, 0));
+    void checkFrame({required bool resizable}) {
+      expect(tester.getRect(background), tester.getRect(frame));
+      expect(tester.getRect(body), tester.getRect(frame));
+      expect(body.hitTestable(), findsOneWidget);
+      // 普通窗口的边缘由缩放手势接收，最大化或全屏后交还内容。
+      expect(edge, resizable ? findsNothing : findsOneWidget);
+    }
+
+    checkFrame(resizable: true);
+    listener.onWindowMaximize();
+    await tester.pump();
+    checkFrame(resizable: false);
+    listener.onWindowUnmaximize();
+    await tester.pump();
+    checkFrame(resizable: true);
+    listener.onWindowEnterFullScreen();
+    await tester.pump();
+    checkFrame(resizable: false);
+    listener.onWindowLeaveFullScreen();
+    await tester.pump();
+    checkFrame(resizable: true);
   });
 
   for (final readerRegisteredFirst in [false, true]) {

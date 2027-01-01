@@ -23,6 +23,7 @@ class _CloudOriginalTransfer {
   _CloudOriginalTransfer({
     required this.directory,
     required this.size,
+    required this.chunkSize,
     required this.fetch,
     required this.checkActive,
     required this.onSaved,
@@ -30,11 +31,11 @@ class _CloudOriginalTransfer {
 
   final String directory;
   final int size;
+  final int chunkSize;
   final ZipRangeRead fetch;
   final void Function() checkActive;
   final void Function(int bytes) onSaved;
 
-  static const _chunkSize = 2 * 1024 * 1024;
   String get relativePath => '$directory/original.part';
   File get file => cloudOriginalDataFile(relativePath);
   File get _checkpoint => cloudOriginalDataFile('$directory/ranges.json');
@@ -69,13 +70,18 @@ class _CloudOriginalTransfer {
   }
 
   /// PDFium 可并行请求缺失区段。串行保存避免重复请求重叠区段。
-  Future<Uint8List> read(int offset, int length) {
+  Future<Uint8List> read(int offset, int length, {int? prefetchEnd}) {
     if (offset < 0 || length < 0 || length > size - offset) {
       throw const FormatException('Invalid original file byte range');
     }
     if (length == 0) return Future.value(Uint8List(0));
     final result = _pendingReads.then((_) async {
-      await _fillRange(offset, offset + length);
+      var end = offset + length;
+      // 仅在缺字节时合并后续相邻页，避免逐页移动预取窗口又产生小请求。
+      if (prefetchEnd != null && !hasSaved(offset, length)) {
+        end = math.max(end, math.min(prefetchEnd, offset + chunkSize));
+      }
+      await _fillRange(offset, end);
       return readSaved(offset, length);
     });
     _pendingReads = result.then<void>(
@@ -152,7 +158,7 @@ class _CloudOriginalTransfer {
     try {
       for (var offset = start; offset < end;) {
         checkActive();
-        final length = math.min(end - offset, _chunkSize);
+        final length = math.min(end - offset, chunkSize);
         final bytes = await fetch(offset, length);
         checkActive();
         if (bytes.length != length) {

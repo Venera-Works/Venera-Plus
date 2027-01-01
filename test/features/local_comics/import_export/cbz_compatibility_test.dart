@@ -577,6 +577,117 @@ void main() {
         await LocalManager().init();
       }
 
+      test('拆分同名章节和不同版本分卷，每个 CBZ 独立编号并携带正确元数据', () async {
+        final first = Uint8List.fromList([1, 2, 3]);
+        final second = Uint8List.fromList([4, 5, 6]);
+        final comic = await createComic(
+          id: '101',
+          title: 'Book & Story',
+          author: 'Author',
+          tags: const ['tag'],
+          directoryName: 'source',
+          coverBytes: first,
+          chapters: [
+            (title: '第1话', pages: [first, second]),
+            (title: '第1话', pages: [second]),
+          ],
+        );
+        final directory = Directory(
+          FilePath.join(LocalManager().path, 'volumes'),
+        )..createSync();
+        final progress = <(int, int)>[];
+        await CBZ.exportChapters(
+          comic,
+          directory,
+          {},
+          checkStop: () {},
+          onProgress: (current, total) => progress.add((current, total)),
+        );
+        expect(progress, [(1, 2), (2, 2)]);
+        final bundle = File(FilePath.join(root.path, 'bundle.zip'));
+        await CBZ.compressDirectory(directory.path, bundle.path);
+        final entries = archive_io.ZipDecoder()
+            .decodeBytes(bundle.readAsBytesSync())
+            .files;
+        expect(entries, hasLength(2));
+        expect(entries.first.name, isNot(entries.last.name));
+        for (final (index, file) in entries.indexed) {
+          expect(file.name, endsWith('.cbz'));
+          expect(file.name, contains('第1话'));
+          final inner = archive_io.ZipDecoder().decodeBytes(file.content);
+          final pages = index == 0 ? 2 : 1;
+          expect(
+            inner.findFile('0001.jpg')!.content,
+            index == 0 ? first : second,
+          );
+          expect(
+            inner.findFile('cover.jpg')!.content,
+            index == 0 ? first : second,
+          );
+          expect(
+            inner.findFile('0002.jpg')?.content,
+            index == 0 ? second : null,
+          );
+          final metadata = ComicMetaData.fromJson(
+            jsonDecode(utf8.decode(inner.findFile('metadata.json')!.content)),
+          );
+          expect(metadata.author, 'Author');
+          expect(metadata.tags, ['tag']);
+          expect(metadata.chapters!.single.toJson(), {
+            'title': '第1话',
+            'start': 1,
+            'end': pages,
+          });
+          final xml = utf8.decode(inner.findFile('ComicInfo.xml')!.content);
+          expect(xml, contains('<Series>Book &amp; Story</Series>'));
+          expect(xml, contains('<Number>${index + 1}</Number>'));
+          expect(xml, contains('<PageCount>$pages</PageCount>'));
+        }
+        final volumes = LocalComic(
+          id: '102',
+          title: '多版本',
+          subtitle: '',
+          tags: const [],
+          directory: 'volumes',
+          isVolumeWork: true,
+          chapters: ComicChapters.grouped({
+            '黑白版': {entries.last.name: '卷一'},
+            '彩色版': {entries.first.name: '卷一'},
+          }),
+          cover: '',
+          comicType: ComicType.local,
+          downloadedChapters: const [],
+          createdAt: DateTime(2026),
+        );
+        await LocalManager().add(volumes);
+        final exported = Directory(FilePath.join(root.path, 'split'))
+          ..createSync();
+        await CBZ.exportChapters(
+          volumes,
+          exported,
+          {},
+          checkStop: () {},
+          onProgress: (_, _) {},
+        );
+        final files = exported.listSync().whereType<File>().toList()
+          ..sort((a, b) => a.name.compareTo(b.name));
+        expect(files, hasLength(2));
+        for (final (index, edition) in ['黑白版', '彩色版'].indexed) {
+          expect(files[index].name, contains(edition));
+          final archive = archive_io.ZipDecoder().decodeBytes(
+            files[index].readAsBytesSync(),
+          );
+          final metadata = jsonDecode(
+            utf8.decode(archive.findFile('metadata.json')!.content),
+          );
+          expect(metadata['chapters'].single['title'], '卷一 ($edition)');
+          expect(
+            archive.findFile('0001.jpg')!.content,
+            index == 0 ? second : first,
+          );
+        }
+      });
+
       test(
         'roundtrips duplicate Chinese comics via batch CBZ zip without overwrite',
         () async {

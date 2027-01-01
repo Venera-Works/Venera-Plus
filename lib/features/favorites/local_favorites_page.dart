@@ -13,6 +13,7 @@ import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/select.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorite_actions.dart';
@@ -840,325 +841,385 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     final narrow = context.width <= favoritesTwoPanelChangeWidth;
     final title = isAllFolder ? 'All'.tl : widget.folder;
 
+    final modern = context.modernTheme != null;
+    final toolbarHeight = FavoriteFolderTitle.rowHeight(
+      context,
+      fontSize: 20,
+      minimum: 52,
+    );
+
+    SliverAppbar buildHeader(int slots) {
+      final sync = networkSource != null && !isAllFolder;
+      final showDisplay = slots >= (currentFolder == null && !sync ? 3 : 4);
+      final showSync = sync && slots >= 5;
+      void filter() {
+        showDialog(
+          context: context,
+          builder: (context) {
+            return _LocalFavoritesFilterDialog(
+              initReadFilterSelect: readFilterSelect,
+              updateConfig: (readFilter) {
+                if (!mounted || folderGeneration != _folderGeneration) {
+                  return;
+                }
+                setState(() {
+                  readFilterSelect = readFilter;
+                  _refreshReadFilter();
+                });
+              },
+            );
+          },
+        );
+      }
+
+      void search() {
+        setState(() {
+          _clearSearchState();
+          searchMode = true;
+          _refreshComics();
+        });
+      }
+
+      Widget withSyncFlyout(Widget child) => Flyout(
+        flyoutBuilder: (context) {
+          final GlobalKey<_SelectUpdatePageNumState> selectUpdatePageNumKey =
+              GlobalKey<_SelectUpdatePageNumState>();
+          var updatePageWidget = _SelectUpdatePageNum(
+            networkSource: networkSource!,
+            networkFolder: networkFolder,
+            key: selectUpdatePageNumKey,
+          );
+          return FlyoutContent(
+            title: "Sync".tl,
+            content: updatePageWidget,
+            actions: [
+              Button.filled(
+                child: Text("Update".tl),
+                onPressed: () {
+                  context.pop();
+                  if (!sameFolder()) return;
+                  importNetworkFolder(
+                    networkSource!,
+                    selectUpdatePageNumKey.currentState!.updatePageNum,
+                    widget.folder,
+                    networkFolder!,
+                  ).then((value) {
+                    updateComics();
+                  });
+                },
+              ),
+            ],
+          );
+        },
+        child: child,
+      );
+
+      final menu = Builder(
+        builder: (anchor) => MenuButton(
+          entries: [
+            if (!showDisplay)
+              MenuEntry(
+                icon: Icons.grid_view,
+                text: 'Favorite display mode'.tl,
+                onClick: () {
+                  if (anchor.mounted) showComicDisplayMenu(anchor);
+                },
+              ),
+            if (slots < 3)
+              MenuEntry(
+                icon: Icons.sort_rounded,
+                text: "Filter".tl,
+                onClick: () {
+                  if (sameFolder()) filter();
+                },
+              ),
+            if (slots < 2)
+              MenuEntry(
+                icon: Icons.search,
+                text: "Search".tl,
+                onClick: () {
+                  if (sameFolder()) search();
+                },
+              ),
+            if (sync && !showSync)
+              MenuEntry(
+                icon: Icons.sync,
+                text: "Sync".tl,
+                onClick: () {
+                  if (anchor.mounted && sameFolder() && networkSource != null) {
+                    Flyout.of(anchor).show();
+                  }
+                },
+              ),
+            if (currentFolder != null) ...[
+              MenuEntry(
+                icon: Icons.edit_outlined,
+                text: "Rename".tl,
+                onClick: () {
+                  if (!sameFolder()) return;
+                  showInputDialog(
+                    context: App.rootContext,
+                    title: "Rename".tl,
+                    hintText: "New Name".tl,
+                    initialValue: currentFolder.name,
+                    selectInitialValue: true,
+                    onConfirm: (value) {
+                      final originalName = currentFolder.name;
+                      if (!sameFolder() ||
+                          manager.getFolderNameById(currentFolder.id) !=
+                              originalName) {
+                        return 'This favorite folder has changed. Reopen it and try again.'
+                            .tl;
+                      }
+                      if (value == originalName) return null;
+                      final name = value.trim();
+                      final error = validateFolderName(
+                        name,
+                        currentName: originalName,
+                      );
+                      if (error != null) return error;
+                      if (name == originalName) return null;
+                      manager.rename(originalName, name);
+                      widget.updateFolderList();
+                      widget.onFolderSelected(false, name);
+                      return null;
+                    },
+                  );
+                },
+              ),
+              if (currentFolder.parentId == null)
+                MenuEntry(
+                  icon: Icons.create_new_folder_outlined,
+                  text: 'New subfolder'.tl,
+                  onClick: () async {
+                    if (!sameFolder()) return;
+                    final folder = await newFolder(
+                      parentFolderId: currentFolder.id,
+                    );
+                    if (sameFolder() && folder != null) {
+                      widget.onFolderSelected(false, folder);
+                    }
+                  },
+                ),
+              if (!hasSubfolders &&
+                  (currentFolder.parentId != null ||
+                      folders.any(
+                        (folder) =>
+                            folder.parentId == null &&
+                            folder.id != currentFolder.id,
+                      )))
+                MenuEntry(
+                  icon: Icons.drive_file_move_outlined,
+                  text: 'Move folder'.tl,
+                  onClick: () {
+                    if (sameFolder()) moveFavoriteFolder(currentFolder);
+                  },
+                ),
+              if (hasSubfolders)
+                MenuEntry(
+                  icon: Icons.sort,
+                  text: 'Sort subfolders'.tl,
+                  onClick: () {
+                    if (sameFolder()) {
+                      sortFolders(parentFolderId: currentFolder.id);
+                    }
+                  },
+                ),
+              MenuEntry(
+                icon: manager.readingFolder == widget.folder
+                    ? Icons.home
+                    : Icons.home_outlined,
+                text:
+                    (manager.readingFolder == widget.folder
+                            ? "Remove from Home Page"
+                            : "Show on Home Page")
+                        .tl,
+                onClick: () {
+                  if (!sameFolder()) return;
+                  unawaited(
+                    manager.setReadingFolder(
+                      manager.readingFolder == widget.folder
+                          ? null
+                          : widget.folder,
+                    ),
+                  );
+                },
+              ),
+              MenuEntry(
+                icon: Icons.reorder,
+                text: "Reorder".tl,
+                onClick: () {
+                  if (!sameFolder()) return;
+                  context.to(() => ReorderComicsPage(sourceFolder));
+                },
+              ),
+              MenuEntry(
+                icon: Icons.upload_file,
+                text: "Export".tl,
+                onClick: () {
+                  if (!sameFolder()) return;
+                  var json = LocalFavoritesManager().folderToJson(
+                    widget.folder,
+                  );
+                  saveFile(
+                    data: utf8.encode(json),
+                    filename: "${widget.folder}.json",
+                  );
+                },
+              ),
+              MenuEntry(
+                icon: Icons.update,
+                text: "Update Comics Info".tl,
+                onClick: () {
+                  if (!sameFolder()) return;
+                  updateComicsInfo(widget.folder).then((_) {
+                    if (mounted) updateComics();
+                  });
+                },
+              ),
+              MenuEntry(
+                icon: Icons.delete_outline,
+                text: "Delete Folder".tl,
+                color: context.colorScheme.error,
+                onClick: () {
+                  if (!sameFolder()) return;
+                  if (hasSubfolders) {
+                    context.showMessage(
+                      message: 'Move or delete subfolders first'.tl,
+                    );
+                    return;
+                  }
+                  showConfirmDialog(
+                    context: App.rootContext,
+                    title: "Delete".tl,
+                    content: "Delete folder '@f' ?".tlParams({
+                      "f": widget.folder,
+                    }),
+                    btnColor: context.colorScheme.error,
+                    onConfirm: () {
+                      if (!sameFolder()) return;
+                      final folders = manager.folders;
+                      final folder = folders
+                          .where((folder) => folder.id == currentFolder.id)
+                          .firstOrNull;
+                      if (!mounted || folder == null) return;
+                      if (folders.any((child) => child.parentId == folder.id)) {
+                        context.showMessage(
+                          message: 'Move or delete subfolders first'.tl,
+                        );
+                        return;
+                      }
+                      widget.onFolderSelected(false, folder.parentName);
+                      manager.deleteFolder(folder.name);
+                      widget.updateFolderList();
+                    },
+                  );
+                },
+              ),
+            ],
+          ],
+        ),
+      );
+      final actions = [
+        if (showSync)
+          Tooltip(
+            message: "Sync".tl,
+            child: withSyncFlyout(
+              Builder(
+                builder: (context) => IconButton(
+                  icon: const Icon(Icons.sync),
+                  onPressed: () => Flyout.of(context).show(),
+                ),
+              ),
+            ),
+          ),
+        if (showDisplay) const FavoriteDisplayButton(),
+        if (slots >= 3)
+          Tooltip(
+            message: "Filter".tl,
+            child: IconButton(
+              icon: const Icon(Icons.sort_rounded),
+              color: readFilterSelect != readFilterList[0]
+                  ? context.colorScheme.primary
+                  : null,
+              onPressed: filter,
+            ),
+          ),
+        if (slots >= 2)
+          Tooltip(
+            message: "Search".tl,
+            child: IconButton(
+              icon: const Icon(Icons.search),
+              onPressed: search,
+            ),
+          ),
+        if (sync && !showSync)
+          withSyncFlyout(menu)
+        else if (currentFolder != null || !showDisplay)
+          menu,
+      ];
+      return SliverAppbar(
+        toolbarHeight: toolbarHeight,
+        actionsBelowTitle: !modern && context.width <= 360,
+        style: !modern && context.width < changePoint
+            ? AppbarStyle.shadow
+            : AppbarStyle.blur,
+        leading: narrow
+            ? IconButton(
+                tooltip: (parentName == null ? 'Folders' : 'Back').tl,
+                icon: Icon(parentName == null ? Icons.menu : Icons.arrow_back),
+                color: context.colorScheme.primary,
+                onPressed: parentName == null
+                    ? widget.showFolders
+                    : () => widget.onFolderSelected(false, parentName),
+              )
+            : const SizedBox.shrink(),
+        title: selectionBarTitle(
+          context,
+          parentName != null && !narrow
+              ? Row(
+                  children: [
+                    Flexible(
+                      child: TextButton(
+                        onPressed: () =>
+                            widget.onFolderSelected(false, parentName),
+                        child: FavoriteFolderTitle(parentName),
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right),
+                    Flexible(child: FavoriteFolderTitle(title)),
+                  ],
+                )
+              : GestureDetector(
+                  onTap: narrow ? widget.showFolders : null,
+                  child: Tooltip(
+                    message: currentFolder?.path ?? title,
+                    child: FavoriteFolderTitle(title),
+                  ),
+                ),
+        ),
+        actions: selectionBarActions(context, actions),
+      );
+    }
+
     Widget body = SmoothCustomScrollView(
       controller: scrollController,
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         if (!searchMode && !multiSelectMode)
-          SliverAppbar(
-            toolbarHeight: FavoriteFolderTitle.rowHeight(
+          if (modern)
+            SliverAppbar.adaptive(
               context,
-              fontSize: 20,
-              minimum: 52,
-            ),
-            actionsBelowTitle: context.width <= 360,
-            style: context.width < changePoint
-                ? AppbarStyle.shadow
-                : AppbarStyle.blur,
-            leading: narrow
-                ? IconButton(
-                    tooltip: (parentName == null ? 'Folders' : 'Back').tl,
-                    icon: Icon(
-                      parentName == null ? Icons.menu : Icons.arrow_back,
-                    ),
-                    color: context.colorScheme.primary,
-                    onPressed: parentName == null
-                        ? widget.showFolders
-                        : () => widget.onFolderSelected(false, parentName),
-                  )
-                : const SizedBox.shrink(),
-            title: parentName != null && !narrow
-                ? Row(
-                    children: [
-                      Flexible(
-                        child: TextButton(
-                          onPressed: () =>
-                              widget.onFolderSelected(false, parentName),
-                          child: FavoriteFolderTitle(parentName),
-                        ),
-                      ),
-                      const Icon(Icons.chevron_right),
-                      Flexible(child: FavoriteFolderTitle(title)),
-                    ],
-                  )
-                : GestureDetector(
-                    onTap: narrow ? widget.showFolders : null,
-                    child: Tooltip(
-                      message: currentFolder?.path ?? title,
-                      child: FavoriteFolderTitle(title),
-                    ),
-                  ),
-            actions: [
-              if (networkSource != null && !isAllFolder)
-                Tooltip(
-                  message: "Sync".tl,
-                  child: Flyout(
-                    flyoutBuilder: (context) {
-                      final GlobalKey<_SelectUpdatePageNumState>
-                      selectUpdatePageNumKey =
-                          GlobalKey<_SelectUpdatePageNumState>();
-                      var updatePageWidget = _SelectUpdatePageNum(
-                        networkSource: networkSource!,
-                        networkFolder: networkFolder,
-                        key: selectUpdatePageNumKey,
-                      );
-                      return FlyoutContent(
-                        title: "Sync".tl,
-                        content: updatePageWidget,
-                        actions: [
-                          Button.filled(
-                            child: Text("Update".tl),
-                            onPressed: () {
-                              context.pop();
-                              if (!sameFolder()) return;
-                              importNetworkFolder(
-                                networkSource!,
-                                selectUpdatePageNumKey
-                                    .currentState!
-                                    .updatePageNum,
-                                widget.folder,
-                                networkFolder!,
-                              ).then((value) {
-                                updateComics();
-                              });
-                            },
-                          ),
-                        ],
-                      );
-                    },
-                    child: Builder(
-                      builder: (context) {
-                        return IconButton(
-                          icon: const Icon(Icons.sync),
-                          onPressed: () {
-                            Flyout.of(context).show();
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              const FavoriteDisplayButton(),
-              Tooltip(
-                message: "Filter".tl,
-                child: IconButton(
-                  icon: const Icon(Icons.sort_rounded),
-                  color: readFilterSelect != readFilterList[0]
-                      ? context.colorScheme.primary
-                      : null,
-                  onPressed: () {
-                    showDialog(
-                      context: context,
-                      builder: (context) {
-                        return _LocalFavoritesFilterDialog(
-                          initReadFilterSelect: readFilterSelect,
-                          updateConfig: (readFilter) {
-                            if (!mounted ||
-                                folderGeneration != _folderGeneration) {
-                              return;
-                            }
-                            setState(() {
-                              readFilterSelect = readFilter;
-                              _refreshReadFilter();
-                            });
-                          },
-                        );
-                      },
-                    );
-                  },
-                ),
-              ),
-              Tooltip(
-                message: "Search".tl,
-                child: IconButton(
-                  icon: const Icon(Icons.search),
-                  onPressed: () {
-                    setState(() {
-                      _clearSearchState();
-                      searchMode = true;
-                      _refreshComics();
-                    });
-                  },
-                ),
-              ),
-              if (currentFolder != null)
-                MenuButton(
-                  entries: [
-                    MenuEntry(
-                      icon: Icons.edit_outlined,
-                      text: "Rename".tl,
-                      onClick: () {
-                        if (!sameFolder()) return;
-                        showInputDialog(
-                          context: App.rootContext,
-                          title: "Rename".tl,
-                          hintText: "New Name".tl,
-                          initialValue: currentFolder.name,
-                          selectInitialValue: true,
-                          onConfirm: (value) {
-                            final originalName = currentFolder.name;
-                            if (!sameFolder() ||
-                                manager.getFolderNameById(currentFolder.id) !=
-                                    originalName) {
-                              return 'This favorite folder has changed. Reopen it and try again.'
-                                  .tl;
-                            }
-                            if (value == originalName) return null;
-                            final name = value.trim();
-                            final error = validateFolderName(
-                              name,
-                              currentName: originalName,
-                            );
-                            if (error != null) return error;
-                            if (name == originalName) return null;
-                            manager.rename(originalName, name);
-                            widget.updateFolderList();
-                            widget.onFolderSelected(false, name);
-                            return null;
-                          },
-                        );
-                      },
-                    ),
-                    if (currentFolder.parentId == null)
-                      MenuEntry(
-                        icon: Icons.create_new_folder_outlined,
-                        text: 'New subfolder'.tl,
-                        onClick: () async {
-                          if (!sameFolder()) return;
-                          final folder = await newFolder(
-                            parentFolderId: currentFolder.id,
-                          );
-                          if (sameFolder() && folder != null) {
-                            widget.onFolderSelected(false, folder);
-                          }
-                        },
-                      ),
-                    if (!hasSubfolders &&
-                        (currentFolder.parentId != null ||
-                            folders.any(
-                              (folder) =>
-                                  folder.parentId == null &&
-                                  folder.id != currentFolder.id,
-                            )))
-                      MenuEntry(
-                        icon: Icons.drive_file_move_outlined,
-                        text: 'Move folder'.tl,
-                        onClick: () {
-                          if (sameFolder()) moveFavoriteFolder(currentFolder);
-                        },
-                      ),
-                    if (hasSubfolders)
-                      MenuEntry(
-                        icon: Icons.sort,
-                        text: 'Sort subfolders'.tl,
-                        onClick: () {
-                          if (sameFolder()) {
-                            sortFolders(parentFolderId: currentFolder.id);
-                          }
-                        },
-                      ),
-                    MenuEntry(
-                      icon: manager.readingFolder == widget.folder
-                          ? Icons.home
-                          : Icons.home_outlined,
-                      text:
-                          (manager.readingFolder == widget.folder
-                                  ? "Remove from Home Page"
-                                  : "Show on Home Page")
-                              .tl,
-                      onClick: () {
-                        if (!sameFolder()) return;
-                        unawaited(
-                          manager.setReadingFolder(
-                            manager.readingFolder == widget.folder
-                                ? null
-                                : widget.folder,
-                          ),
-                        );
-                      },
-                    ),
-                    MenuEntry(
-                      icon: Icons.reorder,
-                      text: "Reorder".tl,
-                      onClick: () {
-                        if (!sameFolder()) return;
-                        context.to(() => ReorderComicsPage(sourceFolder));
-                      },
-                    ),
-                    MenuEntry(
-                      icon: Icons.upload_file,
-                      text: "Export".tl,
-                      onClick: () {
-                        if (!sameFolder()) return;
-                        var json = LocalFavoritesManager().folderToJson(
-                          widget.folder,
-                        );
-                        saveFile(
-                          data: utf8.encode(json),
-                          filename: "${widget.folder}.json",
-                        );
-                      },
-                    ),
-                    MenuEntry(
-                      icon: Icons.update,
-                      text: "Update Comics Info".tl,
-                      onClick: () {
-                        if (!sameFolder()) return;
-                        updateComicsInfo(widget.folder).then((_) {
-                          if (mounted) updateComics();
-                        });
-                      },
-                    ),
-                    MenuEntry(
-                      icon: Icons.delete_outline,
-                      text: "Delete Folder".tl,
-                      color: context.colorScheme.error,
-                      onClick: () {
-                        if (!sameFolder()) return;
-                        if (hasSubfolders) {
-                          context.showMessage(
-                            message: 'Move or delete subfolders first'.tl,
-                          );
-                          return;
-                        }
-                        showConfirmDialog(
-                          context: App.rootContext,
-                          title: "Delete".tl,
-                          content: "Delete folder '@f' ?".tlParams({
-                            "f": widget.folder,
-                          }),
-                          btnColor: context.colorScheme.error,
-                          onConfirm: () {
-                            if (!sameFolder()) return;
-                            final folders = manager.folders;
-                            final folder = folders
-                                .where(
-                                  (folder) => folder.id == currentFolder.id,
-                                )
-                                .firstOrNull;
-                            if (!mounted || folder == null) return;
-                            if (folders.any(
-                              (child) => child.parentId == folder.id,
-                            )) {
-                              context.showMessage(
-                                message: 'Move or delete subfolders first'.tl,
-                              );
-                              return;
-                            }
-                            widget.onFolderSelected(false, folder.parentName);
-                            manager.deleteFolder(folder.name);
-                            widget.updateFolderList();
-                          },
-                        );
-                      },
-                    ),
-                  ],
-                ),
-            ],
-          )
+              title: title,
+              hasLeading: narrow,
+              builder: buildHeader,
+            )
+          else
+            buildHeader(5)
         else if (multiSelectMode)
           SliverAppbar(
-            style: context.width < changePoint
+            toolbarHeight: modern ? toolbarHeight : 52,
+            style: !modern && context.width < changePoint
                 ? AppbarStyle.shadow
                 : AppbarStyle.blur,
             leading: Tooltip(
@@ -1168,10 +1229,12 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                 onPressed: _cancel,
               ),
             ),
-            title: Text(
-              "Selected @c comics".tlParams({"c": selectedComics.length}),
+            title: selectionBarTitle(
+              context,
+              Text("Selected @c comics".tlParams({"c": selectedComics.length})),
+              selecting: true,
             ),
-            actions: [
+            actions: selectionBarActions(context, [
               if (canRead)
                 MenuButton(
                   entries: [
@@ -1271,11 +1334,11 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                     ],
                   ],
                 ),
-            ],
+            ], selecting: true),
           )
         else if (searchMode)
           SliverAppbar(
-            style: context.width < changePoint
+            style: !modern && context.width < changePoint
                 ? AppbarStyle.shadow
                 : AppbarStyle.blur,
             leading: Tooltip(
@@ -1385,8 +1448,9 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                       if (current.isNotEmpty) action(current.first);
                     };
                 final readOnTap =
-                    group.type != ComicType.local &&
-                    appdata.settings['onClickFavorite'] != 'viewDetail';
+                    appdata.settings['directOpenComic'] == true ||
+                    (group.type != ComicType.local &&
+                        appdata.settings['onClickFavorite'] != 'viewDetail');
                 return [
                   if (!isAllFolder)
                     MenuEntry(
@@ -1437,7 +1501,8 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                 if (multiSelectMode) {
                   _toggleSelection(group);
                 } else {
-                  _openComic(
+                  openComicFromEntry(
+                    App.mainNavigatorKey?.currentContext ?? context,
                     group,
                     read:
                         group.type != ComicType.local &&
@@ -1446,10 +1511,14 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                   );
                 }
               },
-              onLongPressed: (c, heroID) {
-                final group = currentTile(_keyOf(c as FavoriteItem));
-                if (group != null) _selectRange(group);
-              },
+              onLongPressed:
+                  !multiSelectMode &&
+                      appdata.settings['directOpenComic'] == true
+                  ? null
+                  : (c, heroID) {
+                      final group = currentTile(_keyOf(c as FavoriteItem));
+                      if (group != null) _selectRange(group);
+                    },
             ),
         ],
       ],
@@ -1471,17 +1540,17 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
       children: [
         body,
         if (snapshot.isNotEmpty && _busy)
-          const Positioned(
-            top: 0,
+          Positioned(
+            top: NavigationInsets.overlayTopOf(context),
             left: 0,
             right: 0,
-            child: LinearProgressIndicator(),
+            child: const LinearProgressIndicator(),
           )
         else if (snapshot.isNotEmpty && error != null)
           Positioned(
             left: 0,
             right: 0,
-            bottom: 0,
+            bottom: NavigationInsets.of(context).bottom,
             child: Material(
               color: context.colorScheme.errorContainer,
               child: SafeArea(

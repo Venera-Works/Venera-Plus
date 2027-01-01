@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderProxyBox;
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
 import 'consts.dart';
+import 'gesture.dart';
 import 'menu.dart';
 
 const actionButtonStyle = ButtonStyle(
@@ -44,6 +46,7 @@ class ButtonLoadingContent extends StatelessWidget {
         SizedBox.square(
           dimension: 18,
           child: CircularProgressIndicator(
+            value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
             strokeWidth: 2,
             color: DefaultTextStyle.of(context).style.color,
           ),
@@ -78,7 +81,10 @@ class _HoverBoxState extends State<HoverBox> {
       onExit: (_) => setState(() => isHover = false),
       cursor: SystemMouseCursors.click,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
+        duration: AnimationPolicy.durationOf(
+          context,
+          const Duration(milliseconds: 200),
+        ),
         decoration: BoxDecoration(
           color: isHover
               ? Theme.of(context).colorScheme.surfaceContainerLow
@@ -238,12 +244,14 @@ class _ButtonState extends State<Button> {
       ButtonType.normal => colors.onSurface,
     };
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(
+        context.modernTheme?.controlRadius ?? 18,
+      ),
       side: widget.type == ButtonType.outlined
           ? BorderSide(color: widget.color ?? colors.outlineVariant)
           : BorderSide.none,
     );
-    return Semantics(
+    final button = Semantics(
       button: true,
       enabled: !isLoading,
       child: Material(
@@ -252,14 +260,18 @@ class _ButtonState extends State<Button> {
         textStyle: theme.textTheme.labelLarge!.copyWith(color: foregroundColor),
         shape: shape,
         clipBehavior: Clip.antiAlias,
-        animationDuration: fastAnimationDuration,
+        animationDuration: AnimationPolicy.durationOf(
+          context,
+          fastAnimationDuration,
+        ),
         child: InkWell(
           customBorder: shape,
           mouseCursor: WidgetStateMouseCursor.clickable,
           onTap: isLoading ? null : _handleTap,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 76, minHeight: 36),
-            child: AnimatedSize(
+            child: AnimationPolicy.animatedSize(
+              context,
               duration: fastAnimationDuration,
               child: SizedBox(
                 width: widget.width,
@@ -285,6 +297,9 @@ class _ButtonState extends State<Button> {
         ),
       ),
     );
+    return context.modernTheme == null || isLoading
+        ? button
+        : ModernPress(child: button);
   }
 }
 
@@ -312,7 +327,8 @@ class _IconButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final iconSize = size ?? 24;
     final buttonIcon = isLoading
-        ? const CircularProgressIndicator(
+        ? CircularProgressIndicator(
+            value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
             strokeWidth: 1.5,
           ).paddingAll(2).fixWidth(iconSize).fixHeight(iconSize)
         : IconTheme(
@@ -341,9 +357,12 @@ class _IconButton extends StatelessWidget {
       ),
     );
     final message = tooltip;
+    final content = context.modernTheme == null || isLoading
+        ? button
+        : ModernPress(child: button);
     return message != null && message.isNotEmpty
-        ? Tooltip(message: message, child: button)
-        : button;
+        ? Tooltip(message: message, child: content)
+        : content;
   }
 }
 

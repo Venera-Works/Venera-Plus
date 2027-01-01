@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -61,7 +62,10 @@ class _ToastStack extends StatelessWidget {
           Padding(
             key: toasts[i].key,
             padding: EdgeInsets.only(bottom: i == toasts.length - 1 ? 0 : 8),
-            child: _ToastOverlay(toast: toasts[i]),
+            child: IgnorePointer(
+              ignoring: toasts[i].trailing == null,
+              child: _ToastOverlay(toast: toasts[i]),
+            ),
           ),
       ],
     );
@@ -75,6 +79,7 @@ class _ToastStack extends StatelessWidget {
         math.max(0.0, mediaQuery.size.height - top),
       );
       stack = SingleChildScrollView(
+        hitTestBehavior: HitTestBehavior.deferToChild,
         reverse: true,
         primary: false,
         child: stack,
@@ -99,8 +104,10 @@ class _ToastOverlay extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: Theme.of(context).colorScheme.inverseSurface,
-      borderRadius: BorderRadius.circular(8),
-      elevation: 2,
+      borderRadius: BorderRadius.circular(
+        context.modernTheme?.controlRadius ?? 8,
+      ),
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 2,
       textStyle: ts.withColor(Theme.of(context).colorScheme.onInverseSurface),
       child: IconTheme(
         data: IconThemeData(
@@ -240,12 +247,15 @@ class OverlayWidgetState extends State<OverlayWidget> {
 void showDialogMessage(BuildContext context, String title, String message) {
   showDialog(
     context: context,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) => ContentDialog(
       title: title,
       content: Text(message).paddingHorizontal(16),
       actions: [
         FilledButton(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           onPressed: context.pop,
           child: Text("OK".tl),
         ),
@@ -264,6 +274,9 @@ Future<void> showConfirmDialog({
 }) {
   return showDialog(
     context: context,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) => ContentDialog(
       title: title,
       content: Text(content).paddingHorizontal(16).paddingVertical(8),
@@ -274,14 +287,18 @@ Future<void> showConfirmDialog({
             context.pop();
             onConfirm();
           },
-          style: actionButtonStyle.merge(
-            FilledButton.styleFrom(
-              backgroundColor: btnColor,
-              foregroundColor: btnColor == context.colorScheme.error
-                  ? context.colorScheme.onError
-                  : null,
-            ),
-          ),
+          style:
+              (context.modernTheme == null
+                      ? actionButtonStyle
+                      : const ButtonStyle())
+                  .merge(
+                    FilledButton.styleFrom(
+                      backgroundColor: btnColor,
+                      foregroundColor: btnColor == context.colorScheme.error
+                          ? context.colorScheme.onError
+                          : null,
+                    ),
+                  ),
           child: Text(confirmText.tl),
         ),
       ],
@@ -357,6 +374,16 @@ LoadingDialogController showLoadingDialog(
     context: context,
     barrierDismissible: allowCancel && barrierDismissible,
     allowUserPop: canPop,
+    barrierColor: AnimationPolicy.disabledOf(context)
+        ? Colors.transparent
+        : Colors.black54,
+    themes: InheritedTheme.capture(
+      from: context,
+      to: Navigator.of(context, rootNavigator: true).context,
+    ),
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     onBlockedPop: allowCancel ? requestCancel : null,
     builder: (context) {
       return PopScope<void>(
@@ -376,7 +403,9 @@ LoadingDialogController showLoadingDialog(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   LinearProgressIndicator(
-                    value: controller._progress,
+                    value:
+                        controller._progress ??
+                        (AnimationPolicy.disabledOf(context) ? 0.5 : null),
                     backgroundColor: context.colorScheme.surfaceContainer,
                   ),
                   if (progressDetails != null) ...[
@@ -426,6 +455,9 @@ class _LoadingDialogRoute extends DialogRoute<void> {
     required super.builder,
     required super.barrierDismissible,
     required this.allowUserPop,
+    super.themes,
+    super.animationStyle,
+    required super.barrierColor,
     this.onBlockedPop,
   });
 
@@ -464,6 +496,7 @@ class ContentDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final modern = context.modernTheme != null;
     var content = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -481,7 +514,8 @@ class ContentDialog extends StatelessWidget {
             : const SizedBox.shrink(),
         Flexible(
           child: SingleChildScrollView(
-            child: AnimatedSize(
+            child: AnimationPolicy.animatedSize(
+              context,
               duration: const Duration(milliseconds: 200),
               alignment: Alignment.topCenter,
               child: this.content,
@@ -491,23 +525,31 @@ class ContentDialog extends StatelessWidget {
         if (actions.isNotEmpty) ...[
           const SizedBox(height: 16),
           Theme(
-            data: theme.copyWith(
-              filledButtonTheme: FilledButtonThemeData(
-                style:
-                    theme.filledButtonTheme.style?.merge(actionButtonStyle) ??
-                    actionButtonStyle,
-              ),
-              outlinedButtonTheme: OutlinedButtonThemeData(
-                style:
-                    theme.outlinedButtonTheme.style?.merge(actionButtonStyle) ??
-                    actionButtonStyle,
-              ),
-              textButtonTheme: TextButtonThemeData(
-                style:
-                    theme.textButtonTheme.style?.merge(actionButtonStyle) ??
-                    actionButtonStyle,
-              ),
-            ),
+            data: modern
+                ? theme
+                : theme.copyWith(
+                    filledButtonTheme: FilledButtonThemeData(
+                      style:
+                          theme.filledButtonTheme.style?.merge(
+                            actionButtonStyle,
+                          ) ??
+                          actionButtonStyle,
+                    ),
+                    outlinedButtonTheme: OutlinedButtonThemeData(
+                      style:
+                          theme.outlinedButtonTheme.style?.merge(
+                            actionButtonStyle,
+                          ) ??
+                          actionButtonStyle,
+                    ),
+                    textButtonTheme: TextButtonThemeData(
+                      style:
+                          theme.textButtonTheme.style?.merge(
+                            actionButtonStyle,
+                          ) ??
+                          actionButtonStyle,
+                    ),
+                  ),
             child: OverflowBar(
               alignment: MainAxisAlignment.end,
               overflowAlignment: OverflowBarAlignment.end,
@@ -521,12 +563,16 @@ class ContentDialog extends StatelessWidget {
       ],
     );
     return Dialog(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: context.brightness == Brightness.dark
-            ? BorderSide(color: context.colorScheme.outlineVariant)
-            : BorderSide.none,
-      ),
+      shape: modern
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side:
+                  AnimationPolicy.disabledOf(context) ||
+                      context.brightness == Brightness.dark
+                  ? BorderSide(color: context.colorScheme.outlineVariant)
+                  : BorderSide.none,
+            ),
       insetPadding: EdgeInsets.symmetric(
         horizontal: context.width < 400 ? 16 : 24,
         vertical: 24,
@@ -535,9 +581,11 @@ class ContentDialog extends StatelessWidget {
         minWidth: math.max(0.0, math.min(300.0, context.width - 32)),
         maxWidth: 520,
       ),
-      elevation: 2,
-      shadowColor: context.colorScheme.shadow,
-      backgroundColor: context.colorScheme.surface,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 2,
+      shadowColor: AnimationPolicy.disabledOf(context)
+          ? Colors.transparent
+          : context.colorScheme.shadow,
+      backgroundColor: modern ? null : context.colorScheme.surface,
       child: IntrinsicWidth(
         child: MediaQuery.removePadding(
           removeTop: true,
@@ -564,6 +612,9 @@ Future<void> showInputDialog({
   Uint8List? imageData,
 }) => showDialog<void>(
   context: context,
+  animationStyle: AnimationPolicy.disabledOf(context)
+      ? AnimationStyle.noAnimation
+      : null,
   builder: (context) => _InputDialog(
     title: title,
     hintText: hintText,
@@ -673,7 +724,9 @@ class _InputDialogState extends State<_InputDialog> {
           autofocus: widget.selectInitialValue,
           decoration: InputDecoration(
             hintText: widget.hintText,
-            border: const OutlineInputBorder(),
+            border: context.modernTheme == null
+                ? const OutlineInputBorder()
+                : null,
             errorText: _error,
           ),
         ).paddingHorizontal(12),
@@ -685,7 +738,7 @@ class _InputDialogState extends State<_InputDialog> {
         child: Text(widget.cancelText.tl),
       ),
       FilledButton(
-        style: actionButtonStyle,
+        style: context.modernTheme == null ? actionButtonStyle : null,
         onPressed: _isLoading ? null : _confirm,
         child: ButtonLoadingContent(
           isLoading: _isLoading,
@@ -704,13 +757,16 @@ void showInfoDialog({
 }) {
   showDialog(
     context: context,
+    animationStyle: AnimationPolicy.disabledOf(context)
+        ? AnimationStyle.noAnimation
+        : null,
     builder: (context) {
       return ContentDialog(
         title: title,
         content: Text(content).paddingHorizontal(16).paddingVertical(8),
         actions: [
           FilledButton(
-            style: actionButtonStyle,
+            style: context.modernTheme == null ? actionButtonStyle : null,
             onPressed: context.pop,
             child: Text(confirmText.tl),
           ),

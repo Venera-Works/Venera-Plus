@@ -49,12 +49,32 @@ After selecting a cloud library in **Explore**, tap **Sort** in the toolbar to s
 - **Recently added**: Newest indexed works first.
 - **Recently updated**: Ordered by remote modification timestamp, falling back to first-indexed time when unavailable.
 
+## AI organization
+
+Under **Settings → AI services**, add an OpenAI-compatible service with its base URL, optional key and model name. A bare host uses `/v1`. Include the full base path for a custom endpoint. Fetch the model list or test the connection, then select the service under **Cloud file organization**. The default is off. Local rules remain available.
+
+**Data sent to the service.** Starting AI analysis shares file names, nearby folder names and temporary labels with the selected service. Comic images, cloud credentials and download links stay out of the request. The provider may charge for requests. The app stores keys in plain text in its local data directory. Service profiles and organization history are excluded from `.venera` snapshots. Remote services with a key require HTTPS.
+
+1. In **Explore**, select a cloud comic library and open **AI organization** from the menu. Choose the library or a folder and select metadata creation, file naming or work folders.
+2. Check the proposed works and paths. Edit titles and authors, or reassign volumes within a flat folder when they have no shared attachments. Select moves and new metadata separately. Possible duplicates and uncertain changes start unchecked. Unassigned files stay in place.
+3. Preview how the library scanner would group the resulting files. Preview makes no remote changes. After confirmation, the app rechecks file versions, verifies the results and refreshes the library. Existing metadata is preserved. Deselect any works whose personal records cannot be mapped reliably after a merge, split or change in volume order.
+4. Check **Organization history** in the top bar. If a batch stops, some changes may already have taken effect. Check the files before scanning again. Completed move-only batches can be reversed if file versions still match. New metadata and empty folders are kept.
+
+The pinned OpenList **beta.15** core supports creating metadata, renaming files and moving files on Baidu Netdisk, 115, 123 Cloud, Quark Drive, OneDrive and Google Drive. WebDAV requires exclusive creation. Moves also require strong ETags and MOVE with overwrite disabled. If the core does not advertise support for a drive, the app offers preview only.
+
+- **Duplicate names** can make a path ambiguous. Resolve them on the drive and scan again. Google Drive allows duplicate names. Shortcuts reserve their names, but the organizer leaves them in place and does not follow them.
+- **During organization**, avoid changing files on other devices. Baidu can only recheck the source version before submitting a request. On 115, 123 Cloud and Quark Drive, moving and renaming a file may take two steps. New metadata may also start as a temporary file. If the operation stops, check the original path, any intermediate path shown in **Organization history** and the destination before scanning again.
+
 ## Refresh, caches, and rate limits
 
-- **Progressive loading & status**: Opening a cloud library immediately shows cached or newly discovered entries while covers, authors, and tags fill in progressively in the background; chapter lists and archive contents load on demand when you open details or volumes. Both **Explore** and **Settings → Sources → Cloud Libraries** display live scan, metadata, and rate-limit status. Tap **Refresh** to re-fetch remote directories after external file changes.
+- Opening a **cloud library** shows cached or newly discovered entries first. During a scan, covers for the current list take priority. The app loads authors and tags in the background. Chapter lists and archive contents load on demand when you open details or volumes. Both **Explore** and **Settings → Sources → Cloud Libraries** display scan progress, metadata updates, and rate-limit status.
+- If the **initial scan fails**, you can still browse works already discovered. List updates do not repeatedly restart the scan. Tap **Refresh** when your connection recovers or after moving, adding, or removing files on the drive.
+- **Retry failed scans**. On the cloud library management page, tap **View details** to see all failed paths. Only failed roots still in the library are retried. When a failed subdirectory is known, the app rescans its subtree and reuses cached listings elsewhere. It may check the parent or other editions of the same work when needed. Failures survive restarts. A partial retry leaves the last full sync time unchanged.
 - **Automatic refresh intervals**: Newly created **115** libraries default to **Auto refresh library** turned off; other providers default to on (every 6 hours by default; configurable to 15 minutes, 1 hour, 6 hours, or daily while the app is running). Opening an unindexed library for the first time builds an initial index even when auto-refresh is off.
 - **Directory cache & fault isolation**: Automatic scans reuse valid local directory caches (1 hour for 115, 10 minutes for other providers, persisted across restarts), whereas manual **Refresh** always queries the remote server. Configured root directories are scanned independently: a failing directory keeps its previous index and surfaces an error rather than wiping existing entries as if the folder were empty.
-- **Rate-limit cooldowns**: When rate limiting is detected, directory listings, download links, metadata writes, thumbnails, and range reads sharing that account pause while local cached content remains accessible. VeneraPlus honors server `Retry-After` hints or applies progressive provider-specific backoff persisted locally across manual refreshes and app restarts.
+- Each **115** account defaults to two requests per second, shared across path lookups, directory listings, and download link requests.
+- **After an Android device wakes**, 115 Open requests wait up to four seconds for connectivity. If the network is still unavailable, retry once connected. The app checks local system signals only and does not replay submitted operations.
+- When a provider **rate-limits an account**, directory listings, download links, metadata writes, thumbnails, and range reads for that account pause. Cached content remains accessible. VeneraPlus honors the server’s `Retry-After` hint or applies progressively longer delays based on the provider and consecutive rate-limit responses. The cooldown persists across manual refreshes and app restarts.
 
 ## Online reading formats
 
@@ -67,10 +87,10 @@ After selecting a cloud library in **Explore**, tap **Sort** in the toolbar to s
 - **Legacy WebDAV migration**: Existing WebDAV sync and backup settings automatically migrate into unified cloud accounts while preserving remote paths.
 - **Cross-device account sync & merging**:
   - Saved cloud/WebDAV accounts and credentials (including Google Drive client secrets) sync inside `.venera` snapshots; see [App Data Synchronization](data_sync.en.md#sync-boundaries).
-  - **Naming rule**: Account names are case-insensitively unique (trimmed). Use the **same account name** for the same cloud drive across devices so snapshots merge matching provider accounts automatically while preserving library and favorite links; same-named accounts of different provider types are kept with a suffix.
+  - **Account matching** prioritizes account IDs. Use the same name for the same drive on every device. Matching ignores leading and trailing whitespace and letter case. A name match also requires the same provider, and WebDAV requires a matching server URL and username. Conflicting accounts cannot take over the local sync folder.
   - **Authorization updates**. Compatible cores track token rotations for Baidu Netdisk, 115, OneDrive, Google Drive and 123 Pan. A later generation of the same authorization takes precedence even when device clocks disagree. If two devices independently update a common version, each keeps its local credentials. Older snapshots use timestamps and credential completeness. Without timestamps, working local credentials take priority. The app keeps 123 Pan expiry information and the matching Google Drive OAuth client credentials together. Local Quark cookies and WebDAV passwords take priority.
   - **Baidu Netdisk recovery**. With real-time or scheduled sync enabled, cloud accounts included and a separate working sync account, compatible cores can check the latest snapshot for newer credentials when a read requires a refresh or authorization is explicitly rejected. This only restores credentials for the matching account. Other settings stay unchanged and writes are never replayed automatically. If the affected account is also your sync destination, update it on a working device or sign in again.
-  - **Account removal**. Accounts deleted on another synced device are removed when restoring a snapshot, except the account actively used by this device's **App Data Sync** target.
+  - **Account removal** propagates when another device restores the updated snapshot. The account used for sync on that device is preserved. Older backups without an archive target and snapshots with an unverified archive account leave the existing archive configuration in place.
 
 ## Platform support
 

@@ -13,6 +13,24 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 void main() {
+  test('未配置时启动检查默认开启，已保存的关闭选项和下载渠道优先', () {
+    final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
+    addTearDown(() => appdata.settings.replaceAll(previous));
+    appdata.settings.replaceAll({});
+    expect(appdata.settings['checkUpdateOnStart'], isTrue);
+    expect(appdata.settings['appDownloadChannel'], 'github');
+    appdata.settings.replaceAll({
+      'checkUpdateOnStart': false,
+      'appDownloadChannel': 'gitee',
+    });
+    expect(appdata.settings['checkUpdateOnStart'], isFalse);
+    expect(appdata.settings['appDownloadChannel'], 'gitee');
+    expect(
+      () => Settings.validateValue('appDownloadChannel', 'other'),
+      throwsFormatException,
+    );
+  });
+
   testWidgets('启动更新开关联动显示渠道，并保存和保留所选渠道', (tester) async {
     final directory = Directory.systemTemp.createTempSync('about-updates-');
     final previousSettings = Map<String, dynamic>.from(
@@ -55,16 +73,32 @@ void main() {
       (widget) =>
           widget is SelectSetting && widget.settingKey == 'appUpdateChannel',
     );
+    final downloadSetting = find.byWidgetPredicate(
+      (widget) =>
+          widget is SelectSetting && widget.settingKey == 'appDownloadChannel',
+    );
     for (final size in [const Size(360, 720), const Size(800, 720)]) {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       appdata.settings['checkUpdateOnStart'] = false;
       appdata.settings['appUpdateChannel'] = 'stable';
+      appdata.settings['appDownloadChannel'] = 'github';
       await tester.pumpWidget(
         const MaterialApp(home: Scaffold(body: AboutSettings())),
       );
       await tester.pumpAndSettle();
       expect(channelSetting, findsOneWidget);
+
+      await tester.tap(
+        find.descendant(of: downloadSetting, matching: find.text('GitHub')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Gitee').last);
+      await flushWrites();
+      await tester.pumpAndSettle();
+      expect(appdata.settings['appDownloadChannel'], 'gitee');
+      expect(appdata.settings['checkUpdateOnStart'], isFalse);
+      expect(appdata.settings['appUpdateChannel'], 'stable');
 
       await tester.tap(find.byType(Switch));
       await flushWrites();
@@ -86,6 +120,7 @@ void main() {
         File('${directory.path}/appdata.json').readAsStringSync(),
       );
       expect(saved['settings']['appUpdateChannel'], 'beta');
+      expect(saved['settings']['appDownloadChannel'], 'gitee');
 
       await tester.tap(find.byType(Switch));
       await flushWrites();
@@ -97,6 +132,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(channelSetting, findsOneWidget);
       expect(find.text('Beta 版'), findsOneWidget);
+      expect(find.text('Gitee'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

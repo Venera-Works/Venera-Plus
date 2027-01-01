@@ -7,6 +7,7 @@ import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/app_update/app_update.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -24,80 +25,147 @@ class _AboutSettingsState extends State<AboutSettings> {
 
   @override
   Widget build(BuildContext context) {
+    final modern = context.modernTheme;
+    final text = Theme.of(context).textTheme;
+    const icon = Image(
+      image: AssetImage("assets/app_icon.png"),
+      filterQuality: FilterQuality.medium,
+    );
+    final description =
+        "VeneraPlus is a free and open-source app for comic reading.".tl;
+    final checkTitle = Text(SettingEntry.checkForUpdates.title);
+    final checkButton = FilledButton(
+      style: modern == null ? actionButtonStyle : null,
+      onPressed: isCheckingUpdate
+          ? null
+          : () async {
+              setState(() => isCheckingUpdate = true);
+              try {
+                await appUpdatePrompt.check();
+              } finally {
+                if (mounted) setState(() => isCheckingUpdate = false);
+              }
+            },
+      child: ButtonLoadingContent(
+        isLoading: isCheckingUpdate,
+        child: Text("Check".tl),
+      ),
+    );
+    final updates = [
+      ListTile(
+        title: modern == null
+            ? checkTitle
+            : OverflowBar(
+                alignment: MainAxisAlignment.spaceBetween,
+                overflowAlignment: OverflowBarAlignment.end,
+                spacing: 12,
+                children: [checkTitle, checkButton],
+              ),
+        trailing: modern == null ? checkButton : null,
+      ).markSetting(context, SettingEntry.checkForUpdates),
+      SwitchSetting(
+        entry: SettingEntry.checkUpdateOnStart,
+        settingKey: "checkUpdateOnStart",
+      ),
+      SelectSetting(
+        entry: SettingEntry.appUpdateChannel,
+        settingKey: 'appUpdateChannel',
+        optionTranslation: {'stable': 'Stable'.tl, 'beta': 'Beta'.tl},
+      ),
+      SelectSetting(
+        entry: SettingEntry.appDownloadChannel,
+        settingKey: 'appDownloadChannel',
+        optionTranslation: const {'github': 'GitHub', 'gitee': 'Gitee'},
+      ),
+    ];
+    final links = [
+      ListTile(
+        title: Text(SettingEntry.changelog.title),
+        trailing: const Icon(Icons.arrow_right),
+        onTap: () => context.to(() => const ChangelogPage()),
+      ).markSetting(context, SettingEntry.changelog),
+      ListTile(
+        title: Text(SettingEntry.github.title),
+        trailing: const Icon(Icons.open_in_new),
+        onTap: () {
+          launchUrlString("https://github.com/Venera-Works/Venera-Plus");
+        },
+      ).markSetting(context, SettingEntry.github),
+    ];
     return SmoothCustomScrollView(
       slivers: [
         SliverAppbar(title: Text("About".tl)),
-        SizedBox(
-          height: 112,
-          width: double.infinity,
-          child: Center(
-            child: Container(
-              width: 112,
-              height: 112,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(136),
+        if (modern != null) ...[
+          const SizedBox(height: 16).toSliver(),
+          SettingsPanel(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(modern.panelRadius),
+                      child: const SizedBox.square(dimension: 64, child: icon),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(
+                            spacing: 10,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text('VeneraPlus', style: text.titleLarge),
+                              Text('V${App.version}', style: text.labelLarge),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            description,
+                            style: text.bodyMedium?.copyWith(
+                              color: context.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              clipBehavior: Clip.antiAlias,
-              child: const Image(
-                image: AssetImage("assets/app_icon.png"),
-                filterQuality: FilterQuality.medium,
+            ],
+          ).toSliver(),
+          const SizedBox(height: 16).toSliver(),
+          SettingsPanel(children: updates).toSliver(),
+          const SizedBox(height: 16).toSliver(),
+          SettingsPanel(children: links).toSliver(),
+          const SizedBox(height: 20).toSliver(),
+        ] else ...[
+          SizedBox(
+            height: 112,
+            width: double.infinity,
+            child: Center(
+              child: Container(
+                width: 112,
+                height: 112,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(136),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: icon,
               ),
             ),
-          ),
-        ).paddingTop(16).toSliver(),
-        Column(
-          children: [
-            const SizedBox(height: 8),
-            Text("V${App.version}", style: const TextStyle(fontSize: 16)),
-            Text(
-              "VeneraPlus is a free and open-source app for comic reading.".tl,
-            ),
-            const SizedBox(height: 8),
-          ],
-        ).toSliver(),
-        ListTile(
-          title: Text("Check for updates".tl),
-          trailing: FilledButton(
-            style: actionButtonStyle,
-            onPressed: isCheckingUpdate
-                ? null
-                : () async {
-                    setState(() {
-                      isCheckingUpdate = true;
-                    });
-                    try {
-                      await appUpdatePrompt.check();
-                    } finally {
-                      if (mounted) setState(() => isCheckingUpdate = false);
-                    }
-                  },
-            child: ButtonLoadingContent(
-              isLoading: isCheckingUpdate,
-              child: Text("Check".tl),
-            ),
-          ),
-        ).toSliver(),
-        SwitchSetting(
-          title: "Check for updates on startup".tl,
-          settingKey: "checkUpdateOnStart",
-        ).toSliver(),
-        SelectSetting(
-          title: 'Update channel'.tl,
-          settingKey: 'appUpdateChannel',
-          optionTranslation: {'stable': 'Stable'.tl, 'beta': 'Beta'.tl},
-        ).toSliver(),
-        ListTile(
-          title: Text('Changelog'.tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => context.to(() => const ChangelogPage()),
-        ).toSliver(),
-        ListTile(
-          title: Text('GitHub'.tl),
-          trailing: const Icon(Icons.open_in_new),
-          onTap: () {
-            launchUrlString("https://github.com/Venera-Works/Venera-Plus");
-          },
-        ).toSliver(),
+          ).paddingTop(16).toSliver(),
+          Column(
+            children: [
+              const SizedBox(height: 8),
+              Text("V${App.version}", style: const TextStyle(fontSize: 16)),
+              Text(description),
+              const SizedBox(height: 8),
+            ],
+          ).toSliver(),
+          for (final row in [...updates, ...links]) row.toSliver(),
+        ],
       ],
     );
   }

@@ -96,13 +96,18 @@ void main() {
     WidgetTester tester,
     ReaderMode mode, {
     bool useContinuousMode = false,
+    int pageCount = 2,
   }) async {
     appdata.settings['readerMode'] = mode.key;
     final key = GlobalKey<_ReaderState>();
     await tester.pumpWidget(
       MaterialApp(
         navigatorObservers: [ReaderSystemBarsNavigatorObserver()],
-        home: _Reader(key: key, useContinuousMode: useContinuousMode),
+        home: _Reader(
+          key: key,
+          useContinuousMode: useContinuousMode,
+          pageCount: pageCount,
+        ),
       ),
     );
     await tester.pump();
@@ -470,7 +475,10 @@ void main() {
     expect(requests.skip(beforeExit), [false]);
   }, variant: android);
 
-  testWidgets('惯性滚动中第一次点按仅截停，停稳后立即响应', (tester) async {
+  Future<_ReaderState> openContinuousReader(
+    WidgetTester tester,
+    List<int> imageHeights,
+  ) async {
     const viewport = Size(400, 600);
     const mode = ReaderMode.continuousTopToBottom;
     tester.view.physicalSize = viewport;
@@ -482,7 +490,7 @@ void main() {
       PaintingBinding.instance.imageCache.clearLiveImages();
       ComicImage.clear();
     });
-    for (var page = 1; page <= 2; page++) {
+    for (var page = 1; page <= imageHeights.length; page++) {
       final provider = ReaderImageProvider(
         'page-$page',
         null,
@@ -496,22 +504,63 @@ void main() {
           viewportSize: viewport,
           devicePixelRatio: 1,
           page: page,
-          totalImages: 2,
+          totalImages: imageHeights.length,
         ),
       );
       PaintingBinding.instance.imageCache.putIfAbsent(
         provider,
-        () => _TestImageStream(40, 360),
+        () => _TestImageStream(40, imageHeights[page - 1]),
       );
     }
-    final reader = await openReader(tester, mode, useContinuousMode: true);
+    final reader = await openReader(
+      tester,
+      mode,
+      useContinuousMode: true,
+      pageCount: imageHeights.length,
+    );
     reader.onReaderContentReady();
+    return reader;
+  }
+
+  testWidgets('连续阅读顶栏选中间的短横图，进度页不变时收藏图标跟随屏幕中心', (tester) async {
+    final reader = await openContinuousReader(tester, [60, 12, 60]);
+    final flow = reader.imageViewController as ContinuousModeState;
+    final scaffold = tester.state<ReaderScaffoldState>(
+      find.byType(ReaderScaffold),
+    );
+    final center = tester.getCenter(find.byType(ContinuousMode));
+    scaffold.openOrClose();
+    await tester.pumpAndSettle();
+    // 三张图片的显示高度分别为 600、120、600，短横图居中时首图仍有 240 可见。
+    flow.scrollController.jumpTo(360);
+    await tester.pumpAndSettle();
+    expect(flow.getImageReferenceByOffset(center)?.page, 2);
+    expect(reader.page, 1);
+    expect(await scaffold.selectImage(), 1);
+    await tester.tap(find.byIcon(Icons.favorite_border));
+    await tester.pumpAndSettle();
+    expect(bookmarks(), [2]);
+    expect(find.byIcon(Icons.favorite), findsOneWidget);
+
+    flow.scrollController.jumpTo(240);
+    await tester.pumpAndSettle();
+    expect(reader.page, 1);
+    expect(await scaffold.selectImage(), 0);
+    expect(find.byIcon(Icons.favorite_border), findsOneWidget);
+    flow.scrollController.jumpTo(360);
+    await tester.pumpAndSettle();
+    expect(reader.page, 1);
+    expect(find.byIcon(Icons.favorite), findsOneWidget);
+  });
+
+  testWidgets('惯性滚动中第一次点按仅截停，停稳后立即响应', (tester) async {
+    final reader = await openContinuousReader(tester, [360, 360]);
     final flow = reader.imageViewController as ContinuousModeState;
     final position = flow.scrollController.position;
     final scaffold = tester.state<ReaderScaffoldState>(
       find.byType(ReaderScaffold),
     );
-    final center = viewport.center(Offset.zero);
+    final center = tester.getCenter(find.byType(ContinuousMode));
 
     for (final tap in [center, const Offset(200, 490)]) {
       await tester.flingFrom(center, const Offset(0, -180), 2000);
@@ -1021,6 +1070,41 @@ void main() {
         final barRef = flow.getImageReferenceByIndex(reader.page - 1);
         expect(barRef, isNotNull);
         expect(barRef!.page, reader.page);
+
+        // 续读进度还在上一章时，将下一章的首图移到屏幕中心。
+        flow.photoViewController.updateMultiple(
+          scale: 1,
+          position: Offset.zero,
+        );
+        await tester.pumpAndSettle();
+        final center = tester.getCenter(find.byType(ContinuousMode));
+        final next = tester.getCenter(_findWaterfallImage(2, 1));
+        flow.scrollController.jumpTo(
+          flow.scrollController.offset + next.dy - center.dy,
+        );
+        await tester.pumpAndSettle();
+        final scaffold = tester.state<ReaderScaffoldState>(
+          find.byType(ReaderScaffold),
+        );
+        scaffold.openOrClose();
+        await tester.pumpAndSettle();
+        expect(flow.getImageReferenceByOffset(center)?.eid, 'c2');
+        expect((reader.chapter, reader.page), (1, 2));
+        expect(await scaffold.selectImage(), 0);
+        await tester.tap(find.byIcon(Icons.favorite_border));
+        await tester.pumpAndSettle();
+        final saved = ImageFavoriteManager().find(
+          reader.cid,
+          reader.sourceKey,
+        )!;
+        final favorite = saved.bookmarks.single;
+        expect((favorite.ep, favorite.eid, favorite.epName), (2, 'c2', 'Ch 2'));
+        expect(
+          (favorite.page, favorite.imageKey),
+          (1, _waterfallImageKey(2, 1)),
+        );
+        expect(find.byIcon(Icons.favorite), findsOneWidget);
+        expect((reader.chapter, reader.page), (1, 2));
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(seconds: 1));
         expect(tester.takeException(), isNull);
@@ -1131,6 +1215,7 @@ class _Reader extends Reader {
   _Reader({
     required super.key,
     this.useContinuousMode = false,
+    this.pageCount = 2,
     String comicId = 'pull-book',
   }) : super(
          type: ComicType.local,
@@ -1150,6 +1235,7 @@ class _Reader extends Reader {
        );
 
   final bool useContinuousMode;
+  final int pageCount;
 
   @override
   ReaderState createState() => _ReaderState();
@@ -1178,7 +1264,10 @@ class _ReaderState extends ReaderState {
   @override
   void initState() {
     super.initState();
-    images = ['page-1', 'page-2'];
+    images = List.generate(
+      (widget as _Reader).pageCount,
+      (i) => 'page-${i + 1}',
+    );
     imageViewController = _ImageController();
   }
 

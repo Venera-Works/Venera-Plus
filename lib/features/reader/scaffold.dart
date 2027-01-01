@@ -28,6 +28,7 @@ import 'package:venera_plus/features/reader/orientation.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart'
     show epubStartId;
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -61,6 +62,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
 
   bool _isOnChapterCommentsPage = false;
   final _pageChanges = ValueNotifier(0);
+  final _centerImage = ValueNotifier<ReaderImageReference?>(null);
 
   final _imageFavorites = <(String, int, int), ImageFavorite>{};
   final _pendingFavorites = <(List<String>, int, int), Object>{};
@@ -70,6 +72,10 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   static const kTopBarHeight = 56.0;
 
   static const kBottomBarHeight = 105.0;
+
+  static const _panelMargin = 12.0;
+  static const _badgeSpace = 80.0;
+  static const _badgeHeight = 30.0;
 
   static const _chapterButtonSize = 56.0;
 
@@ -123,6 +129,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     _pendingFavorites.clear();
     ImageFavoriteManager().removeListener(_reloadImageFavorites);
     _pageChanges.dispose();
+    _centerImage.dispose();
     _eInkRefreshController.dispose();
     sliderFocus.dispose();
     _topBarFocus.dispose();
@@ -155,6 +162,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         _endComparison();
       }
     });
+    updateCenterFavorite();
     context.reader.autoReading.pause('menu', _isOpen);
     _applySystemUiMode();
   }
@@ -170,6 +178,21 @@ class ReaderScaffoldState extends State<ReaderScaffold>
       update();
     } else {
       _pageChanges.value++;
+    }
+  }
+
+  void updateCenterFavorite() {
+    if (!_isOpen) return;
+    final controller = context.reader.imageViewController;
+    final image = controller is ContinuousModeState
+        ? controller.centerImage
+        : null;
+    final previous = _centerImage.value;
+    if (image?.chapter != previous?.chapter ||
+        image?.eid != previous?.eid ||
+        image?.page != previous?.page ||
+        image?.imageKey != previous?.imageKey) {
+      _centerImage.value = image;
     }
   }
 
@@ -216,6 +239,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     if (_readerSetting('srEnabled') != true) _showEnhancement = false;
     final brightnessBarVisible = _isOpen && !_isOnChapterCommentsPage;
     final padding = MediaQuery.paddingOf(context);
+    final modern = context.modernTheme != null;
+    final compactMobilePanel =
+        modern &&
+        App.isMobile &&
+        context.width - padding.horizontal - 2 * _panelMargin <
+            (App.isAndroid ? 4 : 3) * kMinInteractiveDimension + _badgeSpace;
     return Stack(
       children: [
         Positioned.fill(
@@ -241,32 +270,26 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           ),
         if (!_isOnChapterCommentsPage) _buildReaderStatus(padding),
         AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
+          duration: AnimationPolicy.durationOf(
+            context,
+            const Duration(milliseconds: 180),
+          ),
           right: 16 + padding.right,
           bottom: showFloatingButtonValue == 0
               ? -_chapterButtonSize
               : 48 + padding.bottom,
           child: buildEpChangeButton(),
         ),
-        AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
-          top: _isOpen ? 0 : -(kTopBarHeight + padding.top),
-          left: 0,
-          right: 0,
-          height: kTopBarHeight + padding.top,
-          child: _buildToolbar(_topBarFocus, buildTop),
-        ),
-        AnimatedPositioned(
-          duration: const Duration(milliseconds: 180),
-          bottom: _isOpen ? 0 : -(kBottomBarHeight + padding.bottom),
-          left: 0,
-          right: 0,
-          child: _buildToolbar(_bottomBarFocus, buildBottom),
-        ),
+        _buildToolbar(top: true, padding: padding),
+        _buildToolbar(top: false, padding: padding),
         if (App.isMobile)
           Positioned(
             top: kTopBarHeight + padding.top + 12,
-            bottom: kBottomBarHeight + padding.bottom + 12,
+            bottom:
+                kBottomBarHeight +
+                padding.bottom +
+                12 +
+                (compactMobilePanel ? _badgeHeight : 0),
             // The 32px surface starts 4px from the safe edge inside its 48px touch area.
             left: padding.left - 4,
             child: ExcludeFocus(
@@ -276,13 +299,19 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                 child: IgnorePointer(
                   ignoring: !brightnessBarVisible,
                   child: AnimatedSlide(
-                    duration: const Duration(milliseconds: 180),
+                    duration: AnimationPolicy.durationOf(
+                      context,
+                      const Duration(milliseconds: 180),
+                    ),
                     curve: Curves.easeOut,
                     offset: brightnessBarVisible
                         ? Offset.zero
                         : const Offset(-1.5, 0),
                     child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 180),
+                      duration: AnimationPolicy.durationOf(
+                        context,
+                        const Duration(milliseconds: 180),
+                      ),
                       opacity: brightnessBarVisible ? 1 : 0,
                       child: LayoutBuilder(
                         builder: (context, constraints) =>
@@ -387,9 +416,13 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     );
   }
 
-  Widget _buildToolbar(FocusNode node, Widget Function() buildBar) {
-    return Focus(
-      focusNode: node,
+  Widget _buildToolbar({required bool top, required EdgeInsets padding}) {
+    final buildBar = top ? buildTop : buildBottom;
+    final height = top
+        ? kTopBarHeight + padding.top
+        : kBottomBarHeight + padding.bottom;
+    final bar = Focus(
+      focusNode: top ? _topBarFocus : _bottomBarFocus,
       child: ExcludeFocus(
         excluding: !_isOpen,
         child: ListenableBuilder(
@@ -399,12 +432,56 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         ),
       ),
     );
+    if (context.modernTheme == null) {
+      final position = _isOpen ? 0.0 : -height;
+      return AnimatedPositioned(
+        duration: AnimationPolicy.durationOf(
+          context,
+          const Duration(milliseconds: 180),
+        ),
+        top: top ? position : null,
+        bottom: top ? null : position,
+        left: 0,
+        right: 0,
+        height: top ? height : null,
+        child: bar,
+      );
+    }
+    return Positioned(
+      top: top ? 0 : null,
+      bottom: top ? null : 0,
+      left: 0,
+      right: 0,
+      height: top ? height : null,
+      child: IgnorePointer(
+        ignoring: !_isOpen,
+        child: ExcludeSemantics(
+          excluding: !_isOpen,
+          child: AnimatedSlide(
+            offset: _isOpen ? Offset.zero : Offset(0, top ? -1.2 : 1.2),
+            duration: AnimationPolicy.durationOf(
+              context,
+              _isOpen ? ModernTheme.selection : ModernTheme.feedback,
+            ),
+            curve: _isOpen ? ModernTheme.settle : ModernTheme.ease,
+            child: bar,
+          ),
+        ),
+      ),
+    );
   }
 
   Widget buildTop() {
+    final modern = context.modernTheme != null;
     final epName = context.reader.chapterTitle;
-    final liked = isLiked();
     final padding = MediaQuery.paddingOf(context);
+    Widget favoriteButton(bool? liked) => IconButton(
+      icon: Icon(liked == true ? Icons.favorite : Icons.favorite_border),
+      color: liked == true ? context.colorScheme.primary : null,
+      onPressed: liked == null || context.reader.isOnChapterCommentsPage
+          ? null
+          : addImageFavorite,
+    );
     final actions = <Widget>[
       if (shouldShowChapterComments())
         Tooltip(
@@ -416,13 +493,16 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         ),
       Tooltip(
         message: 'Collect the image'.tl,
-        child: IconButton(
-          icon: Icon(liked ? Icons.favorite : Icons.favorite_border),
-          color: liked ? context.colorScheme.primary : null,
-          onPressed: context.reader.isOnChapterCommentsPage
-              ? null
-              : addImageFavorite,
-        ),
+        child: context.reader.mode.isContinuous
+            ? ValueListenableBuilder<ReaderImageReference?>(
+                valueListenable: _centerImage,
+                builder: (_, image, _) => favoriteButton(
+                  image == null || context.reader.imageViewController == null
+                      ? null
+                      : isLiked(image),
+                ),
+              )
+            : favoriteButton(isLiked()),
       ),
       MenuButton(
         entries: [
@@ -440,68 +520,91 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         ],
       ),
     ];
-    return BlurEffect(
-      child: Container(
-        padding: EdgeInsets.only(top: padding.top),
-        color: context.colorScheme.surface.withValues(alpha: 0.92),
-        child: Padding(
-          padding: EdgeInsets.only(left: padding.left, right: padding.right),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              if (constraints.maxWidth < 240) {
-                return Row(
-                  children: [
-                    const Expanded(child: BackButton()),
-                    for (final action in actions) Expanded(child: action),
-                  ],
-                );
-              }
+    final content = Container(
+      padding: EdgeInsets.only(top: padding.top),
+      color: modern
+          ? context.colorScheme.surfaceContainerLow
+          : context.colorScheme.surface.withValues(alpha: 0.92),
+      child: Padding(
+        padding: EdgeInsets.only(left: padding.left, right: padding.right),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth < 240) {
               return Row(
                 children: [
-                  const SizedBox(width: 8),
-                  const BackButton(),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: epName == null
-                        ? Text(
-                            context.reader.widget.name,
-                            style: ts.s18,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                context.reader.widget.name,
-                                style: ts.s16,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                epName,
-                                style: ts.s12,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                  ),
-                  const SizedBox(width: 8),
-                  ...actions,
-                  const SizedBox(width: 8),
+                  const Expanded(child: BackButton()),
+                  for (final action in actions) Expanded(child: action),
                 ],
               );
-            },
-          ),
+            }
+            return Row(
+              children: [
+                const SizedBox(width: 8),
+                const BackButton(),
+                const SizedBox(width: 8),
+                Expanded(
+                  child:
+                      epName == null ||
+                          (modern &&
+                              MediaQuery.textScalerOf(context).scale(16) > 22)
+                      ? Text(
+                          context.reader.widget.name,
+                          style: modern ? ts.s18.bold : ts.s18,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              context.reader.widget.name,
+                              style: modern
+                                  ? ts.s16.copyWith(fontWeight: FontWeight.w600)
+                                  : ts.s16,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              epName,
+                              style: modern
+                                  ? ts.s12.withColor(
+                                      context.colorScheme.onSurfaceVariant,
+                                    )
+                                  : ts.s12,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                ),
+                const SizedBox(width: 8),
+                ...actions,
+                const SizedBox(width: 8),
+              ],
+            );
+          },
         ),
       ),
+    );
+    if (!modern) return BlurEffect(child: content);
+    return Material(
+      color: context.colorScheme.surfaceContainerLow,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
+      shadowColor: context.colorScheme.shadow.withValues(alpha: 0.25),
+      surfaceTintColor: Colors.transparent,
+      child: content,
     );
   }
 
   bool isLiked([ReaderImageReference? image]) {
     final reader = context.reader;
+    if (image == null && reader.mode.isContinuous) {
+      final controller = reader.imageViewController;
+      if (controller is! ContinuousModeState) return false;
+      image = controller.centerImage;
+      if (image == null) return false;
+    }
     final chapter = image?.chapter ?? reader.chapter;
     final page = image?.page ?? reader.sourceImagePageForCurrentReaderPage();
     final images = reader.images;
@@ -510,7 +613,9 @@ class ReaderScaffoldState extends State<ReaderScaffold>
       return true;
     }
     final id =
-        reader.widget.chapters?.isPending == true && image?.eid == epubStartId
+        chapter == reader.chapter &&
+            reader.widget.chapters?.isPending == true &&
+            image?.eid == epubStartId
         ? reader.eid
         : image?.eid ?? reader.eid;
     return canUncollectImageFavorite(_imageFavorites[(id, chapter, page)]);
@@ -531,27 +636,36 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     update();
   }
 
-  void addImageFavorite() async {
-    final selection = await _selectImageReference();
+  void addImageFavorite({Offset? location}) async {
+    final selection = location == null
+        ? await _selectImageReference()
+        : context.reader.imageViewController?.getImageReferenceByOffset(
+            location,
+          );
     if (!mounted || selection == null) return;
     await toggleImageFavorite(selection);
   }
 
   FutureOr<bool?> toggleImageFavorite(ReaderImageReference selection) {
     final reader = context.reader;
-    final images = reader.images;
     final page = selection.page;
     final chapter = selection.chapter ?? reader.chapter;
-    if (images == null ||
-        images.isEmpty ||
-        page == null ||
-        chapter != reader.chapter) {
+    final current = chapter == reader.chapter;
+    final pending = reader.widget.chapters?.isPending == true;
+    final controller = reader.imageViewController;
+    final images = current
+        ? reader.images
+        : controller is ContinuousModeState
+        ? controller.imagesForSelection(selection)
+        : null;
+    if (images == null || images.isEmpty || page == null) return null;
+    if ((pending || !current) &&
+        (selection.cid != reader.cid ||
+            images.elementAtOrNull(page - 1) != selection.imageKey)) {
       return null;
     }
-    if (reader.widget.chapters?.isPending == true) {
-      if (selection.cid != reader.cid ||
-          reader.isLoading ||
-          images.elementAtOrNull(page - 1) != selection.imageKey) {
+    if (pending) {
+      if (reader.isLoading || (!current && selection.eid == epubStartId)) {
         return null;
       }
       final key = (images, chapter, page);
@@ -559,7 +673,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         update();
         return false;
       }
-      if (reader.resolvingEpubIdentity) {
+      if (current && reader.resolvingEpubIdentity) {
         final operation = Object();
         _pendingFavorites[key] = operation;
         update();
@@ -581,14 +695,20 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         });
       }
     }
-    final eid = reader.eid;
-    if (selection.eid != eid &&
-        !(reader.widget.chapters?.isPending == true &&
-            selection.eid == epubStartId)) {
+    final eid = current
+        ? reader.eid
+        : reader.currentChapters?.ids.elementAtOrNull(chapter - 1);
+    if (eid == null ||
+        (selection.eid != eid &&
+            !(current && pending && selection.eid == epubStartId))) {
       return null;
     }
     final sourceKey = reader.sourceKey;
-    final chapterTitle = reader.chapterTitle ?? 'Full comic'.tl;
+    final chapterTitle =
+        (current
+            ? reader.chapterTitle
+            : reader.currentChapters?.titles.elementAtOrNull(chapter - 1)) ??
+        'Full comic'.tl;
     final coordinates = (eid, chapter, page);
     bool save(String imageKey, String? firstImageKey) {
       final manager = ImageFavoriteManager();
@@ -747,6 +867,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   Widget buildBottom() {
+    final modern = context.modernTheme != null;
     final padding = MediaQuery.paddingOf(context);
     final buttons = [
       if (_readerSetting('srEnabled') == true)
@@ -833,35 +954,108 @@ class ReaderScaffoldState extends State<ReaderScaffold>
       ),
     ];
 
-    final child = SizedBox(
-      height: kBottomBarHeight,
-      child: Column(
-        children: [
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              const SizedBox(width: 8),
-              _buildChapterNavigationButton(
-                next: isReversed,
-                icon: Icons.first_page,
-              ),
-              Expanded(child: buildSlider()),
-              _buildChapterNavigationButton(
-                next: !isReversed,
-                icon: Icons.last_page,
-              ),
-              const SizedBox(width: 8),
-            ],
-          ),
-          Row(
-            children: [
-              for (final button in buttons)
-                Expanded(child: Center(child: button)),
-            ],
-          ),
-        ],
-      ),
+    final progress = Row(
+      children: [
+        const SizedBox(width: 8),
+        _buildChapterNavigationButton(next: isReversed, icon: Icons.first_page),
+        Expanded(child: buildSlider()),
+        _buildChapterNavigationButton(next: !isReversed, icon: Icons.last_page),
+        const SizedBox(width: 8),
+      ],
     );
+    final actions = Row(
+      children: [
+        for (final button in buttons) Expanded(child: Center(child: button)),
+      ],
+    );
+    if (modern) {
+      final colors = context.colorScheme;
+      final reader = context.reader;
+      final total = reader.hasMoreImages ? '…' : reader.maxPage;
+      final pageLabel = _isOnChapterCommentsPage
+          ? 'Chapter Comments'.tl
+          : '${reader.page} / $total';
+      final badge = DecoratedBox(
+        decoration: ShapeDecoration(
+          color: colors.primaryContainer,
+          shape: const StadiumBorder(),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              pageLabel,
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: colors.onPrimaryContainer,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ),
+      );
+      final panel = LayoutBuilder(
+        builder: (context, constraints) {
+          // 极窄窗口将页码单独成行，给每个操作保留完整的触控宽度。
+          final room =
+              constraints.maxWidth - buttons.length * kMinInteractiveDimension;
+          final compact = room < _badgeSpace;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (compact)
+                SizedBox(height: _badgeHeight, width: 94, child: badge),
+              progress,
+              if (compact)
+                actions
+              else
+                Row(
+                  children: [
+                    const SizedBox(width: 14),
+                    SizedBox(
+                      width: (room - 20).clamp(60.0, 94.0),
+                      height: _badgeHeight,
+                      child: badge,
+                    ),
+                    Expanded(child: actions),
+                    const SizedBox(width: 6),
+                  ],
+                ),
+            ],
+          );
+        },
+      );
+      return Padding(
+        padding: EdgeInsets.fromLTRB(
+          padding.left + _panelMargin,
+          0,
+          padding.right + _panelMargin,
+          padding.bottom + 10,
+        ),
+        child: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: Material(
+              color: colors.surfaceContainerLow,
+              surfaceTintColor: Colors.transparent,
+              elevation: AnimationPolicy.disabledOf(context) ? 0 : 5,
+              shadowColor: colors.shadow.withValues(alpha: 0.32),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(
+                  context.modernTheme!.panelRadius,
+                ),
+                side: BorderSide(color: colors.outlineVariant),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: panel,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return BlurEffect(
       child: Container(
@@ -882,7 +1076,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           padding.right,
           padding.bottom,
         ),
-        child: child,
+        child: SizedBox(
+          height: kBottomBarHeight,
+          child: Column(
+            children: [const SizedBox(height: 8), progress, actions],
+          ),
+        ),
       ),
     );
   }
@@ -974,10 +1173,31 @@ class ReaderScaffoldState extends State<ReaderScaffold>
 
   Widget buildPageInfoText() {
     var epName = context.reader.chapterTitle ?? "E${context.reader.chapter}";
+    final total = context.reader.hasMoreImages ? '…' : context.reader.maxPage;
+    if (context.modernTheme != null) {
+      return _buildStatusCapsule(
+        child: Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: '${context.reader.page} / $total',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              if (context.reader.currentChapters != null)
+                TextSpan(text: '  ·  $epName'),
+            ],
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      );
+    }
     if (epName.length > 8) {
       epName = "${epName.substring(0, 8)}...";
     }
-    final total = context.reader.hasMoreImages ? '…' : context.reader.maxPage;
     var pageText = "${context.reader.page}/$total";
     var text = context.reader.currentChapters != null
         ? "$epName : $pageText"
@@ -1015,37 +1235,40 @@ class ReaderScaffoldState extends State<ReaderScaffold>
       left: 16 + padding.left,
       right: 16 + padding.right,
       bottom: 12 + padding.bottom,
-      child: IgnorePointer(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            if (showPageInfo)
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: ListenableBuilder(
-                    listenable: _pageChanges,
-                    builder: (context, child) => buildPageInfoText(),
+      child: Offstage(
+        offstage: context.modernTheme != null && _isOpen,
+        child: IgnorePointer(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (showPageInfo)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: ListenableBuilder(
+                      listenable: _pageChanges,
+                      builder: (context, child) => buildPageInfoText(),
+                    ),
                   ),
                 ),
-              ),
-            if (showPageInfo && showClock) const SizedBox(width: 8),
-            if (showClock)
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: _buildStatusCapsule(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [_ClockWidget(), _BatteryWidget()],
+              if (showPageInfo && showClock) const SizedBox(width: 8),
+              if (showClock)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: _buildStatusCapsule(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [_ClockWidget(), _BatteryWidget()],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1069,7 +1292,8 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   void openChapterDrawer() {
-    _openSideBar(ReaderChaptersView(context.reader), width: 400);
+    final reader = context.reader;
+    _openSideBar((_) => ReaderChaptersView(reader), independentScroll: true);
   }
 
   void saveCurrentImage() async {
@@ -1110,6 +1334,9 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         id: reader.cid,
         sourceKey: reader.type.sourceKey,
         title: reader.widget.name,
+        originalChapters: reader.epubCatalogPending
+            ? reader.widget.chapters
+            : reader.currentChapters,
       );
       if (selected == null || !mounted) return;
       switched = true;
@@ -1159,10 +1386,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   void openSetting() {
+    final reader = context.reader;
     _openSideBar(
-      ReaderSettings(
-        comicId: context.reader.cid,
-        comicSource: context.reader.type.sourceKey,
+      (controller) => ReaderSettings(
+        controller: controller,
+        comicId: reader.cid,
+        comicSource: reader.type.sourceKey,
         onChanged: (key) {
           final scopeChanged = key == 'comicSpecificSettings';
           if (key.startsWith('sr') ||
@@ -1180,17 +1409,6 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                 'readerMode',
               ),
             );
-          }
-          if (key == "enableTurnPageByVolumeKey") {
-            if (appdata.settings.getReaderSetting(
-              context.reader.cid,
-              context.reader.type.sourceKey,
-              key,
-            )) {
-              context.reader.handleVolumeEvent();
-            } else {
-              context.reader.stopVolumeEvent();
-            }
           }
           if (key.startsWith('eInkRefresh')) {
             resetEInkRefreshCounter();
@@ -1215,21 +1433,30 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           context.reader.update();
         },
       ),
-      width: 400,
     );
   }
 
-  void _openSideBar(Widget widget, {double width = 400}) {
+  void _openSideBar(
+    Widget Function(ScrollController?) builder, {
+    bool independentScroll = false,
+  }) {
     context.reader.autoReading.pause('sidebar', true);
     gestureDetectorState?.ignoreNextTap();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      showSideBar(
-        context,
-        MouseDragScrollRegion(child: widget),
-        width: width,
-        dismissible: true,
-      ).whenComplete(() {
+      final panel = context.modernTheme == null
+          ? showSideBar(
+              context,
+              MouseDragScrollRegion(child: builder(null)),
+              width: 400,
+            )
+          : showAdaptivePanel<void>(
+              context,
+              independentScroll: independentScroll,
+              builder: (_, controller) =>
+                  MouseDragScrollRegion(child: builder(controller)),
+            );
+      panel.whenComplete(() {
         if (!mounted) return;
         context.reader.autoReading.pause('sidebar', false);
         gestureDetectorState?.clearIgnoreNextTap();
@@ -1373,8 +1600,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         }
       }
     } else if (imageViewController is ContinuousModeState) {
-      needsSelection = false;
-      singleImageIndex = reader.page - 1;
+      return imageViewController.centerImage;
     }
 
     if (!needsSelection && singleImageIndex != null) {

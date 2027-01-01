@@ -2,15 +2,19 @@ import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
+import 'package:venera_plus/foundation/volume_navigation.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/foundation/edge_back_gesture.dart';
+import 'package:window_manager/window_manager.dart';
 
 import 'consts.dart';
 import 'gesture.dart';
+import 'scroll.dart';
 
 class PaneItemEntry {
   String label;
@@ -30,7 +34,10 @@ class NaviPane extends StatefulWidget {
   const NaviPane({
     required this.paneItems,
     required this.paneActions,
+    this.showTopBar = true,
     required this.pageBuilder,
+    this.pageIds,
+    this.footerPageIds = const [],
     this.initialPage = 0,
     this.onPageChanged,
     required this.observer,
@@ -41,7 +48,15 @@ class NaviPane extends StatefulWidget {
 
   final List<PaneItemEntry> paneItems;
 
+  /// Stable destination IDs corresponding to [paneItems].
+  /// Callers that omit this keep the original zero-based IDs.
+  final List<int>? pageIds;
+
+  /// Destinations kept together at the lower-left edge of the navigation.
+  final List<int> footerPageIds;
+
   final List<Widget> paneActions;
+  final bool showTopBar;
 
   final Widget Function(int page) pageBuilder;
 
@@ -66,14 +81,40 @@ class NaviPane extends StatefulWidget {
 typedef NaviItemTapListener = void Function(int);
 
 class NaviPaneState extends State<NaviPane>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WindowListener {
+  final _volumeNavigationObserver = VolumeNavigationObserver();
   bool _canPop = true;
+  bool _windowMinimized = false;
+  bool _snapOnRestore = false;
 
-  late int _currentPage = widget.initialPage;
+  late int _currentPage = _resolvePage(widget.initialPage);
+
+  int _pageIdAt(int index) => widget.pageIds?[index] ?? index;
+
+  List<int> get _footerIndices => [
+    for (var i = 0; i < widget.paneItems.length; i++)
+      if (widget.footerPageIds.contains(_pageIdAt(i))) i,
+  ];
+
+  List<int> get _mainIndices => [
+    for (var i = 0; i < widget.paneItems.length; i++)
+      if (!widget.footerPageIds.contains(_pageIdAt(i))) i,
+  ];
+
+  PaneItemEntry get _currentItem =>
+      widget.paneItems[widget.pageIds?.indexOf(currentPage) ?? currentPage];
+
+  int _resolvePage(int page) {
+    for (var i = 0; i < widget.paneItems.length; i++) {
+      if (_pageIdAt(i) == page) return page;
+    }
+    return _pageIdAt(0);
+  }
 
   int get currentPage => _currentPage;
 
   set currentPage(int value) {
+    value = _resolvePage(value);
     if (value == _currentPage) return;
     _currentPage = value;
     widget.onPageChanged?.call(value);
@@ -100,15 +141,21 @@ class NaviPaneState extends State<NaviPane>
   static const _kSideBarWidth = 224.0;
 
   static const _kTopBarHeight = 48.0;
+  static const _modernTopHeight = 60.0;
+
+  double get _bottomNavigationHeight => context.modernTheme == null
+      ? _kBottomBarHeight * math.max(1, _footerIndices.length)
+      : 14 + math.max(64.0, 52.0 * _footerIndices.length);
 
   double get bottomBarHeight =>
-      _kBottomBarHeight + MediaQuery.of(context).padding.bottom;
+      _bottomNavigationHeight + MediaQuery.of(context).padding.bottom;
 
   void onNavigatorStateChange() {
     onRebuild(context);
   }
 
   void updatePage(int index) {
+    index = _resolvePage(index);
     for (var listener in _naviItemTapListeners) {
       listener(index);
     }
@@ -126,6 +173,11 @@ class NaviPaneState extends State<NaviPane>
 
   @override
   void initState() {
+    assert(widget.paneItems.isNotEmpty);
+    assert(
+      widget.pageIds == null ||
+          widget.pageIds!.length == widget.paneItems.length,
+    );
     controller = AnimationController(
       duration: const Duration(milliseconds: 250),
       lowerBound: 0,
@@ -133,15 +185,57 @@ class NaviPaneState extends State<NaviPane>
       vsync: this,
     );
     widget.observer.addListener(onNavigatorStateChange);
+    if (App.isWindows) windowManager.addListener(this);
     super.initState();
   }
 
   @override
+  void didUpdateWidget(covariant NaviPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    assert(widget.paneItems.isNotEmpty);
+    assert(
+      widget.pageIds == null ||
+          widget.pageIds!.length == widget.paneItems.length,
+    );
+    final previousPage = _currentPage;
+    _currentPage = _resolvePage(_currentPage);
+    mainViewUpdateHandler?.call();
+    if (previousPage != _currentPage) {
+      final nextPage = _currentPage;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && currentPage == nextPage) {
+          widget.onPageChanged?.call(nextPage);
+        }
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    if (App.isWindows) windowManager.removeListener(this);
     controller.dispose();
     widget.observer.removeListener(onNavigatorStateChange);
     super.dispose();
   }
+
+  @override
+  void onWindowMinimize() {
+    _windowMinimized = true;
+    controller.stop();
+  }
+
+  @override
+  void onWindowRestore() {
+    if (!_windowMinimized) return;
+    setState(() {
+      _windowMinimized = false;
+      _snapOnRestore = true;
+    });
+  }
+
+  // Windows 从最小化回到最大化时只发送 maximize 事件。
+  @override
+  void onWindowMaximize() => onWindowRestore();
 
   double targetFormContext(BuildContext context) {
     var width = MediaQuery.of(context).size.width;
@@ -158,7 +252,16 @@ class NaviPaneState extends State<NaviPane>
   double? animationTarget;
 
   void onRebuild(BuildContext context) {
+    if (_windowMinimized) return;
     double target = targetFormContext(context);
+    if (AnimationPolicy.reduceMotionOf(context) || _snapOnRestore) {
+      _snapOnRestore = false;
+      if (controller.value != target || controller.isAnimating) {
+        controller.value = target;
+      }
+      animationTarget = target;
+      return;
+    }
     if (controller.value != target || animationTarget != target) {
       if (controller.isAnimating) {
         if (animationTarget == target) {
@@ -199,6 +302,7 @@ class NaviPaneState extends State<NaviPane>
       popGesture: App.isIOS && !App.isDesktop && context.width >= changePoint,
       child: AnimatedBuilder(
         animation: controller,
+        child: buildMainView(),
         builder: (context, child) {
           final value = controller.value;
           Widget content = Stack(
@@ -214,7 +318,7 @@ class NaviPaneState extends State<NaviPane>
                     _kFoldedSideBarWidth * ((value - 1).clamp(0, 1)) +
                     (_kSideBarWidth - _kFoldedSideBarWidth) *
                         ((value - 2).clamp(0, 1)),
-                child: buildMainView(),
+                child: child!,
               ),
             ],
           );
@@ -250,6 +354,7 @@ class NaviPaneState extends State<NaviPane>
           child: Navigator(
             observers: [
               widget.observer,
+              _volumeNavigationObserver,
               ...widget.additionalNavigatorObservers,
             ],
             key: widget.navigatorKey,
@@ -269,39 +374,159 @@ class NaviPaneState extends State<NaviPane>
     return widget.pageBuilder(currentPage);
   }
 
-  Widget buildTop() {
+  Widget buildTop(BuildContext context, {required bool compact}) {
+    if (!widget.showTopBar) return const SizedBox.shrink();
+    final modern = context.modernTheme != null;
+    final duration = AnimationPolicy.durationOf(context, ModernTheme.feedback);
+    final title = Text(
+      _currentItem.label,
+      style: modern
+          ? null
+          : const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+    final colors = context.colorScheme;
     return Material(
-      child: Container(
+      type: modern ? MaterialType.transparency : MaterialType.canvas,
+      child: AnimatedContainer(
+        duration: modern ? duration : Duration.zero,
+        curve: ModernTheme.ease,
+        // 透明标题栏也要接住空隙中的点击，避免打开已滚到栏后的漫画。
+        color: modern ? Colors.transparent : null,
         padding: const EdgeInsets.only(left: 16, right: 8),
-        height: _kTopBarHeight,
+        height: modern && !compact ? _modernTopHeight : _kTopBarHeight,
         width: double.infinity,
         child: Row(
           children: [
             Expanded(
-              child: Text(
-                widget.paneItems[currentPage].label,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              child: modern
+                  ? Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: AnimatedSwitcher(
+                        duration: duration,
+                        switchInCurve: ModernTheme.ease,
+                        layoutBuilder: (shown, previous) => Stack(
+                          alignment: AlignmentDirectional.centerStart,
+                          children: [...previous, ?shown],
+                        ),
+                        child: AnimatedDefaultTextStyle(
+                          key: ValueKey(currentPage),
+                          duration: duration,
+                          curve: ModernTheme.ease,
+                          style: Theme.of(context).textTheme.titleLarge!
+                              .copyWith(fontSize: compact ? 20 : 26),
+                          child: title,
+                        ),
+                      ),
+                    )
+                  : title,
             ),
-            ...widget.paneActions,
+            if (!modern)
+              ...widget.paneActions
+            else
+              for (final action in widget.paneActions)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(start: 4),
+                  child: IconButtonTheme(
+                    data: IconButtonThemeData(
+                      style:
+                          (Theme.of(context).iconButtonTheme.style ??
+                                  const ButtonStyle())
+                              .copyWith(
+                                backgroundColor: WidgetStatePropertyAll(
+                                  colors.surfaceContainerLow,
+                                ),
+                                foregroundColor: WidgetStatePropertyAll(
+                                  colors.onSurface,
+                                ),
+                                shape: const WidgetStatePropertyAll(
+                                  CircleBorder(),
+                                ),
+                                elevation: WidgetStatePropertyAll(
+                                  AnimationPolicy.disabledOf(context) ? 0 : 2,
+                                ),
+                                shadowColor: WidgetStatePropertyAll(
+                                  colors.shadow.withValues(alpha: .22),
+                                ),
+                              ),
+                    ),
+                    child: action,
+                  ),
+                ),
           ],
         ),
       ),
     );
   }
 
-  Widget buildBottom() {
+  Widget _buildBottomEntry(int index) {
+    return SizedBox(
+      height: _kBottomBarHeight,
+      child: _SingleBottomNaviWidget(
+        enabled: currentPage == _pageIdAt(index),
+        entry: widget.paneItems[index],
+        onTap: () => updatePage(_pageIdAt(index)),
+        key: ValueKey(_pageIdAt(index)),
+      ),
+    );
+  }
+
+  Widget buildBottom(BuildContext context) {
+    final footerIndices = _footerIndices;
+    final mainIndices = _mainIndices;
+    if (context.modernTheme != null) {
+      Widget dock(List<int> indices) => ModernNavigationBar(
+        items: [for (final i in indices) widget.paneItems[i]],
+        selectedIndex: indices.indexWhere((i) => _pageIdAt(i) == currentPage),
+        onSelected: (index) => updatePage(_pageIdAt(indices[index])),
+      );
+      return SizedBox(
+        height: _bottomNavigationHeight,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (footerIndices.isNotEmpty)
+                SizedBox(
+                  width: 56,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final index in footerIndices)
+                        SizedBox(height: 52, child: dock([index])),
+                    ],
+                  ),
+                ),
+              if (mainIndices.isNotEmpty)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: EdgeInsets.only(
+                        left: footerIndices.isEmpty ? 0 : 8,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: math.max(112, mainIndices.length * 112.0),
+                        ),
+                        child: SizedBox(height: 64, child: dock(mainIndices)),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
     return Material(
       textStyle: Theme.of(context).textTheme.labelSmall,
       elevation: 0,
       child: Container(
-        height: _kBottomBarHeight,
-        decoration: BoxDecoration(
+        height: _bottomNavigationHeight,
+        foregroundDecoration: BoxDecoration(
           border: Border(
             top: BorderSide(
               color: Theme.of(context).colorScheme.outlineVariant,
@@ -310,18 +535,30 @@ class NaviPaneState extends State<NaviPane>
           ),
         ),
         child: Row(
-          children: List<Widget>.generate(widget.paneItems.length, (index) {
-            return Expanded(
-              child: _SingleBottomNaviWidget(
-                enabled: currentPage == index,
-                entry: widget.paneItems[index],
-                onTap: () {
-                  updatePage(index);
-                },
-                key: ValueKey(index),
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (footerIndices.isNotEmpty)
+              SizedBox(
+                width: _kFoldedSideBarWidth,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final index in footerIndices) _buildBottomEntry(index),
+                  ],
+                ),
               ),
-            );
-          }),
+            Expanded(
+              child: SizedBox(
+                height: _kBottomBarHeight,
+                child: Row(
+                  children: [
+                    for (final index in mainIndices)
+                      Expanded(child: _buildBottomEntry(index)),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -335,9 +572,15 @@ class NaviPaneState extends State<NaviPane>
       mq.padding.top,
       math.max(mq.viewPadding.top, mq.viewInsets.top),
     );
-    final bottomPadding = math.max(mq.viewPadding.bottom, mq.viewInsets.bottom);
+    final bottomPadding = math.max(
+      mq.padding.bottom,
+      math.max(mq.viewPadding.bottom, mq.viewInsets.bottom),
+    );
     final dividerColor = Theme.of(context).colorScheme.outlineVariant;
     return Material(
+      color: context.modernTheme == null
+          ? null
+          : context.colorScheme.surfaceContainerLow,
       child: SizedBox(
         width:
             _kFoldedSideBarWidth +
@@ -348,26 +591,86 @@ class NaviPaneState extends State<NaviPane>
             Positioned.fill(
               top: topPadding,
               bottom: bottomPadding,
-              child: SingleChildScrollView(
-                primary: false,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 16,
-                ),
-                child: Column(
-                  children: List<Widget>.generate(
-                    widget.paneItems.length,
-                    (index) => _SideNaviWidget(
-                      enabled: currentPage == index,
-                      entry: widget.paneItems[index],
-                      showTitle: value == 3,
-                      onTap: () {
-                        updatePage(index);
-                      },
-                      key: ValueKey(index),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final main = _mainIndices;
+                  final footer = _footerIndices;
+                  Widget entries(List<int> indices) {
+                    final modern = context.modernTheme != null;
+                    final selected = indices.indexWhere(
+                      (i) => _pageIdAt(i) == currentPage,
+                    );
+                    final itemHeight = math.max(
+                      52.0,
+                      MediaQuery.textScalerOf(context).scale(16) + 24,
+                    );
+                    final tiles = Column(
+                      children: [
+                        for (final index in indices)
+                          SizedBox(
+                            height: modern ? itemHeight : null,
+                            child: _buildSideEntry(
+                              index,
+                              showTitle: modern ? value > 2.4 : value == 3,
+                            ),
+                          ),
+                      ],
+                    );
+                    return SingleChildScrollView(
+                      primary: false,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: !modern
+                          ? tiles
+                          : Stack(
+                              children: [
+                                tiles,
+                                if (selected >= 0)
+                                  AnimatedPositionedDirectional(
+                                    duration: AnimationPolicy.durationOf(
+                                      context,
+                                      ModernTheme.selection,
+                                    ),
+                                    curve: ModernTheme.settle,
+                                    start: 0,
+                                    top: (selected + 0.5) * itemHeight - 10,
+                                    child: IgnorePointer(
+                                      child: Container(
+                                        width: 3,
+                                        height: 20,
+                                        decoration: BoxDecoration(
+                                          color: context.colorScheme.primary,
+                                          borderRadius: BorderRadius.circular(
+                                            3,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                    );
+                  }
+
+                  final inset = math.min(16.0, constraints.maxHeight / 8);
+                  // 现代导航首项本身高 52，与设置栏和详情栏的标题对齐。
+                  final top = context.modernTheme == null ? inset : 0.0;
+                  final height = constraints.maxHeight - top - inset;
+                  return Padding(
+                    padding: EdgeInsets.only(top: top, bottom: inset),
+                    child: Column(
+                      children: [
+                        Expanded(child: entries(main)),
+                        if (footer.isNotEmpty)
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: main.isEmpty ? height : height * 0.7,
+                            ),
+                            child: entries(footer),
+                          ),
+                      ],
                     ),
-                  ),
-                ),
+                  );
+                },
               ),
             ),
             Positioned(
@@ -384,6 +687,17 @@ class NaviPaneState extends State<NaviPane>
       ),
     );
   }
+
+  Widget _buildSideEntry(int index, {required bool showTitle}) {
+    return _SideNaviWidget(
+      enabled: currentPage == _pageIdAt(index),
+      entry: widget.paneItems[index],
+      showTitle: showTitle,
+      labelOpacity: ((controller.value - 2.4) / 0.6).clamp(0.0, 1.0),
+      onTap: () => updatePage(_pageIdAt(index)),
+      key: ValueKey(_pageIdAt(index)),
+    );
+  }
 }
 
 class _SideNaviWidget extends StatelessWidget {
@@ -392,6 +706,7 @@ class _SideNaviWidget extends StatelessWidget {
     required this.entry,
     required this.onTap,
     required this.showTitle,
+    required this.labelOpacity,
     super.key,
   });
 
@@ -402,21 +717,37 @@ class _SideNaviWidget extends StatelessWidget {
   final VoidCallback onTap;
 
   final bool showTitle;
+  final double labelOpacity;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final icon = Icon(enabled ? entry.activeIcon : entry.icon);
+    final modern = context.modernTheme;
+    final radius = BorderRadius.circular(modern?.controlRadius ?? 12);
+    final foreground = enabled
+        ? colorScheme.primary
+        : colorScheme.onSurfaceVariant;
+    final icon = Icon(
+      enabled ? entry.activeIcon : entry.icon,
+      color: modern == null ? null : foreground,
+    );
     final item = ClickInkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: radius,
       onTap: onTap,
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
+        duration: AnimationPolicy.durationOf(
+          context,
+          const Duration(milliseconds: 180),
+        ),
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        constraints: const BoxConstraints(minHeight: 38),
+        constraints: BoxConstraints(minHeight: modern == null ? 38 : 44),
         decoration: BoxDecoration(
-          color: enabled ? colorScheme.primaryContainer : null,
-          borderRadius: BorderRadius.circular(12),
+          color: enabled
+              ? modern == null
+                    ? colorScheme.primaryContainer
+                    : colorScheme.primary.withValues(alpha: 0.11)
+              : null,
+          borderRadius: radius,
         ),
         child: showTitle
             ? Row(
@@ -424,10 +755,21 @@ class _SideNaviWidget extends StatelessWidget {
                   icon,
                   const SizedBox(width: 12),
                   Expanded(
-                    child: Text(
-                      entry.label,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                    child: Opacity(
+                      opacity: modern == null ? 1 : labelOpacity,
+                      child: Text(
+                        entry.label,
+                        style: modern == null
+                            ? null
+                            : TextStyle(
+                                color: foreground,
+                                fontWeight: enabled
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                        maxLines: modern == null ? 2 : 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ],
@@ -449,6 +791,155 @@ class _SideNaviWidget extends StatelessWidget {
                 ),
               ))
         .paddingVertical(4);
+  }
+}
+
+/// 主导航和外观预览共用同一条指示器，索引只表示当前可见项的顺序。
+class ModernNavigationBar extends StatelessWidget {
+  const ModernNavigationBar({
+    super.key,
+    required this.items,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
+
+  final List<PaneItemEntry> items;
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colorScheme;
+    final duration = AnimationPolicy.durationOf(context, ModernTheme.selection);
+    return Material(
+      shape: const StadiumBorder(),
+      color: colors.surfaceContainerLow,
+      surfaceTintColor: Colors.transparent,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 5,
+      shadowColor: colors.shadow.withValues(alpha: 0.24),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final width = box.maxWidth / items.length;
+            final labels =
+                width >= 58 &&
+                box.maxHeight >= 51 &&
+                MediaQuery.textScalerOf(context).scale(11) <= 14;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                if (selectedIndex >= 0)
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(end: selectedIndex.toDouble()),
+                      duration: duration,
+                      curve: ModernTheme.settle,
+                      builder: (context, position, child) {
+                        // 位移与伸展共用一条时间线，连点时从当前位置继续。
+                        final index = position.clamp(0.0, items.length - 1.0);
+                        final distance = (index - selectedIndex).abs().clamp(
+                          0.0,
+                          1.0,
+                        );
+                        final stretch = math.sin(math.pi * distance);
+                        final direction =
+                            Directionality.of(context) == TextDirection.ltr
+                            ? 1
+                            : -1;
+                        return FractionalTranslation(
+                          translation: Offset(direction * index, 0),
+                          child: Transform.scale(
+                            scaleX: 1 + 0.11 * stretch,
+                            scaleY: 1 - 0.04 * stretch,
+                            child: child,
+                          ),
+                        );
+                      },
+                      child: Container(
+                        width: width,
+                        height: box.maxHeight,
+                        decoration: ShapeDecoration(
+                          color: colors.primaryContainer,
+                          shape: const StadiumBorder(),
+                        ),
+                      ),
+                    ),
+                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < items.length; i++)
+                      Expanded(child: _item(context, i, labels)),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _item(BuildContext context, int index, bool labels) {
+    final item = items[index];
+    final selected = selectedIndex == index;
+    final colors = context.colorScheme;
+    final color = selected
+        ? colors.onPrimaryContainer
+        : colors.onSurfaceVariant;
+    return Semantics(
+      label: item.label,
+      button: true,
+      selected: selected,
+      onTap: () => onSelected(index),
+      excludeSemantics: true,
+      child: Tooltip(
+        message: item.label,
+        child: ModernPress(
+          child: ClickInkWell(
+            customBorder: const StadiumBorder(),
+            onTap: () => onSelected(index),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                AnimatedScale(
+                  scale: selected ? 1.06 : 1,
+                  curve: ModernTheme.ease,
+                  duration: AnimationPolicy.durationOf(
+                    context,
+                    ModernTheme.feedback,
+                  ),
+                  child: Icon(
+                    selected ? item.activeIcon : item.icon,
+                    color: color,
+                    size: 23,
+                  ),
+                ),
+                if (labels)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 2, 4, 0),
+                    child: Text(
+                      item.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: color,
+                        height: 1.15,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -487,7 +978,9 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
   void didUpdateWidget(covariant _SingleBottomNaviWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.enabled != widget.enabled) {
-      if (widget.enabled) {
+      if (AnimationPolicy.disabledOf(context)) {
+        controller.value = widget.enabled ? 1 : 0;
+      } else if (widget.enabled) {
         controller.forward(from: 0);
       } else {
         controller.reverse(from: 1);
@@ -503,6 +996,14 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
       vsync: this,
       duration: fastAnimationDuration,
     );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (AnimationPolicy.disabledOf(context)) {
+      controller.value = widget.enabled ? 1 : 0;
+    }
   }
 
   @override
@@ -533,13 +1034,15 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
   Widget buildContent() {
     final value = controller.value;
     final colorScheme = Theme.of(context).colorScheme;
+    const height = 28.0;
+    final selectedColor = colorScheme.secondaryContainer;
     final icon = Icon(
       widget.enabled ? widget.entry.activeIcon : widget.entry.icon,
     );
     return Center(
       child: Container(
         width: 64,
-        height: 28,
+        height: height,
         decoration: BoxDecoration(
           borderRadius: const BorderRadius.all(Radius.circular(32)),
           color: isHovering ? colorScheme.surfaceContainer : Colors.transparent,
@@ -547,12 +1050,10 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
         child: Center(
           child: Container(
             width: 32 + value * 32,
-            height: 28,
+            height: height,
             decoration: BoxDecoration(
               borderRadius: const BorderRadius.all(Radius.circular(32)),
-              color: value != 0
-                  ? colorScheme.secondaryContainer
-                  : Colors.transparent,
+              color: value != 0 ? selectedColor : Colors.transparent,
             ),
             child: Center(child: icon),
           ),
@@ -726,6 +1227,32 @@ class _NaviMainView extends StatefulWidget {
 
 class _NaviMainViewState extends State<_NaviMainView> {
   NaviPaneState get state => widget.state;
+  final _compactHeaders = ValueNotifier<Set<int>>({});
+
+  @override
+  void dispose() {
+    _compactHeaders.dispose();
+    super.dispose();
+  }
+
+  bool _trackScroll(ScrollUpdateNotification notice) {
+    if (notice.depth != 0 ||
+        notice.metrics.axis != Axis.vertical ||
+        !state.widget.showTopBar ||
+        context.modernTheme == null) {
+      return false;
+    }
+    final page = state.currentPage;
+    final compact = _compactHeaders.value.contains(page);
+    // 收起和展开使用两个阈值，避免内容区高度变化导致标题反复跳动。
+    final offset = notice.metrics.extentBefore;
+    if (!compact && offset > 48) {
+      _compactHeaders.value = {..._compactHeaders.value, page};
+    } else if (compact && offset < 8) {
+      _compactHeaders.value = {..._compactHeaders.value}..remove(page);
+    }
+    return false;
+  }
 
   @override
   void initState() {
@@ -737,23 +1264,110 @@ class _NaviMainViewState extends State<_NaviMainView> {
 
   @override
   Widget build(BuildContext context) {
-    var shouldShowBottomBar = state.controller.value < 2;
-    return Column(
-      children: [
-        state.buildTop().paddingTop(context.padding.top),
-        Expanded(
-          child: MediaQuery.removePadding(
-            context: context,
-            removeTop: true,
-            child: AnimatedSwitcher(
-              duration: fastAnimationDuration,
-              child: state.buildMainViewContent(),
+    final modern = context.modernTheme != null;
+    final padding = context.padding;
+    final showTop = state.widget.showTopBar;
+    final surface = context.colorScheme.surface;
+    final header = ValueListenableBuilder(
+      valueListenable: _compactHeaders,
+      builder: (context, compact, _) =>
+          state.buildTop(context, compact: compact.contains(state.currentPage)),
+    );
+    return AnimatedBuilder(
+      animation: state.controller,
+      child: MediaQuery.removePadding(
+        context: context,
+        removeTop: true,
+        child: NotificationListener<ScrollUpdateNotification>(
+          onNotification: _trackScroll,
+          child: AnimatedSwitcher(
+            duration: AnimationPolicy.durationOf(
+              context,
+              fastAnimationDuration,
             ),
+            child: state.buildMainViewContent(),
           ),
         ),
-        if (shouldShowBottomBar)
-          state.buildBottom().paddingBottom(context.padding.bottom),
-      ],
+      ),
+      builder: (context, content) {
+        final showBottom = state.controller.value < 2;
+        final dock = showBottom ? state._bottomNavigationHeight : 0.0;
+        final top =
+            padding.top +
+            (modern
+                ? NaviPaneState._modernTopHeight
+                : NaviPaneState._kTopBarHeight);
+        final bottom = dock + padding.bottom;
+        // 布局层级在切换主题和跨过分栏断点时保持不变，避免重建页面导航器。
+        return Stack(
+          children: [
+            Positioned.fill(
+              top: !showTop
+                  ? padding.top
+                  : modern
+                  ? 0
+                  : top,
+              bottom: modern || !showBottom ? 0 : bottom,
+              child: NavigationInsets(
+                insets: modern
+                    ? EdgeInsets.only(top: showTop ? top : 0, bottom: dock)
+                    : EdgeInsets.zero,
+                child: content!,
+              ),
+            ),
+            if (showTop && modern)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: top + 18,
+                child: _EdgeFade(surface: surface, top: true),
+              ),
+            if (showTop)
+              Positioned(top: padding.top, left: 0, right: 0, child: header),
+            if (showBottom && modern)
+              Positioned(
+                bottom: 0,
+                left: 0,
+                right: 0,
+                height: bottom + 14,
+                child: _EdgeFade(surface: surface, top: false),
+              ),
+            if (showBottom)
+              Positioned(
+                bottom: padding.bottom,
+                left: 0,
+                right: 0,
+                child: state.buildBottom(context),
+              ),
+          ],
+        );
+      },
     );
   }
+}
+
+class _EdgeFade extends StatelessWidget {
+  const _EdgeFade({required this.surface, required this.top});
+
+  final Color surface;
+  final bool top;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: top ? Alignment.topCenter : Alignment.bottomCenter,
+          end: top ? Alignment.bottomCenter : Alignment.topCenter,
+          colors: [
+            surface.withValues(alpha: top ? .99 : .68),
+            surface.withValues(alpha: top ? .88 : .28),
+            surface.withValues(alpha: 0),
+          ],
+          stops: [0, top ? .58 : .46, 1],
+        ),
+      ),
+    ),
+  );
 }

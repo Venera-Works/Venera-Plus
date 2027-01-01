@@ -4,11 +4,13 @@ import 'dart:io' show File, HttpDate;
 import 'package:dio/dio.dart';
 import 'package:venera_plus/network/webdav.dart';
 import 'package:webdav_client/webdav_client.dart' hide File;
+import 'package:xml/xml.dart';
 
 import 'models.dart';
 import 'remote_file_store.dart';
 
-class WebDavFileStore implements ConditionalRemoteFileStore {
+class WebDavFileStore
+    implements ConditionalRemoteFileStore, OrganizationRemoteFileStore {
   WebDavFileStore(
     this.account, {
     Client? client,
@@ -332,6 +334,103 @@ class WebDavFileStore implements ConditionalRemoteFileStore {
   @override
   Future<void> mkdir(String path) =>
       _run((token) => _webdav.mkdirAll(normalizeRemoteDirectory(path), token));
+
+  @override
+  Future<OrganizationCapabilities> organizationCapabilities() async =>
+      (create: true, move: true);
+
+  @override
+  Future<void> moveForOrganization(RemoteEntry source, String destination) =>
+      _organize(destination, source: source);
+
+  @override
+  Future<void> createOrganizationText(String path, String content) =>
+      _organize(path, content: content);
+
+  Future<void> _organize(
+    String destination, {
+    RemoteEntry? source,
+    String? content,
+  }) => _run((token) async {
+    if (!validOrganizationPath(destination) ||
+        (source != null &&
+            (!canMoveForOrganization(source) || source.path == destination))) {
+      throw organizationUnsupported;
+    }
+    String encodePath(String path) =>
+        path.split('/').map(Uri.encodeComponent).join('/');
+    // readProps 会给文件路径补上 '/' 并列出子级。整理只探测文件本身。
+    Future<Response<String>> probe(String path) => _webdav.c.req<String>(
+      _webdav,
+      'PROPFIND',
+      path,
+      cancelToken: token,
+      data:
+          '<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/><d:resourcetype/></d:prop></d:propfind>',
+      optionsHandler: (options) {
+        options.responseType = ResponseType.plain;
+        options.followRedirects = false;
+        options.validateStatus = (code) =>
+            code == 207 || code == 401 || code == 404;
+        options.headers = {
+          'Depth': '0',
+          'Content-Type': 'application/xml; charset=utf-8',
+        };
+      },
+    );
+    final target = encodePath(destination);
+    if ((await probe(target)).statusCode != 404) {
+      throw const RemoteStorageException('目标文件已存在', code: 'conflict');
+    }
+    final requestPath = source == null ? target : encodePath(source.path);
+    if (source != null) {
+      final current = await probe(requestPath);
+      final document = current.statusCode == 207 && current.data != null
+          ? XmlDocument.parse(current.data!)
+          : null;
+      final tags = document?.findAllElements('getetag', namespace: 'DAV:');
+      if (document == null ||
+          tags == null ||
+          tags.length != 1 ||
+          tags.single.innerText != source.eTag ||
+          document
+              .findAllElements('collection', namespace: 'DAV:')
+              .isNotEmpty) {
+        throw const RemoteStorageException('源文件已变化', code: 'source_changed');
+      }
+    }
+    final response = await _webdav.c.req<Object?>(
+      _webdav,
+      source == null ? 'PUT' : 'MOVE',
+      requestPath,
+      cancelToken: token,
+      data: content == null ? null : utf8.encode(content),
+      optionsHandler: (options) {
+        options.followRedirects = false;
+        // SDK 还会手动跟随 301/302，整理写入不能转发到其他路径。
+        options.validateStatus = (code) =>
+            code != null && (code < 300 || code >= 400);
+        options.headers = source == null
+            ? {
+                'If-None-Match': '*',
+                'Content-Type': 'application/json; charset=utf-8',
+              }
+            : {
+                'Destination': _endpoint.fileUrl(destination),
+                'Overwrite': 'F',
+                'If-Match': source.eTag!,
+              };
+      },
+    );
+    // 207 可能包含逐项失败，204 代表已有目标被替换，不能记为新建成功。
+    if (response.statusCode != 201) {
+      throw RemoteStorageException(
+        'WebDAV 未确认安全整理成功',
+        code: '${response.statusCode}',
+        retryAfter: _header(response.headers.map, 'retry-after'),
+      );
+    }
+  });
   @override
   Future<void> delete(String path) =>
       _run((token) => _webdav.remove(path, token));

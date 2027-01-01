@@ -224,9 +224,17 @@ void main() {
           manager.clearUnfavoritedHistory();
           manager.notifyChanges();
           ImageFavoriteManager().notifyChanges();
+          appdata.settings['moveFavoriteAfterRead'] = 'start';
+          LocalFavoritesManager().onRead('missing', ComicType.local);
+          ComicSourceManager().updateAvailableUpdates({'sample': '2.0'});
+          ComicSourceManager().clearSourceUpdate('sample');
+          await ComicSourceManager().refreshRuntimeSources();
           await manager.waitForAsyncWrites();
 
           expect(sync.hasPendingChanges, isFalse);
+          manager.addHistory(_history());
+          await manager.waitForAsyncWrites();
+          expect(sync.hasPendingChanges, isTrue);
         },
       );
     },

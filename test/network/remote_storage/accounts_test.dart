@@ -36,6 +36,89 @@ void main() {
     await dataDir.delete(recursive: true);
   });
 
+  const webdav = StorageAccount(
+    id: 'shared-webdav',
+    backend: StorageBackend.webdav,
+    driver: 'webdav',
+    name: 'Shared WebDAV',
+    authorization: {
+      'url': 'https://example.com/dav',
+      'user': 'user',
+      'password': 'password',
+    },
+  );
+
+  test('仅账号和漫画库的真实编辑标记设置待传，刷新状态和重复保存不触发', () async {
+    final events = <Set<String>>[];
+    appdata.registerSyncDataRequestHandler(({Set<String>? domains}) {
+      events.add(domains!);
+    });
+    addTearDown(() => appdata.registerSyncDataRequestHandler(null));
+    events.clear();
+    final saved = await storage.save(webdav);
+    expect(events.single, {'setting'});
+    events.clear();
+    await storage.save(saved);
+    await storage.updateStatus(
+      saved.copyWith(
+        status: StorageAuthorizationStatus.unknown,
+        statusMessage: 'testing',
+      ),
+    );
+    expect(events, isEmpty);
+    final library = await storage.saveLibrary(
+      const RemoteLibrary(
+        id: 'lib',
+        sourceKey: 'src',
+        accountId: 'shared-webdav',
+        directories: ['/Books/'],
+        name: 'Books',
+      ),
+    );
+    expect(events.single, {'setting'});
+    events.clear();
+    await storage.saveLibrary(library);
+    expect(events, isEmpty);
+    await storage.removeLibrary(library.id);
+    await storage.removeLibrary(library.id);
+    expect(events.single, {'setting'});
+    events.clear();
+    await storage.remove(saved.id);
+    expect(events.single, {'setting'});
+    expect(storage.accounts, isEmpty);
+    expect(storage.libraries, isEmpty);
+
+    events.clear();
+    appdata.implicitData[appdataSyncExcludedDomainsKey] = ['setting'];
+    await storage.save(webdav);
+    await storage.saveLibrary(library);
+    await storage.removeLibrary(library.id);
+    await storage.remove(webdav.id);
+    expect(events, isEmpty);
+  });
+
+  test('跨端合并不把同名异端点的 WebDAV 目录绑定到正在使用的同步账号', () async {
+    appdata.settings[remoteStorageAccountsSetting] = [webdav.toJson()];
+    final location = const RemoteLocation(
+      accountId: 'shared-webdav',
+      directory: '/Sync/',
+    ).toJson();
+    appdata.settings['syncRemoteLocation'] = location;
+    final other = webdav.copyWith(
+      id: 'remote',
+      authorization: {...webdav.authorization, 'url': 'https://other.test/dav'},
+    );
+    final aliases = <String, String>{};
+    await storage.mergeImportedSettings(
+      [other.toJson()],
+      idAliases: aliases,
+      preserveSyncAccountId: true,
+    );
+    expect(aliases[other.id], isNot(webdav.id));
+    expect(storage.account(webdav.id)!.authorization, webdav.authorization);
+    expect(appdata.settings['syncRemoteLocation'], location);
+  });
+
   for (final rename in [false, true]) {
     test('账号导入落盘失败撤销退役，仅允许新建连接，改 ID=$rename', () async {
       final local = _account.copyWith(id: 'z');
@@ -1326,6 +1409,72 @@ void main() {
     expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
   });
 
+  test('115 重启时区分旧内核未确认刷新和可重试的服务故障', () async {
+    const local = StorageAccount(
+      id: 'drive',
+      name: '115',
+      backend: StorageBackend.openlist,
+      driver: '115 Open',
+      authorization: {
+        'access_token': 'expired',
+        'refresh_token': 'single-use',
+        'auth_version': 'v1',
+      },
+    );
+    const unavailable = 'The storage authorization service is unavailable.';
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..driver = local.driver
+      ..revision = 1
+      ..values[local.id] = local.authorization
+      ..statuses[local.id] = 'mount failed'
+      ..refreshFields = {
+        'auth_state': 'unknown',
+        'refresh_error_code': 'auth_service_error',
+      };
+    appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    expect(storage.accounts.single.authUnconfirmed, isFalse);
+    expect(storage.accounts.single.statusMessage, unavailable);
+
+    rpc.unconfirmed = true;
+    rpc.exchange = 'attempt';
+    await storage.beforeExportSettings();
+    final observed = storage.accounts.single;
+    expect(observed.authUnconfirmed, isTrue);
+    storage.dispose();
+    // 模拟旧版把暂时不可用的提示和本机未确认记录一起保存。
+    appdata.settings[remoteStorageAccountsSetting] = [
+      observed.copyWith(statusMessage: unavailable).toJson(),
+    ];
+    storage = RemoteStorageAccounts();
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    final restored = storage.accounts.single;
+    expect(restored.authUnconfirmed, isTrue);
+    expect(restored.authExchangeId, 'attempt');
+    expect(restored.authorization, local.authorization);
+    expect(
+      restored.statusMessage,
+      'Storage authorization refresh could not be confirmed.',
+    );
+    final store = storage.storeFor(local.id);
+    addTearDown(() => storage.release(store));
+    await expectLater(
+      store.list('/'),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (e) => e.code,
+          'code',
+          'auth_refresh_uncertain',
+        ),
+      ),
+    );
+    expect(rpc.calls.map((call) => call.$1), isNot(contains('list')));
+    expect(rpc.calls.map((call) => call.$1), isNot(contains('saveAccount')));
+  });
+
   test('115 旧别名在途兑换只更换刷新令牌，排空后再迁移并拒绝旧 store', () async {
     const old = StorageAccount(
       id: 'z',
@@ -1373,11 +1522,12 @@ void main() {
     final next = storage.storeFor('a');
     addTearDown(() => storage.release(next));
     await next.list('/');
-    expect(storage.accounts.single.authorization, child);
-    expect(rpc.values, {'a': child});
+    final migrated = {...child, 'limit_rate': 2.0};
+    expect(storage.accounts.single.authorization, migrated);
+    expect(rpc.values, {'a': migrated});
     expect(
       rpc.calls.where((c) => c.$1 == 'saveAccount').single.$2['addition'],
-      child,
+      migrated,
     );
     expect(
       rpc.calls.map((c) => c.$1),
@@ -1710,6 +1860,94 @@ void main() {
     });
   }
 
+  test('115 新账号使用每秒两次的驱动限速，扫描与前台共享并发及冷却', () async {
+    final rpc = _MergeRpc()..protocol = true;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    final saved = await storage.save(
+      const StorageAccount(
+        id: '',
+        backend: StorageBackend.openlist,
+        driver: '115 Open',
+        name: '115',
+        authorization: {'access_token': 'access', 'refresh_token': 'refresh'},
+      ),
+    );
+    expect(rpc.values[saved.id]!['limit_rate'], 2);
+    expect(saved.authorization['limit_rate'], 2);
+    final scheduler = storage.readSchedulerFor(saved);
+    expect(scheduler.maxConcurrent, 3);
+    expect(scheduler.minInterval, const Duration(milliseconds: 250));
+    expect(scheduler.backgroundMinInterval, const Duration(milliseconds: 500));
+    await scheduler.defer(retryAfter: '120');
+    final store = storage.storeFor(saved.id);
+    addTearDown(() => storage.release(store));
+    await expectLater(
+      store.list('/'),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (error) => error.isRateLimited,
+          '共享冷却',
+          isTrue,
+        ),
+      ),
+    );
+    expect(rpc.calls.where((c) => c.$1 == 'list'), isEmpty);
+  });
+
+  test('115 旧默认限速按原版本迁移一次，重启不重复注册或轮换授权', () async {
+    const old = StorageAccount(
+      id: 'drive',
+      backend: StorageBackend.openlist,
+      driver: '115 Open',
+      name: '115',
+      authorization: {
+        'access_token': 'access',
+        'refresh_token': 'refresh',
+        'auth_version': 'version-1',
+        'auth_parents': ['version-0'],
+        'token_updated_at': 80,
+        'limit_rate': 1,
+      },
+    );
+    final mounted = {
+      ...old.authorization,
+      'page_size': 300,
+      'root_folder_id': '123',
+    };
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..revision = 7
+      ..values[old.id] = mounted;
+    appdata.settings[remoteStorageAccountsSetting] = [old.toJson()];
+    var rotations = 0;
+    storage.onAuthorizationChanged = () => rotations++;
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
+    final store = storage.storeFor(old.id);
+    await Future.wait([store.list('/'), store.list('/books/')]);
+    storage.release(store);
+    final expected = {...old.authorization, 'limit_rate': 2.0};
+    final request = rpc.calls.singleWhere((c) => c.$1 == 'saveAccount').$2;
+    expect(request['expected_auth_revision'], 7);
+    expect(request['addition'], {...mounted, 'limit_rate': 2.0});
+    expect(storage.accounts.single.authorization, expected);
+    expect(rotations, 0);
+    expect(appdata.settings[appdataPendingOpenListAccountsKey], isNull);
+
+    await appdata.loadDataForTesting(dataDir.path);
+    storage.dispose();
+    storage = RemoteStorageAccounts()
+      ..configureOpenList(rpc, dataDir: dataDir.path)
+      ..onAuthorizationChanged = () => rotations++;
+    final reopened = storage.storeFor(old.id);
+    addTearDown(() => storage.release(reopened));
+    await reopened.list('/');
+    expect(storage.accounts.single.authorization, expected);
+    expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), hasLength(1));
+    expect(rotations, 0);
+  });
+
   test('115 新建漫画库默认手动更新，保留已有库明确开启的设置', () {
     const account115 = StorageAccount(
       id: 'account',
@@ -1794,6 +2032,109 @@ void main() {
     expect(refreshed.every((entry) => !entry.isDirectory), isTrue);
     final afterRefresh = await store.list('/Comics/');
     expect(afterRefresh.map((entry) => entry.name), ['已有.cbz', '新增.cbz']);
+  });
+
+  test('异常记录不影响其他漫画库显示，编辑和删除同 ID 的有效库时保留原始异常记录', () async {
+    const book = RemoteLibrary(
+      id: 'one',
+      sourceKey: 'source',
+      accountId: 'missing',
+      directories: ['/Comics/'],
+      name: 'Books',
+    );
+    final other = {
+      ...book.toJson(),
+      'id': 'two',
+      'sourceKey': 'second',
+      'futureField': true,
+    };
+    final residual = <Object?>[
+      null,
+      'unknown',
+      {'id': 'one', 'directories': 42},
+      {
+        'id': 'one',
+        'directories': ['../bad'],
+      },
+      {'id': 'one', 'accountId': 'legacy-test'},
+      {
+        'id': 'one',
+        'sourceKey': ' ',
+        'accountId': 'a',
+        'directories': ['/'],
+      },
+    ];
+    appdata.settings[remoteLibrariesSetting] = [
+      ...residual,
+      book.toJson(),
+      other,
+    ];
+    expect(RemoteComicLibraryRegistry.read().map((x) => x.id), ['one', 'two']);
+    expect(storage.libraries.any((x) => x.accountId == 'legacy-test'), isTrue);
+    final renamed = book.copyWith(name: 'Renamed');
+    await storage.saveLibrary(renamed);
+    expect(appdata.settings[remoteLibrariesSetting], [
+      ...residual,
+      renamed.toJson(),
+      other,
+    ]);
+    await RemoteComicLibraryRegistry.remove(book.id);
+    expect(appdata.settings[remoteLibrariesSetting], [...residual, other]);
+    await RemoteComicLibraryRegistry.save(book);
+    await storage.removeLibrary('two');
+    final saved = jsonDecode(
+      await File('${dataDir.path}/appdata.json').readAsString(),
+    );
+    expect(saved['settings'][remoteLibrariesSetting], [
+      ...residual,
+      book.toJson(),
+    ]);
+  });
+
+  test('空白或非字符串路径不会挂载整个网盘，显式根路径仍然有效', () async {
+    const root = RemoteLibrary(
+      id: 'root',
+      sourceKey: 'remote',
+      accountId: 'account',
+      directories: ['/'],
+      name: 'Root',
+    );
+    final invalid = [
+      for (final paths in [
+        [' '],
+        ['', '/Books/'],
+        ['/Books/', 17],
+      ])
+        {...root.toJson(), 'directories': paths},
+    ];
+    appdata.settings[remoteLibrariesSetting] = invalid;
+    expect(storage.mountableLibraries, isEmpty);
+    expect(RemoteComicLibraryRegistry.read(), isEmpty);
+    await storage.saveLibrary(root);
+    expect(storage.mountableLibraries.single.directories, ['/']);
+    expect(RemoteComicLibraryRegistry.read().single.directories, ['/']);
+    await storage.removeLibrary(root.id);
+    expect(appdata.settings[remoteLibrariesSetting], invalid);
+  });
+
+  test('编辑时拒绝覆盖无法识别的漫画库配置容器', () async {
+    const value = {'newSchema': true};
+    appdata.settings[remoteLibrariesSetting] = value;
+    expect(RemoteComicLibraryRegistry.read(), isEmpty);
+    await expectLater(storage.removeLibrary('one'), throwsFormatException);
+    await expectLater(
+      storage.saveLibrary(
+        const RemoteLibrary(
+          id: 'one',
+          sourceKey: 'one',
+          accountId: 'drive',
+          directories: ['/books/'],
+          name: '图书',
+        ),
+      ),
+      throwsFormatException,
+    );
+    expect(appdata.settings[remoteLibrariesSetting], value);
   });
 
   test('saves the first library when no library setting exists', () async {

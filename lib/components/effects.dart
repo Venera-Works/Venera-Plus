@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 
 class BlurEffect extends StatelessWidget {
   final Widget child;
@@ -26,14 +27,16 @@ class BlurEffect extends StatelessWidget {
     }
     return ClipRRect(
       borderRadius: borderRadius ?? BorderRadius.zero,
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(
-          sigmaX: blur,
-          sigmaY: blur,
-          tileMode: ui.TileMode.mirror,
-        ),
-        child: child,
-      ),
+      child: AnimationPolicy.disabledOf(context)
+          ? child
+          : BackdropFilter(
+              filter: ui.ImageFilter.blur(
+                sigmaX: blur,
+                sigmaY: blur,
+                tileMode: ui.TileMode.mirror,
+              ),
+              child: child,
+            ),
     );
   }
 }

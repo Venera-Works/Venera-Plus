@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
     show AnyhowException;
 import 'package:rhttp/rhttp.dart' as rhttp;
+// rhttp 只公开了静态 DNS 的工厂构造函数。
+// ignore: implementation_imports
+import 'package:rhttp/src/model/settings.dart' show StaticDnsSettings;
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/log_redaction.dart'
@@ -487,6 +490,17 @@ class AppDio with DioMixin {
   AppDio.forImages(BaseOptions options, {required String? imageSource})
     : this._(options, RHttpAdapter(imageSource: imageSource));
 
+  /// 网盘直链只使用链接自带的凭据，隔离全局 Cookie、响应缓存和日志。
+  AppDio.forRemoteStorage() {
+    const timeout = Duration(seconds: 15);
+    options = BaseOptions(
+      connectTimeout: timeout,
+      receiveTimeout: timeout,
+      sendTimeout: timeout,
+    );
+    httpClientAdapter = RHttpAdapter(reuseConnections: true);
+  }
+
   AppDio._(BaseOptions? options, RHttpAdapter adapter) {
     this.options = options ?? BaseOptions();
     httpClientAdapter = adapter;
@@ -555,7 +569,7 @@ class RHttpAdapter implements HttpClientAdapter {
   final bool reuseConnections;
   Future<rhttp.RhttpClient>? _clientInitialization;
   rhttp.RhttpClient? _client;
-  rhttp.ProxySettings? _clientProxySettings;
+  Object? _clientSettingsKey;
   bool _closed = false;
 
   Future<rhttp.ClientSettings> get settings async {
@@ -601,6 +615,8 @@ class RHttpAdapter implements HttpClientAdapter {
     _closed = true;
     _client?.dispose(cancelRunningRequests: force);
     _client = null;
+    _clientInitialization = null;
+    _clientSettingsKey = null;
   }
 
   @protected
@@ -620,28 +636,44 @@ class RHttpAdapter implements HttpClientAdapter {
     if (reuseConnections) {
       if (_closed) throw StateError('HTTP 会话已关闭');
       final proxy = configured.proxySettings;
-      final previousProxy = _clientProxySettings;
-      final sameProxy =
-          proxy == previousProxy ||
-          (proxy is rhttp.StaticProxy &&
-              previousProxy is rhttp.StaticProxy &&
-              proxy.url == previousProxy.url &&
-              proxy.condition == previousProxy.condition);
-      if (!sameProxy) {
+      final dns = configured.dnsSettings;
+      final tls = configured.tlsSettings;
+      // 与 settings 中可动态调整的选项同步，避免新请求沿用旧连接策略。
+      final key = (
+        proxy: proxy is rhttp.StaticProxy
+            ? (proxy.url, proxy.condition)
+            : proxy,
+        dns: dns is StaticDnsSettings
+            ? (jsonEncode(dns.overrides), dns.fallback)
+            : dns,
+        sni: tls?.sni,
+        verify: tls?.verifyCertificates,
+        version: configured.httpVersionPref,
+      );
+      if (key != _clientSettingsKey) {
         _client?.dispose();
         _client = null;
         _clientInitialization = null;
-        _clientProxySettings = proxy;
+        _clientSettingsKey = key;
       }
       final initialization = _clientInitialization ??= createReusableClient(
         configured,
       );
-      final client = await initialization;
+      final rhttp.RhttpClient client;
+      try {
+        client = await initialization;
+      } catch (_) {
+        if (identical(initialization, _clientInitialization)) {
+          _clientInitialization = null;
+        }
+        rethrow;
+      }
       if (_closed) {
         client.dispose(cancelRunningRequests: true);
         throw StateError('HTTP 会话已关闭');
       }
-      if (identical(initialization, _clientInitialization)) _client = client;
+      final retired = !identical(initialization, _clientInitialization);
+      if (!retired) _client = client;
       try {
         return await client.request(
           cancelToken: transfer.startNative(options),
@@ -660,8 +692,8 @@ class RHttpAdapter implements HttpClientAdapter {
           ),
         );
       } finally {
-        // 初始化期间代理变化时，迟到的旧客户端仍需释放。
-        if (!identical(initialization, _clientInitialization)) client.dispose();
+        // 初始化期间设置变化时，迟到的旧客户端仍需释放。
+        if (retired) client.dispose();
       }
     }
     return performRequest(

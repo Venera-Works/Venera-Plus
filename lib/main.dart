@@ -14,6 +14,7 @@ import 'package:venera_plus/app_runtime/app_runtime.dart';
 import 'package:venera_plus/app_shell/app_shell.dart';
 import 'package:venera_plus/features/app_update/app_update.dart';
 import 'package:venera_plus/features/reader/reader.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/routing/app_links.dart';
@@ -25,8 +26,10 @@ import 'components/message.dart';
 import 'components/window_frame.dart';
 import 'foundation/app.dart';
 import 'foundation/appdata.dart';
+import 'foundation/volume_navigation.dart';
 import 'foundation/context.dart';
 import 'foundation/js_engine.dart';
+import 'foundation/modern_theme.dart' show appInputBorder;
 import 'foundation/startup_timing.dart';
 import 'features/sync/sync.dart';
 
@@ -109,6 +112,7 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  final _volumeNavigationObserver = VolumeNavigationObserver();
   final _readerSystemBarsObserver = ReaderSystemBarsNavigatorObserver();
   AndroidDownloads? _downloads;
   WindowHotkeyController? _windowHotkey;
@@ -132,6 +136,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       final release = await _windowHotkey?.hold();
       try {
         await prepareReadingDataForExit();
+        await DataSync.instance?.waitForUploadBeforeExit();
       } finally {
         release?.call();
       }
@@ -176,6 +181,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       checkRemoteComicLibrariesForAutomaticSync();
       _scheduleStartupUpdate();
     }
+    if (state == AppLifecycleState.paused ||
+        (App.isDesktop && state == AppLifecycleState.hidden)) {
+      unawaited(_syncOnBackground());
+    }
     if (!App.isMobile || !appdata.settings['authorizationRequired']) {
       return;
     }
@@ -208,6 +217,21 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       unawaited(App.rootContext.to<void>(() => _authPage(generation)));
     }
     super.didChangeAppLifecycleState(state);
+  }
+
+  Future<void> _syncOnBackground() async {
+    final sync = DataSync.instance;
+    if (sync == null ||
+        DataSync.mode != DataSyncMode.realtime ||
+        !sync.isEnabled) {
+      return;
+    }
+    try {
+      await ReadingSessionTracker.pauseAll();
+      if (await drainSnapshotWrites()) await sync.flushRealtimeUpload();
+    } catch (error, stack) {
+      Log.error('Data Sync', '进入后台时保存阅读数据失败：$error', stack);
+    }
   }
 
   @override
@@ -333,13 +357,15 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         'sans-serif',
       ];
     }
-    final colorScheme = SeedColorScheme.fromSeeds(
+    final modern = ModernTheme.forStyle(appdata.settings['interfaceStyle']);
+    final source = SeedColorScheme.fromSeeds(
       primaryKey: primary,
       secondaryKey: secondary,
       tertiaryKey: tertiary,
       brightness: brightness,
       tones: FlexTones.vividBackground(brightness),
     );
+    final colorScheme = modern?.colorScheme(source) ?? source;
     const clickableStyle = ButtonStyle(
       mouseCursor: WidgetStateMouseCursor.clickable,
     );
@@ -351,7 +377,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             ?.copyWith(fontFamily: font, fontFamilyFallback: fallback),
       ),
     );
-    return ThemeData(
+    final theme = ThemeData(
       colorScheme: colorScheme,
       fontFamily: font,
       fontFamilyFallback: fallback,
@@ -367,21 +393,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           horizontal: 12,
           vertical: 12,
         ),
-        // A stateful default border lets fields opt out with InputBorder.none.
-        border: WidgetStateInputBorder.resolveWith((states) {
-          final focused = states.contains(WidgetState.focused);
-          final color = switch (states) {
-            _ when states.contains(WidgetState.disabled) =>
-              colorScheme.onSurface.withValues(alpha: 0.12),
-            _ when states.contains(WidgetState.error) => colorScheme.error,
-            _ when focused => colorScheme.primary,
-            _ => colorScheme.outlineVariant,
-          };
-          return OutlineInputBorder(
-            borderRadius: const BorderRadius.all(Radius.circular(10)),
-            borderSide: BorderSide(color: color, width: focused ? 2 : 1),
-          );
-        }),
+        border: appInputBorder(colorScheme),
       ),
       dialogTheme: DialogThemeData(
         backgroundColor: colorScheme.surfaceContainerHigh,
@@ -419,6 +431,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       ),
       listTileTheme: ListTileThemeData(),
     );
+    return modern?.apply(theme) ?? theme;
   }
 
   @override
@@ -442,9 +455,20 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           title: "VeneraPlus",
           home: home,
           debugShowCheckedModeBanner: false,
+          themeAnimationDuration:
+              appdata.settings.getDeviceReaderSetting('eInkRefreshEnabled') ==
+                      true ||
+                  MediaQuery.maybeDisableAnimationsOf(context) == true
+              ? Duration.zero
+              : appdata.settings['interfaceStyle'] == 'modern'
+              ? ModernTheme.selection
+              : kThemeAnimationDuration,
           theme: getTheme(primary, secondary, tertiary, Brightness.light),
           navigatorKey: App.rootNavigatorKey,
-          navigatorObservers: [_readerSystemBarsObserver],
+          navigatorObservers: [
+            _readerSystemBarsObserver,
+            _volumeNavigationObserver,
+          ],
           darkTheme: getTheme(primary, secondary, tertiary, Brightness.dark),
           themeMode: switch (appdata.settings['theme_mode']) {
             'light' => ThemeMode.light,
@@ -489,6 +513,18 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
               }
 
               widget = OverlayWidget(widget);
+              if (App.isAndroid) {
+                widget = ListenableBuilder(
+                  listenable: appdata.settings,
+                  builder: (context, child) => VolumeKeyScrollScope(
+                    enabled: appdata.settings['interfaceVolumeKeys'] == true,
+                    longPressUpBack:
+                        appdata.settings['volumeUpLongPressBack'] == true,
+                    child: child!,
+                  ),
+                  child: widget,
+                );
+              }
               if (App.isDesktop) {
                 widget = Shortcuts(
                   shortcuts: {
@@ -505,9 +541,17 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                 );
               }
               return _SystemUiProvider(
-                Material(
-                  color: App.isLinux ? Colors.transparent : null,
-                  child: widget,
+                AnimationPolicy(
+                  listenable: appdata.settings,
+                  animationsDisabled: () =>
+                      appdata.settings.getDeviceReaderSetting(
+                        'eInkRefreshEnabled',
+                      ) ==
+                      true,
+                  child: Material(
+                    color: App.isLinux ? Colors.transparent : null,
+                    child: widget,
+                  ),
                 ),
               );
             }

@@ -4,6 +4,12 @@
 
 Click **Downloading** in the top bar of **Library → Local Comics** to view, pause, or resume active download tasks. Default download preferences live under **Settings → Storage → Download**, where **Download threads** can be set between `1` and `16` (default: `5`).
 
+## Add chapters to an existing download
+
+For a chapter-based image download, choose **Download** again from the same source's comic details or reader chapter list. Saved and queued chapters cannot be selected twice. New chapters go to the end of the task without interrupting the current page. Paused tasks stay paused and the additions survive a restart.
+
+Original-file, archive and missing-page repair tasks do not support adding chapters. For older downloads, [rebuild missing chapter indexes](import_comic.en.md#restore-local-downloads) before moving your library.
+
 ## Download from cloud libraries
 
 When you tap **Download** from a cloud comic's details page or reader chapter list, you can choose between two storage modes:
@@ -11,8 +17,9 @@ When you tap **Download** from a cloud comic's details page or reader chapter li
 | Download Mode | Default State | When to Use & How It Works |
 |---|---|---|
 | **Original files** | Enabled by default (**Download as images** unchecked) | Saves original `ZIP / CBZ`, `PDF`, or image-based `EPUB` archives—or original image folders—byte-for-byte alongside any cover and metadata files. Multi-volume titles let you pick individual volumes. |
-| **Download as images** | Unchecked each time the dialog opens | Saves selected chapters as individual page images. Choose this when you only want specific chapters inside a single `ZIP / CBZ / EPUB / PDF`, or when you need per-page missing-page repair. |
+| **Download as images** | Off for new tasks. Adding chapters to an image download keeps that format. | Saves selected chapters as individual page images. Choose this when you only want specific chapters inside a single `ZIP / CBZ / EPUB / PDF`, or when you need per-page missing-page repair. |
 
+- **Reusing cached pages**. When the server provides a verifiable archive version, original-file downloads reuse complete blocks cached during online reading and fetch the missing bytes. Online reading alone does not add a book to Local Comics. Clearing the cache leaves saved originals and download checkpoints intact.
 - **Appending and batch downloads**: When downloading additional chapters/volumes for a cloud comic that already has a local copy, keep the same storage mode as the existing local copy. Batch downloads started from Favorites apply your chosen mode to every cloud title in that batch (downloading full works; canceling aborts the batch), while website extensions always download as images.
 - **Offline reading during partial downloads**: If a transfer is paused or the app restarts, already-downloaded content can be read offline from **Library → Local Comics**, and resumed anytime via **Downloading** or the comic menu's **Continue download**:
   - **Image folders**: Pages become readable as soon as each image file is saved.

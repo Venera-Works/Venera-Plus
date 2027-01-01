@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
 
 import 'effects.dart';
@@ -14,10 +16,59 @@ void showMenuX(
   bool centerHorizontally = false,
 }) {
   if (entries.isEmpty) return;
+  // 长按封面用底部操作列表，鼠标右键和带锚点的菜单仍在点击处展开。
+  if (centerHorizontally &&
+      context.modernTheme != null &&
+      context.width <= changePoint) {
+    showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      scrollControlDisabledMaxHeightRatio: 0.8,
+      sheetAnimationStyle: AnimationPolicy.reduceMotionOf(context)
+          ? AnimationStyle.noAnimation
+          : const AnimationStyle(
+              duration: ModernTheme.selection,
+              reverseDuration: ModernTheme.feedback,
+            ),
+      builder: (panel) => SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          children: [
+            for (final entry in entries)
+              ListTile(
+                textColor: AnimationPolicy.disabledOf(panel)
+                    ? null
+                    : entry.color,
+                iconColor: AnimationPolicy.disabledOf(panel)
+                    ? null
+                    : entry.color ?? panel.colorScheme.primary,
+                leading: entry.icon == null ? null : Icon(entry.icon, size: 21),
+                title: Text(entry.text),
+                onTap: () {
+                  Navigator.pop(panel);
+                  entry.onClick();
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+    return;
+  }
   final navigator = Navigator.of(context, rootNavigator: true);
   final overlay = navigator.overlay!.context.findRenderObject() as RenderBox;
   navigator.push(
-    _MenuRoute(entries, overlay.globalToLocal(location), centerHorizontally),
+    _MenuRoute(
+      entries,
+      overlay.globalToLocal(location),
+      centerHorizontally,
+      InheritedTheme.capture(from: context, to: navigator.context),
+      AnimationPolicy.maybeOf(context),
+    ),
   );
 }
 
@@ -26,7 +77,15 @@ class _MenuRoute<T> extends PopupRoute<T> {
   final Offset location;
   final bool centerHorizontally;
 
-  _MenuRoute(this.entries, this.location, this.centerHorizontally);
+  _MenuRoute(
+    this.entries,
+    this.location,
+    this.centerHorizontally,
+    this.themes,
+    this.animationPolicy,
+  );
+  final CapturedThemes themes;
+  final AnimationPolicy? animationPolicy;
 
   static const _menuPadding = 6.0;
   static const _entryPadding = 12.0;
@@ -48,7 +107,11 @@ class _MenuRoute<T> extends PopupRoute<T> {
     BuildContext context,
     Animation<double> animation,
     Animation<double> secondaryAnimation,
-  ) {
+  ) => themes.wrap(
+    Builder(builder: (context) => _buildMenu(context, animation)),
+  );
+
+  Widget _buildMenu(BuildContext context, Animation<double> animation) {
     final size = MediaQuery.sizeOf(context);
     final padding = MediaQuery.paddingOf(context);
     final safeTop = math.max(padding.top, App.isDesktop ? 36.0 : 0.0);
@@ -97,7 +160,8 @@ class _MenuRoute<T> extends PopupRoute<T> {
     final anchorLeft = centerHorizontally
         ? location.dx - menuWidth / 2
         : location.dx;
-    const borderRadius = BorderRadius.all(Radius.circular(12));
+    final modern = context.modernTheme;
+    final borderRadius = BorderRadius.circular(modern?.controlRadius ?? 12);
 
     return Stack(
       children: [
@@ -112,31 +176,39 @@ class _MenuRoute<T> extends PopupRoute<T> {
           ),
           width: menuWidth,
           child: ScaleTransition(
-            scale: animation.drive(
-              Tween(
-                begin: 0.96,
-                end: 1.0,
-              ).chain(CurveTween(curve: Curves.ease)),
-            ),
+            scale: AnimationPolicy.reduceMotionOf(context)
+                ? const AlwaysStoppedAnimation(1.0)
+                : animation.drive(
+                    Tween(
+                      begin: 0.96,
+                      end: 1.0,
+                    ).chain(CurveTween(curve: Curves.ease)),
+                  ),
             alignment: centerHorizontally
                 ? Alignment.topCenter
                 : Alignment.topLeft,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 borderRadius: borderRadius,
-                boxShadow: [
-                  BoxShadow(
-                    color: colors.shadow.withValues(alpha: 0.18),
-                    blurRadius: 14,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
+                boxShadow: AnimationPolicy.disabledOf(context)
+                    ? null
+                    : [
+                        BoxShadow(
+                          color: colors.shadow.withValues(alpha: 0.18),
+                          blurRadius: 14,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
               ),
               child: BlurEffect(
                 borderRadius: borderRadius,
-                blur: 10,
+                blur: modern == null ? 10 : 0,
                 child: Material(
-                  color: colors.surfaceContainerHigh.withValues(alpha: 0.96),
+                  color: AnimationPolicy.disabledOf(context)
+                      ? colors.surface
+                      : modern == null
+                      ? colors.surfaceContainerHigh.withValues(alpha: 0.96)
+                      : colors.surfaceContainerLow,
                   shape: RoundedRectangleBorder(
                     borderRadius: borderRadius,
                     side: BorderSide(color: colors.outlineVariant),
@@ -185,7 +257,16 @@ class _MenuRoute<T> extends PopupRoute<T> {
           child: Row(
             children: [
               if (entry.icon != null) ...[
-                Icon(entry.icon, size: 18, color: entry.color),
+                Icon(
+                  entry.icon,
+                  size: 18,
+                  color: AnimationPolicy.disabledOf(context)
+                      ? context.colorScheme.onSurface
+                      : entry.color ??
+                            (context.modernTheme == null
+                                ? null
+                                : context.colorScheme.primary),
+                ),
                 const SizedBox(width: 10),
               ] else if (hasAnyIcon)
                 const SizedBox(width: _iconWidth),
@@ -194,7 +275,11 @@ class _MenuRoute<T> extends PopupRoute<T> {
                   message: entry.text,
                   child: Text(
                     entry.text,
-                    style: textStyle.copyWith(color: entry.color),
+                    style: textStyle.copyWith(
+                      color: AnimationPolicy.disabledOf(context)
+                          ? context.colorScheme.onSurface
+                          : entry.color,
+                    ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -208,7 +293,16 @@ class _MenuRoute<T> extends PopupRoute<T> {
   }
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 200);
+  Duration get transitionDuration =>
+      animationPolicy?.animationsDisabled() == true
+      ? Duration.zero
+      : const Duration(milliseconds: 200);
+
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = transitionDuration;
+    return super.didPop(result);
+  }
 
   @override
   Widget buildTransitions(
@@ -217,6 +311,10 @@ class _MenuRoute<T> extends PopupRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (animationPolicy?.animationsDisabled() == true ||
+        MediaQuery.disableAnimationsOf(context)) {
+      return child;
+    }
     return FadeTransition(
       opacity: animation.drive(CurveTween(curve: Curves.ease)),
       child: child,

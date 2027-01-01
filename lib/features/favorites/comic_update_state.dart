@@ -507,6 +507,41 @@ class ComicUpdateState {
     };
   }
 
+  /// 仅重命名路径型章节 ID，不重新观察目录，以免已读分卷被标为更新。
+  ComicUpdateState renameChapters(Map<String, String> ids) {
+    String rename(String key) {
+      final chapter = _decodeChapterKey(key);
+      final id = ids[chapter.chapterId];
+      if (id == null) return key;
+      return chapter.isUnique
+          ? _encodeUnique(id)
+          : _encodeGrouped(chapter.groupId, id);
+    }
+
+    Map<String, int> pages(Map<String, int> entries) =>
+        entries.map((key, value) => MapEntry(rename(key), value));
+    return ComicUpdateState._(
+      knownChapterKeys: knownChapterKeys.map(rename).toSet(),
+      updatedChapterKeys: updatedChapterKeys.map(rename).toSet(),
+      acknowledgedChapterKeys: acknowledgedChapterKeys.map(rename).toSet(),
+      updateTime: updateTime,
+      updatedUpdateTime: updatedUpdateTime,
+      acknowledgedUpdateTime: acknowledgedUpdateTime,
+      maxPage: maxPage,
+      updatedMaxPage: updatedMaxPage,
+      acknowledgedMaxPage: acknowledgedMaxPage,
+      chapterPageCounts: pages(chapterPageCounts),
+      updatedChapterPages: pages(updatedChapterPages),
+      acknowledgedChapterPages: pages(acknowledgedChapterPages),
+      knownChapterGroups: knownChapterGroups.map(
+        (key, groups) => MapEntry(ids[key] ?? key, groups),
+      ),
+      legacyUnread: legacyUnread,
+      legacyAcknowledged: legacyAcknowledged,
+      hasBaseline: hasBaseline,
+    );
+  }
+
   bool get isEmpty =>
       !hasBaseline &&
       updateTime == null &&

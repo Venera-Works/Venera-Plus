@@ -122,10 +122,24 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
 
   @override
   Widget build(BuildContext context) {
+    final modern = context.modernTheme;
+    final colors = context.colorScheme;
     return Scaffold(
       appBar: Appbar(
         title: Text("Comic Archive".tl),
         actions: [
+          if (modern != null && files.isNotEmpty && !isLoading && error == null)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: context.width * 0.25),
+              child: Text(
+                '@count files'.tlParams({'count': files.length}),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
           IconButton(
             tooltip: "Refresh".tl,
             onPressed: _refreshAction,
@@ -133,74 +147,101 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
           ),
         ],
       ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
-          final compact =
-              constraints.maxHeight < 320 * scale ||
-              scale > 1.4 ||
-              error != null;
-          final actions = [
-            if (selected.isNotEmpty) ...[
-              Text(
-                'Selected @count archives'.tlParams({'count': selected.length}),
-                textAlign: TextAlign.center,
-              ),
-              buildActions(),
-            ],
-          ];
-          final header = [
-            if (files.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: TextField(
-                  key: _searchKey,
-                  controller: _search,
-                  enabled: !isWorking && !isLoading,
-                  onChanged: _filter,
-                  onSubmitted: (_) => FocusScope.of(context).unfocus(),
-                  onTapOutside: (_) => FocusScope.of(context).unfocus(),
-                  textInputAction: TextInputAction.search,
-                  decoration: InputDecoration(
-                    hintText: 'Search archive filenames'.tl,
-                    prefixIcon: const Icon(Icons.search),
-                    suffixIcon: _search.text.isEmpty
+      body: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: modern == null ? double.infinity : 760,
+          ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+              final compact =
+                  constraints.maxHeight <
+                      (modern == null ? 320 : 380) * scale ||
+                  scale > 1.4 ||
+                  error != null;
+              final actionItems = [
+                if (selected.isNotEmpty) ...[
+                  Text(
+                    'Selected @count archives'.tlParams({
+                      'count': selected.length,
+                    }),
+                    textAlign: TextAlign.center,
+                    style: modern == null
                         ? null
-                        : IconButton(
-                            tooltip: 'Clear'.tl,
-                            icon: const Icon(Icons.clear),
-                            onPressed: isWorking || isLoading
-                                ? null
-                                : () {
-                                    _search.clear();
-                                    _filter('');
-                                  },
-                          ),
+                        : Theme.of(context).textTheme.titleSmall,
                   ),
-                ),
-              ),
-            if (error != null && files.isNotEmpty)
-              MaterialBanner(
-                content: Text(error!.tl),
-                actions: [
-                  TextButton(
-                    onPressed: _refreshAction,
-                    child: Text('Refresh list'.tl),
-                  ),
+                  buildActions(),
                 ],
-              ),
-          ];
-          // 键盘或大字号压缩高度时，把搜索、操作和结果放进同一个可拖动的视口。
-          return Column(
-            children: [
-              if (!compact) ...header,
-              Expanded(
-                child: buildBody(compact ? [...header, ...actions] : const []),
-              ),
-              if (!compact) ...actions,
-            ],
-          );
-        },
+              ];
+              final actions = modern == null || actionItems.isEmpty
+                  ? actionItems
+                  : [
+                      Card(
+                        margin: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: Column(children: actionItems),
+                        ),
+                      ),
+                    ];
+              final header = [
+                if (files.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                    child: TextField(
+                      key: _searchKey,
+                      controller: _search,
+                      enabled: !isWorking && !isLoading,
+                      onChanged: _filter,
+                      onSubmitted: (_) => FocusScope.of(context).unfocus(),
+                      onTapOutside: (_) => FocusScope.of(context).unfocus(),
+                      textInputAction: TextInputAction.search,
+                      decoration: InputDecoration(
+                        hintText: 'Search archive filenames'.tl,
+                        prefixIcon: const Icon(Icons.search),
+                        suffixIcon: _search.text.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: 'Clear'.tl,
+                                icon: const Icon(Icons.clear),
+                                onPressed: isWorking || isLoading
+                                    ? null
+                                    : () {
+                                        _search.clear();
+                                        _filter('');
+                                      },
+                              ),
+                      ),
+                    ),
+                  ),
+                if (error != null && files.isNotEmpty)
+                  MaterialBanner(
+                    content: Text(error!.tl),
+                    actions: [
+                      TextButton(
+                        onPressed: _refreshAction,
+                        child: Text('Refresh list'.tl),
+                      ),
+                    ],
+                  ),
+              ];
+              // 键盘或大字号压缩高度时，把搜索、操作和结果放进同一个可拖动的视口。
+              return Column(
+                children: [
+                  if (!compact) ...header,
+                  Expanded(
+                    child: buildBody(
+                      compact ? [...header, ...actions] : const [],
+                    ),
+                  ),
+                  if (!compact) ...actions,
+                ],
+              );
+            },
+          ),
+        ),
       ),
     );
   }
@@ -210,6 +251,69 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
   Widget _emptyState() {
     if (isLoading) {
       return const ListLoadingIndicator().toCenter();
+    }
+    if (context.modernTheme != null) {
+      final colors = context.colorScheme;
+      final failed = error != null && files.isEmpty;
+      final filtered = files.isNotEmpty;
+      final config = BackupConfig.fromSettings();
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircleAvatar(
+                radius: 32,
+                backgroundColor: failed
+                    ? colors.errorContainer
+                    : colors.primaryContainer,
+                foregroundColor: failed
+                    ? colors.onErrorContainer
+                    : colors.onPrimaryContainer,
+                child: Icon(
+                  failed
+                      ? Icons.cloud_off_outlined
+                      : filtered
+                      ? Icons.search_off_rounded
+                      : Icons.inventory_2_outlined,
+                  size: 30,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                failed
+                    ? error!.tl
+                    : filtered
+                    ? 'No matching archives'.tl
+                    : 'No archive files'.tl,
+                textAlign: TextAlign.center,
+                style: failed
+                    ? Theme.of(context).textTheme.bodyLarge
+                    : Theme.of(context).textTheme.titleMedium,
+              ),
+              if (!filtered && !failed && config.isValid) ...[
+                const SizedBox(height: 6),
+                Text(
+                  config.location?.directory ?? config.remotePath,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              if (!filtered) ...[
+                const SizedBox(height: 16),
+                FilledButton.tonalIcon(
+                  onPressed: _refreshAction,
+                  icon: const Icon(Icons.refresh),
+                  label: Text(failed ? 'Retry'.tl : 'Refresh list'.tl),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
     }
     if (error != null && files.isEmpty) {
       return Column(
@@ -229,6 +333,8 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
 
   Widget buildBody(List<Widget> header) {
     final visible = _visibleFiles;
+    final modern = context.modernTheme;
+    final colors = context.colorScheme;
     return Scrollbar(
       controller: _scroll,
       interactive: true,
@@ -251,14 +357,23 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
               SliverFillRemaining(hasScrollBody: false, child: _emptyState())
             else
               SliverPadding(
-                padding: const EdgeInsetsDirectional.only(end: 12),
+                padding: modern == null
+                    ? const EdgeInsetsDirectional.only(end: 12)
+                    : EdgeInsets.fromLTRB(
+                        16,
+                        4,
+                        16,
+                        12 + context.padding.bottom,
+                      ),
                 sliver: SliverList.builder(
                   itemCount: visible.length,
                   itemBuilder: (context, index) {
                     final file = visible[index];
-                    return CheckboxListTile(
+                    final checked = selected.contains(file);
+                    final tile = CheckboxListTile(
                       key: ObjectKey(file),
-                      value: selected.contains(file),
+                      value: checked,
+                      selected: modern != null && checked,
                       onChanged: isWorking || error != null
                           ? null
                           : (value) {
@@ -274,6 +389,25 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
                       subtitle: Text(
                         '${bytesToReadableString(file.size)} · ${_formatTime(file.modified)}',
                       ),
+                    );
+                    if (modern == null) return tile;
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      clipBehavior: Clip.antiAlias,
+                      color: checked
+                          ? colors.primaryContainer
+                          : colors.surfaceContainerLow,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(
+                          modern.controlRadius,
+                        ),
+                        side: BorderSide(
+                          color: checked
+                              ? colors.primary
+                              : colors.outlineVariant.withValues(alpha: 0.6),
+                        ),
+                      ),
+                      child: tile,
                     );
                   },
                 ),
@@ -301,6 +435,11 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
               label: Text("Download and Import".tl),
             ),
             OutlinedButton.icon(
+              style: context.modernTheme == null
+                  ? null
+                  : OutlinedButton.styleFrom(
+                      foregroundColor: context.colorScheme.error,
+                    ),
               onPressed: isWorking ? null : deleteSelected,
               icon: const Icon(Icons.delete_outline),
               label: Text("Delete".tl),

@@ -1,9 +1,37 @@
+import 'package:venera_plus/network/remote_storage/models.dart';
+
 const appdataPendingOpenListAccountsKey = 'pendingOpenListAccounts';
 
-/// Setting roots that stay on this device unless an explicit opt-in policy
-/// enables their synchronization.
-// Bangumi account credentials sync with bindings; pending retries remain in
-// implicitData and are therefore outside this settings policy.
+const appdataSyncIntervalOptions = [5, 15, 30, 60, 180, 360];
+const appdataSyncModes = {'manual', 'realtime', 'scheduled'};
+
+String appdataSyncMode(Map<String, dynamic> implicitData) {
+  final mode =
+      implicitData['webdavSyncMode'] ?? implicitData['webdavSyncTiming'];
+  if (mode is String && appdataSyncModes.contains(mode)) return mode;
+  return implicitData['webdavAutoSync'] == true ? 'realtime' : 'manual';
+}
+
+int appdataSyncIntervalMinutes(Map<String, dynamic> implicitData) {
+  final value = implicitData['webdavSyncIntervalMinutes'];
+  return value is int && appdataSyncIntervalOptions.contains(value)
+      ? value
+      : 30;
+}
+
+RemoteLocation? parseAppDataRemoteLocation(Object? raw) {
+  if (raw is! Map) return null;
+  final id = raw['accountId'];
+  if (id is! String || id.trim().isEmpty) return null;
+  if (raw['directory'] != null && raw['directory'] is! String) return null;
+  try {
+    return RemoteLocation.fromJson(raw);
+  } on FormatException {
+    return null;
+  }
+}
+
+/// 旧版 WebDAV 明文配置只用于迁移，快照通过统一账号和目录传递配置。
 const appdataDefaultDisabledSyncFields = <String>{
   'proxy',
   'authorizationRequired',
@@ -17,10 +45,8 @@ const appdataDefaultDisabledSyncFields = <String>{
   'srCacheMiB',
   'webdav',
   'webdavAutoSync',
-  'webdavSyncMode',
   'webdavSyncDirection',
   'webdavSyncTiming',
-  'webdavSyncIntervalMinutes',
   'webdavSyncPending',
   'webdavSyncLastAttempt',
   'webdavBaselineTarget',
@@ -30,20 +56,15 @@ const appdataDefaultDisabledSyncFields = <String>{
   'webdavProxyEnabled',
   'backupWebdav',
   'backupWebdavPath',
-  'backupWebdavSyncEnabled',
-  'syncRemoteLocation',
-  'backupRemoteLocation',
   'disableSyncFields',
   'deviceId',
+  'interfaceStyle',
+  'modernHomeResume',
+  'interfaceVolumeKeys',
+  'volumeUpLongPressBack',
   'deviceSpecificSettings',
   'lastSyncTime',
   appdataPendingOpenListAccountsKey,
-};
-
-const appdataArchiveSyncFields = {
-  'backupWebdav',
-  'backupWebdavPath',
-  'backupRemoteLocation',
 };
 
 const appdataComicLibrarySyncFields = {
@@ -56,6 +77,7 @@ const appdataComicLibrarySyncFields = {
 
 const appdataObsoleteSyncSetting = 'readLaterFolder';
 const appdataObsoleteComicLibrarySyncSetting = 'webdavComicLibrarySyncEnabled';
+const appdataObsoleteArchiveSyncSetting = 'backupWebdavSyncEnabled';
 
 /// The concrete record domains used by the sync document.
 ///
@@ -151,10 +173,8 @@ Set<String> getDisabledAppDataSyncFields(Map<String, dynamic> settings) {
     ...appdataDefaultDisabledSyncFields,
     appdataObsoleteSyncSetting,
     appdataObsoleteComicLibrarySyncSetting,
+    appdataObsoleteArchiveSyncSetting,
   };
-  if (settings['backupWebdavSyncEnabled'] == true) {
-    disabled.removeAll(appdataArchiveSyncFields);
-  }
   final custom = settings['disableSyncFields'];
   if (custom is String) {
     disabled.addAll(

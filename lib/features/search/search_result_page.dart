@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/select.dart';
+import 'package:venera_plus/components/side_bar.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -47,7 +48,7 @@ class SearchResultPage extends StatefulWidget {
 
 class _SearchResultPageState extends State<SearchResultPage> {
   late SearchBarController controller;
-  late String sourceKey;
+  String get sourceKey => widget.sourceKey;
   late List<String> options;
   late String text;
   late String _query;
@@ -113,8 +114,9 @@ class _SearchResultPageState extends State<SearchResultPage> {
   }
 
   void _visiblePage(SearchHistoryEntry entry, int revision, int page) {
-    if (!mounted || revision != _revision) return;
+    if (!mounted || revision != _revision || page == _initialPage) return;
     _initialPage = page;
+    if (ModalRoute.isCurrentOf(context) == false) return;
     _pendingHistory = entry.copyWith(page: page);
     _historyTimer?.cancel();
     _historyTimer = Timer(const Duration(milliseconds: 350), _flushHistory);
@@ -222,7 +224,6 @@ class _SearchResultPageState extends State<SearchResultPage> {
   @override
   void initState() {
     super.initState();
-    sourceKey = widget.sourceKey;
     text = widget.historyEntry?.keyword ?? widget.text;
     _query = _applyConfiguredLanguageFilter(text);
     controller = SearchBarController(currentText: text, onSearch: search);
@@ -299,19 +300,22 @@ class _SearchResultPageState extends State<SearchResultPage> {
                 suggestionsController.remove();
               }
             : null,
-        onAddSelectionToFavorites: canSelect ? addFavoriteSelection : null,
+        onAddSelectionToFavorites: canSelect
+            ? (resolve) => addFavoriteSelection(resolve, batch: true)
+            : null,
         onTap: onComicTap != null
             ? (comic, _) => onComicTap(comic)
             : source.key == localSearchTargetKey
             ? (comic, heroID) =>
-                  openComic(context, comic, read: false, heroID: heroID)
+                  openComicFromEntry(context, comic, heroID: heroID)
             : null,
         key: _listKey,
         initialPage: _initialPage,
         preserveScrollPosition: data.changeListenable != null,
-        onVisiblePageChanged: entry == null
-            ? null
-            : (page) => _visiblePage(entry, revision, page),
+        // 空关键词也需要保留连续模式下各页的边界，供区间选择定位。
+        onVisiblePageChanged: (page) {
+          if (entry != null) _visiblePage(entry, revision, page);
+        },
         errorLeading: AppSearchBar(
           controller: controller,
           action: buildAction(),
@@ -353,11 +357,18 @@ class _SearchResultPageState extends State<SearchResultPage> {
     onPressed: () async {
       suggestionsController.remove();
       final hadSource = _target != null;
-      final selection = await showDialog<(String, List<String>)>(
-        context: context,
-        useRootNavigator: true,
-        builder: (context) => _SearchSettingsDialog(state: this),
-      );
+      final selection = context.modernTheme == null
+          ? await showDialog<(String, List<String>)>(
+              context: context,
+              useRootNavigator: true,
+              builder: (context) => _SearchSettingsDialog(state: this),
+            )
+          : await showAdaptivePanel<(String, List<String>)>(
+              context,
+              useRootNavigator: true,
+              builder: (context, scroll) =>
+                  _SearchSettingsDialog(state: this, scroll: scroll),
+            );
       if (!mounted || selection == null) return;
       final (nextSourceKey, nextOptions) = selection;
       if (sourceKey == nextSourceKey && options.isEqualTo(nextOptions)) return;
@@ -365,18 +376,30 @@ class _SearchResultPageState extends State<SearchResultPage> {
         return;
       }
 
-      _listKey.currentState?.cancelPendingLoads();
       _flushHistory();
+      final keyword = hadSource ? controller.text : text;
+      if (nextSourceKey != sourceKey) {
+        _searchFocusNode.unfocus();
+        controller.text = text;
+        controller.currentText = text;
+        await context.to<void>(
+          () => SearchResultPage(
+            text: keyword,
+            sourceKey: nextSourceKey,
+            options: nextOptions,
+            onComicTap: widget.onComicTap,
+          ),
+        );
+        return;
+      }
+      _listKey.currentState?.cancelPendingLoads();
       setState(() {
         _listKey = GlobalKey<ComicListState>();
-        sourceKey = nextSourceKey;
         options = nextOptions;
-        if (hadSource) text = controller.text;
+        text = keyword;
         _query = _applyConfiguredLanguageFilter(text);
         controller.currentText = text;
-        suggestionsController = _SuggestionsController(controller, sourceKey);
         validateOptions();
-        _listenForContentChanges(_target?.searchPageData);
         _initialPage = 1;
         _revision++;
       });
@@ -490,6 +513,7 @@ class _SuggestionsState extends State<_Suggestions> {
   }
 
   Widget buildSuggestions(BuildContext context) {
+    final modern = context.modernTheme != null;
     bool showMethod = MediaQuery.of(context).size.width < 600;
     bool showTranslation = App.locale.languageCode == "zh";
 
@@ -523,7 +547,10 @@ class _SuggestionsState extends State<_Suggestions> {
     return Column(
       children: [
         ListTile(
-          leading: const Icon(Icons.hub_outlined),
+          leading: modern ? null : const Icon(Icons.hub_outlined),
+          titleTextStyle: modern
+              ? Theme.of(context).textTheme.titleMedium
+              : null,
           title: Text("Suggestions".tl),
           trailing: Tooltip(
             message: "Clear".tl,
@@ -598,9 +625,10 @@ class _SuggestionsState extends State<_Suggestions> {
 }
 
 class _SearchSettingsDialog extends StatefulWidget {
-  const _SearchSettingsDialog({required this.state});
+  const _SearchSettingsDialog({required this.state, this.scroll});
 
   final _SearchResultPageState state;
+  final ScrollController? scroll;
 
   @override
   State<_SearchSettingsDialog> createState() => _SearchSettingsDialogState();
@@ -624,44 +652,68 @@ class _SearchSettingsDialogState extends State<_SearchSettingsDialog> {
     final selected = sources
         .where((target) => target.key == searchTarget)
         .firstOrNull;
-    return ContentDialog(
-      title: "Settings".tl,
-      content: Column(
+    final content = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+          title: Text("Search in".tl),
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: sources.map((e) {
+            return OptionChip(
+              text: e.name.tl,
+              isSelected: searchTarget == e.key,
+              onTap: () {
+                if (searchTarget == e.key) return;
+                setState(() {
+                  searchTarget = e.key;
+                  options = defaultSearchOptions(
+                    e.searchPageData.searchOptions ?? [],
+                  );
+                });
+              },
+            );
+          }).toList(),
+        ).fixWidth(double.infinity).paddingHorizontal(16),
+        if (selected != null) buildSearchOptions(selected.searchPageData),
+      ],
+    ).fixWidth(double.infinity);
+    final confirm = FilledButton(
+      onPressed: selected == null
+          ? null
+          : () => Navigator.of(context).pop((searchTarget, options)),
+      child: Text('Confirm'.tl),
+    );
+    if (widget.scroll != null) {
+      return Column(
         children: [
           ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-            title: Text("Search in".tl),
+            title: Text(
+              "Settings".tl,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            trailing: const CloseButton(),
           ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: sources.map((e) {
-              return OptionChip(
-                text: e.name.tl,
-                isSelected: searchTarget == e.key,
-                onTap: () {
-                  if (searchTarget == e.key) return;
-                  setState(() {
-                    searchTarget = e.key;
-                    options = defaultSearchOptions(
-                      e.searchPageData.searchOptions ?? [],
-                    );
-                  });
-                },
-              );
-            }).toList(),
-          ).fixWidth(double.infinity).paddingHorizontal(16),
-          if (selected != null) buildSearchOptions(selected.searchPageData),
+          Expanded(
+            child: SingleChildScrollView(
+              controller: widget.scroll,
+              child: content,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: SizedBox(width: double.infinity, height: 48, child: confirm),
+          ),
         ],
-      ).fixWidth(double.infinity),
-      actions: [
-        FilledButton(
-          onPressed: selected == null
-              ? null
-              : () => Navigator.of(context).pop((searchTarget, options)),
-          child: Text('Confirm'.tl),
-        ),
-      ],
+      );
+    }
+    return ContentDialog(
+      title: "Settings".tl,
+      content: content,
+      actions: [confirm],
     );
   }
 

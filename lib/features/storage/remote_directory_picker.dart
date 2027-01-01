@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/side_bar.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
@@ -88,19 +90,21 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
   });
 
   void _showSelectedDirectories() {
-    showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        top: false,
-        child: StatefulBuilder(
+    Widget selection(BuildContext _, [ScrollController? scroll]) =>
+        StatefulBuilder(
           builder: (context, setSheetState) => ListView.builder(
-            shrinkWrap: true,
+            controller: scroll,
+            shrinkWrap: scroll == null,
             itemCount: _selected.length,
             itemBuilder: (context, index) {
               final path = _selected[index];
               return ListTile(
+                leading: scroll == null
+                    ? null
+                    : Icon(
+                        Icons.folder_outlined,
+                        color: context.colorScheme.primary,
+                      ),
                 title: Text(path),
                 trailing: IconButton(
                   tooltip: 'Remove'.tl,
@@ -114,8 +118,31 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
               );
             },
           ),
+        );
+
+    if (context.modernTheme != null) {
+      showAdaptivePanel<void>(
+        context,
+        builder: (panel, scroll) => Column(
+          children: [
+            ListTile(
+              title: Text(
+                'Recognition Directories'.tl,
+                style: Theme.of(panel).textTheme.titleMedium,
+              ),
+              trailing: const CloseButton(),
+            ),
+            Expanded(child: selection(panel, scroll)),
+          ],
         ),
-      ),
+      );
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(top: false, child: selection(context)),
     );
   }
 
@@ -138,20 +165,25 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
   Widget _folderTile(String path, String name, {bool current = false}) {
     final normalizedPath = normalizeRemoteDirectory(path);
     final selected = _selected.contains(normalizedPath);
+    final modern = context.modernTheme != null;
+    final colors = context.colorScheme;
     return ListTile(
-      leading: Icon(current ? Icons.folder_open : Icons.folder_outlined),
+      leading: Icon(
+        current ? Icons.folder_open : Icons.folder_outlined,
+        color: modern ? colors.primary : null,
+      ),
       title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: current
           ? Text(normalizedPath == '/' ? 'Root directory'.tl : normalizedPath)
           : null,
       selected: selected,
-      selectedTileColor: Theme.of(
-        context,
-      ).colorScheme.primaryContainer.withValues(alpha: 0.35),
+      selectedTileColor: modern
+          ? colors.primaryContainer
+          : colors.primaryContainer.withValues(alpha: 0.35),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (!current) const Icon(Icons.chevron_right),
+          if (!current) Icon(modern ? Icons.arrow_right : Icons.chevron_right),
           Checkbox(value: selected, onChanged: (_) => _select(normalizedPath)),
         ],
       ),
@@ -174,7 +206,14 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: color, size: 36),
+            if (context.modernTheme != null)
+              CircleAvatar(
+                radius: 30,
+                backgroundColor: color.withValues(alpha: .1),
+                child: Icon(icon, color: color, size: 30),
+              )
+            else
+              Icon(icon, color: color, size: 36),
             const SizedBox(height: 12),
             Text(
               message,
@@ -197,12 +236,13 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
   );
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: Appbar(title: Text('Select Remote Directory'.tl)),
-    body: SafeArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+  Widget build(BuildContext context) {
+    final modern = context.modernTheme;
+    final colors = context.colorScheme;
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (modern == null) ...[
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             child: Text(
@@ -215,75 +255,126 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
           const Divider(height: 1),
           _folderTile(_directory, 'Current folder'.tl, current: true),
           const Divider(height: 1),
-          Expanded(
-            child: FutureBuilder<List<RemoteEntry>>(
-              future: _entries,
-              builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final colors = Theme.of(context).colorScheme;
-                final directories =
-                    snapshot.data
-                        ?.where((entry) => entry.isDirectory)
-                        .toList() ??
-                    const <RemoteEntry>[];
-                return CustomScrollView(
-                  slivers: [
-                    if (_directory != '/')
-                      SliverToBoxAdapter(
-                        child: ListTile(
-                          leading: const Icon(Icons.arrow_upward),
-                          title: Text('Parent directory'.tl),
-                          onTap: () => _open(_parentDirectory(_directory)),
+        ],
+        Expanded(
+          child: FutureBuilder<List<RemoteEntry>>(
+            future: _entries,
+            builder: (context, snapshot) {
+              final loading = snapshot.connectionState != ConnectionState.done;
+              if (modern == null && loading) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final directories =
+                  snapshot.data?.where((entry) => entry.isDirectory).toList() ??
+                  const <RemoteEntry>[];
+              return CustomScrollView(
+                key: modern == null ? null : ValueKey(_directory),
+                slivers: [
+                  if (modern != null)
+                    SliverToBoxAdapter(
+                      child: Card(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        clipBehavior: Clip.antiAlias,
+                        child: _folderTile(
+                          _directory,
+                          'Current folder'.tl,
+                          current: true,
                         ),
                       ),
-                    if (snapshot.hasError)
-                      _folderState(
-                        icon: Icons.error_outline,
-                        color: colors.error,
-                        message: '${snapshot.error}',
-                        retry: () => _open(_directory, refresh: true),
-                      )
-                    else if (directories.isEmpty)
-                      _folderState(
-                        icon: Icons.folder_outlined,
-                        color: colors.onSurfaceVariant,
-                        message: 'No subfolders'.tl,
-                      )
-                    else
-                      SliverList.builder(
-                        itemCount: directories.length,
-                        itemBuilder: (context, index) {
-                          final entry = directories[index];
-                          return _folderTile(entry.path, entry.name);
-                        },
+                    ),
+                  if (_directory != '/' && !loading)
+                    SliverToBoxAdapter(
+                      child: ListTile(
+                        leading: Icon(
+                          Icons.arrow_upward,
+                          color: modern == null ? null : colors.primary,
+                        ),
+                        title: Text('Parent directory'.tl),
+                        onTap: () => _open(_parentDirectory(_directory)),
                       ),
-                  ],
-                );
-              },
-            ),
+                    ),
+                  if (loading)
+                    const SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else if (snapshot.hasError)
+                    _folderState(
+                      icon: Icons.error_outline,
+                      color: colors.error,
+                      message: '${snapshot.error}',
+                      retry: () => _open(_directory, refresh: true),
+                    )
+                  else if (directories.isEmpty)
+                    _folderState(
+                      icon: Icons.folder_outlined,
+                      color: colors.onSurfaceVariant,
+                      message: 'No subfolders'.tl,
+                    )
+                  else
+                    SliverList.builder(
+                      itemCount: directories.length,
+                      itemBuilder: (context, index) {
+                        final entry = directories[index];
+                        final tile = _folderTile(entry.path, entry.name);
+                        if (modern == null) return tile;
+                        return Material(
+                          color: colors.surfaceContainerLow,
+                          borderRadius: BorderRadius.vertical(
+                            top: index == 0
+                                ? Radius.circular(modern.panelRadius)
+                                : Radius.zero,
+                            bottom: index == directories.length - 1
+                                ? Radius.circular(modern.panelRadius)
+                                : Radius.zero,
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: tile,
+                        );
+                      },
+                    ),
+                ],
+              );
+            },
           ),
-          const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Expanded(child: _selectionSummary()),
-                const SizedBox(width: 16),
-                FilledButton(
-                  style: actionButtonStyle,
-                  onPressed: !widget.multiSelect && _selected.isEmpty
-                      ? null
-                      : () =>
-                            Navigator.pop(context, List<String>.of(_selected)),
-                  child: Text('Done'.tl),
+        ),
+        const Divider(height: 1),
+        Padding(
+          padding: modern == null
+              ? const EdgeInsets.all(16)
+              : const EdgeInsets.symmetric(vertical: 12),
+          child: Row(
+            children: [
+              Expanded(child: _selectionSummary()),
+              const SizedBox(width: 16),
+              FilledButton(
+                style: modern == null ? actionButtonStyle : null,
+                onPressed: !widget.multiSelect && _selected.isEmpty
+                    ? null
+                    : () => Navigator.pop(context, List<String>.of(_selected)),
+                child: Text('Done'.tl),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    return Scaffold(
+      appBar: Appbar(title: Text('Select Remote Directory'.tl)),
+      body: SafeArea(
+        child: modern == null
+            ? body
+            : Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: body,
+                  ),
                 ),
-              ],
-            ),
-          ),
-        ],
+              ),
       ),
-    ),
-  );
+    );
+  }
 }

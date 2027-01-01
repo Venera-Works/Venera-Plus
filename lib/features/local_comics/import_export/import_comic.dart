@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqlite3/sqlite3.dart' as sql;
+import 'package:uuid/uuid.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
@@ -238,120 +239,112 @@ class ImportComic {
     return message.tl;
   }
 
-  Future<bool> ehViewer() =>
-      LocalComicStorageGuard.instance.runImport(() async {
-        final dbFile = await selectFile(ext: ['db']);
-        if (dbFile == null) return false;
-        final picker = DirectoryPicker();
-        final comicSrc = await picker.pickDirectory();
-        Map<String?, List<LocalComic>> imported = {};
-        if (comicSrc == null) {
-          return false;
+  Future<bool> ehViewer() => LocalComicStorageGuard.instance.runImport(
+    () async {
+      final selected = await selectNamedFile(ext: ['db']);
+      if (selected == null) return false;
+      final imported = <String?, List<LocalComic>>{};
+      final cancellation = DocumentImportCancellation();
+      LoadingDialogController? controller;
+      try {
+        final comicSrc = await DirectoryPicker().pickDirectory();
+        if (comicSrc == null) return false;
+        controller = showLoadingDialog(
+          App.rootContext,
+          onCancel: cancellation.cancel,
+        );
+        final dbFile = await selected.prepare();
+        cancellation.throwIfCancelled();
+
+        Future<List<LocalComic>> validateComics(List<sql.Row> comics) async {
+          List<LocalComic> imported = [];
+          for (var comic in comics) {
+            cancellation.throwIfCancelled();
+            var comicDir = Directory(
+              FilePath.join(comicSrc.path, comic['DIRNAME'] as String),
+            );
+            String titleJP = comic['TITLE_JPN'] == null
+                ? ""
+                : comic['TITLE_JPN'] as String;
+            String title = titleJP == "" ? comic['TITLE'] as String : titleJP;
+            int timeStamp = comic['TIME'] as int;
+            DateTime downloadTime = timeStamp != 0
+                ? DateTime.fromMillisecondsSinceEpoch(timeStamp)
+                : DateTime.now();
+            var comicObj = await _checkSingleComic(
+              comicDir,
+              title: title,
+              tags: [
+                //1 >> x
+                [
+                  "MISC",
+                  "DOUJINSHI",
+                  "MANGA",
+                  "ARTISTCG",
+                  "GAMECG",
+                  "IMAGE SET",
+                  "COSPLAY",
+                  "ASIAN PORN",
+                  "NON-H",
+                  "WESTERN",
+                ][(log(comic['CATEGORY'] as int) / ln2).floor()],
+              ],
+              createTime: downloadTime,
+            );
+            if (comicObj == null) {
+              continue;
+            }
+            imported.add(comicObj);
+          }
+          return imported;
         }
 
-        bool cancelled = false;
-        var controller = showLoadingDialog(
-          App.rootContext,
-          onCancel: () {
-            cancelled = true;
-          },
-        );
-
+        final db = sql.sqlite3.open(dbFile.path, mode: sql.OpenMode.readOnly);
         try {
-          var db = sql.sqlite3.open(dbFile.path);
-
-          Future<List<LocalComic>> validateComics(List<sql.Row> comics) async {
-            List<LocalComic> imported = [];
-            for (var comic in comics) {
-              if (cancelled) {
-                return imported;
-              }
-              var comicDir = Directory(
-                FilePath.join(comicSrc.path, comic['DIRNAME'] as String),
-              );
-              String titleJP = comic['TITLE_JPN'] == null
-                  ? ""
-                  : comic['TITLE_JPN'] as String;
-              String title = titleJP == "" ? comic['TITLE'] as String : titleJP;
-              int timeStamp = comic['TIME'] as int;
-              DateTime downloadTime = timeStamp != 0
-                  ? DateTime.fromMillisecondsSinceEpoch(timeStamp)
-                  : DateTime.now();
-              var comicObj = await _checkSingleComic(
-                comicDir,
-                title: title,
-                tags: [
-                  //1 >> x
-                  [
-                    "MISC",
-                    "DOUJINSHI",
-                    "MANGA",
-                    "ARTISTCG",
-                    "GAMECG",
-                    "IMAGE SET",
-                    "COSPLAY",
-                    "ASIAN PORN",
-                    "NON-H",
-                    "WESTERN",
-                  ][(log(comic['CATEGORY'] as int) / ln2).floor()],
-                ],
-                createTime: downloadTime,
-              );
-              if (comicObj == null) {
-                continue;
-              }
-              imported.add(comicObj);
-            }
-            return imported;
-          }
-
-          var tags = <String>[""];
-          tags.addAll(
-            db
-                .select("""
-            SELECT * FROM DOWNLOAD_LABELS LB
-            ORDER BY  LB.TIME DESC;
-          """)
-                .map((r) => r['LABEL'] as String)
-                .toList(),
-          );
-
-          for (var tag in tags) {
-            if (cancelled) {
-              break;
-            }
-            var folderName = tag == ''
+          final tags = <String>{
+            '',
+            for (final row in db.select(
+              'SELECT LABEL FROM DOWNLOAD_LABELS ORDER BY TIME DESC',
+            ))
+              row['LABEL'] as String,
+          };
+          for (final tag in tags) {
+            cancellation.throwIfCancelled();
+            final folderName = tag.isEmpty
                 ? '(EhViewer)Default'.tl
                 : '(EhViewer)$tag';
-            var comicList = db.select("""
-              SELECT * 
-              FROM DOWNLOAD_DIRNAME DN
-              LEFT JOIN DOWNLOADS DL
-              ON DL.GID = DN.GID
-              WHERE DL.LABEL ${tag == '' ? 'IS NULL' : '= \'$tag\''} AND DL.STATE = 3
-              ORDER BY DL.TIME DESC
-            """).toList();
-
-            var validComics = await validateComics(comicList);
-            imported[folderName] = validComics;
-            if (validComics.isNotEmpty &&
-                !LocalFavoritesManager().existsFolder(folderName)) {
-              LocalFavoritesManager().createFolder(folderName);
+            final comicList = db.select(
+              '''
+                SELECT *
+                FROM DOWNLOAD_DIRNAME DN
+                LEFT JOIN DOWNLOADS DL ON DL.GID = DN.GID
+                WHERE DL.LABEL IS ? AND DL.STATE = 3
+                ORDER BY DL.TIME DESC
+                ''',
+              [tag.isEmpty ? null : tag],
+            );
+            final validComics = await validateComics(comicList);
+            if (validComics.isNotEmpty) {
+              (imported[folderName] ??= []).addAll(validComics);
             }
           }
-          db.dispose();
-
-          //Android specific
-          var cache = FilePath.join(App.cachePath, dbFile.name);
-          await File(cache).deleteIgnoreError();
-        } catch (e, s) {
-          Log.error("Import Comic", e.toString(), s);
-          App.rootContext.showMessage(message: e.toString());
+        } finally {
+          db.close();
         }
-        controller.close();
-        if (cancelled) return false;
-        return registerComics(imported, copyToLocal);
-      });
+      } on DocumentImportCancelled {
+        return false;
+      } catch (e, s) {
+        Log.error("Import Comic", e.toString(), s);
+        App.rootContext.showMessage(message: e.toString());
+        return false;
+      } finally {
+        await _releaseSelection(selected);
+        controller?.close();
+      }
+      if (cancellation.isCancelled) return false;
+      return registerComics(imported, copyToLocal, createMissingFolders: true);
+    },
+  );
 
   Future<bool> directory(
     bool single,
@@ -806,20 +799,25 @@ class ImportComic {
       Log.info("Import Comic", "Comic already exists: $name");
       return null;
     }
-    final chapterTitles = <String, String>{};
+    ComicChapters? catalog;
     final pageCounts = <String, int>{};
     if (layout.useChapterDirectories) {
       for (final chapter in layout.chapters) {
-        chapterTitles[chapter.title] = chapter.title;
         pageCounts[chapter.title] = chapter.pages.length;
       }
+      catalog = await LocalComicMetadata.readDownloadedChapters(
+        directory,
+        pageCounts.keys,
+      );
     } else if (metadata.chapters case final chapters?
         when chapters.isNotEmpty) {
+      final chapterTitles = <String, String>{};
       for (final (index, chapter) in chapters.indexed) {
         final id = '$localComicRangeChapterPrefix$index';
         chapterTitles[id] = chapter.title;
         pageCounts[id] = chapter.end - chapter.start + 1;
       }
+      catalog = ComicChapters(chapterTitles);
     } else {
       pageCounts[''] = layout.rootPages.length;
     }
@@ -831,10 +829,10 @@ class ImportComic {
           : subtitle,
       tags: {...?tags, ...metadata.tags}.toList(),
       directory: directoryPath,
-      chapters: chapterTitles.isEmpty ? null : ComicChapters(chapterTitles),
+      chapters: catalog,
       cover: coverPath,
       comicType: ComicType.local,
-      downloadedChapters: chapterTitles.keys.toList(),
+      downloadedChapters: catalog?.ids.toList() ?? const [],
       createdAt: createTime != null && createTime.millisecondsSinceEpoch > 0
           ? createTime
           : DateTime.now(),
@@ -978,8 +976,9 @@ class ImportComic {
 
   Future<bool> registerComics(
     Map<String?, List<LocalComic>> importedComics,
-    bool copy,
-  ) async {
+    bool copy, {
+    bool createMissingFolders = false,
+  }) async {
     if (importedComics.values.every((comics) => comics.isEmpty)) return false;
     final ownedDirectories = <String>{};
     try {
@@ -991,11 +990,34 @@ class ImportComic {
       }
       int importedCount = 0;
       final allocatedIds = <ComicType, BigInt>{};
-      for (var folder in importedComics.keys) {
-        for (var comic in importedComics[folder]!) {
-          await _registerComic(comic, folder, allocatedIds);
-          ownedDirectories.remove(comic.directory);
-          importedCount++;
+      for (final entry in importedComics.entries) {
+        final folder = entry.key;
+        if (entry.value.isEmpty) continue;
+        String? createdFolderId;
+        if (createMissingFolders && folder != null) {
+          final favorites = LocalFavoritesManager();
+          if (!favorites.existsFolder(folder)) {
+            createdFolderId = const Uuid().v4();
+            favorites.createFolder(folder, false, createdFolderId);
+          }
+        }
+        try {
+          for (final comic in entry.value) {
+            await _registerComic(comic, folder, allocatedIds);
+            createdFolderId = null;
+            ownedDirectories.remove(comic.directory);
+            importedCount++;
+          }
+        } catch (_) {
+          // 仅回退首本登记失败时本次新建的空分类，保留同名替换和其他写入。
+          if (createdFolderId != null && folder != null) {
+            final favorites = LocalFavoritesManager();
+            if (favorites.getFolderId(folder) == createdFolderId &&
+                favorites.count(folder) == 0) {
+              favorites.deleteFolder(folder);
+            }
+          }
+          rethrow;
         }
       }
       if (importedCount == 0) return false;

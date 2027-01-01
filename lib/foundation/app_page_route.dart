@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/edge_back_gesture.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 
 const double _kBackGestureWidth = 24.0;
 const int _kMaxDroppedSwipePageForwardAnimationTime = 800;
@@ -21,6 +22,7 @@ class AppPageRoute<T> extends PageRoute<T> with _AppRouteTransitionMixin {
     this.enableIOSGesture = true,
     this.preventRebuild = true,
     this.animatePreviousPage = true,
+    this.animationsDisabled,
   }) {
     assert(opaque);
   }
@@ -54,9 +56,16 @@ class AppPageRoute<T> extends PageRoute<T> with _AppRouteTransitionMixin {
 
   final bool animatePreviousPage;
 
+  final bool Function()? animationsDisabled;
+
+  @override
+  bool get animationsAreDisabled => animationsDisabled?.call() == true;
+
   @override
   bool canTransitionFrom(TransitionRoute<dynamic> previousRoute) {
-    return animatePreviousPage && super.canTransitionFrom(previousRoute);
+    return !animationsAreDisabled &&
+        animatePreviousPage &&
+        super.canTransitionFrom(previousRoute);
   }
 }
 
@@ -66,7 +75,19 @@ mixin _AppRouteTransitionMixin<T> on PageRoute<T> {
   Widget buildContent(BuildContext context);
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 300);
+  Duration get transitionDuration =>
+      animationsAreDisabled ? Duration.zero : const Duration(milliseconds: 300);
+
+  @override
+  Duration get reverseTransitionDuration => transitionDuration;
+
+  bool get animationsAreDisabled;
+
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = reverseTransitionDuration;
+    return super.didPop(result);
+  }
 
   @override
   Color? get barrierColor => null;
@@ -129,6 +150,30 @@ mixin _AppRouteTransitionMixin<T> on PageRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (enableIOSGesture && App.isIOS) {
+      child = IOSBackGestureDetector(
+        gestureWidth: _kBackGestureWidth,
+        enabledCallback: () => _isPopGestureEnabled<T>(this),
+        onStartPopGesture: () => _startPopGesture(this),
+        child: child,
+      );
+    }
+    if (animationsAreDisabled || MediaQuery.disableAnimationsOf(context)) {
+      return child;
+    }
+    if (App.isDesktop && Theme.of(context).extension<ModernTheme>() != null) {
+      final progress = animation.drive(CurveTween(curve: ModernTheme.ease));
+      return FadeTransition(
+        opacity: progress,
+        child: SlideTransition(
+          position: progress.drive(
+            Tween(begin: const Offset(0.035, 0), end: Offset.zero),
+          ),
+          textDirection: Directionality.of(context),
+          child: Material(child: child),
+        ),
+      );
+    }
     PageTransitionsBuilder builder;
     if (App.isAndroid) {
       builder = PredictiveBackPageTransitionsBuilder();
@@ -141,14 +186,7 @@ mixin _AppRouteTransitionMixin<T> on PageRoute<T> {
       context,
       animation,
       secondaryAnimation,
-      enableIOSGesture && App.isIOS
-          ? IOSBackGestureDetector(
-              gestureWidth: _kBackGestureWidth,
-              enabledCallback: () => _isPopGestureEnabled<T>(this),
-              onStartPopGesture: () => _startPopGesture(this),
-              child: child,
-            )
-          : child,
+      child,
     );
   }
 

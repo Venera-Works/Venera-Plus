@@ -1,8 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/features/ai/ai.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/settings/about.dart';
 import 'package:venera_plus/features/settings/app.dart';
@@ -14,28 +17,21 @@ import 'package:venera_plus/features/settings/general.dart';
 import 'package:venera_plus/features/settings/library.dart';
 import 'package:venera_plus/features/settings/network.dart';
 import 'package:venera_plus/features/settings/reader.dart';
+import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/settings/storage.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
-enum SettingsDestination {
-  general,
-  appearance,
-  reader,
-  library,
-  explore,
-  sources,
-  storage,
-  sync,
-  readingStats,
-  network,
-  advanced,
-  about,
-}
+export 'setting_search.dart' show SettingsDestination;
 
-Widget _buildSettingsContent(SettingsDestination destination) {
+Widget _buildSettingsContent(
+  SettingsDestination destination,
+  SettingSearchRequest? request,
+) {
   final key = ValueKey(destination);
   final content = switch (destination) {
     SettingsDestination.general => GeneralSettings(key: key),
@@ -43,15 +39,23 @@ Widget _buildSettingsContent(SettingsDestination destination) {
     SettingsDestination.reader => ReaderSettings(key: key),
     SettingsDestination.library => LibrarySettings(key: key),
     SettingsDestination.explore => ExploreSettings(key: key),
-    SettingsDestination.sources => ContentSourcesPage(key: key),
+    SettingsDestination.sources => ContentSourcesPage(
+      key: key,
+      initialSection: request?.target == SettingEntry.cloudLibraries
+          ? ContentSourceSection.cloudLibraries
+          : ContentSourceSection.websites,
+    ),
     SettingsDestination.storage => StorageSettings(key: key),
     SettingsDestination.sync => SyncSettings(key: key),
     SettingsDestination.readingStats => ReadingStatsPage(key: key),
     SettingsDestination.network => NetworkSettings(key: key),
+    SettingsDestination.ai => AiSettingsPage(key: key),
     SettingsDestination.advanced => AdvancedSettings(key: key),
     SettingsDestination.about => AboutSettings(key: key),
   };
-  return MouseDragScrollRegion(child: content);
+  return MouseDragScrollRegion(
+    child: SettingSearchScope(request: request, child: content),
+  );
 }
 
 class SettingsPage extends StatefulWidget {
@@ -59,12 +63,16 @@ class SettingsPage extends StatefulWidget {
     this.initialDestination,
     this.isRoot = false,
     this.isActive = true,
+    this.headerActions,
     super.key,
   });
 
   final SettingsDestination? initialDestination;
   final bool isRoot;
   final bool isActive;
+  final List<Widget>? headerActions;
+
+  static bool useTwoViews(BuildContext context) => context.width > 720;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -95,10 +103,24 @@ class _SettingsPageState extends State<SettingsPage> {
   List<Page<void>> _detailPages = const [];
   bool _innerCanPop = false;
   bool _confirmingDestination = false;
+  final _search = TextEditingController();
+  SettingSearchRequest? _request;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   ColorScheme get colors => Theme.of(context).colorScheme;
 
-  bool get enableTwoViews => context.width > 720;
+  bool get enableTwoViews => SettingsPage.useTwoViews(context);
+
+  // 根设置页没有 Scaffold 代为缩小视口，键盘与悬浮底栏占用的区域重叠。
+  double get _listBottomInset => math.max(
+    NavigationInsets.of(context).bottom + context.padding.bottom,
+    MediaQuery.viewInsetsOf(context).bottom,
+  );
 
   @override
   void initState() {
@@ -106,11 +128,20 @@ class _SettingsPageState extends State<SettingsPage> {
     currentPage = widget.initialDestination;
   }
 
-  Future<void> _selectDestination(SettingsDestination destination) async {
-    if (currentPage == destination || _confirmingDestination) return;
+  Future<void> _selectDestination(
+    SettingsDestination destination, {
+    SettingEntry? entry,
+  }) async {
+    if (_confirmingDestination ||
+        (currentPage == destination && _search.text.isEmpty)) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final request = entry == null ? null : SettingSearchRequest(entry);
     if (!App.isDesktop && !enableTwoViews && currentPage == null) {
+      _search.clear();
       await context.to(
-        () => Material(child: _buildSettingsContent(destination)),
+        () => Material(child: _buildSettingsContent(destination, request)),
       );
       return;
     }
@@ -131,7 +162,10 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       if (!mounted || !confirmed) return;
     }
+    _search.clear();
     setState(() {
+      _request = request;
+      _detailPages = const [];
       _detailNavKey = GlobalKey<NavigatorState>();
       currentPage = destination;
       _innerCanPop = false;
@@ -159,6 +193,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final covered = NavigationInsets.of(context);
     return PopScope(
       canPop:
           !widget.isActive ||
@@ -172,12 +207,21 @@ class _SettingsPageState extends State<SettingsPage> {
         if (didPop || !widget.isActive) return;
         _handleBack();
       },
-      child: Material(child: buildBody()),
+      child: Material(
+        child: Padding(
+          padding: EdgeInsets.only(top: covered.top),
+          child: NavigationInsets(
+            insets: EdgeInsets.only(bottom: covered.bottom),
+            child: buildBody(),
+          ),
+        ),
+      ),
     );
   }
 
   Widget buildBody() {
     if (!enableTwoViews && currentPage == null) return buildLeft();
+    final covered = NavigationInsets.of(context);
     return Row(
       children: [
         if (enableTwoViews) ...[
@@ -194,7 +238,41 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ],
-        Expanded(key: const ValueKey('settings-detail'), child: buildRight()),
+        Expanded(
+          key: const ValueKey('settings-detail'),
+          child: Padding(
+            padding: EdgeInsets.only(bottom: covered.bottom),
+            child: NavigationInsets(
+              insets: EdgeInsets.zero,
+              child: enableTwoViews && context.modernTheme != null
+                  ? Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 960),
+                        // 每次只挂载当前分类的导航器，旧页面不会继续接收返回和搜索通知。
+                        child: TweenAnimationBuilder<double>(
+                          key: ValueKey(_detailNavKey),
+                          tween: Tween(begin: 0.0, end: 1.0),
+                          duration: AnimationPolicy.durationOf(
+                            context,
+                            ModernTheme.switchPage,
+                          ),
+                          curve: ModernTheme.ease,
+                          builder: (context, value, child) => Opacity(
+                            opacity: value,
+                            child: Transform.translate(
+                              offset: Offset(12 * (1 - value), 0),
+                              child: child,
+                            ),
+                          ),
+                          child: buildRight(),
+                        ),
+                      ),
+                    )
+                  : buildRight(),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -207,119 +285,245 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   Widget buildLeft() {
+    final modern = context.modernTheme != null;
     return Material(
+      color: modern && enableTwoViews ? colors.surfaceContainerLow : null,
       child: Column(
         children: [
-          if (!widget.isRoot) ...[
+          if (!widget.isRoot || widget.headerActions != null) ...[
             SizedBox(height: MediaQuery.of(context).padding.top),
             SizedBox(
-              height: 56,
+              height: modern && enableTwoViews ? 52 : 56,
               child: Row(
                 children: [
-                  if (currentPage == null) ...[
+                  if (!widget.isRoot && currentPage == null) ...[
                     const SizedBox(width: 8),
                     _buildBackButton(),
                     const SizedBox(width: 24),
                   ] else
                     const SizedBox(width: 16),
-                  Text("Settings".tl, style: ts.s20),
+                  if (widget.headerActions case final actions?) ...[
+                    Expanded(
+                      child: Text(
+                        "Settings".tl,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    ...actions,
+                    const SizedBox(width: 8),
+                  ] else
+                    Text(
+                      "Settings".tl,
+                      style: modern
+                          ? Theme.of(context).textTheme.titleLarge
+                          : ts.s20,
+                    ),
                 ],
               ),
             ),
             const SizedBox(height: 4),
           ],
-          Expanded(child: buildCategories()),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: TextField(
+              controller: _search,
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.search),
+                hintText: 'Search settings'.tl,
+                isDense: true,
+                suffixIcon: ValueListenableBuilder(
+                  valueListenable: _search,
+                  builder: (_, value, _) => value.text.isEmpty
+                      ? const SizedBox.shrink()
+                      : IconButton(
+                          icon: const Icon(Icons.clear, size: 20),
+                          tooltip: 'Clear'.tl,
+                          onPressed: _search.clear,
+                        ),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: ValueListenableBuilder(
+              valueListenable: _search,
+              builder: (_, value, _) => buildCategories(value.text.trim()),
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget buildCategories() {
-    final groups = [
+  Widget buildCategories(String query) {
+    final modern = context.modernTheme;
+    const groups = [
       _SettingsGroup(
-        title: 'Preferences'.tl,
+        title: 'Preferences',
         destinations: [
           _SettingsItem(
             destination: SettingsDestination.general,
-            title: 'General'.tl,
+            title: 'General',
             icon: Icons.settings_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.appearance,
-            title: 'Appearance'.tl,
+            title: 'Appearance',
             icon: Icons.palette_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.reader,
-            title: 'Reader'.tl,
+            title: 'Reader',
             icon: Icons.menu_book_outlined,
           ),
         ],
       ),
       _SettingsGroup(
-        title: 'Content'.tl,
+        title: 'Content',
         destinations: [
           _SettingsItem(
             destination: SettingsDestination.library,
-            title: 'Library'.tl,
+            title: 'Library',
             icon: Icons.collections_bookmark_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.explore,
-            title: 'Explore'.tl,
+            title: 'Explore',
             icon: Icons.explore_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.sources,
-            title: 'Sources'.tl,
+            title: 'Sources',
             icon: Icons.extension_outlined,
           ),
         ],
       ),
       _SettingsGroup(
-        title: 'Data'.tl,
+        title: 'Data',
         destinations: [
           _SettingsItem(
             destination: SettingsDestination.sync,
-            title: 'Sync'.tl,
+            title: 'Sync',
             icon: Icons.cloud_sync_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.storage,
-            title: 'Storage'.tl,
+            title: 'Storage',
             icon: Icons.storage_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.readingStats,
-            title: 'Reading statistics'.tl,
+            title: 'Reading statistics',
             icon: Icons.query_stats,
           ),
         ],
       ),
       _SettingsGroup(
-        title: 'System'.tl,
+        title: 'System',
         destinations: [
           _SettingsItem(
             destination: SettingsDestination.network,
-            title: 'Network'.tl,
+            title: 'Network',
             icon: Icons.public,
           ),
           _SettingsItem(
+            destination: SettingsDestination.ai,
+            title: 'AI services',
+            icon: Icons.auto_awesome_outlined,
+          ),
+          _SettingsItem(
             destination: SettingsDestination.advanced,
-            title: 'Advanced'.tl,
+            title: 'Advanced',
             icon: Icons.tune,
           ),
           _SettingsItem(
             destination: SettingsDestination.about,
-            title: 'About'.tl,
+            title: 'About',
             icon: Icons.info_outline,
           ),
         ],
       ),
     ];
 
+    if (query.isNotEmpty) {
+      return _searchResults(groups, query);
+    }
+
     Widget buildItem(_SettingsItem item) {
       final bool selected = item.destination == currentPage;
+
+      if (modern != null) {
+        final sidebar = enableTwoViews;
+        final radius = BorderRadius.circular(modern.controlRadius);
+        final tile = ListTile(
+          key: ValueKey(item.destination),
+          selected: selected,
+          selectedColor: colors.onPrimaryContainer,
+          selectedTileColor: Colors.transparent,
+          iconColor: colors.onSurfaceVariant,
+          shape: sidebar ? RoundedRectangleBorder(borderRadius: radius) : null,
+          minTileHeight: sidebar ? 44 : 52,
+          minLeadingWidth: 20,
+          horizontalTitleGap: 12,
+          contentPadding: EdgeInsets.symmetric(horizontal: sidebar ? 12 : 16),
+          leading: AnimatedScale(
+            scale: selected ? 1.1 : 1,
+            duration: AnimationPolicy.durationOf(context, ModernTheme.feedback),
+            curve: ModernTheme.ease,
+            child: Icon(item.icon, size: 20),
+          ),
+          title: Text(
+            item.title.tl,
+            style: selected
+                ? const TextStyle(fontWeight: FontWeight.w600)
+                : null,
+          ),
+          trailing: sidebar ? null : const Icon(Icons.arrow_right),
+          onTap: () => _selectDestination(item.destination),
+        );
+        if (!sidebar) return ModernPress(child: tile);
+        final duration = AnimationPolicy.durationOf(
+          context,
+          ModernTheme.selection,
+        );
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+          child: ModernPress(
+            child: AnimatedContainer(
+              duration: duration,
+              curve: ModernTheme.ease,
+              decoration: BoxDecoration(
+                color: selected
+                    ? colors.primaryContainer
+                    : colors.primaryContainer.withValues(alpha: 0),
+                borderRadius: radius,
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Stack(
+                  alignment: AlignmentDirectional.centerStart,
+                  children: [
+                    AnimatedContainer(
+                      duration: duration,
+                      curve: ModernTheme.settle,
+                      width: 3,
+                      height: selected ? 20 : 0,
+                      decoration: BoxDecoration(
+                        color: colors.primary,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    tile,
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
 
       Widget content = AnimatedContainer(
         key: ValueKey(item.destination),
@@ -342,7 +546,7 @@ class _SettingsPageState extends State<SettingsPage> {
             const SizedBox(width: 14),
             Expanded(
               child: Text(
-                item.title,
+                item.title.tl,
                 style: ts.s16.copyWith(
                   fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
                   color: selected ? colors.primary : null,
@@ -370,6 +574,40 @@ class _SettingsPageState extends State<SettingsPage> {
       );
     }
 
+    if (modern != null) {
+      return MouseDragScrollRegion(
+        child: ListView(
+          padding: EdgeInsets.only(bottom: 20 + _listBottomInset),
+          children: [
+            for (final group in groups) ...[
+              Padding(
+                padding: enableTwoViews
+                    ? const EdgeInsets.fromLTRB(24, 18, 16, 8)
+                    : const EdgeInsets.fromLTRB(16, 20, 16, 10),
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    group.title.tl,
+                    style: enableTwoViews
+                        ? Theme.of(context).textTheme.labelLarge?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          )
+                        : Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ),
+              if (enableTwoViews)
+                ...group.destinations.map(buildItem)
+              else
+                SettingsPanel(
+                  children: group.destinations.map(buildItem).toList(),
+                ),
+            ],
+          ],
+        ),
+      );
+    }
+
     final categoryList = ListView(
       padding: EdgeInsets.zero,
       children: [
@@ -377,7 +615,7 @@ class _SettingsPageState extends State<SettingsPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: Text(
-              group.title,
+              group.title.tl,
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
@@ -392,6 +630,85 @@ class _SettingsPageState extends State<SettingsPage> {
       ],
     );
     return MouseDragScrollRegion(child: categoryList);
+  }
+
+  Widget _searchResults(List<_SettingsGroup> groups, String query) {
+    String normalize(String text) =>
+        text.toLowerCase().replaceAll(RegExp(r'[\s_\-]+'), '');
+    final terms = query.split(RegExp(r'\s+')).map(normalize).toList();
+    final results = <Widget>[];
+    final related = <Widget>[];
+
+    for (final group in groups) {
+      for (final item in group.destinations) {
+        final destination = item.destination;
+        final category =
+            '${group.title.tl} ${group.title} ${item.title.tl} ${item.title} ${destination.name}';
+        final aliases = destination == SettingsDestination.readingStats
+            ? '阅读时长 阅读排行 阅读时间 reading time duration ranking'
+            : '';
+
+        void match(SettingEntry? entry) {
+          final title = entry?.title ?? item.title.tl;
+          final keywords = normalize(
+            entry == null
+                ? '$title ${item.title} $aliases'
+                : '$title ${entry.titleKey} ${entry.name} ${entry.aliases}',
+          );
+          final section = entry?.section ?? '';
+          final all = normalize('$keywords $category $section ${section.tl}');
+          if (!terms.every(all.contains)) return;
+          if (entry != null && !entry.visible(context)) return;
+          final path = [
+            group.title.tl,
+            if (entry != null) item.title.tl,
+            if (section.isNotEmpty) section.tl,
+          ];
+          final directMatch = terms.every(keywords.contains);
+          final list = directMatch ? results : related;
+          final tile = ListTile(
+            leading: Icon(item.icon, size: 20),
+            title: Text(
+              title,
+              style: directMatch
+                  ? TextStyle(
+                      color: colors.primary,
+                      fontWeight: FontWeight.w600,
+                    )
+                  : null,
+            ),
+            subtitle: Text(path.join(' › ')),
+            onTap: () => _selectDestination(destination, entry: entry),
+          );
+          list.add(
+            context.modernTheme == null ? tile : ModernPress(child: tile),
+          );
+        }
+
+        match(null);
+        for (final entry in SettingEntry.values) {
+          if (entry.destination == destination) match(entry);
+        }
+      }
+    }
+    if (results.isEmpty && related.isEmpty) {
+      final empty = Center(child: Text('No matching settings'.tl));
+      return context.modernTheme == null
+          ? empty
+          : Padding(
+              padding: EdgeInsets.only(bottom: _listBottomInset),
+              child: empty,
+            );
+    }
+    return MouseDragScrollRegion(
+      child: ListView(
+        key: ValueKey(query),
+        padding: context.modernTheme == null
+            ? EdgeInsets.zero
+            : EdgeInsets.only(bottom: _listBottomInset),
+        children: [...results, ...related],
+      ),
+    );
   }
 
   Widget buildRight() {
@@ -412,7 +729,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         MaterialPage<void>(
           key: pageKey,
-          child: _buildSettingsContent(destination),
+          child: _buildSettingsContent(destination, _request),
         ),
       ];
     }

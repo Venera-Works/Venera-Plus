@@ -7,6 +7,7 @@ import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/chapter_order.dart';
 import 'package:venera_plus/features/history/history.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -105,6 +106,52 @@ class ComicChaptersView extends StatelessWidget {
   }
 }
 
+Widget _chapterHeading(BuildContext context, int count) {
+  final modern = context.modernTheme != null;
+  return SliverToBoxAdapter(
+    child: ListTile(
+      title: modern
+          ? Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    'Chapters'.tl,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: context.colorScheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: context.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : Text('Chapters'.tl),
+      trailing: ChapterOrderButton(
+        compact: modern && MediaQuery.textScalerOf(context).scale(14) > 18,
+      ),
+    ),
+  );
+}
+
 class _NormalComicChapters extends StatefulWidget {
   const _NormalComicChapters({
     required this.chapters,
@@ -156,12 +203,7 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
 
         return SliverMainAxisGroup(
           slivers: [
-            SliverToBoxAdapter(
-              child: ListTile(
-                title: Text("Chapters".tl),
-                trailing: const ChapterOrderButton(),
-              ),
-            ),
+            _chapterHeading(context, chapters.length),
             SliverGrid(
               delegate: SliverChildBuilderDelegate((context, i) {
                 final (index, entry) = entries[i];
@@ -171,31 +213,22 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
                 final visited =
                     widget.history?.readEpisode.contains(chapter.toString()) ??
                     false;
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
-                  child: Material(
-                    color: context.colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(12),
-                    child: ClickInkWell(
-                      onTap: widget.readChapter == null || !readable
-                          ? null
-                          : () => widget.readChapter!(chapter, null),
-                      borderRadius: BorderRadius.circular(12),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Center(
-                          child: _ChapterLabel(
-                            title: entry.value,
-                            pageCount: widget.pageCounts[entry.key],
-                            visited: visited,
-                            downloaded: widget.downloadedChapters.contains(
-                              entry.key,
-                            ),
-                            readable: readable,
-                          ),
-                        ),
-                      ),
-                    ),
+                final current =
+                    context.modernTheme != null &&
+                    readable &&
+                    widget.history?.group == null &&
+                    widget.history?.ep == chapter;
+                return _ChapterTile(
+                  onTap: widget.readChapter == null || !readable
+                      ? null
+                      : () => widget.readChapter!(chapter, null),
+                  label: _ChapterLabel(
+                    title: entry.value,
+                    pageCount: widget.pageCounts[entry.key],
+                    visited: visited,
+                    current: current,
+                    downloaded: widget.downloadedChapters.contains(entry.key),
+                    readable: readable,
                   ),
                 );
               }, childCount: length),
@@ -223,7 +256,8 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
                   ).paddingTop(12),
                 ),
               ),
-            const SliverToBoxAdapter(child: Divider()),
+            if (context.modernTheme == null)
+              const SliverToBoxAdapter(child: Divider()),
           ],
         );
       },
@@ -344,12 +378,7 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
 
         return SliverMainAxisGroup(
           slivers: [
-            SliverToBoxAdapter(
-              child: ListTile(
-                title: Text("Chapters".tl),
-                trailing: const ChapterOrderButton(),
-              ),
-            ),
+            _chapterHeading(context, chapters.length),
             SliverToBoxAdapter(
               child: AppTabBar(
                 key: ValueKey(chapters.groupCount),
@@ -365,10 +394,12 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
                 final readable =
                     widget.readableChapters?.contains(entry.key) ?? true;
                 bool visited = false;
+                bool current = false;
                 if (history != null) {
                   if (widget.chapterIndices != null) {
-                    final rawIndex = widget.chapterIndices![entry.key]
-                        ?.toString();
+                    final chapter = widget.chapterIndices![entry.key];
+                    final rawIndex = chapter?.toString();
+                    current = history!.group == null && history!.ep == chapter;
                     visited =
                         rawIndex != null &&
                         history!.readEpisode.contains(rawIndex);
@@ -381,6 +412,9 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
                       }
                       chapterIndex += chapters.getGroupByIndex(j).length;
                     }
+                    current = history!.group == null
+                        ? history!.ep == chapterIndex + 1
+                        : history!.group == index + 1 && history!.ep == i + 1;
                     String rawIndex = (chapterIndex + 1).toString();
                     String groupedIndex = "${index + 1}-${i + 1}";
                     visited =
@@ -388,31 +422,18 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
                         history!.readEpisode.contains(rawIndex);
                   }
                 }
-                return Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
-                  child: Material(
-                    color: context.colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(12),
-                    child: ClickInkWell(
-                      onTap: widget.readChapter == null || !readable
-                          ? null
-                          : () => widget.readChapter!(i + 1, index + 1),
-                      borderRadius: BorderRadius.circular(12),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Center(
-                          child: _ChapterLabel(
-                            title: entry.value,
-                            pageCount: widget.pageCounts[entry.key],
-                            visited: visited,
-                            downloaded: widget.downloadedChapters.contains(
-                              entry.key,
-                            ),
-                            readable: readable,
-                          ),
-                        ),
-                      ),
-                    ),
+                current = current && readable && context.modernTheme != null;
+                return _ChapterTile(
+                  onTap: widget.readChapter == null || !readable
+                      ? null
+                      : () => widget.readChapter!(i + 1, index + 1),
+                  label: _ChapterLabel(
+                    title: entry.value,
+                    pageCount: widget.pageCounts[entry.key],
+                    visited: visited,
+                    current: current,
+                    downloaded: widget.downloadedChapters.contains(entry.key),
+                    readable: readable,
                   ),
                 );
               }, childCount: length),
@@ -440,7 +461,8 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
                   ).paddingTop(12),
                 ),
               ),
-            const SliverToBoxAdapter(child: Divider()),
+            if (context.modernTheme == null)
+              const SliverToBoxAdapter(child: Divider()),
           ],
         );
       },
@@ -453,9 +475,52 @@ double _chapterGridHeight(
   Iterable<String> ids,
   Map<String, int> pageCounts,
 ) {
-  if (!ids.any((id) => (pageCounts[id] ?? 0) > 0)) return 48;
+  final withCount = ids.any((id) => (pageCounts[id] ?? 0) > 0);
   final scaler = MediaQuery.textScalerOf(context);
+  if (context.modernTheme != null) {
+    final lines =
+        scaler.scale(14) * 1.3 + (withCount ? scaler.scale(11) * 1.3 + 2 : 0);
+    return math.max(56, 24 + lines);
+  }
+  if (!withCount) return 48;
   return math.max(56, 16 + scaler.scale(14) * 1.3 + scaler.scale(11) * 1.3);
+}
+
+class _ChapterTile extends StatelessWidget {
+  const _ChapterTile({required this.label, required this.onTap});
+
+  final _ChapterLabel label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final modern = context.modernTheme;
+    final colors = context.colorScheme;
+    final radius = BorderRadius.circular(modern?.controlRadius ?? 12);
+    final tile = Material(
+      color: label.current
+          ? colors.primaryContainer
+          : colors.surfaceContainerLow,
+      animationDuration: modern == null
+          ? kThemeChangeDuration
+          : AnimationPolicy.durationOf(context, ModernTheme.feedback),
+      borderRadius: radius,
+      child: ClickInkWell(
+        onTap: onTap,
+        borderRadius: radius,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Center(child: label),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.all(4),
+      child: modern != null && onTap != null
+          ? ModernPress(liftOnHover: true, child: tile)
+          : tile,
+    );
+  }
 }
 
 class _ChapterLabel extends StatelessWidget {
@@ -463,6 +528,7 @@ class _ChapterLabel extends StatelessWidget {
     required this.title,
     this.pageCount,
     required this.visited,
+    required this.current,
     required this.downloaded,
     required this.readable,
   });
@@ -470,6 +536,7 @@ class _ChapterLabel extends StatelessWidget {
   final String title;
   final int? pageCount;
   final bool visited;
+  final bool current;
   final bool downloaded;
   final bool readable;
 
@@ -484,25 +551,42 @@ class _ChapterLabel extends StatelessWidget {
       textAlign: TextAlign.center,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        color: dimmed ? context.colorScheme.outline : null,
-        fontSize: hasCount ? 14 : null,
-        height: hasCount ? 1.3 : null,
+        color: current
+            ? context.colorScheme.onPrimaryContainer
+            : dimmed
+            ? context.colorScheme.outline
+            : null,
+        fontWeight: current ? FontWeight.w600 : null,
+        fontSize: hasCount || context.modernTheme != null ? 14 : null,
+        height: hasCount || context.modernTheme != null ? 1.3 : null,
       ),
     );
-    if (downloaded) {
+    if (downloaded || current) {
       titleText = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Flexible(child: titleText),
-          const SizedBox(width: 4),
-          Tooltip(
-            message: 'Downloaded'.tl,
-            child: Icon(
-              Icons.download_done_rounded,
-              size: 16,
-              color: context.colorScheme.secondary,
+          if (current) ...[
+            Icon(
+              Icons.menu_book_rounded,
+              size: 15,
+              color: context.colorScheme.onPrimaryContainer,
             ),
-          ),
+            const SizedBox(width: 4),
+          ],
+          Flexible(child: titleText),
+          if (downloaded) ...[
+            const SizedBox(width: 4),
+            Tooltip(
+              message: 'Downloaded'.tl,
+              child: Icon(
+                Icons.download_done_rounded,
+                size: 16,
+                color: current
+                    ? context.colorScheme.onPrimaryContainer
+                    : context.colorScheme.secondary,
+              ),
+            ),
+          ],
         ],
       );
     }
@@ -519,7 +603,9 @@ class _ChapterLabel extends StatelessWidget {
           style: TextStyle(
             fontSize: 11,
             height: 1.3,
-            color: dimmed
+            color: current
+                ? context.colorScheme.onPrimaryContainer
+                : dimmed
                 ? context.colorScheme.outline
                 : context.colorScheme.onSurfaceVariant,
           ),

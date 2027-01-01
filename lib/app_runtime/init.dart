@@ -338,6 +338,9 @@ Future<void> init({bool deferBackgroundTasks = false}) async {
           title: title,
           heroID: heroID,
         ),
+    openEntry: (context, comic, heroID) {
+      unawaited(openComicFromEntry(context, comic, heroID: heroID));
+    },
     openDetails: (context, comic, heroID) {
       unawaited(openComic(context, comic, read: false, heroID: heroID));
     },
@@ -426,6 +429,7 @@ void startBackgroundTasks() {
   final dataSync = DataSync();
   configureComicSourceDataSavedHandler(() async => dataSync.onDataChanged());
   configureHistoryDataChangedHandler(dataSync.onDataChanged);
+  ReadingSessionTracker.onReaderClosed = dataSync.flushRealtimeUpload;
   startBangumiAfterDataSync(
     waitForDownload: dataSync.waitForDownload,
     createInitializer: () => () async {

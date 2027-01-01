@@ -8,20 +8,25 @@ import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/navigation_bar.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/side_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart'
     show
         RemoteLibraryEngine,
         RemoteLibraryEngines,
+        RemoteOrganizationPage,
         RemoteLibrarySearchPage,
         RemoteLibrarySort;
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/global_state.dart';
 import 'package:venera_plus/foundation/navigation_settings.dart';
+import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
@@ -29,6 +34,38 @@ import 'package:venera_plus/routing/page_jump_target.dart';
 import 'package:venera_plus/routing/settings.dart';
 
 import 'categories_page.dart';
+
+/// 只有独立状态页需要自行避让悬浮栏，正常列表由 SmoothCustomScrollView 处理。
+class _DiscoveryStatus extends StatelessWidget {
+  const _DiscoveryStatus({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final covered = NavigationInsets.of(context);
+    if (covered == EdgeInsets.zero) return child;
+    return MouseDragScrollRegion(
+      child: CustomScrollView(
+        // 分区页也在 PageStorage 中保存加载结果，不能与滚动偏移共用键。
+        key: const PageStorageKey('discovery_status_scroll'),
+        primary: false,
+        slivers: [
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Padding(
+              padding: EdgeInsets.only(
+                top: covered.top,
+                bottom: covered.bottom + context.padding.bottom,
+              ),
+              child: child,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class ExplorePage extends StatefulWidget {
   const ExplorePage({super.key, this.initialSection = DiscoverySection.browse});
@@ -325,15 +362,19 @@ class _ExplorePageState extends State<ExplorePage>
 
   void _loadSettingsData() {
     _enabledExplorePages =
-        (appdata.settings["explore_pages"] as List?)
-            ?.whereType<String>()
-            .toList() ??
-        const [];
+        isNavigationEntryVisible(NavigationEntry.exploreBrowse)
+        ? (appdata.settings["explore_pages"] as List?)
+                  ?.whereType<String>()
+                  .toList() ??
+              const []
+        : const [];
     _enabledCategories =
-        (appdata.settings["categories"] as List?)
-            ?.whereType<String>()
-            .toList() ??
-        const [];
+        isNavigationEntryVisible(NavigationEntry.exploreCategories)
+        ? (appdata.settings["categories"] as List?)
+                  ?.whereType<String>()
+                  .toList() ??
+              const []
+        : const [];
     _enabledExplorePagesSet = _enabledExplorePages.toSet();
     _enabledCategoriesSet = _enabledCategories.toSet();
   }
@@ -502,6 +543,11 @@ class _ExplorePageState extends State<ExplorePage>
     if (currentSection == section) return;
     final source = currentSource;
     if (source == null) return;
+    if ((section == DiscoverySection.browse && !_sourceHasBrowse(source)) ||
+        (section == DiscoverySection.categories &&
+            !_sourceHasCategories(source))) {
+      return;
+    }
 
     setState(() {
       currentSection = section;
@@ -513,7 +559,12 @@ class _ExplorePageState extends State<ExplorePage>
     });
     _sectionController.animateTo(
       section.index.toDouble(),
-      curve: Curves.easeInOut,
+      duration: AnimationPolicy.reduceMotionOf(context)
+          ? Duration.zero
+          : context.modernTheme != null
+          ? ModernTheme.selection
+          : null,
+      curve: context.modernTheme != null ? ModernTheme.ease : Curves.easeInOut,
     );
   }
 
@@ -619,77 +670,92 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   void _showSourceSelector(BuildContext context) {
+    Widget content(BuildContext sheetContext, ScrollController? scroll) {
+      final modern = sheetContext.modernTheme != null;
+      final text = Theme.of(sheetContext).textTheme;
+      return SafeArea(
+        child: Column(
+          mainAxisSize: modern ? MainAxisSize.max : MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      "Comic Source".tl,
+                      style: modern ? text.titleMedium : ts.s18.bold,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(sheetContext),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: ListView(
+                controller: scroll,
+                shrinkWrap: !modern,
+                padding: modern
+                    ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+                    : null,
+                children: [
+                  for (final source in orderedSources) ...[
+                    ListTile(
+                      leading: const Icon(Icons.source_outlined),
+                      title: Text(source.name),
+                      subtitle: Text(
+                        _getSourceCapabilitiesDesc(source),
+                        style: modern ? null : ts.s12,
+                      ),
+                      trailing: source.key == currentSourceKey
+                          ? Icon(
+                              Icons.check,
+                              color: context.colorScheme.primary,
+                            )
+                          : null,
+                      selected: source.key == currentSourceKey,
+                      selectedTileColor: modern
+                          ? sheetContext.colorScheme.primaryContainer
+                          : null,
+                      onTap: () {
+                        Navigator.pop(sheetContext);
+                        selectSource(source.key);
+                      },
+                    ),
+                  ],
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.extension_outlined),
+                    title: Text("Content Sources".tl),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      context.to(() => const ContentSourcesPage());
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (context.modernTheme != null) {
+      showAdaptivePanel<void>(context, builder: content);
+      return;
+    }
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
-      builder: (sheetContext) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        "Comic Source".tl,
-                        style: ts.s18.bold,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.close),
-                      onPressed: () => Navigator.pop(sheetContext),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (final source in orderedSources) ...[
-                      ListTile(
-                        leading: const Icon(Icons.source_outlined),
-                        title: Text(source.name),
-                        subtitle: Text(
-                          _getSourceCapabilitiesDesc(source),
-                          style: ts.s12,
-                        ),
-                        trailing: source.key == currentSourceKey
-                            ? Icon(
-                                Icons.check,
-                                color: context.colorScheme.primary,
-                              )
-                            : null,
-                        selected: source.key == currentSourceKey,
-                        onTap: () {
-                          Navigator.pop(sheetContext);
-                          selectSource(source.key);
-                        },
-                      ),
-                    ],
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: const Icon(Icons.extension_outlined),
-                      title: Text("Content Sources".tl),
-                      onTap: () {
-                        Navigator.pop(sheetContext);
-                        context.to(() => const ContentSourcesPage());
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        );
-      },
+      builder: (sheet) => content(sheet, null),
     );
   }
 
@@ -700,9 +766,112 @@ class _ExplorePageState extends State<ExplorePage>
       return "${"Browse".tl} / ${"Categories".tl}";
     } else if (hasBrowse) {
       return "Browse".tl;
-    } else {
+    } else if (hasCategories) {
       return "Categories".tl;
     }
+    return '';
+  }
+
+  Widget _sourceMenu(
+    BuildContext context,
+    Widget Function(VoidCallback) button,
+  ) {
+    final colors = context.colorScheme;
+    final text = Theme.of(context).textTheme;
+    final modern = context.modernTheme!;
+    final covered = NavigationInsets.of(context);
+    final height =
+        (context.height -
+                context.padding.vertical -
+                context.viewInsets.bottom -
+                covered.vertical -
+                66)
+            .clamp(96.0, 480.0)
+            .toDouble();
+    final width = (MediaQuery.textScalerOf(context).scale(14) * 22)
+        .clamp(312.0, 420.0)
+        .toDouble();
+    return MenuAnchor(
+      useRootOverlay: true,
+      alignmentOffset: const Offset(0, 6),
+      crossAxisUnconstrained: false,
+      consumeOutsideTap: true,
+      style: MenuStyle(
+        alignment: AlignmentDirectional.bottomStart,
+        minimumSize: WidgetStatePropertyAll(Size(width, 0)),
+        maximumSize: WidgetStatePropertyAll(Size(width, height)),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(6)),
+        backgroundColor: WidgetStatePropertyAll(colors.surfaceContainerLow),
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(modern.panelRadius),
+            side: BorderSide(color: colors.outlineVariant),
+          ),
+        ),
+      ),
+      builder: (context, controller, _) =>
+          button(controller.isOpen ? controller.close : controller.open),
+      menuChildren: [
+        for (final source in orderedSources)
+          Semantics(
+            selected: source.key == currentSourceKey,
+            child: MenuItemButton(
+              onPressed: () {
+                if (mounted) selectSource(source.key);
+              },
+              leadingIcon: Icon(
+                source.key == currentSourceKey
+                    ? Icons.check_rounded
+                    : Icons.source_outlined,
+                size: 20,
+              ),
+              style: MenuItemButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                backgroundColor: source.key == currentSourceKey
+                    ? colors.primaryContainer
+                    : null,
+                foregroundColor: source.key == currentSourceKey
+                    ? colors.onPrimaryContainer
+                    : null,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(modern.controlRadius),
+                ),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Tooltip(
+                    message: source.name,
+                    child: Text(
+                      source.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(
+                    _getSourceCapabilitiesDesc(source),
+                    style: text.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        const Divider(height: 12),
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.extension_outlined, size: 20),
+          onPressed: () {
+            if (context.mounted) context.to(() => const ContentSourcesPage());
+          },
+          child: Text('Content Sources'.tl),
+        ),
+      ],
+    );
   }
 
   void _showManageChoices(BuildContext context) {
@@ -839,46 +1008,110 @@ class _ExplorePageState extends State<ExplorePage>
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final sourceSelector = Material(
+        final modern = context.modernTheme;
+        final radius = BorderRadius.circular(modern == null ? 8 : 24);
+        final colors = context.colorScheme;
+        final elevation = modern != null && !AnimationPolicy.disabledOf(context)
+            ? 2.0
+            : 0.0;
+        final shadow = colors.shadow.withValues(alpha: .20);
+        final inset = constraints.maxWidth < 300 ? 4.0 : 12.0;
+        final rowWidth = constraints.maxWidth - inset * 2;
+        final hasTabs = hasBrowse && hasCategories;
+        // 以操作按钮的实际数量预留空间。极窄的分屏允许横向滚动，不压缩点击区。
+        final actionCount = hasTabs
+            ? 1
+            : 1 + (canSearchLibrary ? 1 : 0) + (remoteEngine != null ? 1 : 0);
+        final fixedWidth =
+            actionCount * kMinInteractiveDimension + (hasTabs ? 16.0 : 8.0);
+        final minimumWidth =
+            fixedWidth + kMinInteractiveDimension + (hasTabs ? 104.0 : 0.0);
+        final iconOnly =
+            modern != null && rowWidth - fixedWidth - (hasTabs ? 104 : 0) < 76;
+        final sourceName = Text(
+          source.name,
+          style: modern == null
+              ? ts.s16.bold
+              : Theme.of(context).textTheme.titleSmall,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        );
+        Widget sourceButton(VoidCallback onTap) => Material(
           key: const ValueKey('discovery_source_selector'),
-          borderRadius: BorderRadius.circular(8),
-          color: context.colorScheme.surfaceContainerHighest.toOpacity(0.6),
+          borderRadius: radius,
+          elevation: elevation,
+          shadowColor: shadow,
+          color: modern == null
+              ? context.colorScheme.surfaceContainerHighest.toOpacity(0.6)
+              : colors.surfaceContainerLow,
           child: InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => _showSourceSelector(context),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: Text(
-                      source.name,
-                      style: ts.s16.bold,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+            borderRadius: radius,
+            onTap: onTap,
+            child: iconOnly
+                ? Tooltip(
+                    message: source.name,
+                    child: const SizedBox.square(
+                      dimension: kMinInteractiveDimension,
+                      child: Icon(Icons.source_outlined, size: 20),
+                    ),
+                  )
+                : Container(
+                    height: modern == null ? null : 48,
+                    constraints: modern == null
+                        ? null
+                        : const BoxConstraints(
+                            minWidth: kMinInteractiveDimension,
+                          ),
+                    padding: modern == null
+                        ? const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          )
+                        : const EdgeInsets.only(left: 12, right: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: modern == null
+                              ? sourceName
+                              : Tooltip(
+                                  message: source.name,
+                                  excludeFromSemantics: true,
+                                  child: sourceName,
+                                ),
+                        ),
+                        if (modern == null) const SizedBox(width: 4),
+                        Icon(
+                          Icons.arrow_drop_down,
+                          size: 20,
+                          color: context.colorScheme.onSurfaceVariant,
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.arrow_drop_down,
-                    size: 20,
-                    color: context.colorScheme.onSurfaceVariant,
-                  ),
-                ],
-              ),
-            ),
           ),
         );
+        final sourceSelector =
+            modern != null && (App.isDesktop || context.width > changePoint)
+            ? _sourceMenu(context, sourceButton)
+            : sourceButton(() => _showSourceSelector(context));
 
-        final sectionSelector = (hasBrowse && hasCategories)
-            ? SegmentedButton<DiscoverySection>(
+        final sectionSelector = !hasBrowse || !hasCategories
+            ? null
+            : modern != null
+            ? _sectionTabs(
+                context,
+                rowWidth -
+                    fixedWidth -
+                    (iconOnly ? kMinInteractiveDimension : 80),
+              )
+            : SegmentedButton<DiscoverySection>(
                 showSelectedIcon: false,
                 style: const ButtonStyle(
                   visualDensity: VisualDensity.compact,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   padding: WidgetStatePropertyAll(
-                    EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                    EdgeInsets.symmetric(horizontal: 10),
                   ),
                 ),
                 segments: [
@@ -895,8 +1128,7 @@ class _ExplorePageState extends State<ExplorePage>
                 onSelectionChanged: (selected) {
                   setSection(selected.first);
                 },
-              )
-            : null;
+              );
 
         final manageMenu = PopupMenuButton<String>(
           icon: const Icon(Icons.more_vert),
@@ -910,6 +1142,10 @@ class _ExplorePageState extends State<ExplorePage>
               context.to(() => const ContentSourcesPage());
             } else if (action == 'deepRefresh') {
               deepRefresh();
+            } else if (action == 'organize' && remoteEngine != null) {
+              context.to<void>(
+                () => RemoteOrganizationPage(library: remoteEngine.library),
+              );
             }
           },
           itemBuilder: (context) => [
@@ -922,6 +1158,17 @@ class _ExplorePageState extends State<ExplorePage>
                     const Icon(Icons.sync, size: 20),
                     const SizedBox(width: 12),
                     Text('Full refresh'.tl),
+                  ],
+                ),
+              ),
+            if (remoteEngine != null)
+              PopupMenuItem(
+                value: 'organize',
+                child: Row(
+                  children: [
+                    const Icon(Icons.auto_awesome_outlined, size: 20),
+                    const SizedBox(width: 12),
+                    Text('AI organization'.tl),
                   ],
                 ),
               ),
@@ -958,6 +1205,67 @@ class _ExplorePageState extends State<ExplorePage>
           ],
         );
 
+        final actions = <Widget>[
+          if (sectionSelector == null && canSearchLibrary)
+            IconButton(
+              tooltip: 'Search'.tl,
+              icon: const Icon(Icons.search),
+              onPressed: () => context.to(
+                () => RemoteLibrarySearchPage(sourceKey: source.key),
+              ),
+            ),
+          if (sectionSelector == null && remoteEngine != null)
+            IconButton(
+              tooltip: 'Sort'.tl,
+              icon: const Icon(Icons.sort),
+              onPressed: () =>
+                  _showRemoteLibrarySortDialog(context, remoteEngine),
+            ),
+          manageMenu,
+        ];
+        if (modern != null) {
+          final row = Row(
+            children: [
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: sourceSelector,
+                ),
+              ),
+              if (sectionSelector != null) ...[
+                const SizedBox(width: 8),
+                sectionSelector,
+              ],
+              const SizedBox(width: 8),
+              Material(
+                color: colors.surfaceContainerLow,
+                elevation: elevation,
+                shadowColor: shadow,
+                shape: const StadiumBorder(),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final action in actions)
+                      SizedBox.square(dimension: 48, child: action),
+                  ],
+                ),
+              ),
+            ],
+          );
+          return Padding(
+            padding: EdgeInsets.symmetric(horizontal: inset, vertical: 4),
+            child: SizedBox(
+              height: kMinInteractiveDimension,
+              child: rowWidth >= minimumWidth
+                  ? row
+                  : SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: SizedBox(width: minimumWidth, child: row),
+                    ),
+            ),
+          );
+        }
+
         final padding = EdgeInsets.fromLTRB(12, context.padding.top + 4, 12, 4);
         const minWingWidth = 48.0 + 8.0;
         final maxSectionWidth =
@@ -977,22 +1285,7 @@ class _ExplorePageState extends State<ExplorePage>
                       ),
                     ),
                     const SizedBox(width: 8),
-                    if (canSearchLibrary)
-                      IconButton(
-                        tooltip: 'Search'.tl,
-                        icon: const Icon(Icons.search),
-                        onPressed: () => context.to(
-                          () => RemoteLibrarySearchPage(sourceKey: source.key),
-                        ),
-                      ),
-                    if (remoteEngine != null)
-                      IconButton(
-                        tooltip: 'Sort'.tl,
-                        icon: const Icon(Icons.sort),
-                        onPressed: () =>
-                            _showRemoteLibrarySortDialog(context, remoteEngine),
-                      ),
-                    manageMenu,
+                    ...actions,
                   ]
                 : [
                     Expanded(
@@ -1027,10 +1320,115 @@ class _ExplorePageState extends State<ExplorePage>
     );
   }
 
+  Widget _sectionTabs(BuildContext context, double availableWidth) {
+    final colors = context.colorScheme;
+    final style = Theme.of(context).textTheme.labelLarge;
+    String label(DiscoverySection section) =>
+        (section == DiscoverySection.browse ? 'Browse' : 'Categories').tl;
+    final painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    );
+    var longest = 0.0;
+    for (final section in DiscoverySection.values) {
+      painter.text = TextSpan(text: label(section), style: style);
+      painter.layout();
+      if (painter.width > longest) longest = painter.width;
+    }
+    final labelHeight = painter.height;
+    painter.dispose();
+    // 空间不足时用带语义和提示的图标，避免把大字号缩成难以阅读的小字。
+    final width = availableWidth
+        .clamp(104.0, (longest * 2 + 40).clamp(144.0, 256.0))
+        .toDouble();
+    final icons = longest > (width / 2 - 12) * 1.1 || labelHeight > 44;
+    return SizedBox(
+      width: icons ? 104 : width,
+      height: 48,
+      child: Material(
+        color: colors.surfaceContainerLow,
+        elevation: AnimationPolicy.disabledOf(context) ? 0 : 2,
+        shadowColor: colors.shadow.withValues(alpha: .20),
+        shape: const StadiumBorder(),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AnimatedBuilder(
+                animation: _sectionController,
+                builder: (context, child) => Align(
+                  alignment: AlignmentDirectional(
+                    _sectionController.value * 2 - 1,
+                    0,
+                  ),
+                  child: child,
+                ),
+                child: FractionallySizedBox(
+                  widthFactor: 0.5,
+                  heightFactor: 1,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: DecoratedBox(
+                      decoration: ShapeDecoration(
+                        shape: const StadiumBorder(),
+                        color: colors.primaryContainer,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final section in DiscoverySection.values)
+                    Expanded(
+                      child: Semantics(
+                        selected: currentSection == section,
+                        child: TextButton(
+                          onPressed: () => setSection(section),
+                          style: TextButton.styleFrom(
+                            shape: const StadiumBorder(),
+                            minimumSize: Size.zero,
+                            textStyle: style,
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            foregroundColor: currentSection == section
+                                ? colors.onPrimaryContainer
+                                : colors.onSurfaceVariant,
+                          ),
+                          child: icons
+                              ? Tooltip(
+                                  message: label(section),
+                                  child: Icon(
+                                    section == DiscoverySection.browse
+                                        ? Icons.explore_outlined
+                                        : Icons.category_outlined,
+                                    size: 20,
+                                  ),
+                                )
+                              : FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(label(section), maxLines: 1),
+                                ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _canRefresh(DiscoverySection section, ComicSource? source) =>
+      section == DiscoverySection.browse ||
+      SourceCategoryView.canRefresh(source?.categoryData);
+
   Widget buildFAB() {
-    final canRefresh =
-        currentSection == DiscoverySection.browse ||
-        SourceCategoryView.canRefresh(currentSource?.categoryData);
+    final canRefresh = _canRefresh(currentSection, currentSource);
     return ValueListenableBuilder<bool>(
       valueListenable: _refreshFabController,
       builder: (_, visible, child) =>
@@ -1048,11 +1446,12 @@ class _ExplorePageState extends State<ExplorePage>
   Widget buildContentBody(BuildContext context) {
     final source = currentSource;
     if (source == null) {
-      return Center(child: Text("Empty Page".tl));
+      return _DiscoveryStatus(child: Center(child: Text("Empty Page".tl)));
     }
 
     _recordActiveViewVisited();
 
+    final covered = NavigationInsets.of(context);
     final activeKey = (sourceKey: source.key, section: currentSection);
     final views =
         <({String sourceKey, DiscoverySection section, Widget child})>[];
@@ -1087,6 +1486,14 @@ class _ExplorePageState extends State<ExplorePage>
         );
       }
 
+      // 只在可刷新的列表末尾留出按钮和外边距，切换栏目时不改变其他列表的滚动范围。
+      if (context.modernTheme != null &&
+          _canRefresh(item.section, itemSource)) {
+        contentWidget = NavigationInsets(
+          insets: covered.copyWith(bottom: covered.bottom + 72),
+          child: contentWidget,
+        );
+      }
       views.add((
         sourceKey: item.sourceKey,
         section: item.section,
@@ -1156,50 +1563,65 @@ class _ExplorePageState extends State<ExplorePage>
   Widget build(BuildContext context) {
     super.build(context);
 
+    if (!isNavigationEntryVisible(NavigationEntry.exploreBrowse) &&
+        !isNavigationEntryVisible(NavigationEntry.exploreCategories)) {
+      return Material(
+        child: _DiscoveryStatus(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'All navigation entries in this section are hidden'.tl,
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (ComicSource.isEmpty) {
-      return Material(child: buildEmptyNoSources());
+      return Material(child: _DiscoveryStatus(child: buildEmptyNoSources()));
     }
 
     if (orderedSources.isEmpty || currentSourceKey == null) {
-      return Material(child: buildEmptyAllHidden());
+      return Material(child: _DiscoveryStatus(child: buildEmptyAllHidden()));
     }
 
+    final covered = NavigationInsets.of(context);
     return Material(
       child: Stack(
         children: [
           Positioned.fill(
-            child: Column(
-              children: [
-                buildTopBar(context),
-                Expanded(
-                  // Let nested horizontal scrollables win the gesture arena.
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onHorizontalDragStart: _onContentHorizontalDragStart,
-                    onHorizontalDragUpdate: _onContentHorizontalDragUpdate,
-                    onHorizontalDragEnd: _onContentHorizontalDragEnd,
-                    child: NotificationListener<Notification>(
-                      onNotification: (notification) =>
-                          _refreshFabController.handleNotification(
-                            notification,
-                            _activeScrollController,
-                          ),
-                      child: MediaQuery.removePadding(
-                        context: context,
-                        removeTop: true,
-                        child: MouseDragScrollRegion(
-                          child: buildContentBody(context),
-                        ),
+            child: _DiscoveryToolbar(
+              toolbar: buildTopBar(context),
+              height: 56,
+              // 嵌套的横向列表优先响应滑动。
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onHorizontalDragStart: _onContentHorizontalDragStart,
+                onHorizontalDragUpdate: _onContentHorizontalDragUpdate,
+                onHorizontalDragEnd: _onContentHorizontalDragEnd,
+                child: NotificationListener<Notification>(
+                  onNotification: (notification) =>
+                      _refreshFabController.handleNotification(
+                        notification,
+                        _activeScrollController,
                       ),
+                  child: MediaQuery.removePadding(
+                    context: context,
+                    removeTop: true,
+                    child: MouseDragScrollRegion(
+                      child: Builder(builder: buildContentBody),
                     ),
                   ),
                 ),
-              ],
+              ),
             ),
           ),
           Positioned(
             right: 16,
-            bottom: context.padding.bottom + 16,
+            bottom: context.padding.bottom + covered.bottom + 16,
             child: buildFAB(),
           ),
         ],
@@ -1209,6 +1631,43 @@ class _ExplorePageState extends State<ExplorePage>
 
   @override
   bool get wantKeepAlive => true;
+}
+
+/// 源选择和多页标签可以叠加。累计高度只在最内层的滚动列表首部预留一次。
+class _DiscoveryToolbar extends StatelessWidget {
+  const _DiscoveryToolbar({
+    required this.toolbar,
+    required this.child,
+    required this.height,
+  });
+
+  final Widget toolbar;
+  final Widget child;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    if (context.modernTheme == null) {
+      return Column(
+        children: [
+          toolbar,
+          Expanded(child: child),
+        ],
+      );
+    }
+    final covered = NavigationInsets.of(context);
+    final top = covered.top + context.padding.top;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        NavigationInsets(
+          insets: EdgeInsets.only(top: top + height, bottom: covered.bottom),
+          child: child,
+        ),
+        Positioned(top: top, left: 0, right: 0, height: height, child: toolbar),
+      ],
+    );
+  }
 }
 
 /// Dedicated browsing view for a single comic source with its own TabController.
@@ -1372,7 +1831,7 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
     super.build(context);
 
     if (_pages.isEmpty) {
-      return Center(child: Text("Empty Page".tl));
+      return _DiscoveryStatus(child: Center(child: Text("Empty Page".tl)));
     }
 
     if (_pages.length == 1) {
@@ -1383,11 +1842,18 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
       );
     }
 
-    return Column(
-      children: [
-        Material(
+    final modern = context.modernTheme != null;
+    return _DiscoveryToolbar(
+      height: modern ? 54 : 48,
+      toolbar: Material(
+        type: modern ? MaterialType.transparency : MaterialType.canvas,
+        child: Padding(
+          padding: modern
+              ? const EdgeInsets.fromLTRB(12, 2, 12, 4)
+              : EdgeInsets.zero,
           child: AppTabBar(
-            key: ValueKey('${widget.source.key}_tabs_${_pages.length}'),
+            // 按源隔离标签索引和分页位置，两者的存储类型也不同。
+            key: PageStorageKey('${widget.source.key}_tabs_${_pages.length}'),
             controller: _tabController,
             tabs: _pages
                 .map(
@@ -1406,24 +1872,23 @@ class _SourceBrowseViewState extends AutomaticGlobalState<_SourceBrowseView>
             ),
           ),
         ),
-        Expanded(
-          child: TabBarView(
-            controller: _tabController,
-            physics: widget.sectionSwipeEnabled
-                ? const NeverScrollableScrollPhysics()
-                : null,
-            children: _pages
-                .map(
-                  (p) => _SingleExplorePage(
-                    sourceKey: widget.source.key,
-                    title: p.title,
-                    key: PageStorageKey('${widget.source.key}:${p.title}'),
-                  ),
-                )
-                .toList(),
-          ),
-        ),
-      ],
+      ),
+      child: TabBarView(
+        key: PageStorageKey('${widget.source.key}_pages_${_pages.length}'),
+        controller: _tabController,
+        physics: widget.sectionSwipeEnabled
+            ? const NeverScrollableScrollPhysics()
+            : null,
+        children: _pages
+            .map(
+              (p) => _SingleExplorePage(
+                sourceKey: widget.source.key,
+                title: p.title,
+                key: PageStorageKey('${widget.source.key}:${p.title}'),
+              ),
+            )
+            .toList(),
+      ),
     );
   }
 
@@ -1536,7 +2001,7 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
     super.build(context);
     final currentData = data;
     if (currentData == null) {
-      return Center(child: Text("Empty Page".tl));
+      return _DiscoveryStatus(child: Center(child: Text("Empty Page".tl)));
     }
 
     final childStorageKey = PageStorageKey(currentData);
@@ -1596,11 +2061,11 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
         children: [
           list,
           if (_isRefreshing)
-            const Positioned(
-              top: 0,
+            Positioned(
+              top: NavigationInsets.of(context).top,
               left: 0,
               right: 0,
-              child: LinearProgressIndicator(),
+              child: const LinearProgressIndicator(),
             ),
         ],
       );
@@ -1615,7 +2080,7 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
         },
       );
     } else {
-      return Center(child: Text("Empty Page".tl));
+      return _DiscoveryStatus(child: Center(child: Text("Empty Page".tl)));
     }
   }
 
@@ -1638,7 +2103,11 @@ class _SingleExplorePageState extends AutomaticGlobalState<_SingleExplorePage>
       Future<void>.sync(onRefresh).whenComplete(() {
         if (mounted && identical(data, currentData)) {
           setState(() => _isRefreshing = false);
-          reloadHandler?.call();
+          // 云端漫画库已按实际索引变更通知列表，失败后再次加载会触发首次扫描。
+          if (currentData.changeListenable == null ||
+              RemoteLibraryEngines.forSearch(widget.sourceKey) == null) {
+            reloadHandler?.call();
+          }
         }
       }),
     );
@@ -1678,6 +2147,14 @@ class _MixedExplorePage extends StatefulWidget {
 
 class _MixedExplorePageState
     extends MultiPageLoadingState<_MixedExplorePage, Object> {
+  @override
+  Widget buildLoading(BuildContext context) =>
+      _DiscoveryStatus(child: super.buildLoading(context));
+
+  @override
+  Widget buildError(BuildContext context, String error) =>
+      _DiscoveryStatus(child: super.buildError(context, error));
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -1723,7 +2200,7 @@ class _MixedExplorePageState
       controller: widget.controller,
       slivers: [
         ...buildSlivers(context, data),
-        const SliverListLoadingIndicator(),
+        if (haveNextPage) const SliverListLoadingIndicator(),
       ],
     );
   }
@@ -1747,35 +2224,40 @@ Iterable<Widget> _buildExplorePagePart(
   ExplorePagePart part,
   String sourceKey,
 ) sync* {
-  Widget buildTitle(ExplorePagePart part) {
-    return SliverToBoxAdapter(
-      child: SizedBox(
-        height: 60,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 5, 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  part.title,
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w500,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+  Widget buildTitle(BuildContext context) {
+    final modern = context.modernTheme != null;
+    return ConstrainedBox(
+      constraints: modern
+          ? const BoxConstraints(minHeight: 56)
+          : const BoxConstraints.tightFor(height: 60),
+      child: Padding(
+        padding: modern
+            ? const EdgeInsets.fromLTRB(16, 4, 8, 4)
+            : const EdgeInsets.fromLTRB(16, 10, 5, 10),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                part.title,
+                style: modern
+                    ? Theme.of(context).textTheme.titleMedium
+                    : const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w500,
+                      ),
+                maxLines: modern ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              if (part.viewMore != null)
-                TextButton(
-                  onPressed: () {
-                    var context = App.mainNavigatorKey!.currentContext!;
-                    part.viewMore!.jump(context);
-                  },
-                  child: Text("View more".tl),
-                ),
-            ],
-          ),
+            ),
+            if (part.viewMore != null)
+              TextButton(
+                onPressed: () {
+                  var context = App.mainNavigatorKey!.currentContext!;
+                  part.viewMore!.jump(context);
+                },
+                child: Text("View more".tl),
+              ),
+          ],
         ),
       ),
     );
@@ -1785,7 +2267,7 @@ Iterable<Widget> _buildExplorePagePart(
     return SliverGridComics(comics: part.comics);
   }
 
-  yield buildTitle(part);
+  yield SliverToBoxAdapter(child: Builder(builder: buildTitle));
   yield buildComics(part);
 }
 
@@ -1892,9 +2374,17 @@ class _MultiPartExplorePageState extends State<_MultiPartExplorePage> {
   @override
   Widget build(BuildContext context) {
     if (loading) {
-      return const Center(child: CircularProgressIndicator());
+      return const _DiscoveryStatus(
+        child: Center(child: CircularProgressIndicator()),
+      );
     } else if (message != null) {
-      return NetworkError(message: message!, retry: refresh, withAppbar: false);
+      return _DiscoveryStatus(
+        child: NetworkError(
+          message: message!,
+          retry: refresh,
+          withAppbar: false,
+        ),
+      );
     } else {
       return buildPage();
     }

@@ -9,6 +9,7 @@ import 'package:venera_plus/foundation/image_enhancement/quality.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'system_bars.dart';
 import 'diagnostics_dialog.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
 import 'dart:async';
 import 'package:dio/dio.dart' show CancelToken;
@@ -46,7 +47,7 @@ import 'package:venera_plus/features/remote_library/remote_library.dart'
         epubStartId,
         rootChapterId;
 import 'package:venera_plus/features/reader/scaffold.dart';
-import 'package:venera_plus/features/reader/volume.dart';
+import 'package:venera_plus/foundation/volume_navigation.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
@@ -58,6 +59,32 @@ extension ReaderContext on BuildContext {
 
   ReaderScaffoldState get readerScaffold =>
       findAncestorStateOfType<ReaderScaffoldState>()!;
+}
+
+class ReaderEntryLoading extends StatelessWidget {
+  const ReaderEntryLoading({
+    super.key,
+    this.child = const Center(child: CircularProgressIndicator()),
+  });
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          child,
+          const PositionedDirectional(
+            top: 4,
+            start: 8,
+            child: SafeArea(child: BackButton()),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class ReaderStatusFrame extends StatelessWidget {
@@ -878,6 +905,8 @@ class ReaderState extends State<Reader>
       !isLoading &&
       _isCurrentReaderRoute;
 
+  VoidCallback? _endArchiveReading;
+
   @override
   void initState() {
     _configuration = _readEnhancementConfiguration();
@@ -885,6 +914,9 @@ class ReaderState extends State<Reader>
     enhancementSources.onCapacity = _capacityChanged;
     enhancementTextures.onCapacity = _capacityChanged;
     appdata.settings.addListener(_configurationChanged);
+    _endArchiveReading = RemoteLibraryEngines.forSearch(
+      sourceKey,
+    )?.beginArchiveReading(cid);
     focusNode.addListener(_onReaderFocusChanged);
     mode = ReaderMode.fromKey(
       appdata.settings.getReaderSetting(cid, type.sourceKey, 'readerMode'),
@@ -985,13 +1017,6 @@ class ReaderState extends State<Reader>
       unawaited(_resolveInitialReadingProgress(catalog));
     }
     _readingSession = createReadingSessionTracker();
-    if (appdata.settings.getReaderSetting(
-      cid,
-      type.sourceKey,
-      'enableTurnPageByVolumeKey',
-    )) {
-      handleVolumeEvent();
-    }
     setImageCacheSize();
     Future.delayed(const Duration(milliseconds: 200), () {
       LocalFavoritesManager().onRead(cid, type);
@@ -1272,6 +1297,7 @@ class ReaderState extends State<Reader>
 
   @override
   void dispose() {
+    _endArchiveReading?.call();
     stopKeyboardPaging();
     focusNode.removeListener(_onReaderFocusChanged);
     resetPageAnimation();
@@ -1303,13 +1329,13 @@ class ReaderState extends State<Reader>
       () async {
         await _readingSession.dispose();
         await HistoryManager().flushReadingProgress(id: cid, type: type);
+        await ReadingSessionTracker.onReaderClosed?.call();
       }().catchError((Object error, StackTrace stackTrace) {
         Log.error('Reader', 'Failed to finish reading: $error', stackTrace);
       }),
     );
     focusNode.dispose();
     unawaited(_systemBars.dispose());
-    stopVolumeEvent();
     PaintingBinding.instance.imageCache.maximumSizeBytes = 100 << 20;
     disposeReaderWindow();
     super.dispose();
@@ -1414,8 +1440,12 @@ class ReaderState extends State<Reader>
       );
     }
     if (!_readingProgressResolutionComplete) {
-      return const ReaderStatusFrame(
-        child: Center(child: CircularProgressIndicator()),
+      return ReaderEntryLoading(
+        child: Center(
+          child: CircularProgressIndicator(
+            value: readerReducesMotion(cid, type.sourceKey) ? .5 : null,
+          ),
+        ),
       );
     }
     if (_showProgressConflict) {
@@ -1460,17 +1490,34 @@ class ReaderState extends State<Reader>
     }
     _checkImagesPerPageChange();
     _syncScreenAwake();
+    return ListenableBuilder(
+      listenable: appdata.settings,
+      builder: (context, child) => VolumePageScope(
+        enabled: readerSetting('enableTurnPageByVolumeKey') == true,
+        onPrevious: onUp,
+        onNext: onDown,
+        child: child!,
+      ),
+      child: _readerFocus(),
+    );
+  }
+
+  Widget _readerFocus() {
     return Focus(
       focusNode: focusNode,
       autofocus: true,
       onKeyEvent: onKeyEvent,
-      child: Overlay.wrap(
-        child: ReaderScaffold(
-          key: _scaffoldKey,
-          child: ReaderGestureDetector(
-            child: ReaderImages(
-              key: Key(
-                '${mode.isWaterfall ? mode.key : chapter}:$_bookmarkNavigationGeneration',
+      child: AnimationPolicy(
+        listenable: appdata.settings,
+        animationsDisabled: readerMotionPreference(cid, type.sourceKey),
+        child: Overlay.wrap(
+          child: ReaderScaffold(
+            key: _scaffoldKey,
+            child: ReaderGestureDetector(
+              child: ReaderImages(
+                key: Key(
+                  '${mode.isWaterfall ? mode.key : chapter}:$_bookmarkNavigationGeneration',
+                ),
               ),
             ),
           ),
@@ -2156,8 +2203,6 @@ abstract mixin class ReaderVolumeListener {
     ReadingNavigationSource source = ReadingNavigationSource.userBackward,
   });
 
-  VolumeListener? volumeListener;
-
   void onDown() {
     if (!toNextPage(source: ReadingNavigationSource.userForward)) {
       toNextChapter(source: ReadingNavigationSource.userForward);
@@ -2170,24 +2215,6 @@ abstract mixin class ReaderVolumeListener {
         toLastPage: true,
         source: ReadingNavigationSource.userBackward,
       );
-    }
-  }
-
-  void handleVolumeEvent() {
-    if (!App.isAndroid) {
-      // Currently only support Android
-      return;
-    }
-    if (volumeListener != null) {
-      volumeListener?.cancel();
-    }
-    volumeListener = VolumeListener(onDown: onDown, onUp: onUp)..listen();
-  }
-
-  void stopVolumeEvent() {
-    if (volumeListener != null) {
-      volumeListener?.cancel();
-      volumeListener = null;
     }
   }
 }

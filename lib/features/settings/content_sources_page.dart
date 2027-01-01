@@ -4,7 +4,9 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
@@ -59,6 +61,7 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
   @override
   Widget build(BuildContext context) {
     final storage = RemoteStorageAccounts.instance;
+    final modern = context.modernTheme != null;
     return ListenableBuilder(
       listenable: _tabController,
       builder: (context, body) {
@@ -72,17 +75,22 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
                 : AppbarLeadingScope.maybeOf(context) ?? const SizedBox(),
             actions: [
               TextButton.icon(
-                style: actionButtonStyle,
+                style: modern ? null : actionButtonStyle,
                 key: const Key('add-content-source'),
                 onPressed: showingCloudLibraries
                     ? () => showRemoteLibraryEditor(context)
                     : () => showAddWebsiteSource(context),
                 icon: const Icon(Icons.add),
-                label: Text('Add'.tl),
+                label: Text(
+                  'Add'.tl,
+                  semanticsLabel: modern && showingCloudLibraries
+                      ? 'Add Cloud Comic Library'.tl
+                      : null,
+                ),
               ),
             ],
           ),
-          floatingActionButton: showingCloudLibraries
+          floatingActionButton: showingCloudLibraries && !modern
               ? FloatingActionButton(
                   heroTag: 'cloud_libraries_fab',
                   tooltip: 'Add Cloud Comic Library'.tl,
@@ -105,26 +113,37 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
               final websiteCount = ComicSource.all()
                   .where((source) => source.filePath.isNotEmpty)
                   .length;
-              return Material(
-                child: AppTabBar(
-                  key: const PageStorageKey('content_sources_tabs'),
-                  controller: _tabController,
-                  tabs: [
-                    Tab(text: '${'Website Sources'.tl} · $websiteCount'),
-                    Tab(
-                      text:
-                          '${'Cloud Comic Libraries'.tl} · ${storage.libraries.length}',
-                    ),
-                  ],
-                ),
+              final tabs = AppTabBar(
+                key: const PageStorageKey('content_sources_tabs'),
+                controller: _tabController,
+                withUnderLine: !modern,
+                tabs: [
+                  Tab(
+                    child: Text(
+                      '${SettingEntry.websites.title} · $websiteCount',
+                    ).markSetting(context, SettingEntry.websites),
+                  ),
+                  Tab(
+                    child: Text(
+                      '${SettingEntry.cloudLibraries.title} · ${storage.mountableLibraries.length}',
+                    ).markSetting(context, SettingEntry.cloudLibraries),
+                  ),
+                ],
+              );
+              if (!modern) return Material(child: tabs);
+              return Card(
+                margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                semanticContainer: false,
+                clipBehavior: Clip.antiAlias,
+                child: tabs,
               );
             },
           ),
           Expanded(
             child: TabBarView(
               controller: _tabController,
-              children: const [
-                SmoothCustomScrollView(
+              children: [
+                const SmoothCustomScrollView(
                   key: PageStorageKey('content_sources_websites'),
                   slivers: [
                     ComicSourcesSliverList(),
@@ -132,10 +151,12 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
                   ],
                 ),
                 SmoothCustomScrollView(
-                  key: PageStorageKey('content_sources_remote_libraries'),
+                  key: const PageStorageKey('content_sources_remote_libraries'),
                   slivers: [
-                    RemoteLibrariesSliver(),
-                    SliverPadding(padding: EdgeInsets.only(bottom: 96)),
+                    const RemoteLibrariesSliver(),
+                    SliverPadding(
+                      padding: EdgeInsets.only(bottom: modern ? 16 : 96),
+                    ),
                   ],
                 ),
               ],

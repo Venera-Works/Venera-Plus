@@ -418,7 +418,7 @@ class LocalFavoritesManager with ChangeNotifier {
     _updateCheckTimes.clear();
     counts.clear();
     if (_databaseOpen) {
-      _db.dispose();
+      _db.close();
       _databaseOpen = false;
     }
   }
@@ -492,6 +492,7 @@ class LocalFavoritesManager with ChangeNotifier {
             _refreshHashedIds(folderNames);
             return;
           }
+          if (mapEquals(_hashedIds, value)) return;
           _hashedIds = value;
           notifyListeners();
         },
@@ -585,7 +586,7 @@ class LocalFavoritesManager with ChangeNotifier {
         }
         return hashedIds;
       } finally {
-        db.dispose();
+        db.close();
       }
     });
   }
@@ -732,7 +733,7 @@ class LocalFavoritesManager with ChangeNotifier {
         );
         return rows.map((element) => FavoriteItem.fromRow(element)).toList();
       } finally {
-        db.dispose();
+        db.close();
       }
     });
   }
@@ -767,7 +768,7 @@ class LocalFavoritesManager with ChangeNotifier {
         }
         return res.toList();
       } finally {
-        db.dispose();
+        db.close();
       }
     });
   }
@@ -951,6 +952,7 @@ class LocalFavoritesManager with ChangeNotifier {
     """,
       [source, networkFolder, folder],
     );
+    notifyListeners();
   }
 
   bool isLinkedToNetworkFolder(
@@ -1093,6 +1095,55 @@ class LocalFavoritesManager with ChangeNotifier {
     refreshUpdateIds();
     notifyListeners();
     return true;
+  }
+
+  /// 只在事务提交后更新缓存和通知页面，已收藏的作品保留原来的资料和位置。
+  void batchAddFavorites(String folder, Iterable<FavoriteItem> comics) {
+    if (!existsFolder(folder)) throw Exception('Folder does not exist');
+    final table = quoteSqlIdentifier(folder);
+    final append = appdata.settings['newFavoriteAddTo'] == 'end';
+    var order = append ? maxValue(folder) : minValue(folder);
+    final inserted = <(String, int)>[];
+    _db.execute('BEGIN TRANSACTION');
+    try {
+      final statement = _db.prepare('''
+        INSERT OR IGNORE INTO $table
+          (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ''');
+      try {
+        for (final comic in comics) {
+          final next = order + (append ? 1 : -1);
+          statement.execute([
+            comic.id,
+            comic.name,
+            comic.author,
+            comic.type.value,
+            comic.tags.join(','),
+            comic.coverPath,
+            comic.time,
+            _translateTags(comic.tags),
+            next,
+          ]);
+          if (_db.updatedRows == 0) continue;
+          order = next;
+          inserted.add((comic.id, comic.type.value));
+        }
+      } finally {
+        statement.close();
+      }
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+    if (inserted.isEmpty) return;
+    _generation++;
+    counts[folder] = count(folder);
+    for (final key in inserted) {
+      _hashedIds[key] = (_hashedIds[key] ?? 0) + 1;
+    }
+    notifyListeners();
   }
 
   void moveFavorite(
@@ -1458,6 +1509,7 @@ class LocalFavoritesManager with ChangeNotifier {
     if (_isClosed || appdata.settings['moveFavoriteAfterRead'] == 'none') {
       return;
     }
+    var changed = false;
     for (final folder in folderNames) {
       final qf = quoteSqlIdentifier(folder);
       var rows = _db.select("select * from $qf where id == ? and type == ?;", [
@@ -1495,9 +1547,10 @@ class LocalFavoritesManager with ChangeNotifier {
           """,
           [newTime, id, type.value],
         );
+        changed = true;
       }
     }
-    notifyListeners();
+    if (changed) notifyListeners();
   }
 
   List<FavoriteItem> searchInFolder(String folder, String keyword) {
@@ -1633,6 +1686,47 @@ class LocalFavoritesManager with ChangeNotifier {
     notifyListeners();
   }
 
+  /// 同一作品在网盘中改名。与换源不同，各文件夹的自定义标签、标题、
+  /// 排序和加入时间都保留，追更基线与身份一起迁移，不合并目标记录。
+  void relocateComic(
+    String id,
+    ComicType type,
+    String newId,
+    String Function(String) cover,
+    ComicUpdateState state,
+  ) {
+    final folders = find(id, type);
+    final key = (id, type.value);
+    final target = (newId, type.value);
+    _db.execute('BEGIN TRANSACTION');
+    try {
+      for (final folder in folders) {
+        final item = getComic(folder, id, type);
+        _db.execute(
+          'UPDATE ${quoteSqlIdentifier(folder)} SET id = ?, cover_path = ? WHERE id = ? AND type = ?',
+          [newId, cover(item.coverPath), id, type.value],
+        );
+      }
+      _db.execute(
+        'UPDATE comic_update_state SET id = ?, state = ? WHERE id = ? AND type = ?',
+        [newId, jsonEncode(state.toJson()), id, type.value],
+      );
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+    _generation++;
+    _hashedIds.remove(key);
+    if (folders.isNotEmpty) _hashedIds[target] = folders.length;
+    if (_updateStates.remove(key) != null) _updateStates[target] = state;
+    if (_updateCheckTimes.remove(key) case final time?) {
+      _updateCheckTimes[target] = time;
+    }
+    if (_updatedIds.remove(key)) _updatedIds.add(target);
+    notifyListeners();
+  }
+
   /// Replace only this source identity, preserving each folder's position.
   void replaceComic(
     String id,
@@ -1756,6 +1850,9 @@ class LocalFavoritesManager with ChangeNotifier {
       }
     }
   }
+
+  bool hasUpdateState(String id, ComicType type) =>
+      _updateStates.containsKey((id, type.value));
 
   ComicUpdateState getUpdateState(String id, ComicType type) =>
       _updateStates[(id, type.value)] ?? ComicUpdateState.empty();

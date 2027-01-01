@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/log.dart';
@@ -177,7 +178,8 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
 
   Widget buildLoading() {
     return Center(
-      child: const CircularProgressIndicator(
+      child: CircularProgressIndicator(
+        value: AnimationPolicy.disabledOf(context) ? 0.5 : null,
         strokeWidth: 2,
       ).fixWidth(32).fixHeight(32),
     );
@@ -437,6 +439,21 @@ class _FiveDotLoadingAnimationState extends State<FiveDotLoadingAnimation>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (AnimationPolicy.disabledOf(context)) {
+      _controller.stop();
+      _controller.value = 0;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(
+        min: 0,
+        max: 5.2,
+        period: const Duration(milliseconds: 1200),
+      );
+    }
+  }
+
+  @override
   void dispose() {
     _controller.dispose();
     super.dispose();
@@ -458,19 +475,26 @@ class _FiveDotLoadingAnimationState extends State<FiveDotLoadingAnimation>
 
   @override
   Widget build(BuildContext context) {
+    final dotColor = context.modernTheme == null
+        ? null
+        : AnimationPolicy.disabledOf(context)
+        ? context.colorScheme.onSurface
+        : context.colorScheme.primary;
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, child) {
         return SizedBox(
           width: _dotSize * 5 + _padding * 6,
           height: _height,
-          child: Stack(children: List.generate(5, (index) => buildDot(index))),
+          child: Stack(
+            children: List.generate(5, (index) => buildDot(index, dotColor)),
+          ),
         );
       },
     );
   }
 
-  Widget buildDot(int index) {
+  Widget buildDot(int index, Color? dotColor) {
     var value = _controller.value;
     var startValue = index * 0.8;
     return Positioned(
@@ -482,7 +506,7 @@ class _FiveDotLoadingAnimationState extends State<FiveDotLoadingAnimation>
         width: _dotSize,
         height: _dotSize,
         decoration: BoxDecoration(
-          color: _colors[index],
+          color: dotColor ?? _colors[index],
           shape: BoxShape.circle,
         ),
       ),

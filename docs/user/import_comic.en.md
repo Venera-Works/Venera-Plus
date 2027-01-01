@@ -71,11 +71,15 @@ Under **Library → Local Comics → Import**, you can import multi-volume serie
 
 ## Restore Local Downloads
 
+**Before moving your library**, choose **Rebuild missing chapter indexes** from the toolbar or More menu in **Library → Local Comics**. You can check the whole library or a selection. VeneraPlus uses the existing database and matching image folders to build missing indexes. Existing files are preserved. The summary lists missing folders, ambiguous mappings and busy downloads. If both the database and index are gone, folder IDs alone cannot recover the original chapter titles.
+
 If you kept your local download directory across a reinstall or migration but lost `local.db`, rebuild your local library index in place:
 
 1. Verify under **Settings → Storage → Local Comics** that **Storage path** points to the folder containing your comics.
 2. Open **Library → Local Comics → Import → Restore local downloads**.
 3. VeneraPlus scans the directory and registers entries without copying files or modifying favorites (existing titles, folders occupied by active/paused download tasks, and partially cleaned canceled downloads are skipped automatically).
+
+When you download a multi-chapter comic as images, VeneraPlus saves `venera_chapters.json` in the comic's root folder. Copy this file along with the chapter folders to preserve chapter titles, groups and order. If the index is missing or unreadable, VeneraPlus uses folder names. The index only matches chapters present on disk and cannot restore deleted images.
 
 > [!TIP]
 > Changing **Storage path** in **Settings → Storage** pauses active downloads, copies your library to the new location, updates database references, and cleans up the old folder last. If interrupted, the migration resumes on the next launch.
@@ -131,6 +135,12 @@ CatsEye.cbz
 
 - Supports fixed-layout comic EPUBs where the OPF `spine` references raster images directly or via static XHTML `<img>` / SVG `<image>` wrappers.
 - Reading order follows `spine`, metadata comes from OPF (overridable by companion `.metadata.json`), and multiple valid `nav` / `NCX` entries become chapters. Reflowable text EPUBs, raw vector SVG pages, external/out-of-bounds image URLs, and DRM files are rejected explicitly.
+
+## Export separate CBZ files
+
+Choose **Export separate CBZ files by chapter or volume** from a comic's menu or a multi-selection in **Local Comics**. The saved ZIP contains one CBZ per chapter or volume in reading order. Each has its own cover, page numbers starting at 1, `metadata.json` and `ComicInfo.xml`. Sequence numbers distinguish repeated titles. Volume names include the edition when available. Comics without chapters in a mixed selection export as whole books. Repair missing pages before exporting.
+
+Use **Export as cbz** to keep all chapters of a comic in one file.
 
 ## Comic Archive and Restore
 
@@ -251,6 +261,8 @@ Placing `.zip`, `.cbz`, image-based `.epub`, or `.pdf` files inside a Cloud Libr
 #### Multi-file Volumes and Editions
 
 - **Automatic series grouping**: Sibling files sharing a title and volume/chapter numbers (e.g. `Series Vol.01.epub`, `Series Vol.02.pdf`, `Series Vol.03.cbz`) group into a single work with seamless cross-format reading.
+- **Numbered files in a series folder**. Create one folder per series under the library root. Names such as `01.pdf`, `2-3.pdf`, `Series04.pdf`, and `Series.04.5.pdf` are supported. A lone `Chapter 1.pdf` without a title uses its folder name. Include the series title in each filename when sharing a folder across series.
+- **Editions and extras**. Folders such as `单行本/` (collected volumes), `官方同人/` (official fan works), and `AI 全彩/` (AI color edition) appear as separate groups. Unnumbered extras marked `特别篇` or `番外` follow the numbered volumes. To regroup an existing library, select it in Discover and choose **Full refresh** from the top-right menu.
 - **Edition subfolders**: Subfolders like `EPUB/` and `PDF/` under a series directory appear as switchable chapter groups (continuous reading, auto-reading, and preloading stay within the active edition). Scans list member files lightly and parse archive headers only when a volume or cover is opened.
 
 #### Image-based EPUB
@@ -271,5 +283,7 @@ Any archive can place a UTF-8 `<full_filename>.metadata.json` beside it (`Book.c
 
 #### Range Reads and Caching
 
-- **Priority scheduling & coalesced reads**: Libraries under the same account share a rate-limited queue where **the active reader page always takes top priority** over covers, preloads, and background scans (see [Refresh, caches, and rate limits](multi_cloud.en.md#refresh-caches-and-rate-limits)). Small adjacent `ZIP / CBZ` and `EPUB` entries coalesce into aligned reads up to `2 MiB` backed by a `16 MiB` per-account in-memory range cache.
+- **Reading on demand**. The reader uses one active content transfer per archive on each account and displays pages as their data arrives. Browsing folders and loading covers do not trigger large reads. Image folders still load one file at a time per page.
+- **Data usage**. For files under `128 MiB`, the reader normally streams from the block containing the current page to the end of the file. Larger files start with `32 MiB` ranges, or `16 MiB` for files over `512 MiB`. Ranges grow during sequential reading. Jumping ahead prioritizes the new location. Closing the reader stops prefetching, though a fast connection may already have transferred a small archive in full.
+- **Cache and rate limits**. Completed blocks count toward the cache limit in **Settings → Storage**. Reopening an archive reuses cached blocks after verifying the remote version. Smaller cache limits reduce read-ahead. The current page takes priority over covers, preloads, and background scans in the [shared account queue](multi_cloud.en.md#refresh-caches-and-rate-limits).
 - **Server & container requirements**: Storage endpoints (including redirects and proxies) must return valid HTTP `206 Partial Content` responses. `ZIP / ZIP64` supports Store and Deflate only (encrypted, multi-part, or `7Z / CB7` streaming is unsupported).

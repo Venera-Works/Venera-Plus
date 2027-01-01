@@ -9,9 +9,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
+import android.view.ViewConfiguration
 import androidx.activity.result.ActivityResultCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContract
@@ -48,8 +52,26 @@ class MainActivity : FlutterFragmentActivity() {
     private var readerSystemBarsHidden = false
     private var pendingReaderSystemBarsHidden: Boolean? = null
 
-    var volumeListen = VolumeListen()
-    var listening = false
+    private val volumeTimer = Handler(Looper.getMainLooper())
+    private var pendingVolumeLongPress: Runnable? = null
+    private var volumeEvents: EventChannel.EventSink? = null
+    private val volumeKeys = VolumeKeyHandler(
+        longPressTimeoutMillis = ViewConfiguration.getLongPressTimeout().toLong(),
+        scheduleLongPress = { delay, callback ->
+            val task = Runnable { callback() }
+            pendingVolumeLongPress = task
+            volumeTimer.postDelayed(task, delay)
+        },
+        cancelLongPress = {
+            pendingVolumeLongPress?.let { volumeTimer.removeCallbacks(it) }
+            pendingVolumeLongPress = null
+        },
+        emit = { event ->
+            if (hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                volumeEvents?.success(event)
+            }
+        },
+    )
 
     private val storageRequestCode = 0x10
     private var storagePermissionRequest: ((Boolean) -> Unit)? = null
@@ -60,6 +82,13 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var textShareHandler: ((String) -> Unit)? = null
     private val openListExecutor = Executors.newCachedThreadPool()
+    private val openListNetwork by lazy { OpenListNetworkState(applicationContext) }
+
+    override fun onResume() {
+        // 在 Flutter 恢复后台同步等任务前重置网络稳定时间。
+        openListNetwork.resumed()
+        super.onResume()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,6 +120,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) volumeKeys.cancelPresses()
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) restoreReaderSystemBars()
     }
@@ -236,6 +266,9 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        volumeKeys.configure(false)
+        volumeKeys.cancelPresses()
+        volumeEvents = null
         closeAppUpdateChannel()
         downloadBridge?.close()
         downloadBridge = null
@@ -389,6 +422,10 @@ class MainActivity : FlutterFragmentActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "venera/openlist")
             .setMethodCallHandler { call, result ->
+                if (call.method == "networkState") {
+                    result.success(openListNetwork.snapshot())
+                    return@setMethodCallHandler
+                }
                 if (call.method != "invoke") {
                     result.notImplemented()
                     return@setMethodCallHandler
@@ -412,17 +449,14 @@ class MainActivity : FlutterFragmentActivity() {
         channel.setStreamHandler(
             object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
-                    listening = true
-                    volumeListen.onUp = {
-                        events.success(1)
-                    }
-                    volumeListen.onDown = {
-                        events.success(2)
-                    }
+                    volumeEvents = events
+                    val options = arguments as? Map<*, *>
+                    volumeKeys.configure(true, options?.get("longPressUpBack") == true)
                 }
 
                 override fun onCancel(arguments: Any?) {
-                    listening = false
+                    volumeKeys.configure(false)
+                    volumeEvents = null
                 }
             })
 
@@ -476,20 +510,38 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (listening) {
-            when (keyCode) {
-                KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    volumeListen.down()
-                    return true
-                }
-
-                KeyEvent.KEYCODE_VOLUME_UP -> {
-                    volumeListen.up()
-                    return true
-                }
-            }
+        val key = volumeKey(keyCode)
+        if (key != null && hasWindowFocus() &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            volumeKeys.onKeyDown(
+                key,
+                event?.repeatCount ?: 0,
+                event?.eventTime ?: SystemClock.uptimeMillis(),
+            )) {
+            return true
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        val key = volumeKey(keyCode)
+        if (key != null && volumeKeys.onKeyUp(
+                key,
+                event?.eventTime ?: SystemClock.uptimeMillis(),
+                event?.isCanceled == true,
+            )) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
+    private fun volumeKey(keyCode: Int): VolumeKey? = when (keyCode) {
+        KeyEvent.KEYCODE_VOLUME_UP -> VolumeKey.UP
+        KeyEvent.KEYCODE_VOLUME_DOWN -> VolumeKey.DOWN
+        else -> null
+    }
+
+    override fun onPause() {
+        volumeKeys.cancelPresses()
+        super.onPause()
     }
 
     /// Ensure that the directory is accessible by dart:io
@@ -752,16 +804,3 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 }
-
-class VolumeListen {
-    var onUp = fun() {}
-    var onDown = fun() {}
-    fun up() {
-        onUp()
-    }
-
-    fun down() {
-        onDown()
-    }
-}
-

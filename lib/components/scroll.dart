@@ -5,11 +5,38 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
 import 'consts.dart';
+
+/// 主导航覆盖的区域。间距放在滚动内容的首尾，保留整个视口。
+/// 顶部已含状态栏，底部安全区仍由原有页面处理。
+class NavigationInsets extends InheritedWidget {
+  const NavigationInsets({
+    super.key,
+    required this.insets,
+    required super.child,
+  });
+
+  final EdgeInsets insets;
+
+  static EdgeInsets of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<NavigationInsets>()?.insets ??
+      EdgeInsets.zero;
+
+  /// 书库的内层列表已由吸顶栏留出主标题高度，列表外的浮层仍要避开它。
+  static double overlayTopOf(BuildContext context) =>
+      context.modernTheme != null && NestedScrollScope.maybeOf(context) != null
+      ? context.padding.top
+      : of(context).top;
+
+  @override
+  bool updateShouldNotify(NavigationInsets oldWidget) =>
+      insets != oldWidget.insets;
+}
 
 class ScrollAutoHideFabController extends ValueNotifier<bool> {
   ScrollAutoHideFabController() : super(true);
@@ -174,6 +201,7 @@ class SmoothCustomScrollView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final nestedScope = NestedScrollScope.maybeOf(context);
+    final covered = NavigationInsets.of(context);
     return SmoothScrollProvider(
       controller: controller,
       nestedController: nestedScope?.controller,
@@ -185,9 +213,13 @@ class SmoothCustomScrollView extends StatelessWidget {
               ? providedPhysics
               : providedPhysics.applyTo(physics),
           slivers: [
+            if (covered.top > 0)
+              SliverPadding(padding: EdgeInsets.only(top: covered.top)),
             ...slivers,
             SliverPadding(
-              padding: EdgeInsets.only(bottom: context.padding.bottom),
+              padding: EdgeInsets.only(
+                bottom: context.padding.bottom + covered.bottom,
+              ),
             ),
           ],
         );
@@ -534,6 +566,7 @@ class _AppRefreshIndicatorState extends State<AppRefreshIndicator> {
           onNotification: _handleScrollNotification,
           child: RefreshIndicator(
             key: _refreshIndicatorKey,
+            edgeOffset: NavigationInsets.overlayTopOf(context),
             onRefresh: _handleRefresh,
             notificationPredicate: (notification) =>
                 defaultScrollNotificationPredicate(notification) &&
@@ -814,26 +847,27 @@ class AppScrollBar extends StatefulWidget {
 }
 
 class _AppScrollBarState extends State<AppScrollBar> {
-  late final ScrollController _scrollController;
+  ScrollController get _scrollController => widget.controller;
 
   double minExtent = 0;
   double maxExtent = 0;
   double position = 0;
 
-  double viewHeight = 0;
+  double _travel = 0;
 
   final _scrollIndicatorSize = App.isDesktop ? 36.0 : 54.0;
 
   late final VerticalDragGestureRecognizer _dragGestureRecognizer;
 
   bool _isVisible = false;
+  bool _hovered = false;
+  bool _pressed = false;
   Timer? _hideTimer;
   static const _hideDuration = Duration(seconds: 2);
 
   @override
   void initState() {
     super.initState();
-    _scrollController = widget.controller;
     _scrollController.addListener(onChanged);
     Future.microtask(onChanged);
     _dragGestureRecognizer = VerticalDragGestureRecognizer()
@@ -844,6 +878,18 @@ class _AppScrollBarState extends State<AppScrollBar> {
       ..onEnd = (_) {
         _scheduleHide();
       };
+  }
+
+  @override
+  void didUpdateWidget(AppScrollBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller == widget.controller) return;
+    oldWidget.controller.removeListener(onChanged);
+    widget.controller.addListener(onChanged);
+    minExtent = maxExtent = position = 0;
+    _hideTimer?.cancel();
+    _isVisible = _hovered = _pressed = false;
+    Future.microtask(onChanged);
   }
 
   @override
@@ -865,6 +911,7 @@ class _AppScrollBarState extends State<AppScrollBar> {
 
   void _scheduleHide() {
     _hideTimer?.cancel();
+    if (_hovered || _pressed) return;
     _hideTimer = Timer(_hideDuration, () {
       if (mounted && _isVisible) {
         setState(() {
@@ -876,94 +923,205 @@ class _AppScrollBarState extends State<AppScrollBar> {
 
   void onUpdate(DragUpdateDetails details) {
     if (maxExtent - minExtent <= 0 ||
-        viewHeight == 0 ||
+        _travel <= 0 ||
+        _scrollController.positions.length != 1 ||
         details.primaryDelta == null) {
       return;
     }
     var offset = details.primaryDelta!;
-    var positionOffset =
-        offset / (viewHeight - _scrollIndicatorSize) * (maxExtent - minExtent);
+    var positionOffset = offset / _travel * (maxExtent - minExtent);
     _scrollController.jumpTo(
       (position + positionOffset).clamp(minExtent, maxExtent),
     );
   }
 
   void onChanged() {
-    if (_scrollController.positions.isEmpty) return;
-    var position = _scrollController.position;
-
-    bool hasChanged = false;
-    if (position.minScrollExtent != minExtent ||
-        position.maxScrollExtent != maxExtent ||
-        position.pixels != this.position) {
-      hasChanged = true;
-      minExtent = position.minScrollExtent;
-      maxExtent = position.maxScrollExtent;
-      this.position = position.pixels;
+    if (!mounted || _scrollController.positions.length != 1) return;
+    final metrics = _scrollController.position;
+    if (!metrics.hasContentDimensions || !metrics.hasPixels) return;
+    if (metrics.minScrollExtent == minExtent &&
+        metrics.maxScrollExtent == maxExtent &&
+        metrics.pixels == position) {
+      return;
     }
+    setState(() {
+      minExtent = metrics.minScrollExtent;
+      maxExtent = metrics.maxScrollExtent;
+      position = metrics.pixels;
+      _isVisible = true;
+    });
+    _scheduleHide();
+  }
 
-    if (hasChanged) {
+  void _interact({bool? hover, bool? press}) {
+    if (!mounted ||
+        ((hover ?? _hovered) == _hovered && (press ?? _pressed) == _pressed)) {
+      return;
+    }
+    setState(() {
+      _hovered = hover ?? _hovered;
+      _pressed = press ?? _pressed;
+    });
+    if (_hovered || _pressed) {
       _showScrollbar();
+    } else {
       _scheduleHide();
-    }
-
-    if (hasChanged && mounted) {
-      setState(() {});
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constrains) {
-        var scrollHeight = (maxExtent - minExtent);
-        var height = constrains.maxHeight - widget.topPadding;
-        viewHeight = height;
-        var top = scrollHeight == 0
-            ? 0.0
-            : (position - minExtent) /
-                  scrollHeight *
-                  (height - _scrollIndicatorSize);
-        return Stack(
-          children: [
-            Positioned.fill(child: widget.child),
-            Positioned(
-              top: top + widget.topPadding,
-              right: 0,
-              child: AnimatedOpacity(
-                opacity: _isVisible ? 1.0 : 0.0,
-                duration: const Duration(milliseconds: 200),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  onEnter: (_) => _showScrollbar(),
-                  onExit: (_) => _scheduleHide(),
-                  child: Listener(
-                    behavior: HitTestBehavior.translucent,
-                    onPointerDown: (event) {
-                      _dragGestureRecognizer.addPointer(event);
-                    },
-                    child: SizedBox(
-                      width: _scrollIndicatorSize / 2,
-                      height: _scrollIndicatorSize,
-                      child: CustomPaint(
-                        painter: _ScrollIndicatorPainter(
-                          backgroundColor: context.colorScheme.surface,
-                          shadowColor: context.colorScheme.shadow,
-                        ),
-                        child: Column(
-                          children: [
-                            const Spacer(),
-                            Icon(Icons.arrow_drop_up, size: 18),
-                            Icon(Icons.arrow_drop_down, size: 18),
-                            const Spacer(),
-                          ],
-                        ).paddingLeft(4),
+  void _onThumbSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent ||
+        event.scrollDelta.dy == 0 ||
+        HardwareKeyboard.instance.isShiftPressed ||
+        _pressed) {
+      return;
+    }
+    // 滑块与列表分属不同图层，让同一次滚轮事件只由一个滚动位置处理。
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      if (!mounted || _scrollController.positions.length != 1) return;
+      _scrollController.position.pointerScroll(event.scrollDelta.dy);
+    });
+  }
+
+  Widget _modernThumb(BuildContext context, double height) {
+    final active = _hovered || _pressed;
+    final colors = context.colorScheme;
+    final duration = AnimationPolicy.durationOf(context, ModernTheme.feedback);
+    return MouseRegion(
+      // 隐藏时只监听鼠标靠近，触摸和点击仍交给下层漫画卡片。
+      opaque: _isVisible,
+      hitTestBehavior: HitTestBehavior.translucent,
+      cursor: _pressed ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+      onEnter: (_) => _interact(hover: true),
+      onExit: (_) => _interact(hover: false),
+      child: IgnorePointer(
+        ignoring: !_isVisible,
+        child: Listener(
+          onPointerSignal: _onThumbSignal,
+          child: AnimatedOpacity(
+            opacity: _isVisible ? 1 : 0,
+            duration: duration,
+            child: GestureDetector(
+              key: const ValueKey('modern-scroll-thumb'),
+              behavior: HitTestBehavior.opaque,
+              onVerticalDragDown: (_) => _interact(press: true),
+              onVerticalDragUpdate: onUpdate,
+              onVerticalDragEnd: (_) => _interact(press: false),
+              onVerticalDragCancel: () => _interact(press: false),
+              child: SizedBox(
+                width: App.isDesktop ? 24 : 36,
+                height: height,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: AnimatedContainer(
+                    duration: duration,
+                    curve: ModernTheme.ease,
+                    width: active ? 8 : 4,
+                    height: height,
+                    margin: const EdgeInsets.only(right: 4),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      color: colors.primary.withValues(
+                        alpha: active ? .95 : .58,
                       ),
                     ),
                   ),
                 ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constrains) {
+        final modern = context.modernTheme != null;
+        final scrollHeight = maxExtent - minExtent;
+        final inset = modern ? 4.0 : 0.0;
+        final covered = NavigationInsets.of(context);
+        final topPadding =
+            widget.topPadding + NavigationInsets.overlayTopOf(context);
+        final bottom = modern ? covered.bottom + context.padding.bottom : 0.0;
+        final height = constrains.maxHeight - topPadding - bottom - 2 * inset;
+        final canDrag =
+            scrollHeight.isFinite && scrollHeight > 0 && height >= 64;
+        final thumbHeight = modern && canDrag
+            ? (height * height / (height + scrollHeight))
+                  .clamp(48.0, math.min(height - 16, 120.0))
+                  .toDouble()
+            : _scrollIndicatorSize;
+        _travel = height - thumbHeight;
+        final fraction = scrollHeight > 0
+            ? (position - minExtent) / scrollHeight
+            : 0.0;
+        final top =
+            topPadding +
+            inset +
+            (modern ? fraction.clamp(0.0, 1.0) : fraction) * _travel;
+        if (!modern || !canDrag) {
+          _hovered = _pressed = false;
+        }
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: (notification) {
+                  if (modern && notification.metrics.axis == Axis.vertical) {
+                    onChanged();
+                  }
+                  return false;
+                },
+                child: widget.child,
+              ),
+            ),
+            if (modern && canDrag)
+              Positioned(
+                top: top,
+                right: 0,
+                child: _modernThumb(context, thumbHeight),
+              )
+            else if (!modern)
+              Positioned(
+                top: top,
+                right: 0,
+                child: AnimatedOpacity(
+                  opacity: _isVisible ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 200),
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    onEnter: (_) => _showScrollbar(),
+                    onExit: (_) => _scheduleHide(),
+                    child: Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerDown: (event) {
+                        _dragGestureRecognizer.addPointer(event);
+                      },
+                      child: SizedBox(
+                        width: _scrollIndicatorSize / 2,
+                        height: _scrollIndicatorSize,
+                        child: CustomPaint(
+                          painter: _ScrollIndicatorPainter(
+                            backgroundColor: context.colorScheme.surface,
+                            shadowColor: context.colorScheme.shadow,
+                          ),
+                          child: Column(
+                            children: [
+                              const Spacer(),
+                              Icon(Icons.arrow_drop_up, size: 18),
+                              Icon(Icons.arrow_drop_down, size: 18),
+                              const Spacer(),
+                            ],
+                          ).paddingLeft(4),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ],
         );
       },

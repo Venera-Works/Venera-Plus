@@ -10,6 +10,7 @@ import 'package:venera_plus/foundation/appdata_sync_policy.dart';
 import 'package:venera_plus/foundation/sync_records.dart' show syncValuesEqual;
 import 'package:venera_plus/foundation/translations.dart';
 
+import 'android_network_readiness.dart';
 import 'models.dart';
 import 'openlist_authorization.dart';
 import 'openlist_rpc.dart';
@@ -20,6 +21,7 @@ import '../webdav.dart';
 
 const remoteStorageAccountsSetting = 'remoteStorageAccounts';
 const remoteLibrariesSetting = 'remoteLibraries';
+const _open115LimitRate = 2.0;
 
 typedef OpenListBinding = ({int version, bool changing, bool retry});
 
@@ -46,13 +48,55 @@ class RemoteStorageAccounts with ChangeNotifier {
   @visibleForTesting
   WebDavFileStore Function(StorageAccount account)? debugWebDavStoreFactory;
 
-  RemoteStorageAccounts({OpenListRpcClient? openListRpc})
-    : _openListRpc = openListRpc;
+  RemoteStorageAccounts({
+    OpenListRpcClient? openListRpc,
+    AndroidNetworkReadiness? networkReadiness,
+  }) : _openListRpc = openListRpc,
+       _networkReadiness =
+           networkReadiness ??
+           (App.isAndroid ? AndroidNetworkReadiness() : null);
+  final AndroidNetworkReadiness? _networkReadiness;
+  bool _gated(StorageAccount value) =>
+      _networkReadiness != null &&
+      value.backend == StorageBackend.openlist &&
+      value.driver == '115 Open';
+
+  Future<T> _dispatch115<T>(
+    StorageAccount value,
+    Future<T> Function() send,
+  ) async {
+    final scheduler = readSchedulerFor(value);
+    if (!scheduler.isExecuting) {
+      try {
+        return await scheduler.run(send);
+      } on RemoteStorageException catch (error) {
+        // 直接调用已离开调度区，传递已记录的截止时间，避免外层重复计入冷却。
+        final until = scheduler.cooldownUntil;
+        if (!error.isRateLimited || error.retryAt != null || until == null) {
+          rethrow;
+        }
+        throw RemoteStorageException(
+          error.message,
+          code: error.code,
+          cause: error.cause,
+          retryAfter: error.retryAfter,
+          retryAt: until,
+          structured: error.structured,
+        );
+      }
+    }
+    // 目录及分段读取已占用调度槽，避免嵌套排队。
+    await _networkReadiness!.checkNow();
+    scheduler.throwIfCoolingDown();
+    return send();
+  }
+
   static final instance = RemoteStorageAccounts();
   OpenListRpcClient? _openListRpc;
   Future<void>? _initialization;
   bool _openListReady = false;
   bool _protocol = false;
+  Map<Object?, Object?> _organizationDrivers = const {};
   final _revisions = <String, int>{};
   final _lifetimes = <String, int>{};
   final _tasks = <String, OpenListTasks>{};
@@ -124,6 +168,7 @@ class RemoteStorageAccounts with ChangeNotifier {
       return false;
     });
     _protocol = false;
+    _organizationDrivers = const {};
     _rotationPending = false;
     _revisions.clear();
     _ambiguous.clear();
@@ -143,6 +188,14 @@ class RemoteStorageAccounts with ChangeNotifier {
         data is Map &&
         data['auth_protocol'] is int &&
         data['auth_protocol'] == 1;
+    _organizationDrivers =
+        _protocol &&
+            data is Map &&
+            data['organization_protocol'] is int &&
+            data['organization_protocol'] == 1 &&
+            data['organization_drivers'] is Map
+        ? data['organization_drivers'] as Map
+        : const {};
   }
 
   Future<void>? _proxyUpdate;
@@ -203,9 +256,9 @@ class RemoteStorageAccounts with ChangeNotifier {
     }
     return switch (account.driver) {
       '115 Open' => const RemoteReadPolicy(
-        maxConcurrent: 2,
-        minInterval: Duration(milliseconds: 500),
-        backgroundMinInterval: Duration(milliseconds: 800),
+        maxConcurrent: 3,
+        minInterval: Duration(milliseconds: 250),
+        backgroundMinInterval: Duration(milliseconds: 500),
         cooldownSteps: [
           Duration(seconds: 60),
           Duration(minutes: 3),
@@ -247,6 +300,7 @@ class RemoteStorageAccounts with ChangeNotifier {
         final until = raw is Map ? raw[account.id] : null;
         final policy = readPolicyFor(account);
         return RemoteReadScheduler(
+          beforeDispatch: _gated(account) ? _networkReadiness!.wait : null,
           maxConcurrent: policy.maxConcurrent,
           minInterval: policy.minInterval,
           backgroundMinInterval: policy.backgroundMinInterval,
@@ -361,6 +415,8 @@ class RemoteStorageAccounts with ChangeNotifier {
 
   List<StorageAccount> get accounts => _readAccounts();
   List<RemoteLibrary> get libraries => _readLibraries();
+  List<RemoteLibrary> get mountableLibraries =>
+      _readLibraries(mountableOnly: true);
   bool isNameInUse(String name, {String? excludingId}) => accounts.any(
     (account) =>
         account.id != excludingId &&
@@ -498,7 +554,13 @@ class RemoteStorageAccounts with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<StorageAccount> save(StorageAccount value) async {
+  Future<StorageAccount> save(StorageAccount value) =>
+      saveAccount(value, sync: true);
+
+  Future<StorageAccount> saveAccount(
+    StorageAccount value, {
+    required bool sync,
+  }) async {
     value = value.copyWith(name: value.name.trim());
     if (isNameInUse(value.name, excludingId: value.id)) {
       throw ArgumentError('An account with this name already exists.');
@@ -630,6 +692,13 @@ class RemoteStorageAccounts with ChangeNotifier {
         (previous.driver != account.driver ||
             previous.backend != account.backend ||
             !syncValuesEqual(previous.authorization, account.authorization));
+    final notifySync =
+        sync &&
+        appdata.isSettingSyncAllowed(remoteStorageAccountsSetting) &&
+        (previous == null ||
+            changed ||
+            previous.name != account.name ||
+            previous.oauthCallbackUrl != account.oauthCallbackUrl);
     final bindings =
         account.backend == StorageBackend.openlist &&
             (previous == null || changed || openListBinding(account.id).retry)
@@ -682,12 +751,15 @@ class RemoteStorageAccounts with ChangeNotifier {
         _ambiguous.remove(account.id);
         _retired.remove(account.id);
       }
-      final values = accounts.where((item) => item.id != account.id).toList()
-        ..add(account);
-      appdata.settings[remoteStorageAccountsSetting] = values
-          .map((item) => item.toJson())
-          .toList();
-      await appdata.saveData(!_protocol || !versioned || bindings.isEmpty);
+      if (previous == null) {
+        appdata.settings[remoteStorageAccountsSetting] = [
+          for (final item in accounts) item.toJson(),
+          account.toJson(),
+        ];
+      } else {
+        _replaceAccount(account);
+      }
+      await appdata.saveData(false);
       final rpc = _openListRpc;
       if (account.backend == StorageBackend.openlist && rpc != null) {
         try {
@@ -734,10 +806,12 @@ class RemoteStorageAccounts with ChangeNotifier {
             statusMessage: error.message,
           );
           await updateStatus(pending);
+          if (notifySync) appdata.notifySettingsChanged();
           return pending;
         }
       }
       saved = rpc != null || !openListBinding(account.id).retry;
+      if (notifySync) appdata.notifySettingsChanged();
       notifyListeners();
       // 仅返回这次保存的错误，历史状态留到连接测试完成后再更新。
       final result = this.account(account.id) ?? account;
@@ -777,7 +851,9 @@ class RemoteStorageAccounts with ChangeNotifier {
       }
       final pending = _pendingNativeAccounts;
       if (pending.remove(id) != null) _writePendingNativeAccounts(pending);
-      appdata.settings[remoteStorageAccountsSetting] = accounts
+      final current = accounts;
+      var changed = current.any((item) => item.id == id);
+      appdata.settings[remoteStorageAccountsSetting] = current
           .where((item) => item.id != id)
           .map((item) => item.toJson())
           .toList();
@@ -785,9 +861,14 @@ class RemoteStorageAccounts with ChangeNotifier {
         final value = appdata.settings[key];
         if (value is Map && value['accountId'] == id) {
           appdata.settings[key] = null;
+          changed = true;
         }
       }
-      await appdata.saveData();
+      await appdata.saveData(false);
+      if (changed &&
+          appdata.isSettingSyncAllowed(remoteStorageAccountsSetting)) {
+        appdata.notifySettingsChanged();
+      }
       notifyListeners();
     } finally {
       _updateOpenListBindings(bindings, starting: false);
@@ -917,6 +998,9 @@ class RemoteStorageAccounts with ChangeNotifier {
                 );
               })
             : _openListRpc ?? _UnavailableOpenListRpc(),
+        dispatch: _gated(account)
+            ? (send) => _dispatch115(account, send)
+            : null,
         tasks: _tasks.putIfAbsent(account.id, OpenListTasks.new),
         prepareAccount: (readOnly) =>
             _ensureAccountInitialized(account.id, readOnly, checkBinding),
@@ -927,6 +1011,21 @@ class RemoteStorageAccounts with ChangeNotifier {
           }
         },
         hasAuthProtocol: () => _protocol,
+        organizationSupport: () async {
+          checkBinding();
+          await ensureInitialized();
+          checkBinding();
+          final supported = _organizationDrivers[account.driver];
+          if (supported is! Map ||
+              openListOrganizationIdDrivers.contains(account.driver) &&
+                  supported['idDirectories'] != true) {
+            return noOrganizationCapabilities;
+          }
+          return (
+            create: supported['create'] == true,
+            move: supported['move'] == true,
+          );
+        },
         onAuthResult: (revision, code) async {
           if (!active()) return;
           if (!_protocol &&
@@ -949,6 +1048,7 @@ class RemoteStorageAccounts with ChangeNotifier {
         if (active()) await _recordResult(value, version, error);
       },
       readSchedulerFor(account),
+      checkBinding,
     );
   }
 
@@ -1558,6 +1658,7 @@ class RemoteStorageAccounts with ChangeNotifier {
             matchesSource &&
             !legacySource &&
             !result.authUnconfirmed;
+        final updateRate = mount.needsRateUpdate(item);
         if (wasPending &&
             (aligned ||
                 manual ||
@@ -1569,6 +1670,7 @@ class RemoteStorageAccounts with ChangeNotifier {
             mount.usable &&
             mount.state == 'ready' &&
             mount.error == null &&
+            !updateRate &&
             pending[id]!.isEmpty) {
           pending.remove(id);
           if (!aligning) rotated = true;
@@ -1587,7 +1689,7 @@ class RemoteStorageAccounts with ChangeNotifier {
             !mount.unconfirmed &&
             !item.authUnconfirmed &&
             mount.persisted &&
-            !mount.usable &&
+            (!mount.usable || (mount.state == 'ready' && updateRate)) &&
             !mount.invalid &&
             mount.error == null) {
           pending[id] = {};
@@ -1802,6 +1904,11 @@ class RemoteStorageAccounts with ChangeNotifier {
       ..remove('committed_auth_revision')
       ..remove('committed_auth_version');
     if (_protocol &&
+        value.driver == '115 Open' &&
+        (addition['limit_rate'] == null || addition['limit_rate'] == 1)) {
+      addition['limit_rate'] = _open115LimitRate;
+    }
+    if (_protocol &&
         value.driver == 'BaiduNetdisk' &&
         _isVersionAlignment(_pendingData[id])) {
       // Core 只为缺失字段回填别名。把已校验的值写到规范字段，保留其他驱动配置。
@@ -1822,13 +1929,35 @@ class RemoteStorageAccounts with ChangeNotifier {
         ..['AccessToken'] = ''
         ..['access_token_expires_at'] = 0;
     }
-    final response = await rpc.invoke('saveAccount', {
-      'id': id,
-      'driver': value.driver,
-      'name': value.name,
-      'addition': addition,
-      if (_protocol) 'expected_auth_revision': expected ?? _revisions[id] ?? 0,
-    });
+    final session = _session;
+    final binding = openListBinding(id).version;
+    final prior = account(id);
+    final revision = _revisions[id];
+    Future<Map<String, dynamic>> submit() {
+      if (_gated(value)) {
+        final current = account(id);
+        if (session != _session ||
+            binding != openListBinding(id).version ||
+            lifetime != _lifetimes[id] ||
+            !identical(rpc, _openListRpc) ||
+            revision != _revisions[id] ||
+            prior?.authUnconfirmed != current?.authUnconfirmed ||
+            !syncValuesEqual(prior?.authorization, current?.authorization)) {
+          throw _retiredAccount;
+        }
+      }
+      return rpc.invoke('saveAccount', {
+        'id': id,
+        'driver': value.driver,
+        'name': value.name,
+        'addition': addition,
+        if (_protocol) 'expected_auth_revision': expected ?? revision ?? 0,
+      });
+    }
+
+    final response = _gated(value)
+        ? await _dispatch115(value, submit)
+        : await submit();
     if (lifetime != _lifetimes[id] || !identical(rpc, _openListRpc)) {
       throw _retiredAccount;
     }
@@ -2117,11 +2246,13 @@ class RemoteStorageAccounts with ChangeNotifier {
         current != null &&
         _matchesGrant(target, current.addition) &&
         _fromMount(target, current) != null;
+    final updateRate = confirmed && current.needsRateUpdate(target);
     if (confirmed &&
         current.usable &&
         !current.unconfirmed &&
         current.state == 'ready' &&
-        current.error == null) {
+        current.error == null &&
+        !updateRate) {
       _revisions[id] = revision;
       _trackPersistence(id, current);
       return target;
@@ -2186,9 +2317,25 @@ class RemoteStorageAccounts with ChangeNotifier {
     }
     _NativeMount? receipt;
     try {
+      // 仅升级限速时沿用原挂载的目录、分页和排序，凭据及版本只取已核对的目标。
+      final registration = updateRate
+          ? target.copyWith(
+              authorization: {
+                ...target.authorization,
+                for (final key in const [
+                  'root_folder_id',
+                  'page_size',
+                  'order_by',
+                  'order_direction',
+                ])
+                  if (current.addition.containsKey(key))
+                    key: current.addition[key],
+              },
+            )
+          : target;
       receipt = await _saveNativeAccount(
         rpc,
-        target,
+        registration,
         expected: revision,
         mounted: current != null,
       );
@@ -2266,7 +2413,11 @@ class RemoteStorageAccounts with ChangeNotifier {
     if (superseded()) return null;
     if (receipt == null) throw _unconfirmed;
     // 补版本的同版回执不能用挂载时间改写原授权时间；真实后继仍按版本链采纳。
-    final saved = _fromMount(target, receipt, receipt: !aligning);
+    final saved = _fromMount(
+      target,
+      receipt,
+      receipt: !aligning && !updateRate,
+    );
     if (saved == null ||
         receipt.revision < (_revisions[id] ?? 0) ||
         receipt.revision < (_requested[id] ?? 0)) {
@@ -2755,11 +2906,18 @@ class RemoteStorageAccounts with ChangeNotifier {
   }
 
   /// 合并并保存本机授权，在使用对应网盘时将变更应用到内核。
+  /// [idAliases] 仅在成功后返回快照中可确认身份的账号到本机 ID 的映射。
+  /// 位置由调用方在合并后应用，缺失或冲突的归档引用沿用本机账号。
   Future<void> mergeImportedSettings(
     Object? raw, {
     List<StorageAccount>? localBeforeImport,
     Object? librariesBeforeImport,
+    Map<String, String>? idAliases,
+    bool preserveSyncAccountId = false,
+    bool preserveBackupAccount = false,
+    String? importedBackupAccountId,
   }) async {
+    idAliases?.clear();
     if (raw is! List) return;
     final incoming = raw
         .whereType<Map>()
@@ -2782,33 +2940,85 @@ class RemoteStorageAccounts with ChangeNotifier {
         .where((item) => item.isConfigured)
         .toList();
     final local = localBeforeImport ?? accounts;
+    final syncId = parseAppDataRemoteLocation(
+      appdata.settings['syncRemoteLocation'],
+    )?.accountId;
+    final backupId = parseAppDataRemoteLocation(
+      appdata.settings['backupRemoteLocation'],
+    )?.accountId;
     final aliases = <String, String>{};
-    final merged = mergeRemoteStorageAccounts(
-      local,
-      incoming,
-      idAliases: aliases,
-      replaceUnmatchedLocal: true,
-      preservedLocalIds: _syncLocationAccountIds(),
-    );
+    final rejectedIds = <String>{};
+    List<StorageAccount> merge({required bool keepBackup}) {
+      aliases.clear();
+      rejectedIds.clear();
+      final result = mergeRemoteStorageAccounts(
+        local,
+        incoming,
+        idAliases: aliases,
+        replaceUnmatchedLocal: true,
+        preservedLocalIds: {
+          ?syncId,
+          if (keepBackup && backupId != null) backupId,
+        },
+        pinnedLocalId: preserveSyncAccountId ? syncId : null,
+      );
+      // 同 ID 也可能因驱动或 WebDAV 端点冲突而仅保留了本机账号。
+      // 这类 ID 仍能供本机引用，但不能用来解析快照中的位置。
+      for (final remote in incoming) {
+        final id = aliases[remote.id];
+        final target = id == null ? null : _accountById(result, id);
+        if (target == null ||
+            target.backend != remote.backend ||
+            target.driver != remote.driver ||
+            (remote.backend == StorageBackend.webdav &&
+                (remote.authorization['url'] == null ||
+                    !_sameWebDavEndpoint(target, remote))) ||
+            (preserveSyncAccountId &&
+                target.id == syncId &&
+                !_sameSyncAccount(target, remote))) {
+          rejectedIds.add(remote.id);
+        }
+      }
+      return result;
+    }
+
+    var merged = merge(keepBackup: preserveBackupAccount);
+    if (!preserveBackupAccount &&
+        backupId != null &&
+        importedBackupAccountId != null &&
+        (!incoming.any((item) => item.id == importedBackupAccountId) ||
+            rejectedIds.contains(importedBackupAccountId)) &&
+        !aliases.containsKey(backupId)) {
+      merged = merge(keepBackup: true);
+    }
     final mergedIds = merged.map((item) => item.id).toSet();
-    final rejectedIds = incoming
-        .where(
-          (remote) =>
-              !mergedIds.contains(remote.id) && !aliases.containsKey(remote.id),
-        )
-        .map((a) => a.id)
-        .toSet();
+    final importedLibraries = appdata.settings[remoteLibrariesSetting];
+    if (idAliases != null &&
+        importedLibraries is List &&
+        !syncValuesEqual(importedLibraries, librariesBeforeImport)) {
+      // 缺少对应账号的库不能借用仅在本机存在的同 ID 账号。
+      final incomingIds = incoming.map((item) => item.id).toSet();
+      for (final row in importedLibraries.whereType<Map>()) {
+        final id = row['accountId'];
+        if (id is String &&
+            aliases.containsKey(id) &&
+            !incomingIds.contains(id)) {
+          rejectedIds.add(id);
+        }
+      }
+    }
     final protectedIds = {
       for (final item in local)
         if (mergedIds.contains(item.id) &&
-            incoming.any(
-              (other) =>
-                  (rejectedIds.contains(other.id) &&
-                      other.driver == item.driver &&
-                      _accountNameKey(other.name) ==
-                          _accountNameKey(item.name)) ||
-                  (other.id == item.id && other.authUnconfirmed),
-            ))
+            (rejectedIds.contains(item.id) ||
+                incoming.any(
+                  (other) =>
+                      (rejectedIds.contains(other.id) &&
+                          other.driver == item.driver &&
+                          _accountNameKey(other.name) ==
+                              _accountNameKey(item.name)) ||
+                      (other.id == item.id && other.authUnconfirmed),
+                )))
           item.id,
     };
     final removed = local
@@ -2818,7 +3028,11 @@ class RemoteStorageAccounts with ChangeNotifier {
         )
         .toList();
     final removedIds = removed.map((item) => item.id).toSet();
-    final remapped = aliases.entries.where((entry) => entry.key != entry.value);
+    final remapped = aliases.entries.where(
+      (entry) =>
+          entry.key != entry.value &&
+          !(preserveSyncAccountId && entry.value == syncId),
+    );
     final replacedIds = remapped.map((entry) => entry.value).toSet();
     final openListAccounts = merged.where(
       (item) => item.backend == StorageBackend.openlist,
@@ -3020,21 +3234,20 @@ class RemoteStorageAccounts with ChangeNotifier {
       removedNativeIds
         ..removeAll(openListIds)
         ..removeAll(pending.values.expand((ids) => ids));
-      if (protectedIds.isNotEmpty && librariesBeforeImport is List) {
-        final keep = librariesBeforeImport
-            .whereType<Map>()
-            .where((row) => protectedIds.contains(row['accountId']))
-            .toList();
-        final libraries = appdata.settings[remoteLibrariesSetting];
-        if (libraries is List) {
-          appdata.settings[remoteLibrariesSetting] = [
-            ...keep,
-            for (final row in libraries.whereType<Map>())
-              if (!rejectedIds.contains(row['accountId']) &&
-                  !keep.any((old) => old['id'] == row['id']))
-                row,
-          ];
-        }
+      if ((protectedIds.isNotEmpty || rejectedIds.isNotEmpty) &&
+          importedLibraries is List) {
+        final keep = [
+          if (librariesBeforeImport is List)
+            for (final row in librariesBeforeImport.whereType<Map>())
+              if (protectedIds.contains(row['accountId'])) row,
+        ];
+        appdata.settings[remoteLibrariesSetting] = [
+          ...keep,
+          for (final row in importedLibraries.whereType<Map>())
+            if (!rejectedIds.contains(row['accountId']) &&
+                !keep.any((old) => old['id'] == row['id']))
+              row,
+        ];
       }
       _remapAccountReferences(aliases);
       final backupLocation = appdata.settings['backupRemoteLocation'];
@@ -3061,6 +3274,10 @@ class RemoteStorageAccounts with ChangeNotifier {
           await _deleteNativeAccount(rpc, id);
         }
       }
+      idAliases?.addAll({
+        for (final remote in incoming)
+          if (!rejectedIds.contains(remote.id)) remote.id: aliases[remote.id]!,
+      });
       notifyListeners();
     } finally {
       if (!committed) {
@@ -3114,12 +3331,6 @@ class RemoteStorageAccounts with ChangeNotifier {
     }
   }
 
-  Set<String> _syncLocationAccountIds() {
-    final location = appdata.settings['syncRemoteLocation'];
-    final id = location is Map ? location['accountId'] : null;
-    return id is String && id.isNotEmpty ? {id} : const {};
-  }
-
   void _remapAccountReferences(Map<String, String> aliases) {
     for (final key in const ['syncRemoteLocation', 'backupRemoteLocation']) {
       final location = appdata.settings[key];
@@ -3142,7 +3353,10 @@ class RemoteStorageAccounts with ChangeNotifier {
     }
   }
 
-  Future<RemoteLibrary> saveLibrary(RemoteLibrary value) async {
+  Future<RemoteLibrary> saveLibrary(
+    RemoteLibrary value, {
+    bool sync = true,
+  }) async {
     final id = value.id.isEmpty ? _uuid.v4() : value.id;
     final library = RemoteLibrary(
       id: id,
@@ -3155,22 +3369,51 @@ class RemoteStorageAccounts with ChangeNotifier {
       autoRefresh: value.autoRefresh,
       refreshIntervalMinutes: value.refreshIntervalMinutes,
     ).normalized();
-    final values = libraries.where((item) => item.id != library.id).toList()
-      ..add(library);
-    appdata.settings[remoteLibrariesSetting] = values
-        .map((item) => item.toJson())
-        .toList();
-    await appdata.saveData(false);
-    notifyListeners();
+    if (!library.isMountable) {
+      throw ArgumentError(
+        'A comic library needs an id, source key, account and directory',
+      );
+    }
+    await _updateLibrary(id, library, sync: sync);
     return library;
   }
 
-  Future<void> removeLibrary(String id) async {
-    appdata.settings[remoteLibrariesSetting] = libraries
-        .where((item) => item.id != id)
-        .map((item) => item.toJson())
-        .toList();
+  Future<void> removeLibrary(String id) => _updateLibrary(id, null, sync: true);
+
+  Future<void> _updateLibrary(
+    String id,
+    RemoteLibrary? value, {
+    required bool sync,
+  }) async {
+    final raw = appdata.settings[remoteLibrariesSetting];
+    if (raw != null && raw is! List) {
+      throw const FormatException('Invalid remote library settings');
+    }
+    // 只编辑可挂载的同 ID 记录，原样保留异常项、迁移引用及其他库的未知字段。
+    final result = <Object?>[];
+    var matched = false;
+    for (final row in raw as List? ?? const []) {
+      final current = row is Map && row['id'] == id
+          ? RemoteLibrary.tryRead(row)
+          : null;
+      if (current == null || !current.isMountable) {
+        result.add(row);
+        continue;
+      }
+      if (!matched && value != null) {
+        final json = value.toJson();
+        if (syncValuesEqual(current.toJson(), json)) return;
+        result.add(json);
+      }
+      matched = true;
+    }
+    if (!matched) {
+      if (value == null) return;
+      result.add(value.toJson());
+    }
+    appdata.settings[remoteLibrariesSetting] = result;
     await appdata.saveData(false);
+    if (sync) appdata.notifySettingsChanged();
     notifyListeners();
   }
 
@@ -3178,10 +3421,17 @@ class RemoteStorageAccounts with ChangeNotifier {
     appdata.settings[remoteStorageAccountsSetting],
     StorageAccount.fromJson,
   );
-  List<RemoteLibrary> _readLibraries() => _readList(
-    appdata.settings[remoteLibrariesSetting],
-    RemoteLibrary.fromJson,
-  );
+  List<RemoteLibrary> _readLibraries({bool mountableOnly = false}) {
+    final raw = appdata.settings[remoteLibrariesSetting];
+    if (raw is! List) return const [];
+    final seen = <String>{};
+    return [
+      for (final row in raw)
+        if (RemoteLibrary.tryRead(row) case final library?)
+          if (!mountableOnly || library.isMountable && seen.add(library.id))
+            library,
+    ];
+  }
 }
 
 // beta.9 的四个驱动不保存授权时间，123 另有内核时间。
@@ -3296,6 +3546,10 @@ class _NativeMount {
   final String? state;
   final String? error;
 
+  // 仅迁移内核明确返回的旧默认值，不因缺少字段而重挂已有账号。
+  bool needsRateUpdate(StorageAccount account) =>
+      account.driver == '115 Open' && addition['limit_rate'] == 1;
+
   bool get invalid =>
       (state == 'invalid' && error == null) ||
       error == 'invalid_grant' ||
@@ -3315,17 +3569,26 @@ class _NativeMount {
           error == 'auth_service_error' ||
           error == 'operation_failed');
 
-  RemoteStorageException get failure => openListRpcError({
-    'code': !persisted
-        ? 'auth_persist_failed'
-        : error ??
-              (unconfirmed
-                  ? 'auth_refresh_uncertain'
-                  : invalid
-                  ? 'invalid_grant'
-                  : 'operation_failed'),
-    'message': 'Storage authorization was not updated',
-  }, structured: true);
+  RemoteStorageException get failure {
+    // 旧内核可能同时记录 115 服务错误和刷新未确认，此时不能重用原刷新令牌。
+    if (persisted &&
+        driver == '115 Open' &&
+        unconfirmed &&
+        error == 'auth_service_error') {
+      return _uncertain;
+    }
+    return openListRpcError({
+      'code': !persisted
+          ? 'auth_persist_failed'
+          : error ??
+                (unconfirmed
+                    ? 'auth_refresh_uncertain'
+                    : invalid
+                    ? 'invalid_grant'
+                    : 'operation_failed'),
+      'message': 'Storage authorization was not updated',
+    }, structured: true);
+  }
 }
 
 bool _needsAuthCheck(String? code) => const {
@@ -3577,9 +3840,17 @@ StorageAccount? _fromMount(
       !mount.unconfirmed &&
       (changed ||
           (mount.state == 'ready' && mount.usable && mount.error == null));
+  final updatedRate =
+      local.driver == '115 Open' &&
+      prior['limit_rate'] == 1 &&
+      raw['limit_rate'] == _open115LimitRate &&
+      mount.persisted &&
+      recovered;
   return local.copyWith(
     authorization: !adopt
-        ? prior
+        ? updatedRate
+              ? {...prior, 'limit_rate': _open115LimitRate}
+              : prior
         : !changed && _tokenUpdatedAt(raw) == 0 && _tokenUpdatedAt(prior) > 0
         ? {...raw, 'token_updated_at': prior['token_updated_at']}
         : raw,
@@ -3892,6 +4163,49 @@ bool _preferImported(StorageAccount local, StorageAccount incoming) {
   return version > 0 || failed || existing == null;
 }
 
+bool _sameWebDavEndpoint(StorageAccount local, StorageAccount remote) {
+  if (local.backend != StorageBackend.webdav) return true;
+  final a = local.authorization;
+  final b = remote.authorization;
+  final url = a['url'];
+  final otherUrl = b['url'];
+  if (url == null && otherUrl == null) return true;
+  final user = a['user'] ?? '';
+  final otherUser = b['user'] ?? '';
+  return url is String &&
+      otherUrl is String &&
+      url.trim().isNotEmpty &&
+      normalizeWebDavEndpointUrl(url) == normalizeWebDavEndpointUrl(otherUrl) &&
+      user is String &&
+      otherUser is String &&
+      user.trim() == otherUser.trim();
+}
+
+bool _sameSyncAccount(StorageAccount local, StorageAccount remote) {
+  if (local.backend == StorageBackend.webdav) {
+    return _sameWebDavEndpoint(local, remote);
+  }
+  final current = local.authorization;
+  final incoming = remote.authorization;
+  if (syncValuesEqual(current, incoming)) return true;
+  if (!_isTokenAccount(local)) {
+    final cookie = current['cookie'];
+    return cookie is String &&
+        cookie.isNotEmpty &&
+        cookie == incoming['cookie'];
+  }
+  final a = _grant(local.driver, current);
+  final b = _grant(remote.driver, incoming);
+  return a != null &&
+      b != null &&
+      a.client == b.client &&
+      (a.refresh == b.refresh ||
+          const {
+            -1,
+            1,
+          }.contains(compareAuthorizationHistory(current, incoming)));
+}
+
 /// 按 ID 或相同服务中的唯一名称合并。授权、回调和状态始终取自同一份账号。
 List<StorageAccount> mergeRemoteStorageAccounts(
   Iterable<StorageAccount> local,
@@ -3899,6 +4213,7 @@ List<StorageAccount> mergeRemoteStorageAccounts(
   Map<String, String>? idAliases,
   bool replaceUnmatchedLocal = false,
   Set<String> preservedLocalIds = const {},
+  String? pinnedLocalId,
 }) {
   final incomingAccounts = incoming.toList();
   final matchedIds = incomingAccounts.map((item) => item.id).toSet()
@@ -3931,7 +4246,9 @@ List<StorageAccount> mergeRemoteStorageAccounts(
             !matchedIds.contains(item.id) &&
             _accountNameKey(item.name) == _accountNameKey(value.name) &&
             item.backend == value.backend &&
-            item.driver == value.driver,
+            item.driver == value.driver &&
+            _sameWebDavEndpoint(item, value) &&
+            (item.id != pinnedLocalId || _sameSyncAccount(item, value)),
       );
     }
     if (index < 0) {
@@ -3956,6 +4273,16 @@ List<StorageAccount> mergeRemoteStorageAccounts(
       continue;
     }
     final existing = merged[index];
+    if (existing.id == pinnedLocalId) {
+      // 云端下载期间继续使用当前连接，避免归并别名时退役正在读取的挂载。
+      if (existing.backend == value.backend &&
+          existing.driver == value.driver &&
+          _sameSyncAccount(existing, value)) {
+        aliases[value.id] = existing.id;
+        merged[index] = existing.copyWith(name: value.name.trim());
+      }
+      continue;
+    }
     if (existing.backend == StorageBackend.openlist &&
         value.backend == existing.backend &&
         existing.driver == 'QuarkOpen' &&
@@ -3966,7 +4293,9 @@ List<StorageAccount> mergeRemoteStorageAccounts(
       merged[index] = value.copyWith(name: value.name.trim());
       continue;
     }
-    if (existing.backend != value.backend || existing.driver != value.driver) {
+    if (existing.backend != value.backend ||
+        existing.driver != value.driver ||
+        !_sameWebDavEndpoint(existing, value)) {
       continue;
     }
     if (existing.id != value.id &&
@@ -4248,14 +4577,20 @@ class _OperationTimes {
   }
 }
 
-class _StatusTrackingStore implements ConditionalRemoteFileStore {
+class _StatusTrackingStore
+    implements
+        ConditionalRemoteFileStore,
+        OrganizationRemoteFileStore,
+        OrganizationDirectoryStore {
   _StatusTrackingStore(
     this._delegate,
     this._version,
     this._record,
     this._scheduler,
+    this._checkBinding,
   );
   final RemoteFileStore _delegate;
+  final void Function() _checkBinding;
   final int Function() _version;
   final Future<void> Function(
     StorageAccount account,
@@ -4344,6 +4679,36 @@ class _StatusTrackingStore implements ConditionalRemoteFileStore {
   @override
   Future<void> deleteIfMatch(String path, String strongETag) =>
       _run(() => _conditional.deleteIfMatch(path, strongETag));
+
+  // 本地读取内核声明的能力不能据此把失效的授权标记为有效。
+  @override
+  Future<OrganizationCapabilities> organizationCapabilities() =>
+      _delegate.organizationCapabilities();
+
+  @override
+  Future<List<RemoteEntry>> listForOrganization(String directory) =>
+      _run(() => _delegate.listForOrganization(directory));
+
+  @override
+  Future<void> mkdirForOrganization(String directory) =>
+      _organize(() => _delegate.mkdirForOrganization(directory));
+
+  Future<void> _organize(Future<void> Function() operation) {
+    Future<void> send() {
+      _checkBinding();
+      return _run(operation);
+    }
+
+    return _scheduler.isExecuting ? send() : _scheduler.run(send);
+  }
+
+  @override
+  Future<void> moveForOrganization(RemoteEntry source, String destination) =>
+      _organize(() => _delegate.moveForOrganization(source, destination));
+
+  @override
+  Future<void> createOrganizationText(String path, String content) =>
+      _organize(() => _delegate.createOrganizationText(path, content));
 
   @override
   Future<void> mkdir(String path) => _run(() => _delegate.mkdir(path));

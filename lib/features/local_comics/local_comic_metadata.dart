@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 import 'package:venera_plus/features/bangumi/bangumi.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -21,6 +22,18 @@ import 'local_storage_guard.dart';
 export 'local_bangumi_tags.dart'
     show showLocalBangumiProgress, showLocalBangumiTagMatch;
 
+enum ChapterIndexResult {
+  created,
+  existing,
+  unsupported,
+  unknown,
+  missing,
+  inaccessible,
+  busy,
+  failed,
+  cancelled,
+}
+
 class LocalComicMetadata {
   const LocalComicMetadata._();
 
@@ -30,6 +43,273 @@ class LocalComicMetadata {
   static final _scrapes = <String, Future<RemoteLibraryMetadataScrapeResult>>{};
   static final _bindings = <String, Future<void>>{};
   static final _writes = <String, Future<void>>{};
+
+  // 独立于用户的 metadata.json。目录名用于本地寻址，源 ID 和展示名只作索引。
+  static const _chapterIndex = 'venera_chapters.json';
+  static const _chapterFormat = 'venera-plus-chapters-1';
+
+  static List<Map<String, dynamic>> _chapterRows(
+    LocalComic comic,
+    Set<String> remaining,
+  ) {
+    final catalog = comic.chapters!;
+    final rows = <Map<String, dynamic>>[];
+    for (final group in catalog.isGrouped ? catalog.groups : const ['']) {
+      final chapters = catalog.isGrouped
+          ? catalog.getGroup(group)
+          : catalog.allChapters;
+      for (final chapter in chapters.entries) {
+        if (!remaining.remove(chapter.key)) continue;
+        rows.add({
+          'id': chapter.key,
+          'directory': LocalManager.getChapterDirectoryName(chapter.key),
+          'title': chapter.value,
+          if (catalog.isGrouped) 'group': group,
+          if (comic.incompleteChapters[chapter.key] case final missing?)
+            'incomplete': missing.toJson(),
+        });
+      }
+    }
+    return rows;
+  }
+
+  static Future<void> saveDownloadedChapters(LocalComic comic) =>
+      _serialize(_LocalMetadataWork(comic), () async {
+        if (comic.chapters == null) return;
+        final root = Directory(comic.baseDir);
+        try {
+          if (await FileSystemEntity.type(root.path, followLinks: false) !=
+              FileSystemEntityType.directory) {
+            return;
+          }
+          final existing = await _SidecarSnapshot.read(
+            root.joinFile(_chapterIndex),
+          );
+          final document = existing.document;
+          if (existing.present && document?['format'] != _chapterFormat) return;
+
+          final remaining = {
+            ...comic.downloadedChapters,
+            ...comic.incompleteChapters.keys,
+          };
+          final rows = _chapterRows(comic, remaining);
+          // 追加下载时，源端可能已将旧章节从目录移除。
+          if (document?['chapters'] case final List previous) {
+            for (final row in previous.whereType<Map<String, dynamic>>()) {
+              if (remaining.remove(row['id'])) rows.add(row);
+            }
+          }
+          final content = jsonEncode({
+            'format': _chapterFormat,
+            'chapters': rows,
+          });
+          if (content == existing.content) return;
+          await _writeSidecar(existing, content, () async {
+            final current = LocalManager().find(comic.id, comic.comicType);
+            if (current == null ||
+                current.baseDir != root.path ||
+                current.createdAt.millisecondsSinceEpoch !=
+                    comic.createdAt.millisecondsSinceEpoch) {
+              throw StateError('This local comic has changed'.tl);
+            }
+          });
+        } catch (error, stack) {
+          // 图片已入库，辅助索引写入失败不能使队列重复下载。
+          Log.error('Download chapter index', error, stack);
+        }
+      });
+
+  static Future<ChapterIndexResult> rebuildDownloadedChapters(
+    LocalComic comic, {
+    bool Function()? isCancelled,
+  }) async {
+    if (comic.comicType == ComicType.local ||
+        !comic.hasChapters ||
+        comic.originalFileName != null ||
+        comic.cloudOriginal != null ||
+        comic.isVolumeWork) {
+      return ChapterIndexResult.unsupported;
+    }
+    final work = _LocalMetadataWork(comic);
+    try {
+      if (LocalComicStorageGuard.instance.isExclusive) {
+        return ChapterIndexResult.busy;
+      }
+      return await _serializeWrite(work, () async {
+        final manager = LocalManager();
+        final saf = work.root.startsWith('android://');
+        if (saf && !Platform.isAndroid) return ChapterIndexResult.inaccessible;
+        if (comic.directory == '.' ||
+            comic.directory == '..' ||
+            comic.directory.trim().isEmpty ||
+            (!saf && !p.isAbsolute(work.root)) ||
+            p.split(work.root).any((part) => part == '..' || part == '.')) {
+          return ChapterIndexResult.unknown;
+        }
+        final remaining = {
+          ...comic.downloadedChapters,
+          ...comic.incompleteChapters.keys,
+        };
+        final rows = _chapterRows(comic, remaining);
+        final content = jsonEncode({
+          'format': _chapterFormat,
+          'chapters': rows,
+        });
+        Future<void> ensureCurrent() async {
+          if (isCancelled?.call() == true) throw ChapterIndexResult.cancelled;
+          if (isAppDataImporting || manager.isDownloadDirectoryBusy(comic)) {
+            throw ChapterIndexResult.busy;
+          }
+          final current = manager.find(comic.id, comic.comicType);
+          if (current == null ||
+              current.createdAt.millisecondsSinceEpoch !=
+                  comic.createdAt.millisecondsSinceEpoch ||
+              current.baseDir != work.root ||
+              current.originalFileName != null ||
+              current.cloudOriginal != null ||
+              current.isVolumeWork ||
+              current.chapters == null ||
+              jsonEncode(current.chapters) != jsonEncode(comic.chapters) ||
+              jsonEncode(current.downloadedChapters) !=
+                  jsonEncode(comic.downloadedChapters) ||
+              jsonEncode(current.incompleteChapters) !=
+                  jsonEncode(comic.incompleteChapters)) {
+            throw ChapterIndexResult.busy;
+          }
+        }
+
+        await ensureCurrent();
+        // SAF 查不到句柄也可能是授权失效。只有父目录能正常列出且没有该项才认定丢失。
+        final List<FileSystemEntity> children;
+        try {
+          final type = await FileSystemEntity.type(
+            work.root,
+            followLinks: false,
+          );
+          if (type != FileSystemEntityType.directory &&
+              type != FileSystemEntityType.notFound) {
+            return ChapterIndexResult.unknown;
+          }
+          children = await Directory(
+            work.root,
+          ).list(followLinks: false).toList();
+        } on FileSystemException {
+          final parent = Directory(p.dirname(work.root));
+          final found = await parent
+              .list(followLinks: false)
+              .any((entry) => entry.name == p.basename(work.root));
+          return found
+              ? ChapterIndexResult.inaccessible
+              : ChapterIndexResult.missing;
+        }
+        final entities = <String, FileSystemEntity>{};
+        for (final child in children) {
+          if (entities.containsKey(child.name)) {
+            return ChapterIndexResult.unknown;
+          }
+          entities[child.name] = child;
+        }
+        final target = Directory(work.root).joinFile(_chapterIndex);
+        final existing = await _SidecarSnapshot.read(target);
+        if (existing.present || entities.containsKey(_chapterIndex)) {
+          if (existing.error is FileSystemException &&
+              entities[_chapterIndex] is File) {
+            return ChapterIndexResult.inaccessible;
+          }
+          return existing.document?['format'] == _chapterFormat &&
+                  existing.document?['chapters'] is List
+              ? ChapterIndexResult.existing
+              : ChapterIndexResult.unknown;
+        }
+        if (rows.isEmpty || remaining.isNotEmpty) {
+          return ChapterIndexResult.unknown;
+        }
+        final names = <String>{};
+        for (final row in rows) {
+          if (isCancelled?.call() == true) return ChapterIndexResult.cancelled;
+          final name = row['directory'] as String;
+          validateFileNameComponent(name);
+          if ((row['title'] as String).trim().isEmpty ||
+              !names.add(Platform.isWindows ? name.toLowerCase() : name)) {
+            return ChapterIndexResult.unknown;
+          }
+          final directory = entities[name];
+          if (directory == null) return ChapterIndexResult.missing;
+          if (directory is! Directory) return ChapterIndexResult.unknown;
+          final hasImage = await directory
+              .list(followLinks: false)
+              .any(
+                (entry) => entry is File && isComicImageFileName(entry.name),
+              );
+          final incomplete = comic.incompleteChapters[row['id']];
+          if (!hasImage &&
+              (incomplete == null ||
+                  incomplete.pageCount != incomplete.missing.length)) {
+            return ChapterIndexResult.unknown;
+          }
+        }
+        final saved = await _writeSidecar(existing, content, ensureCurrent);
+        if (!saved) return ChapterIndexResult.existing;
+        if (saf &&
+            (await _SidecarSnapshot.read(File(target.path))).content !=
+                content) {
+          return ChapterIndexResult.failed;
+        }
+        return ChapterIndexResult.created;
+      });
+    } on ChapterIndexResult catch (status) {
+      return status;
+    } on LocalComicStorageBusy {
+      return ChapterIndexResult.busy;
+    } on FormatException {
+      return ChapterIndexResult.unknown;
+    } catch (error, stack) {
+      Log.error('Rebuild download chapter index', error, stack);
+      if (error is FileSystemException &&
+          (work.root.startsWith('android://') ||
+              error is PathAccessException ||
+              const {1, 5, 13, 30}.contains(error.osError?.errorCode))) {
+        return ChapterIndexResult.inaccessible;
+      }
+      return ChapterIndexResult.failed;
+    }
+  }
+
+  static Future<ComicChapters> readDownloadedChapters(
+    Directory directory,
+    Iterable<String> folders,
+  ) async {
+    final index = await _SidecarSnapshot.read(
+      directory.joinFile(_chapterIndex),
+    );
+    final document = index.document;
+    final remaining = folders.toSet();
+    final groups = <String, Map<String, String>>{};
+    var grouped = false;
+    if (document?['format'] == _chapterFormat &&
+        document?['chapters'] is List) {
+      for (final row in document!['chapters'] as List) {
+        if (row is! Map) continue;
+        final folder = row['directory'];
+        final title = row['title'];
+        final group = row['group'];
+        // 不以外部索引构造路径，只接受实际扫描到的有图片的目录。
+        if (folder is! String ||
+            title is! String ||
+            title.trim().isEmpty ||
+            group != null && group is! String ||
+            !remaining.remove(folder)) {
+          continue;
+        }
+        if (group is String) grouped = true;
+        (groups[group as String? ?? ''] ??= {})[folder] = title;
+      }
+    }
+    for (final folder in remaining) {
+      (groups[''] ??= {})[folder] = folder;
+    }
+    return grouped ? ComicChapters.grouped(groups) : ComicChapters(groups['']!);
+  }
 
   static BangumiService get _bangumi => BangumiService();
 
@@ -714,7 +994,7 @@ Future<bool> _writeSidecar(
   _SidecarSnapshot existing,
   String content,
   Future<void> Function() ensureCurrent, {
-  required Future<File?> Function() findArchiveSidecar,
+  Future<File?> Function()? findArchiveSidecar,
 }) async {
   final target = existing.file;
   final targetPath = target.path;
@@ -727,7 +1007,7 @@ Future<bool> _writeSidecar(
     if (await temporary.length() != bytes.length) {
       throw FileSystemException('Incomplete metadata write', temporary.path);
     }
-    final activeArchiveSidecar = await findArchiveSidecar();
+    final activeArchiveSidecar = await findArchiveSidecar?.call();
     if (activeArchiveSidecar != null) {
       if (!existing.present) return false;
       if (activeArchiveSidecar.path != targetPath) {

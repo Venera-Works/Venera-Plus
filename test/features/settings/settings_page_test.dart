@@ -58,6 +58,13 @@ class _LibraryPickerRpc implements OpenListRpcClient {
     if (method == 'list') {
       final path = request['path'];
       final entries = switch (path) {
+        '/Sync/' => const [
+          {
+            'name': '1-11-remote.venera',
+            'path': '/Sync/1-11-remote.venera',
+            'isDirectory': false,
+          },
+        ],
         '/' => const [
           {'name': 'A', 'path': '/A/', 'isDirectory': true},
           {'name': 'B', 'path': '/B/', 'isDirectory': true},
@@ -154,6 +161,124 @@ void main() {
     if (root != null && await root.exists()) {
       await root.delete(recursive: true);
     }
+  });
+
+  for (final width in [420.0, 1000.0]) {
+    testWidgets('设置搜索按别名定位屏幕外选项并短暂高亮，不改变开关（宽度 $width）', (tester) async {
+      _setupTestView(tester, Size(width, 490));
+      appdata.settings['directOpenComic'] = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: App.rootNavigatorKey,
+          home: const SettingsPage(),
+        ),
+      );
+      final search = find.byType(TextField);
+      await tester.enterText(search, 'missing-setting-123456');
+      await tester.pump();
+      expect(find.text('No matching settings'), findsOneWidget);
+      await tester.enterText(search, '直接阅读');
+      await tester.pump();
+      final target = find.text('Tap comics to read directly');
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(target.hitTestable(), findsOneWidget);
+      final highlight = find.ancestor(
+        of: target,
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is DecoratedBox &&
+              w.position == DecorationPosition.foreground &&
+              w.decoration is BoxDecoration &&
+              (w.decoration as BoxDecoration).color != null,
+        ),
+      );
+      expect(highlight, findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      expect(highlight, findsNothing);
+      expect(appdata.settings['directOpenComic'], isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('搜索自动同步只打开一次同步设置，返回后保持手动模式', (tester) async {
+    _setupTestView(tester, const Size(990, 700));
+    appdata.implicitData['webdavSyncMode'] = 'manual';
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), '自动同步');
+    await tester.pump();
+    await tester.tap(find.text('Sync Timing'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byType(DropdownButton<DataSyncMode>).hitTestable(),
+      findsOneWidget,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.byType(DropdownButton<DataSyncMode>), findsNothing);
+    expect(find.byKey(const Key('data-sync-entry')), findsOneWidget);
+    expect(DataSync.mode, DataSyncMode.manual);
+  });
+
+  testWidgets('首次开启自动同步时展示目标和方向，取消后保持手动模式', (tester) async {
+    _setupTestView(tester, const Size(700, 1200));
+    final storage = RemoteStorageAccounts.instance;
+    storage.configureOpenList(_LibraryPickerRpc());
+    appdata.implicitData['webdavSyncMode'] = 'manual';
+    appdata.settings[remoteStorageAccountsSetting] = [
+      const StorageAccount(
+        id: 'cloud',
+        backend: StorageBackend.openlist,
+        driver: 'GoogleDrive',
+        name: 'Personal Drive',
+        authorization: {'refresh_token': 'sync'},
+      ).toJson(),
+    ];
+    final location = const RemoteLocation(
+      accountId: 'cloud',
+      directory: '/Sync/',
+    ).toJson();
+    appdata.settings['syncRemoteLocation'] = location;
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(initialDestination: SettingsDestination.sync),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('data-sync-entry')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButton<DataSyncMode>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Scheduled').hitTestable().last);
+    await tester.pumpAndSettle();
+    final save = find.byKey(const Key('data-sync-save'));
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Cloud snapshot found'), findsOneWidget);
+    expect(
+      find.textContaining('Personal Drive · /Sync/').hitTestable(),
+      findsOneWidget,
+    );
+    expect(find.text('Download').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Upload').hitTestable());
+    // 方向确认期间保存按钮仍在播放加载动画。
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Upload to Cloud'), findsOneWidget);
+    await tester.tap(find.text('Cancel').hitTestable());
+    await tester.pumpAndSettle();
+    expect(DataSync.mode, DataSyncMode.manual);
+    expect(appdata.settings['syncRemoteLocation'], location);
+    expect(save, findsOneWidget);
   });
 
   testWidgets(
@@ -353,6 +478,14 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('/Sync/'), findsOneWidget);
+      final mode = find.byType(DropdownButton<DataSyncMode>);
+      await tester.ensureVisible(mode);
+      await tester.tap(mode);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Scheduled').hitTestable().last);
+      await tester.pumpAndSettle();
+      expect(find.byType(DropdownButton<int>), findsOneWidget);
+      expect(find.text('Upload local data first'), findsNothing);
       expect(find.text('URL'), findsNothing);
       expect(find.text('WebDAV (legacy)'), findsNothing);
       expect(find.text('Skip Setting Fields (Optional)'), findsNothing);
@@ -399,6 +532,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(RemoteLocationFields), findsOneWidget);
       expect(find.text('/Archive/'), findsOneWidget);
+      expect(find.text('Sync archive config'), findsNothing);
       expect(find.text('URL'), findsNothing);
       expect(find.text('Browse Backed-up Comics'), findsOneWidget);
       App.rootPop();
@@ -831,7 +965,11 @@ void main() {
 
       await tester.tap(find.text('Remote Comics'));
       await tester.pumpAndSettle();
-      await saveDialog();
+      // 未修改的配置不会落盘，也不会触发保存通知。
+      final beforeSave = appdata.dataWriteGeneration;
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(appdata.dataWriteGeneration, beforeSave);
       await reloadSources();
       expect(
         (appdata.settings['explore_pages'] as List).where(

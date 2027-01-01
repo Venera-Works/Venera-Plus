@@ -35,7 +35,11 @@ class AppUpdateService {
   Future<AppRelease?> check(
     String currentVersion, {
     required bool includePrerelease,
+    AppDownloadChannel downloadChannel = AppDownloadChannel.github,
   }) async {
+    if (downloadChannel == AppDownloadChannel.gitee) {
+      return _checkGitee(currentVersion, includePrerelease);
+    }
     if (_apiRetryAt?.isAfter(DateTime.now()) ?? false) {
       return _checkReleasePage(currentVersion, includePrerelease);
     }
@@ -72,19 +76,71 @@ class AppUpdateService {
     }
   }
 
+  Future<Object?> _getJson(String url, {Options? options}) async {
+    final response = await _client.get<dynamic>(url, options: options);
+    final data = response.data;
+    return data is String ? jsonDecode(data) : data;
+  }
+
+  Future<AppRelease?> _checkGitee(
+    String currentVersion,
+    bool includePrerelease,
+  ) async {
+    const api =
+        'https://gitee.com/api/v5/repos/venera-works/Venera-Plus/releases';
+    const page = 'https://gitee.com/venera-works/Venera-Plus/releases';
+    final releases = await _getJson('$api?per_page=100');
+    if (releases is! List) {
+      throw const FormatException('Invalid Gitee release list');
+    }
+    final latest = selectAppReleaseJson(
+      releases,
+      includePrerelease: includePrerelease,
+    );
+    if (latest == null) return null;
+    final tag = latest['tag_name'] as String;
+    if (!isNewerAppVersion(
+      tag,
+      currentVersion,
+      includePrerelease: includePrerelease,
+    )) {
+      return null;
+    }
+    final id = latest['id'];
+    if (id is! int || id <= 0) {
+      throw const FormatException('Invalid Gitee release ID');
+    }
+    final encodedTag = Uri.encodeComponent(tag);
+    // 发布列表包含源码归档且缺少文件大小，附件接口才提供可校验的字节数。
+    final files = await _getJson('$api/$id/attach_files?per_page=100');
+    if (files is! List) {
+      throw const FormatException('Invalid Gitee attachments');
+    }
+    return AppRelease(
+      tag: tag,
+      notes: (latest['body'] as String?)?.trim() ?? '',
+      pageUrl: '$page/tag/$encodedTag',
+      assets: [
+        for (final file in files.whereType<Map>())
+          if (file['size'] is int &&
+              file['size'] > 0 &&
+              file['browser_download_url'] ==
+                  '$page/download/$encodedTag/${file['name']}')
+            AppReleaseAsset.fromJson(file),
+      ],
+    );
+  }
+
   Future<AppRelease?> _checkApi(
     String currentVersion,
     bool includePrerelease,
   ) async {
-    final response = await _client.get<dynamic>(
+    final data = await _getJson(
       includePrerelease
           ? 'https://api.github.com/repos/Venera-Works/Venera-Plus/releases?per_page=20'
           : 'https://api.github.com/repos/Venera-Works/Venera-Plus/releases/latest',
       options: Options(headers: {'Accept': 'application/vnd.github+json'}),
     );
-    final data = response.data is String
-        ? jsonDecode(response.data as String)
-        : response.data;
     final release = selectAppRelease(
       data,
       includePrerelease: includePrerelease,
@@ -236,7 +292,11 @@ class AppUpdateService {
       _checkCanceled(cancelToken);
       return await partial.rename(file.path);
     } catch (_) {
-      if (await partial.exists()) await partial.delete();
+      try {
+        if (await partial.exists()) await partial.delete();
+      } catch (error, stack) {
+        Log.error('App Update', '清理更新包临时文件失败：$error', stack);
+      }
       rethrow;
     }
   }

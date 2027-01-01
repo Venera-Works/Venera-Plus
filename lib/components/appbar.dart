@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -122,7 +123,9 @@ class _AppbarState extends State<Appbar> {
           const SizedBox(width: 16),
           Expanded(
             child: DefaultTextStyle(
-              style: DefaultTextStyle.of(context).style.copyWith(fontSize: 20),
+              style: context.modernTheme == null
+                  ? DefaultTextStyle.of(context).style.copyWith(fontSize: 20)
+                  : Theme.of(context).textTheme.titleLarge!,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               child: widget.title,
@@ -165,7 +168,7 @@ class _AppbarSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tint = blurColor;
+    final tint = context.modernTheme == null ? blurColor : null;
     return Material(
       color: tint == null ? color : Colors.transparent,
       elevation: elevation,
@@ -213,6 +216,48 @@ class SliverAppbar extends StatelessWidget {
   final double radius;
 
   final AppbarStyle style;
+
+  /// 在滚动布局前测量标题。仅当可容纳的按钮数改变时重建工具栏。
+  static Widget adaptive(
+    BuildContext context, {
+    required String title,
+    required bool hasLeading,
+    required SliverAppbar Function(int slots) builder,
+  }) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: title,
+        style: Theme.of(context).textTheme.titleLarge,
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final titleWidth = painter.width;
+    painter.dispose();
+    var previousSlots = 0;
+    late SliverAppbar bar;
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        // 标题行留白为 8 + 16 + 8。长标题允许省略，尽量保留三个常用操作位。
+        final available =
+            constraints.crossAxisExtent -
+            32 -
+            (hasLeading ? kMinInteractiveDimension : 0);
+        final fit = ((available - titleWidth) / kMinInteractiveDimension)
+            .floor();
+        final minimum = ((available - 64) / kMinInteractiveDimension)
+            .floor()
+            .clamp(1, 3);
+        final slots = fit < minimum ? minimum : fit;
+        if (previousSlots != slots) {
+          bar = builder(slots);
+          previousSlots = slots;
+        }
+        return bar;
+      },
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -282,7 +327,9 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
         const SizedBox(width: 16),
         Expanded(
           child: DefaultTextStyle(
-            style: DefaultTextStyle.of(context).style.copyWith(fontSize: 20),
+            style: context.modernTheme == null
+                ? DefaultTextStyle.of(context).style.copyWith(fontSize: 20)
+                : Theme.of(context).textTheme.titleLarge!,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             child: title,
@@ -312,6 +359,45 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
     final useBlur =
         style == AppbarStyle.blur && (shrinkOffset > 0 || overlapsContent);
     final surface = context.colorScheme.surface;
+    if (context.modernTheme != null && !AnimationPolicy.disabledOf(context)) {
+      // 标题栏上方可以是覆盖在同一滚动视口上的主导航，保持该区域透明。
+      final fade = topPadding.clamp(0.0, 12.0);
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            top: topPadding - fade,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(radius),
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      if (fade > 0) surface.withValues(alpha: 0),
+                      surface,
+                      surface.withValues(alpha: .94),
+                      surface.withValues(alpha: 0),
+                    ],
+                    stops: [
+                      if (fade > 0) 0,
+                      fade / (maxExtent - topPadding + fade),
+                      .78,
+                      1,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Material(color: Colors.transparent, child: body),
+        ],
+      );
+    }
     return SizedBox.expand(
       child: _AppbarSurface(
         color: surface,
@@ -443,15 +529,27 @@ class _AppTabBarState extends State<AppTabBar> {
     previousIndex = null;
     _tabAnimation = controller.animation;
     _tabAnimation?.addListener(onTabChanged);
+    // 从上次的标签恢复时没有切换动画，窄屏要等布局完成后再滚动到选中项。
+    if (context.modernTheme != null && controller.index > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && controller == _tabController) {
+          updateScrollOffset(controller.index);
+        }
+      });
+    }
   }
 
   void initPainter() {
     var old = painter;
+    final modern = context.modernTheme != null;
     painter = _IndicatorPainter(
       controller: _controller,
-      color: context.colorScheme.primary,
+      color: modern
+          ? context.colorScheme.primaryContainer
+          : context.colorScheme.primary,
       padding: tabPadding,
       radius: tabRadius,
+      segmented: modern,
     );
     if (old != null && old.offsets != null && old.itemHeight != null) {
       painter!.update(old.offsets!, old.itemHeight!);
@@ -472,6 +570,7 @@ class _AppTabBarState extends State<AppTabBar> {
   }
 
   Widget buildTabBar(BuildContext context, Widget? _) {
+    final modern = context.modernTheme != null;
     var child = SmoothScrollProvider(
       controller: scrollController,
       builder: (context, controller, physics) {
@@ -498,7 +597,12 @@ class _AppTabBarState extends State<AppTabBar> {
       key: tabBarKey,
       height: _kTabHeight,
       width: double.infinity,
-      decoration: widget.withUnderLine
+      decoration: modern
+          ? BoxDecoration(
+              color: context.colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(24),
+            )
+          : widget.withUnderLine
           ? BoxDecoration(
               border: Border(
                 bottom: BorderSide(
@@ -546,6 +650,10 @@ class _AppTabBarState extends State<AppTabBar> {
       0.0,
       scrollController.position.maxScrollExtent,
     );
+    if (AnimationPolicy.reduceMotionOf(context)) {
+      scrollController.jumpTo(scrollOffset);
+      return;
+    }
     scrollController.animateTo(
       scrollOffset,
       duration: const Duration(milliseconds: 200),
@@ -554,29 +662,51 @@ class _AppTabBarState extends State<AppTabBar> {
   }
 
   void onTabClicked(int i) {
-    _controller.animateTo(i);
+    final modern = context.modernTheme != null;
+    _controller.animateTo(
+      i,
+      duration: AnimationPolicy.reduceMotionOf(context)
+          ? Duration.zero
+          : modern
+          ? ModernTheme.selection
+          : null,
+      curve: modern ? ModernTheme.ease : Curves.ease,
+    );
   }
 
   Widget buildTab(int i) {
+    final modern = context.modernTheme;
+    final selected = i == _controller.animation?.value.round();
+    final inactiveColor = modern == null
+        ? context.colorScheme.onSurface
+        : context.colorScheme.onSurfaceVariant;
     return ClickInkWell(
       onTap: () => onTabClicked(i),
-      borderRadius: BorderRadius.circular(tabRadius),
+      borderRadius: BorderRadius.circular(modern == null ? tabRadius : 20),
       child: KeyedSubtree(
         key: keys[i],
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: EdgeInsets.symmetric(horizontal: modern == null ? 16 : 13),
           child: DefaultTextStyle(
             style: DefaultTextStyle.of(context).style.copyWith(
-              color: i == _controller.animation?.value.round()
+              color: !selected
+                  ? inactiveColor
+                  : modern == null
                   ? context.colorScheme.primary
-                  : context.colorScheme.onSurface,
-              fontWeight: FontWeight.w500,
+                  : context.colorScheme.onPrimaryContainer,
+              fontWeight: modern != null && selected
+                  ? FontWeight.w600
+                  : FontWeight.w500,
             ),
             child: widget.tabs[i],
           ),
         ),
       ),
-    ).padding(tabPadding);
+    ).padding(
+      modern == null
+          ? tabPadding
+          : const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+    );
   }
 }
 
@@ -643,10 +773,12 @@ class _IndicatorPainter extends CustomPainter {
     required this.controller,
     required this.color,
     required this.padding,
+    required this.segmented,
     this.radius = 4.0,
   }) : super(repaint: controller.animation);
 
   final TabController controller;
+  final bool segmented;
   final Color color;
   final EdgeInsets padding;
   final double radius;
@@ -668,6 +800,9 @@ class _IndicatorPainter extends CustomPainter {
     assert(tabIndex >= 0);
     assert(tabIndex <= maxTabIndex);
     var (tabLeft, tabRight) = (offsets![tabIndex], offsets![tabIndex + 1]);
+    if (segmented) {
+      return Rect.fromLTRB(tabLeft + 2, 4, tabRight - 2, tabBarSize.height - 4);
+    }
 
     const horizontalPadding = 12.0;
 
@@ -695,6 +830,13 @@ class _IndicatorPainter extends CustomPainter {
     final Rect toRect = indicatorRect(size, to);
     _currentRect = Rect.lerp(fromRect, toRect, (value - from).abs());
     final Paint paint = Paint()..color = color;
+    if (segmented) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(_currentRect!, const Radius.circular(20)),
+        paint,
+      );
+      return;
+    }
     final RRect rrect = RRect.fromRectAndCorners(
       _currentRect!,
       topLeft: Radius.circular(radius),
@@ -705,7 +847,9 @@ class _IndicatorPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _IndicatorPainter oldDelegate) {
-    return controller != oldDelegate.controller || color != oldDelegate.color;
+    return controller != oldDelegate.controller ||
+        color != oldDelegate.color ||
+        segmented != oldDelegate.segmented;
   }
 }
 
@@ -787,9 +931,12 @@ class SliverSearchBar extends StatefulWidget {
     this.onChanged,
     this.action,
     this.focusNode,
+    this.fromNavigation = false,
   });
 
   static const toolbarHeight = _kAppBarHeight;
+  static const navigationHeroTag = 'main-search-field';
+  final bool fromNavigation;
 
   final SearchBarController controller;
 
@@ -828,6 +975,13 @@ class _SliverSearchBarState extends State<SliverSearchBar>
   }
 
   @override
+  void dispose() {
+    if (identical(_controller._state, this)) _controller._state = null;
+    _editingController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return SliverPersistentHeader(
       pinned: true,
@@ -838,6 +992,7 @@ class _SliverSearchBarState extends State<SliverSearchBar>
         onChanged: widget.onChanged,
         action: widget.action,
         focusNode: widget.focusNode,
+        fromNavigation: widget.fromNavigation,
       ),
     );
   }
@@ -855,11 +1010,13 @@ class _SliverSearchBarDelegate extends SliverPersistentHeaderDelegate {
   final Widget? action;
 
   final FocusNode? focusNode;
+  final bool fromNavigation;
 
   const _SliverSearchBarDelegate({
     required this.editingController,
     required this.controller,
     required this.topPadding,
+    required this.fromNavigation,
     this.onChanged,
     this.action,
     this.focusNode,
@@ -871,6 +1028,17 @@ class _SliverSearchBarDelegate extends SliverPersistentHeaderDelegate {
     double shrinkOffset,
     bool overlapsContent,
   ) {
+    if (context.modernTheme != null) {
+      return _ModernSearchToolbar(
+        editingController: editingController,
+        controller: controller,
+        topPadding: topPadding,
+        focusNode: focusNode,
+        action: action,
+        onChanged: onChanged,
+        fromNavigation: fromNavigation,
+      );
+    }
     return Container(
       height: _kAppBarHeight + topPadding,
       width: double.infinity,
@@ -938,6 +1106,9 @@ class _SliverSearchBarDelegate extends SliverPersistentHeaderDelegate {
     return oldDelegate is! _SliverSearchBarDelegate ||
         editingController != oldDelegate.editingController ||
         controller != oldDelegate.controller ||
+        focusNode != oldDelegate.focusNode ||
+        action != oldDelegate.action ||
+        fromNavigation != oldDelegate.fromNavigation ||
         topPadding != oldDelegate.topPadding;
   }
 }
@@ -996,6 +1167,16 @@ class _SearchBarState extends State<AppSearchBar> with _SearchBarMixin {
   @override
   Widget build(BuildContext context) {
     final topPadding = MediaQuery.of(context).padding.top;
+    if (context.modernTheme != null) {
+      return _ModernSearchToolbar(
+        editingController: _editingController,
+        controller: _controller,
+        topPadding: topPadding,
+        action: widget.action,
+        onChanged: widget.onChanged,
+        hintText: widget.hintText,
+      );
+    }
     return Container(
       height: _kAppBarHeight + topPadding,
       width: double.infinity,
@@ -1053,6 +1234,128 @@ class _SearchBarState extends State<AppSearchBar> with _SearchBarMixin {
   }
 }
 
+class _ModernSearchToolbar extends StatelessWidget {
+  const _ModernSearchToolbar({
+    required this.editingController,
+    required this.controller,
+    required this.topPadding,
+    this.action,
+    this.onChanged,
+    this.focusNode,
+    this.hintText,
+    this.fromNavigation = false,
+  });
+
+  final TextEditingController editingController;
+  final SearchBarController controller;
+  final double topPadding;
+  final Widget? action;
+  final ValueChanged<String>? onChanged;
+  final FocusNode? focusNode;
+  final String? hintText;
+  final bool fromNavigation;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colorScheme;
+    final morph = fromNavigation && !AnimationPolicy.reduceMotionOf(context);
+    return Material(
+      color: colors.surface,
+      child: SizedBox(
+        height: _kAppBarHeight + topPadding,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(4, topPadding, 8, 0),
+          child: Row(
+            children: [
+              const BackButton(),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final icon = box.maxWidth >= 190;
+                    Widget shell = Material(
+                      color: colors.surfaceContainer,
+                      shape: const StadiumBorder(),
+                      child: icon
+                          ? Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: SizedBox(
+                                width: 44,
+                                child: Icon(
+                                  Icons.search,
+                                  size: 20,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            )
+                          : null,
+                    );
+                    // 只让背景和放大镜参与飞行，输入法与选区始终留在目标页。
+                    if (morph) {
+                      shell = Hero(
+                        tag: SliverSearchBar.navigationHeroTag,
+                        transitionOnUserGestures: true,
+                        child: shell,
+                      );
+                    }
+                    return SizedBox(
+                      height: 44,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          shell,
+                          TextField(
+                            focusNode: focusNode,
+                            controller: editingController,
+                            autofocus: fromNavigation,
+                            textAlignVertical: TextAlignVertical.center,
+                            textInputAction: TextInputAction.search,
+                            decoration: InputDecoration(
+                              hintText: hintText ?? 'Search'.tl,
+                              isDense: true,
+                              filled: false,
+                              border: InputBorder.none,
+                              contentPadding: EdgeInsetsDirectional.only(
+                                start: icon ? 42 : 14,
+                                end: 12,
+                              ),
+                              suffixIcon: ListenableBuilder(
+                                listenable: editingController,
+                                builder: (context, _) =>
+                                    editingController.text.isEmpty
+                                    ? const SizedBox.shrink()
+                                    : IconButton(
+                                        tooltip: 'Clear'.tl,
+                                        icon: const Icon(
+                                          Icons.cancel,
+                                          size: 18,
+                                        ),
+                                        onPressed: () {
+                                          editingController.clear();
+                                          onChanged?.call('');
+                                          focusNode?.requestFocus();
+                                        },
+                                      ),
+                              ),
+                            ),
+                            onChanged: onChanged,
+                            onSubmitted: (text) =>
+                                controller.onSearch?.call(text),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+              ?action,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class TabActionButton extends StatelessWidget {
   const TabActionButton({
     super.key,
@@ -1073,7 +1376,9 @@ class TabActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return ClickInkWell(
       onTap: onPressed,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(
+        context.modernTheme?.controlRadius ?? 8,
+      ),
       child: Container(
         height: _kTabHeight,
         padding: const EdgeInsets.symmetric(horizontal: 12),

@@ -56,18 +56,27 @@ class RemoteRangeReader {
   bool _changed = false;
   bool _supportsRanges = true;
 
+  String? get strongETag => _eTag;
+  int? get modifiedAt => _modifiedAt;
+  bool get hasChanged => _changed;
+
   /// 以实际 Range 响应确认长度及可用于 If-Match 的下载 ETag。
   Future<({int size, String? eTag, int? modifiedAt, bool supportsRanges})>
   probe({bool allowWholeFile = false, CancelToken? cancelToken}) async {
-    await _readNetwork(
-      0,
-      1,
-      cancelToken,
-      RemoteReadContext.current,
-      (chunks) => chunks.drain<void>(),
-      probe: true,
-      allowWholeFile: allowWholeFile,
-    );
+    try {
+      await _readNetwork(
+        0,
+        1,
+        cancelToken,
+        RemoteReadContext.current,
+        (chunks) => chunks.drain<void>(),
+        probe: true,
+        allowWholeFile: allowWholeFile,
+      );
+    } on RemoteStorageException catch (error) {
+      _invalidateOnChange(error);
+      rethrow;
+    }
     return (
       size: size,
       eTag: _eTag,
@@ -85,6 +94,10 @@ class RemoteRangeReader {
     _checkCancelled(cancelToken);
     if (_changed) _fileChanged();
     if (size == 0) return;
+    if (!allowWholeFile) {
+      // 归档仍由单次响应提供全部字节，等待写入退出后再释放传输队列。
+      return streamRange(0, size, consume, cancelToken: cancelToken);
+    }
     await _readNetwork(0, size, cancelToken, RemoteReadContext.current, (
       chunks,
     ) async {
@@ -94,11 +107,7 @@ class RemoteRangeReader {
     }, allowWholeFile: allowWholeFile);
   }
 
-  Future<Uint8List> read(
-    int offset,
-    int length, {
-    CancelToken? cancelToken,
-  }) async {
+  void _checkRange(int offset, int length, CancelToken? cancelToken) {
     if (offset < 0 || offset > size) {
       throw RangeError.range(offset, 0, size, 'offset');
     }
@@ -107,6 +116,51 @@ class RemoteRangeReader {
     }
     _checkCancelled(cancelToken);
     if (_changed) _fileChanged();
+  }
+
+  void _invalidateOnChange(RemoteStorageException error) {
+    if (error.code != 'remote_file_changed') return;
+    _changed = true;
+    if (_cacheKey != null) _cache?.invalidate(_cacheKey);
+  }
+
+  /// 逐段交付一个严格的 206 响应，由调用方管理缓存和已写入的部分。
+  Future<void> streamRange(
+    int offset,
+    int length,
+    Future<void> Function(Uint8List) consume, {
+    CancelToken? cancelToken,
+  }) async {
+    _checkRange(offset, length, cancelToken);
+    if (length == 0) return;
+    try {
+      await _readNetwork(
+        offset,
+        length,
+        cancelToken,
+        RemoteReadContext.current,
+        (chunks) async {
+          await for (final chunk in chunks) {
+            _checkCancelled(cancelToken);
+            if (_changed) _fileChanged();
+            await consume(chunk);
+          }
+          if (_changed) _fileChanged();
+        },
+        streaming: true,
+      );
+    } on RemoteStorageException catch (error) {
+      _invalidateOnChange(error);
+      rethrow;
+    }
+  }
+
+  Future<Uint8List> read(
+    int offset,
+    int length, {
+    CancelToken? cancelToken,
+  }) async {
+    _checkRange(offset, length, cancelToken);
     if (length == 0) return Uint8List(0);
     final context = RemoteReadContext.current;
     Future<Uint8List> load(CancelToken? token, RemoteReadContext priority) =>
@@ -133,10 +187,7 @@ class RemoteRangeReader {
       }
       return await load(cancelToken, context);
     } on RemoteStorageException catch (error) {
-      if (error.code == 'remote_file_changed') {
-        _changed = true;
-        if (_cacheKey != null) _cache?.invalidate(_cacheKey);
-      }
+      _invalidateOnChange(error);
       rethrow;
     }
   }
@@ -149,9 +200,11 @@ class RemoteRangeReader {
     Future<T> Function(Stream<Uint8List>) consume, {
     bool probe = false,
     bool allowWholeFile = false,
+    bool streaming = false,
   }) async {
     var refreshed = false;
     var rateLimitRetries = 0;
+    var consuming = false;
     while (true) {
       _checkCancelled(cancelToken);
       try {
@@ -161,16 +214,22 @@ class RemoteRangeReader {
             length,
             cancelToken,
             rateLimitRetries,
-            consume,
+            (chunks) {
+              consuming = true;
+              return consume(chunks);
+            },
             probe: probe,
             allowWholeFile: allowWholeFile,
+            streaming: streaming,
           ),
           cancelToken: cancelToken,
           context: context,
+          waitForActiveOnCancel: streaming,
         );
       } on DioException catch (error) {
         _checkCancelled(cancelToken);
-        if (CancelToken.isCancel(error)) rethrow;
+        // 只重试响应头阶段的失败，不能重放已交付给调用方的数据。
+        if (consuming || CancelToken.isCancel(error)) rethrow;
         final status = error.response?.statusCode;
         if (status == 429 && rateLimitRetries < 2) {
           rateLimitRetries++;
@@ -216,6 +275,7 @@ class RemoteRangeReader {
     Future<T> Function(Stream<Uint8List>) consume, {
     required bool probe,
     required bool allowWholeFile,
+    required bool streaming,
   }) async {
     final currentLink = await _resolveLink(cancelToken);
     _checkCancelled(cancelToken);
@@ -286,6 +346,7 @@ class RemoteRangeReader {
         final contentLength = _validateContentHeaders(
           response.headers,
           expectedLength: probe ? _size : length,
+          requirePinnedVersion: probe,
         );
         if (probe) {
           final knownSize = contentLength ?? _size;
@@ -300,14 +361,18 @@ class RemoteRangeReader {
         return result;
       }
       final total = _validateRange(response.headers, offset, length);
-      _validateContentHeaders(response.headers, expectedLength: length);
+      _validateContentHeaders(
+        response.headers,
+        expectedLength: length,
+        requirePinnedVersion: probe || streaming,
+      );
       final result = await consume(_checkedBody(body, length, cancelToken));
       active = false;
       _checkCancelled(cancelToken);
       if (probe) _size = total;
       return result;
     } on DioException catch (error) {
-      if (error.response?.statusCode == 429) {
+      if (body == null && error.response?.statusCode == 429) {
         // Set the shared deadline before releasing this request's slot.
         final values = error.response?.headers['retry-after'];
         await _scheduler.defer(
@@ -415,6 +480,7 @@ class RemoteRangeReader {
   int? _validateContentHeaders(
     Headers headers, {
     required int? expectedLength,
+    required bool requirePinnedVersion,
   }) {
     final length = _header(headers, 'content-length');
     final contentLength = length == null ? null : int.tryParse(length);
@@ -435,7 +501,8 @@ class RemoteRangeReader {
       );
     }
     final responseETag = _strongETag(_header(headers, 'etag'));
-    if (_expectedETag != null && responseETag != _expectedETag) _fileChanged();
+    final requiredETag = requirePinnedVersion ? _eTag : _expectedETag;
+    if (requiredETag != null && responseETag != requiredETag) _fileChanged();
     if (_eTag != null && responseETag != null) {
       if (responseETag != _eTag) _fileChanged();
       return contentLength;
@@ -453,8 +520,11 @@ class RemoteRangeReader {
         );
       }
     }
-    if (_expectedModifiedAt != null &&
-        responseModifiedAt != _expectedModifiedAt) {
+    final requiredModifiedAt = requirePinnedVersion
+        ? _modifiedAt
+        : _expectedModifiedAt;
+    if (requiredModifiedAt != null &&
+        responseModifiedAt != requiredModifiedAt) {
       _fileChanged();
     }
     if (_modifiedAt != null &&

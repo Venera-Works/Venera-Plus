@@ -1,20 +1,37 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 class PopUpWidget<T> extends PopupRoute<T> {
-  PopUpWidget(this.widget);
+  PopUpWidget(this.widget, {this.animationPolicy, this.reduceMotion = false});
+  final AnimationPolicy? animationPolicy;
+  final bool reduceMotion;
+
+  @override
+  void install() {
+    super.install();
+    animationPolicy?.listenable.addListener(changedInternalState);
+  }
+
+  @override
+  void dispose() {
+    animationPolicy?.listenable.removeListener(changedInternalState);
+    super.dispose();
+  }
 
   final Widget widget;
 
   final _navigatorKey = GlobalKey<NavigatorState>();
 
   @override
-  Color? get barrierColor => Colors.black54;
+  Color? get barrierColor => animationPolicy?.animationsDisabled() == true
+      ? Colors.transparent
+      : Colors.black54;
 
   @override
   bool get barrierDismissible => true;
@@ -28,6 +45,11 @@ class PopUpWidget<T> extends PopupRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
+    final child = Builder(builder: _buildContent);
+    return animationPolicy?.wrap(context, child) ?? child;
+  }
+
+  Widget _buildContent(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
     final showPopUp = mediaQuery.size.width > 500;
     final centeredMargin = showPopUp ? mediaQuery.size.height * 0.05 : 0.0;
@@ -41,22 +63,29 @@ class PopUpWidget<T> extends PopupRoute<T> {
       ),
     );
     final colors = context.colorScheme;
-    const borderRadius = BorderRadius.all(Radius.circular(12));
+    final modern = context.modernTheme;
+    final borderRadius = BorderRadius.circular(modern?.panelRadius ?? 12);
+    final panel = modern == null || AnimationPolicy.disabledOf(context)
+        ? colors.surface
+        : colors.surfaceContainerLow;
     Widget body = Container(
       decoration: showPopUp
           ? BoxDecoration(
-              color: colors.surface,
+              color: panel,
               borderRadius: borderRadius,
-              boxShadow: [
-                BoxShadow(
-                  color: colors.shadow.withValues(alpha: 0.2),
-                  blurRadius: 18,
-                  offset: const Offset(0, 4),
-                ),
-              ],
+              boxShadow: AnimationPolicy.disabledOf(context)
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: colors.shadow.withValues(alpha: 0.2),
+                        blurRadius: 18,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
             )
           : null,
-      foregroundDecoration: showPopUp
+      foregroundDecoration:
+          showPopUp && (modern == null || AnimationPolicy.disabledOf(context))
           ? BoxDecoration(
               borderRadius: borderRadius,
               border: Border.all(color: colors.outlineVariant),
@@ -89,7 +118,7 @@ class PopUpWidget<T> extends PopupRoute<T> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (!showPopUp) IgnorePointer(child: ColoredBox(color: colors.surface)),
+        if (!showPopUp) IgnorePointer(child: ColoredBox(color: panel)),
         Padding(
           padding: insets,
           child: MediaQuery(
@@ -112,7 +141,16 @@ class PopUpWidget<T> extends PopupRoute<T> {
   }
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 350);
+  Duration get transitionDuration =>
+      reduceMotion || animationPolicy?.animationsDisabled() == true
+      ? Duration.zero
+      : const Duration(milliseconds: 350);
+
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = transitionDuration;
+    return super.didPop(result);
+  }
 
   @override
   Widget buildTransitions(
@@ -121,6 +159,28 @@ class PopUpWidget<T> extends PopupRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    if (reduceMotion ||
+        MediaQuery.disableAnimationsOf(context) ||
+        animationPolicy?.animationsDisabled() == true) {
+      return child;
+    }
+    if (context.modernTheme != null) {
+      final progress = animation.drive(CurveTween(curve: ModernTheme.ease));
+      return FadeTransition(
+        opacity: progress,
+        child: context.width > 500
+            ? ScaleTransition(
+                scale: progress.drive(Tween(begin: 0.955, end: 1.0)),
+                child: child,
+              )
+            : SlideTransition(
+                position: progress.drive(
+                  Tween(begin: const Offset(0, 0.08), end: Offset.zero),
+                ),
+                child: child,
+              ),
+      );
+    }
     return FadeTransition(
       opacity: animation.drive(
         Tween(begin: 0.0, end: 1.0).chain(CurveTween(curve: Curves.ease)),
@@ -142,10 +202,15 @@ class PopupIndicatorWidget extends InheritedWidget {
 }
 
 Future<T> showPopUpWidget<T>(BuildContext context, Widget widget) async {
-  return await Navigator.of(
-    context,
-    rootNavigator: true,
-  ).push(PopUpWidget(widget));
+  return await Navigator.of(context, rootNavigator: true).push(
+    PopUpWidget(
+      InheritedTheme.captureAll(context, widget),
+      animationPolicy: AnimationPolicy.maybeOf(context),
+      reduceMotion:
+          MediaQuery.maybeDisableAnimationsOf(context) == true &&
+          !AnimationPolicy.disabledOf(context),
+    ),
+  );
 }
 
 class PopUpWidgetScaffold extends StatefulWidget {
@@ -170,7 +235,12 @@ class _PopUpWidgetScaffoldState extends State<PopUpWidgetScaffold> {
   @override
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
+    final modern = context.modernTheme;
+    final colors = context.colorScheme;
     return Material(
+      color: modern == null || AnimationPolicy.disabledOf(context)
+          ? null
+          : colors.surfaceContainerLow,
       child: Column(
         children: [
           Container(
@@ -180,7 +250,9 @@ class _PopUpWidgetScaffoldState extends State<PopUpWidgetScaffold> {
             decoration: BoxDecoration(
               color: top
                   ? null
-                  : Theme.of(context).colorScheme.surfaceTint.withAlpha(20),
+                  : modern != null || AnimationPolicy.disabledOf(context)
+                  ? colors.surfaceContainer
+                  : colors.surfaceTint.withAlpha(20),
             ),
             child: Row(
               children: [
@@ -188,7 +260,12 @@ class _PopUpWidgetScaffoldState extends State<PopUpWidgetScaffold> {
                 Tooltip(
                   message: "Back".tl,
                   child: IconButton(
-                    icon: const Icon(Icons.arrow_back),
+                    icon: modern == null
+                        ? const Icon(Icons.arrow_back)
+                        : Icon(
+                            Icons.arrow_back_rounded,
+                            color: colors.onSurface,
+                          ),
                     onPressed: () => Navigator.of(
                       context,
                       rootNavigator:
@@ -202,10 +279,12 @@ class _PopUpWidgetScaffoldState extends State<PopUpWidgetScaffold> {
                     widget.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w500,
-                    ),
+                    style: modern == null
+                        ? const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w500,
+                          )
+                        : Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
                 if (widget.tailing != null) ...widget.tailing!,

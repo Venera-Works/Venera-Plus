@@ -73,6 +73,7 @@ class CacheManager {
 
   int dir = 0;
   int _limitSize = 2 * 1024 * 1024 * 1024;
+  int get limitBytes => _limitSize;
 
   @visibleForTesting
   Future<void> get debugInitialScanTask => _initialScanTask;
@@ -404,6 +405,32 @@ class CacheManager {
       db.close();
     }
   }
+
+  /// 批量定位同一原件的缓存块。使用时仍须通过 findCache 确认文件存在。
+  Future<Set<String>> keysWithPrefix(String prefix) =>
+      _enqueue(() => _keysWithPrefix(_dbPath, prefix));
+
+  static Future<Set<String>> _keysWithPrefix(
+    String dbPath,
+    String prefix,
+  ) => Isolate.run(() {
+    final db = openSqliteDatabase(dbPath);
+    try {
+      return db
+          .select(
+            'SELECT key FROM cache WHERE key >= ? AND key < ? AND expires >= ?;',
+            [
+              prefix,
+              '$prefix\u{10ffff}',
+              DateTime.now().millisecondsSinceEpoch,
+            ],
+          )
+          .map((row) => row['key'] as String)
+          .toSet();
+    } finally {
+      db.close();
+    }
+  });
 
   Future<File?> findCache(String key, {bool requireNonEmpty = false}) =>
       _enqueue(() async {

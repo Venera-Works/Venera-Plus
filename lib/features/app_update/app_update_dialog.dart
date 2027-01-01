@@ -21,10 +21,15 @@ import 'app_update_service.dart';
 final appUpdatePrompt = AppUpdatePrompt();
 const _ignoredAppReleaseTag = 'ignoredAppReleaseTag';
 
-class _StartupUpdateCheck {
-  _StartupUpdateCheck(this.includePrerelease, this.canShow);
+typedef _UpdateSelection = ({
+  bool includePrerelease,
+  AppDownloadChannel channel,
+});
 
-  final bool includePrerelease;
+class _StartupUpdateCheck {
+  _StartupUpdateCheck(this.selection, this.canShow);
+
+  final _UpdateSelection selection;
   final bool Function() canShow;
   AppRelease? release;
 }
@@ -36,21 +41,27 @@ class AppUpdatePrompt {
   final AppUpdateService service;
   bool Function()? canShowManualUpdate;
   _StartupUpdateCheck? _startupCheck;
-  ({bool includePrerelease, Future<AppRelease?> result})? _checking;
-  ({bool includePrerelease, Future<void> result})? _dialog;
+  ({_UpdateSelection selection, Future<AppRelease?> result})? _checking;
+  ({_UpdateSelection selection, Future<void> result})? _dialog;
 
-  bool get _includePrerelease => appdata.settings['appUpdateChannel'] == 'beta';
+  _UpdateSelection get _selection => (
+    includePrerelease: appdata.settings['appUpdateChannel'] == 'beta',
+    channel: AppDownloadChannel.values.byName(
+      appdata.settings['appDownloadChannel'],
+    ),
+  );
 
   bool _isIgnored(AppRelease release) =>
       appdata.implicitData[_ignoredAppReleaseTag] == release.tag;
 
-  Future<AppRelease?> _checkRelease(bool includePrerelease) async {
-    if (_checking?.includePrerelease != includePrerelease) {
+  Future<AppRelease?> _checkRelease(_UpdateSelection selection) async {
+    if (_checking?.selection != selection) {
       _checking = (
-        includePrerelease: includePrerelease,
+        selection: selection,
         result: service.check(
           App.version,
-          includePrerelease: includePrerelease,
+          includePrerelease: selection.includePrerelease,
+          downloadChannel: selection.channel,
         ),
       );
     }
@@ -64,11 +75,11 @@ class AppUpdatePrompt {
 
   Future<void> checkOnStartup({required bool Function() canShow}) async {
     cancelStartupCheck();
-    final startup = _StartupUpdateCheck(_includePrerelease, canShow);
+    final startup = _StartupUpdateCheck(_selection, canShow);
     _startupCheck = startup;
     appdata.settings.addListener(_onStartupSettingsChanged);
     try {
-      final release = await _checkRelease(startup.includePrerelease);
+      final release = await _checkRelease(startup.selection);
       if (!identical(_startupCheck, startup)) return;
       if (release == null) {
         cancelStartupCheck();
@@ -83,7 +94,7 @@ class AppUpdatePrompt {
   }
 
   void _onStartupSettingsChanged() {
-    if (_startupCheck?.includePrerelease != _includePrerelease ||
+    if (_startupCheck?.selection != _selection ||
         appdata.settings['checkUpdateOnStart'] != true) {
       cancelStartupCheck();
     }
@@ -107,23 +118,23 @@ class AppUpdatePrompt {
 
     cancelStartupCheck();
     try {
-      await _showOnce(release, startup.includePrerelease, manual: false);
+      await _showOnce(release, startup.selection, manual: false);
     } catch (error, stack) {
       Log.error('Check Update', error.toString(), stack);
     }
   }
 
   Future<void> check({bool manual = true, bool delay = false}) async {
-    final includePrerelease = _includePrerelease;
+    final selection = _selection;
     final canShow = manual ? canShowManualUpdate : null;
     try {
       final dialog = _dialog;
-      if (dialog != null && dialog.includePrerelease == includePrerelease) {
+      if (dialog != null && dialog.selection == selection) {
         await dialog.result;
         return;
       }
-      final release = await _checkRelease(includePrerelease);
-      if (includePrerelease != _includePrerelease || canShow?.call() == false) {
+      final release = await _checkRelease(selection);
+      if (selection != _selection || canShow?.call() == false) {
         return;
       }
       if (release == null) {
@@ -133,15 +144,17 @@ class AppUpdatePrompt {
       if (!manual && _isIgnored(release)) return;
       await _showOnce(
         release,
-        includePrerelease,
+        selection,
         manual: manual,
         delay: delay,
         canShow: canShow,
       );
     } catch (error, stack) {
       Log.error('Check Update', error.toString(), stack);
-      if (manual && canShow?.call() != false) {
-        _message('Failed to check for updates'.tl);
+      if (manual && selection == _selection && canShow?.call() != false) {
+        _message(
+          'Failed to check for updates. Try another download channel.'.tl,
+        );
       }
     }
   }
@@ -155,7 +168,7 @@ class AppUpdatePrompt {
 
   Future<void> _showOnce(
     AppRelease release,
-    bool includePrerelease, {
+    _UpdateSelection selection, {
     required bool manual,
     bool delay = false,
     bool Function()? canShow,
@@ -163,12 +176,12 @@ class AppUpdatePrompt {
     while (_dialog != null) {
       final existing = _dialog!;
       await existing.result;
-      if (existing.includePrerelease == includePrerelease) return;
+      if (existing.selection == selection) return;
     }
 
     Future<void> show() async {
       if (delay) await Future<void>.delayed(const Duration(seconds: 2));
-      if (includePrerelease != _includePrerelease ||
+      if (selection != _selection ||
           canShow?.call() == false ||
           (!manual && _isIgnored(release))) {
         return;
@@ -183,13 +196,13 @@ class AppUpdatePrompt {
           service: service,
         ),
       );
-      if (manual && _startupCheck?.includePrerelease == includePrerelease) {
+      if (manual && _startupCheck?.selection == selection) {
         cancelStartupCheck();
       }
       await closed;
     }
 
-    final dialog = (includePrerelease: includePrerelease, result: show());
+    final dialog = (selection: selection, result: show());
     _dialog = dialog;
     try {
       await dialog.result;

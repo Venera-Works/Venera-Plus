@@ -4,6 +4,7 @@ import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/image_provider/cached_image.dart';
 import 'package:venera_plus/features/local_comics/download.dart';
@@ -53,23 +54,145 @@ class _DownloadingPageState extends State<DownloadingPage> {
   @override
   Widget build(BuildContext context) {
     final tasks = LocalManager().downloadingTasks;
+    final modern = context.modernTheme;
+    final colors = context.colorScheme;
+    final count = '@a Tasks'.tlParams({'a': tasks.length});
     return PopUpWidgetScaffold(
       title: 'Downloading'.tl,
-      body: ListView.builder(
-        itemCount: tasks.length + 1,
-        itemBuilder: (BuildContext context, int i) {
-          if (i == 0) {
-            return buildTop();
-          }
-          final task = tasks[i - 1];
-          return Card(
-            key: ObjectKey(task),
-            elevation: 0,
-            color: context.colorScheme.surfaceContainerLow,
-            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: _DownloadTaskTile(task: task),
-          );
-        },
+      body: modern != null && tasks.isEmpty
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.download_outlined,
+                    size: 44,
+                    color: colors.onSurfaceVariant,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(count, style: Theme.of(context).textTheme.titleMedium),
+                ],
+              ),
+            )
+          : ListView.builder(
+              padding: modern == null
+                  ? null
+                  : const EdgeInsets.only(bottom: 12),
+              itemCount: tasks.length + 1,
+              itemBuilder: (BuildContext context, int i) {
+                if (i == 0) {
+                  return modern == null ? buildTop() : _queueSummary(count);
+                }
+                final task = tasks[i - 1];
+                return Card(
+                  key: ObjectKey(task),
+                  elevation: 0,
+                  color: context.colorScheme.surfaceContainerLow,
+                  margin: EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: modern == null ? 4 : 6,
+                  ),
+                  shape: modern == null
+                      ? null
+                      : RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            modern.panelRadius,
+                          ),
+                          side: BorderSide(
+                            color: identical(task, firstTask)
+                                ? colors.primary.withValues(alpha: .5)
+                                : colors.outlineVariant.withValues(alpha: .6),
+                          ),
+                        ),
+                  child: _DownloadTaskTile(task: task),
+                );
+              },
+            ),
+    );
+  }
+
+  Widget _queueSummary(String count) {
+    final first = firstTask;
+    final colors = context.colorScheme;
+    final text = Theme.of(context).textTheme;
+    final error = first?.isError == true;
+    final paused = first?.isPaused == true;
+    final status = switch (first) {
+      null => 'Waiting for missing pages'.tl,
+      _ when error => 'Error'.tl,
+      _ when paused => 'Paused'.tl,
+      CloudOriginalDownloadTask(isFinalizing: true, :final displayMessage) =>
+        displayMessage,
+      DownloadTask(:final speed) => '${bytesToReadableString(speed)}/s',
+    };
+    final icon = error
+        ? Icons.refresh
+        : paused
+        ? Icons.play_arrow
+        : Icons.pause;
+    final label =
+        (error
+                ? 'Retry'
+                : paused
+                ? 'Start'
+                : 'Pause')
+            .tl;
+    void toggle() {
+      if (first == null ||
+          !identical(first, LocalManager().currentDownloadTask)) {
+        return;
+      }
+      if (error || paused) {
+        LocalManager().resumeTask(first);
+      } else {
+        LocalManager().pauseTask(first);
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+      child: LayoutBuilder(
+        builder: (context, constraints) => Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    count,
+                    style: text.labelLarge?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  Text(
+                    status,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.titleMedium?.copyWith(
+                      color: error ? colors.error : colors.primary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (first != null) ...[
+              const SizedBox(width: 12),
+              if (constraints.maxWidth < 300 ||
+                  MediaQuery.textScalerOf(context).scale(14) > 20)
+                IconButton.filledTonal(
+                  tooltip: label,
+                  icon: Icon(icon),
+                  onPressed: toggle,
+                )
+              else
+                FilledButton.tonalIcon(
+                  icon: Icon(icon),
+                  label: Text(label),
+                  onPressed: toggle,
+                ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -297,25 +420,62 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
     final isCurrent = identical(task, manager.currentDownloadTask);
     final images = task is ImagesDownloadTask ? task : null;
     final chapter = images?.chapterProgress;
+    final modern = context.modernTheme;
+    final colors = context.colorScheme;
+    final text = Theme.of(context).textTheme;
+    final hasFailures = task.isError || images?.canRetryFailures == true;
     final hasOwnAction =
         (task.isError || task.isPausedByUser) &&
         !task.isAwaitingMissingPages &&
         !isCurrent;
+    final progress = images?.hasKnownTotalPageCount == false && !task.isPaused
+        ? null
+        : task.progress;
+    final actions = [
+      if (hasFailures)
+        TextButton.icon(
+          icon: const Icon(Icons.error_outline),
+          label: Text('Download failures'.tl),
+          onPressed: _showFailures,
+        ),
+      if (hasOwnAction)
+        if (modern != null)
+          FilledButton.tonalIcon(
+            icon: Icon(task.isError ? Icons.refresh : Icons.play_arrow),
+            label: Text(task.isError ? 'Retry'.tl : 'Start'.tl),
+            onPressed: () => manager.resumeTask(task),
+          )
+        else
+          TextButton.icon(
+            icon: Icon(task.isError ? Icons.refresh : Icons.play_arrow),
+            label: Text(task.isError ? 'Retry'.tl : 'Start'.tl),
+            onPressed: () => manager.resumeTask(task),
+          ),
+    ];
     return Container(
       constraints: const BoxConstraints(minHeight: 136),
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
       child: Row(
+        crossAxisAlignment: modern == null
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         children: [
           Container(
-            width: 82,
-            height: 112,
+            width: modern == null ? 82 : 68,
+            height: modern == null ? 112 : 96,
+            margin: modern == null ? null : const EdgeInsets.only(top: 6),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(modern?.coverRadius ?? 8),
               color: context.colorScheme.primaryContainer,
             ),
             clipBehavior: Clip.antiAlias,
             child: widget.task.cover?.isNotEmpty != true
-                ? null
+                ? modern == null
+                      ? null
+                      : Icon(
+                          Icons.menu_book_outlined,
+                          color: colors.onPrimaryContainer,
+                        )
                 : Image(
                     image: CachedImageProvider(widget.task.cover!),
                     filterQuality: FilterQuality.medium,
@@ -332,7 +492,10 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                     Expanded(
                       child: Text(
                         widget.task.title,
-                        style: Theme.of(context).textTheme.bodyMedium,
+                        style: modern == null
+                            ? text.bodyMedium
+                            : text.titleSmall,
+                        overflow: modern == null ? null : TextOverflow.ellipsis,
                         maxLines: 2,
                       ),
                     ),
@@ -377,7 +540,7 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                SizedBox(height: modern == null ? 8 : 2),
                 if (task is CloudOriginalDownloadTask ||
                     !task.isPaused ||
                     task.isError ||
@@ -406,7 +569,13 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                     ),
                     child: Text(
                       widget.task.displayMessage,
-                      style: ts.s12,
+                      style: modern == null
+                          ? ts.s12
+                          : text.bodySmall?.copyWith(
+                              color: task.isError
+                                  ? colors.error
+                                  : colors.onSurfaceVariant,
+                            ),
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -415,7 +584,23 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                     !task.isError &&
                     !task.isAwaitingMissingPages &&
                     task is! CloudOriginalDownloadTask)
-                  Text('Paused'.tl, style: ts.s12),
+                  Text(
+                    'Paused'.tl,
+                    style: modern == null ? ts.s12 : text.bodySmall,
+                  ),
+                if (modern != null &&
+                    task.isPaused &&
+                    !task.isPausedByUser &&
+                    !task.isError &&
+                    !task.isAwaitingMissingPages &&
+                    task is! CloudOriginalDownloadTask &&
+                    !isCurrent)
+                  Text(
+                    'Waiting to download'.tl,
+                    style: text.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
                 if (chapter != null)
                   Text(
                     [
@@ -424,27 +609,49 @@ class _DownloadTaskTileState extends State<_DownloadTaskTile> {
                           chapter.downloadedPages != null)
                         '${'Page'.tl} ${chapter.downloadedPages}/${chapter.pages}',
                     ].join(' · '),
-                    style: ts.s12,
+                    style: modern == null ? ts.s12 : text.labelMedium,
                   ),
-                const SizedBox(height: 4),
-                LinearProgressIndicator(
-                  value:
-                      images?.hasKnownTotalPageCount == false && !task.isPaused
-                      ? null
-                      : task.progress,
-                ),
-                if (task.isError || images?.canRetryFailures == true)
-                  TextButton.icon(
-                    icon: const Icon(Icons.error_outline),
-                    label: Text('Download failures'.tl),
-                    onPressed: _showFailures,
+                if (modern == null) ...[
+                  const SizedBox(height: 4),
+                  LinearProgressIndicator(value: progress),
+                  ...actions,
+                ] else ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: LinearProgressIndicator(
+                          value:
+                              progress ??
+                              (AnimationPolicy.reduceMotionOf(context)
+                                  ? 0.0
+                                  : null),
+                          minHeight: 7,
+                          borderRadius: BorderRadius.circular(4),
+                          backgroundColor: colors.surfaceContainerHighest,
+                          color: task.isError
+                              ? colors.error
+                              : isCurrent
+                              ? colors.primary
+                              : colors.secondary,
+                        ),
+                      ),
+                      if (progress != null &&
+                          images?.hasKnownTotalPageCount != false) ...[
+                        const SizedBox(width: 10),
+                        Text(
+                          '${(progress.clamp(0.0, 1.0) * 100).floor()}%',
+                          style: text.labelMedium,
+                        ),
+                      ],
+                    ],
                   ),
-                if (hasOwnAction)
-                  TextButton.icon(
-                    icon: Icon(task.isError ? Icons.refresh : Icons.play_arrow),
-                    label: Text(task.isError ? 'Retry'.tl : 'Start'.tl),
-                    onPressed: () => LocalManager().resumeTask(task),
-                  ),
+                  if (actions.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Wrap(spacing: 6, runSpacing: 4, children: actions),
+                    ),
+                ],
                 const SizedBox(height: 8),
               ],
             ),

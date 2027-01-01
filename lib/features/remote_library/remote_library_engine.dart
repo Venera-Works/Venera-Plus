@@ -20,6 +20,7 @@ import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/remote_library/remote_library_repository.dart';
 import 'package:venera_plus/features/search/library_search_query.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/file_system.dart'
     show validateFileNameComponent;
@@ -40,6 +41,7 @@ part 'remote_library_models.dart';
 part 'remote_library_scanner.dart';
 part 'remote_library_metadata.dart';
 part 'remote_library_source.dart';
+part 'remote_archive_transfer.dart';
 part 'remote_original_download.dart';
 part 'remote_epub_session.dart';
 
@@ -60,11 +62,14 @@ class _RemoteLibraryEngineState {
   final snapshotInFlight = <String, Future<_RemoteComicSnapshot>>{};
   final snapshotContexts = <String, RemoteReadContext>{};
   final archiveReaders = <String, RemoteRangeReader>{};
+  final reading = <String, _ArchiveReading>{};
+  final closingTransfers = <Future<void>>{};
   final archiveTokens = <CancelToken>{};
   final epubSessions = Expando<_EpubSession>();
   final epubReaders = Expando<RemoteRangeReader>();
   final changedEpubs = <String>{};
   final originalReaders = Expando<RemoteRangeReader>();
+  final originalBlocks = Expando<_ArchiveBlocks>();
   final missingCovers = <String, DateTime>{};
   final workVolumeLoads =
       <
@@ -76,11 +81,12 @@ class _RemoteLibraryEngineState {
     const RemoteLibrarySyncStatus(isSyncing: false, lastSuccessfulSync: 0),
   );
   _RemoteLibrarySyncRun? syncRun;
+  bool organizing = false;
   int syncGeneration = 0;
   Timer? autoSyncTimer;
   Timer? contentTimer;
   int lastSuccessfulSync = 0;
-  Map<String, String> failedRoots = {};
+  Map<String, RemoteRootFailure> failedRoots = {};
   final sortIndexes = <String, int>{};
   final statusLoads = <Future<void>>{};
   final snapshotQueries = <Future<void>>{};
@@ -138,6 +144,9 @@ class RemoteLibraryEngine {
   Timer? _directoryCacheTimer;
   Timer? _autoRefreshTimer;
   Dio? _imageDio;
+  Dio get _storageDio => _imageDio ??=
+      RemoteLibrarySource.archiveDioFactory?.call() ??
+      AppDio.forRemoteStorage();
   RemoteLibrarySort? _sort;
   RemoteReadScheduler? _cooldownScheduler;
   StreamSubscription<DateTime?>? _cooldownSubscription;
@@ -152,13 +161,68 @@ class RemoteLibraryEngine {
       _legacy ? RemoteLibrarySource._ops : const _RemoteFileStoreLibraryOps();
   String get _activeSourceKey => _config.configuredSourceKey;
   String get libraryId => _config.libraryId;
+  RemoteFileStore get organizationStore => _store!;
+  RemoteReadScheduler get organizationScheduler =>
+      _archiveAccount(_config).scheduler;
+
+  /// 整理时避免扫描发布中间状态，已有阅读、目录写入或后台任务结束后才允许开始。
+  Future<T> organize<T>(Future<T> Function() action) async {
+    _ensureActive();
+    if (_state.organizing ||
+        _state.syncRun != null ||
+        _state.reading.isNotEmpty ||
+        _state.coverUpdates.isNotEmpty ||
+        _metadata._metadataWriteTails.isNotEmpty ||
+        _metadata._active.isNotEmpty ||
+        _metadata._operations.isNotEmpty) {
+      throw StateError(
+        'The library is busy. Retry after reading or refresh finishes.'.tl,
+      );
+    }
+    _state.organizing = true;
+    try {
+      return await action();
+    } finally {
+      _state.organizing = false;
+    }
+  }
+
   ValueNotifier<int> get contentVersion => _state.contentVersion;
   ValueNotifier<RemoteLibrarySyncStatus> get syncStatus => _state.syncStatus;
   ValueNotifier<int> get metadataPendingVersion =>
       _metadata.metadataPendingVersion;
   List<RemoteLibraryMetadataPendingStatus> get metadataPendingStatuses =>
       _metadata.metadataPendingStatuses;
-  Map<String, String> get failedRoots => Map.unmodifiable(_state.failedRoots);
+  Map<String, String> get failedRoots => Map.unmodifiable({
+    for (final entry in _state.failedRoots.entries)
+      entry.key: entry.value.message,
+  });
+  Set<String> get failedPaths => {
+    for (final entry in _state.failedRoots.entries)
+      if (entry.value.directories.isEmpty)
+        entry.key
+      else
+        ...entry.value.directories.keys,
+  };
+
+  /// 大段预读只和实际打开的阅读器同寿命，封面、目录检查不启动正文传输。
+  VoidCallback beginArchiveReading(String comicId) {
+    _ensureActive();
+    final reading = _state.reading.putIfAbsent(comicId, _ArchiveReading.new);
+    reading.users++;
+    return () {
+      if (--reading.users == 0 && identical(_state.reading[comicId], reading)) {
+        _state.reading.remove(comicId);
+        _stopReading(reading);
+      }
+    };
+  }
+
+  void _stopReading(_ArchiveReading reading) {
+    final done = reading.close();
+    _state.closingTransfers.add(done);
+    unawaited(done.whenComplete(() => _state.closingTransfers.remove(done)));
+  }
 
   Future<RemoteOriginalDownloadPlan> loadOriginalDownloadPlan(
     String comicId, {
@@ -222,9 +286,12 @@ class RemoteLibraryEngine {
         : 'Rate limited until @time'.tlParams({
             'time': until.toLocal().toString().split('.').first,
           });
-    if (_state.failedRoots.isNotEmpty) {
+    if (!status.isSyncing && _state.failedRoots.isNotEmpty) {
+      final paths = failedPaths;
       final failures = 'Failed directories: @directories'.tlParams({
-        'directories': _state.failedRoots.keys.join(', '),
+        'directories': paths.length > 3
+            ? '${paths.take(3).join(', ')}…'
+            : paths.join(', '),
       });
       return cooldownMessage == null ? failures : '$failures\n$cooldownMessage';
     }
@@ -349,9 +416,22 @@ class RemoteLibraryEngine {
         return entries;
       }
     }
-    final entries = await _archiveAccount(config).scheduler.run(() {
+    final entries = await _archiveAccount(config).scheduler.run(() async {
       _ensureActive();
-      return _activeOps.readDir(config, path, refresh: refresh);
+      try {
+        return await _activeOps.readDir(config, path, refresh: refresh);
+      } on RemoteStorageException catch (error) {
+        // 账号级故障影响整轮重试，在释放调度槽前停止尚未发出的目录请求。
+        if (identical(token, _state.scanToken) &&
+            _state.syncRun?.retrying == true &&
+            (error.isAuthorizationFailure ||
+                error.isRateLimited ||
+                error.code == '403' ||
+                error.code == 'network_unavailable')) {
+          token.cancel(error);
+        }
+        rethrow;
+      }
     }, cancelToken: token);
     if (!_state.disposed &&
         generation == _state.syncGeneration &&
@@ -542,6 +622,9 @@ class RemoteLibraryEngine {
     final result = await _archiveAccount(config).scheduler.run(
       () {
         _ensureActive();
+        if (_state.organizing) {
+          throw StateError('Library organization in progress.'.tl);
+        }
         if (expectedGeneration != null &&
             expectedGeneration != _state.syncGeneration) {
           throw const _RemoteSynchronizationObsoleteException();
@@ -592,6 +675,9 @@ class RemoteLibraryEngine {
     }
     await _archiveAccount(config).scheduler.run(() {
       _ensureActive();
+      if (_state.organizing) {
+        throw StateError('Library organization in progress.'.tl);
+      }
       return transfer(ops as RemoteLibraryFileTransferOps);
     }, cancelToken: _state.lifetimeToken);
     await _invalidateDirectoryForFile(config, remotePath);
@@ -663,6 +749,10 @@ class RemoteLibraryEngine {
   }
 
   void _clearMemoryCaches() {
+    for (final reading in _state.reading.values) {
+      _stopReading(reading);
+    }
+    _state.reading.clear();
     for (final token in _state.archiveTokens.toList()) {
       token.cancel('Remote Library closed');
     }
@@ -731,6 +821,13 @@ class RemoteLibraryEngine {
     return task;
   }
 
+  Future<Map<String, RemoteRootFailure>> _configuredRootFailures(
+    RemoteLibraryConfig config,
+  ) async {
+    final failures = await _cache.rootFailureDetails(config.cacheKey);
+    return {for (final root in config.directories) root: ?failures[root]};
+  }
+
   Future<void> _readStatus() async {
     final config = _config;
     if (!config.isValid || _state.disposed) return;
@@ -743,7 +840,7 @@ class RemoteLibraryEngine {
     final generation = _state.syncGeneration;
     final last = await _cache.lastSuccessfulSync(config.cacheKey);
     if (_state.disposed || generation != _state.syncGeneration) return;
-    final failures = await _cache.rootFailures(config.cacheKey);
+    final failures = await _configuredRootFailures(config);
     if (_state.disposed ||
         generation != _state.syncGeneration ||
         _state.syncRun != null) {
@@ -828,6 +925,7 @@ class RemoteLibraryEngine {
     await closingMetadata;
     await Future.wait([
       ?closingCooldown,
+      ..._state.closingTransfers,
       if (scanning != null) scanning.then<void>((_) {}),
       ..._state.statusLoads,
       ..._state.snapshotQueries,
@@ -908,14 +1006,70 @@ class RemoteLibraryEngine {
     bool deep = true,
   }) => _scanner.synchronize(force: force, automatic: automatic, deep: deep);
 
+  /// 重试仍在配置中的失败目录，包含重启后恢复的故障记录。
+  Future<Res<bool>> retryFailedRoots() async {
+    if (_state.disposed) {
+      return const Res.error('Remote comic library is closed');
+    }
+    if (_legacy || !_config.isValid) {
+      return const Res.error('Invalid remote comic library configuration');
+    }
+    await (_state.statusReady ??= _loadStatus());
+    if (_state.disposed) {
+      return const Res.error('Remote comic library is closed');
+    }
+    final running = _state.syncRun;
+    if (running != null && _isSynchronizationCurrent(running)) {
+      return running.complete;
+    }
+    final roots = _config.directories
+        .where(_state.failedRoots.containsKey)
+        .toList();
+    if (roots.isEmpty) return const Res(true);
+    return _scanner.start(roots: roots).complete;
+  }
+
   Future<String?> _directoryIndexError(
     RemoteLibraryConfig config, {
     required bool initializeIndex,
   }) async {
+    final generation = _state.syncGeneration;
+    final current = _state.syncRun;
     final shouldInitialize =
         initializeIndex && !await _cache.hasDirectoryIndex(config.cacheKey);
     _ensureActive();
     if (!shouldInitialize) return null;
+    if (current != null &&
+        _isSynchronizationCurrent(current) &&
+        current.hasPublished) {
+      return null;
+    }
+    final cached = await _cache.count(
+      config.cacheKey,
+      roots: config.remoteLibrary?.directories,
+    );
+    _ensureActive();
+    if (cached > 0) {
+      // 部分摘要可直接浏览。中断的扫描在后台补建索引，已记录的子目录故障留待下次同步恢复。
+      if (current == null &&
+          generation == _state.syncGeneration &&
+          syncStatus.value.errorMessage == null) {
+        if (config.remoteLibrary != null) {
+          final failures = await _cache.rootFailureDetails(config.cacheKey);
+          _ensureActive();
+          if (config.directories.any(
+            (root) => failures[root]?.directories.isNotEmpty == true,
+          )) {
+            return null;
+          }
+        }
+        if (generation == _state.syncGeneration) _scanner.start();
+      }
+      return null;
+    }
+    if (current != null && _isSynchronizationCurrent(current)) {
+      return (await current.indexReady).errorMessage;
+    }
     return (await _scanner.start().indexReady).errorMessage;
   }
 
@@ -938,6 +1092,7 @@ class RemoteLibraryEngine {
         initializeIndex: initializeIndex,
       );
       if (error != null) return Res.error(error);
+      final generation = _state.syncGeneration;
       final (count: count, rows: rows) = await _cache.pageWithCount(
         config.cacheKey,
         page: page,
@@ -947,6 +1102,7 @@ class RemoteLibraryEngine {
         tags: tags,
         sort: sort ?? this.sort,
       );
+      if (initializeIndex) _metadata.prioritizeCovers(config, rows, generation);
       final maxPage = count == 0 ? 1 : (count + pageSize - 1) ~/ pageSize;
       return Res([
         for (final comic in rows)
@@ -1466,7 +1622,11 @@ class RemoteLibraryEngine {
       final file = entries.firstWhere(
         (entry) => !entry.isDirectory && entry.name == target.prefix,
       );
-      version = _scanner._archiveContentVersion(file, entries);
+      version = _scanner._archiveContentVersion(
+        file,
+        entries,
+        _singleArchiveTitle(config, target.directory, file.name, entries),
+      );
     } else {
       final directory = target.directory;
       RemoteLibraryEntry? directoryEntry;
@@ -1857,6 +2017,18 @@ class RemoteLibraryEngine {
     if (syncRun != null) {
       _throwIfSynchronizationObsolete(syncRun, comicId: id);
     }
+    // 仅恢复已落盘的缺封面摘要，没有扫描对象时也要拦截换库或强刷后的旧结果。
+    final restoringCover = background && summaryOnly && syncRun == null;
+    final isCurrent = restoringCover
+        ? _captureMetadataContext(config, _state.syncGeneration)
+        : null;
+    void checkCoverRequest() {
+      if (isCurrent != null &&
+          (!isCurrent() || _state.coverUpdates.containsKey(id))) {
+        throw const _RemoteSynchronizationObsoleteException();
+      }
+    }
+
     _RemoteComicSnapshot enqueueScrapeAndReturn(_RemoteComicSnapshot snapshot) {
       if (!background && !forceMetadataScrape) {
         _metadata.enqueueScrape(config, id, snapshot: snapshot, run: syncRun);
@@ -1876,6 +2048,10 @@ class RemoteLibraryEngine {
       }
       final diskCached = await _cache.find(config.cacheKey, id);
       _ensureActive();
+      checkCoverRequest();
+      if (restoringCover && diskCached == null) {
+        throw const _RemoteSynchronizationObsoleteException();
+      }
       final completedDuringRead = _snapshotCache[memoryKey];
       if (completedDuringRead != null &&
           (summaryOnly ||
@@ -1922,6 +2098,7 @@ class RemoteLibraryEngine {
         _snapshotInFlight.remove(memoryKey);
         _state.snapshotContexts.remove(memoryKey);
       }
+      checkCoverRequest();
       return _loadSnapshot(
         config,
         id,
@@ -1945,6 +2122,10 @@ class RemoteLibraryEngine {
     final future = context.run(() async {
       final existing = await _cache.find(config.cacheKey, id);
       _ensureActive();
+      checkCoverRequest();
+      if (restoringCover && existing == null) {
+        throw const _RemoteSynchronizationObsoleteException();
+      }
       final previousSnapshot = existing?.snapshot == null
           ? null
           : _RemoteComicSnapshot.fromJson(existing!.snapshot!);
@@ -1960,9 +2141,31 @@ class RemoteLibraryEngine {
           )) {
         aggregate = null;
       }
+      if (restoringCover) {
+        final target = _coverTarget(config, id);
+        final entries = await _metadata.readCoverDirectory(
+          config,
+          target.directory,
+        );
+        rootEntries = entries;
+        checkCoverRequest();
+        if (_isArchiveId(id)) {
+          archiveFile = entries.firstWhere(
+            (entry) => !entry.isDirectory && entry.name == target.prefix,
+          );
+        }
+      }
       var workEntries = rootEntries;
       if (aggregate == null && id.startsWith(remoteComicWorkPrefix)) {
-        final restored = await _restoreWork(config, id, refresh: forceRefresh);
+        final restored = await _restoreWork(
+          config,
+          id,
+          rootEntries: restoringCover ? rootEntries : null,
+          refresh: forceRefresh,
+          readDirectory: restoringCover
+              ? (path) => _metadata.readCoverDirectory(config, path)
+              : null,
+        );
         aggregate = restored.work;
         workEntries = restored.entries;
       }
@@ -2017,6 +2220,7 @@ class RemoteLibraryEngine {
       if (!background) await _metadata.flushSnapshots();
       return _withSnapshotLock(id, () async {
         _ensureActive();
+        checkCoverRequest();
         if (syncRun != null) {
           _throwIfSynchronizationObsolete(syncRun, comicId: id);
         }
@@ -2133,7 +2337,6 @@ class RemoteLibraryEngine {
     String? cacheKey,
     String? expectedETag,
     int? expectedModifiedAt,
-    bool originalDownload = false,
     bool refreshOnFirstLink = false,
   }) {
     final store = config.remoteStore;
@@ -2148,10 +2351,7 @@ class RemoteLibraryEngine {
           ? store.link(path, refresh: refreshOnFirstLink)
           : RemoteLink(url: config.fileUrl(path), headers: config.authHeaders),
       refreshLink: store == null ? null : () => store.link(path, refresh: true),
-      dio: originalDownload
-          ? (_imageDio ??=
-                RemoteLibrarySource.archiveDioFactory?.call() ?? AppDio())
-          : RemoteLibrarySource.archiveDioFactory?.call(),
+      dio: _storageDio,
     );
   }
 
@@ -2166,13 +2366,39 @@ class RemoteLibraryEngine {
           .toList()
         ..sort((a, b) => compareComicFileNames(a.name, b.name));
 
+  String? _singleArchiveTitle(
+    RemoteLibraryConfig config,
+    String directory,
+    String fileName,
+    List<RemoteLibraryEntry> entries,
+  ) {
+    if (config.directories.contains(directory)) return null;
+    final name = RemoteComicVolumeName.parse(fileName, inferSerial: true);
+    if (!name.numbered ||
+        name.series.isNotEmpty ||
+        entries.any(
+          (entry) =>
+              !entry.isDirectory &&
+              entry.name != fileName &&
+              !isIgnoredComicStorageEntry(entry.name) &&
+              isRemoteComicArchive(entry.name),
+        ) ||
+        _sortedDirectories(entries).isNotEmpty ||
+        _imageEntries(
+          entries,
+        ).any((entry) => !isComicCoverFileName(entry.name))) {
+      return null;
+    }
+    return _directoryName(directory);
+  }
+
   RemoteComicVolume _archiveVolume(
     RemoteLibraryConfig config,
     RemoteLibraryEntry file,
     String parent, {
     String edition = '',
   }) {
-    final name = RemoteComicVolumeName.parse(file.name);
+    final name = RemoteComicVolumeName.parse(file.name, inferSerial: true);
     return RemoteComicVolume(
       archive: RemoteArchiveComic(
         path: config.childFilePath(
@@ -2208,13 +2434,17 @@ class RemoteLibraryEngine {
         : const <RemoteLibraryEntry>[];
     if (family == null && !_hasMetadataFile(entries)) {
       children.removeWhere(
-        (child) => !isRemoteComicEditionDirectory(child.name),
+        (child) => !isRemoteComicEditionDirectory(
+          child.name,
+          parent: _directoryName(directory),
+        ),
       );
     }
     final volumes = <RemoteComicVolume>[];
     for (final file in _archiveFiles(entries)) {
       if (familyKey != null) {
-        final name = RemoteComicVolumeName.parse(file.name);
+        final name = RemoteComicVolumeName.parse(file.name, inferSerial: true);
+        if (name.series.isEmpty && name.unit.isEmpty) continue;
         final series = name.series.isEmpty
             ? _directoryName(directory)
             : name.series;
@@ -2627,6 +2857,14 @@ class RemoteLibraryEngine {
       siblings,
       fileName: target.fileName,
     );
+    final fallbackTitle =
+        _singleArchiveTitle(
+          config,
+          target.directory,
+          _directoryName(path),
+          siblings,
+        ) ??
+        target.title;
     final sidecar = await _metadata._readMetadata(
       config,
       target.directory,
@@ -2636,7 +2874,7 @@ class RemoteLibraryEngine {
       pendingEpub: archive.epubCursor != null,
       fallback:
           archive.embeddedMetadata ??
-          ComicMetaData(title: target.title, author: '', tags: const []),
+          ComicMetaData(title: fallbackTitle, author: '', tags: const []),
     );
     if (sidecar != null) {
       final reader = _state.epubReaders[archive.epubCursor ?? archive];
@@ -2682,7 +2920,7 @@ class RemoteLibraryEngine {
         pageCount: archive.pageCount,
         fileName: target.fileName,
         input: RemoteLibraryMetadataInput(
-          title: target.title,
+          title: fallbackTitle,
           directoryTitle: archiveDirectoryName.isEmpty
               ? null
               : archiveDirectoryName,
@@ -2713,7 +2951,9 @@ class RemoteLibraryEngine {
     );
     return _RemoteComicSnapshot(
       archive: archive,
-      title: archive.title,
+      title: archive.title == target.title && !sidecarPresent
+          ? fallbackTitle
+          : archive.title,
       author: meta?.author ?? '',
       description: meta?.description ?? '',
       tags: meta?.tags ?? const [],
@@ -2803,6 +3043,16 @@ class RemoteLibraryEngine {
     state.archiveTokens.add(token);
     try {
       final reader = _archiveReader(config, archive);
+      final priority = RemoteReadContext.current.priority;
+      final reading =
+          priority == RemoteReadPriority.foreground ||
+              priority == RemoteReadPriority.preload
+          ? state.reading[comicId]?.file(this, config, archive, reader)
+          : null;
+      // 非阅读器的独立渲染和封面只按需取原范围，不占用连续传输队列。
+      Future<Uint8List> read(int offset, int length) => reading == null
+          ? reader.read(offset, length, cancelToken: token)
+          : reading.read(offset, length, token);
       if (archive.isPdf) {
         final match = RegExp(
           r'^pdf:([1-9][0-9]*)$',
@@ -2813,8 +3063,7 @@ class RemoteLibraryEngine {
         }
         return await RemotePdfReader.renderPage(
           size: archive.size,
-          read: (offset, length) =>
-              reader.read(offset, length, cancelToken: token),
+          read: read,
           sourceName: 'remote-pdf:${archive.version}',
           pageNumber: page,
           expectedPageCount: archive.pdfPageCount,
@@ -2829,7 +3078,8 @@ class RemoteLibraryEngine {
       }
       return await archive.index!.readEntry(
         entry,
-        (offset, length) => reader.read(offset, length, cancelToken: token),
+        read,
+        prefetch: reading == null,
       );
     } on RemoteStorageException catch (error) {
       if (error.code == 'remote_file_changed' &&
@@ -2916,7 +3166,9 @@ class RemoteLibraryEngine {
           );
           try {
             chapterEntries = List<RemoteLibraryEntry>.from(
-              await _readSnapshotDirectory(config, chapterPath, syncRun),
+              summaryOnly && syncRun == null
+                  ? await _metadata.readCoverDirectory(config, chapterPath)
+                  : await _readSnapshotDirectory(config, chapterPath, syncRun),
             );
             if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
             inspectedChapterEntries[directory.name] = chapterEntries;
@@ -3121,8 +3373,7 @@ class RemoteLibraryEngine {
     try {
       return await scheduler.run(() async {
         _ensureActive();
-        final dio = _imageDio ??=
-            RemoteLibrarySource.archiveDioFactory?.call() ?? AppDio();
+        final dio = _storageDio;
         var refreshed = false;
         while (true) {
           try {

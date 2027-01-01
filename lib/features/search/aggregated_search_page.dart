@@ -266,7 +266,9 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
       margin: const EdgeInsets.only(left: _kLeftPadding),
       decoration: BoxDecoration(
         color: context.colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(
+          context.modernTheme?.coverRadius ?? 8,
+        ),
       ),
     );
   }
@@ -278,7 +280,7 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
       onTap: onComicTap != null
           ? () => onComicTap(c)
           : c is LocalComic
-          ? () => openComic(context, c, read: false)
+          ? () => openComicFromEntry(context, c)
           : null,
       withTitle: true,
     ).paddingLeft(_kLeftPadding).paddingBottom(2);
@@ -313,7 +315,13 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
         children: [
           ListTile(
             mouseCursor: SystemMouseCursors.click,
+            titleTextStyle: context.modernTheme == null
+                ? null
+                : Theme.of(context).textTheme.titleMedium,
             title: Text(widget.source.name),
+            trailing: context.modernTheme == null
+                ? null
+                : const Icon(Icons.arrow_right),
           ),
           if (isLoading)
             SizedBox(

@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/image_provider/base_image_provider.dart';
 
 class AnimatedImage extends StatefulWidget {
@@ -28,6 +29,7 @@ class AnimatedImage extends StatefulWidget {
     this.isAntiAlias = false,
     this.part,
     this.onError,
+    this.onFirstFrame,
     Map<String, String>? headers,
     int? cacheWidth,
     int? cacheHeight,
@@ -76,6 +78,9 @@ class AnimatedImage extends StatefulWidget {
   final ImagePart? part;
 
   final Function? onError;
+
+  /// 接收首帧，加载后才订阅则接收当前帧。仅供同步读取，图像由组件释放。
+  final ValueChanged<ui.Image>? onFirstFrame;
 
   static void clear() => _AnimatedImageState.clear();
 
@@ -184,7 +189,15 @@ class _AnimatedImageState extends State<AnimatedImage>
   @override
   void didUpdateWidget(AnimatedImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.image == oldWidget.image) return;
+    if (widget.image == oldWidget.image) {
+      if (widget.onFirstFrame != null &&
+          oldWidget.onFirstFrame == null &&
+          _imageInfo != null &&
+          _frameNumber != null) {
+        widget.onFirstFrame!(_imageInfo!.image);
+      }
+      return;
+    }
     if (TickerMode.valuesOf(context).enabled) {
       _resolveImage();
       return;
@@ -266,6 +279,7 @@ class _AnimatedImageState extends State<AnimatedImage>
       _frameNumber = _frameNumber == null ? 0 : _frameNumber! + 1;
       _wasSynchronouslyLoaded = _wasSynchronouslyLoaded | synchronousCall;
     });
+    if (_frameNumber == 0) widget.onFirstFrame?.call(imageInfo.image);
   }
 
   void _handleImageChunk(ImageChunkEvent event) {
@@ -410,8 +424,10 @@ class _AnimatedImageState extends State<AnimatedImage>
     }
 
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 200),
-      reverseDuration: const Duration(milliseconds: 200),
+      duration: AnimationPolicy.durationOf(
+        context,
+        const Duration(milliseconds: 200),
+      ),
       child: result,
     );
   }

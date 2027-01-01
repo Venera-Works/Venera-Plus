@@ -21,6 +21,7 @@ import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/search/search.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
@@ -574,42 +575,50 @@ abstract mixin class ComicPageActions {
     final pageContext = context;
     final state = networkFavorites;
     final updateSnapshot = _favoriteUpdateSnapshot();
-    showSideBar(
-      App.rootContext,
-      ComicFavoritePanel(
-        cid: comic.id,
-        type: comic.comicType,
-        allowNetwork: localComic == null,
-        isFavorite: isFavorite,
-        networkState: state,
-        onFavorite: (local, network) {
-          if (!pageContext.mounted) return;
-          if (network != null) {
-            if (!state.isCurrent || !identical(networkFavorites, state)) {
-              return;
+    final item = _toFavoriteItem();
+    ComicFavoritePanel panel(ScrollController? controller) =>
+        ComicFavoritePanel(
+          scrollController: controller,
+          cid: comic.id,
+          type: comic.comicType,
+          allowNetwork: localComic == null,
+          isFavorite: isFavorite,
+          networkState: state,
+          onFavorite: (local, network) {
+            if (!pageContext.mounted) return;
+            if (network != null) {
+              if (!state.isCurrent || !identical(networkFavorites, state)) {
+                return;
+              }
+              isFavorite = network;
+              if (network && updateSnapshot != null) {
+                final manager = LocalFavoritesManager();
+                manager.saveUpdateState(
+                  comic.id,
+                  comic.comicType,
+                  manager
+                      .getUpdateState(comic.id, comic.comicType)
+                      .observe(updateSnapshot)
+                      .state,
+                );
+              }
             }
-            isFavorite = network;
-            if (network && updateSnapshot != null) {
-              final manager = LocalFavoritesManager();
-              manager.saveUpdateState(
-                comic.id,
-                comic.comicType,
-                manager
-                    .getUpdateState(comic.id, comic.comicType)
-                    .observe(updateSnapshot)
-                    .state,
-              );
+            if (local != null) {
+              isAddToLocalFav = local;
             }
-          }
-          if (local != null) {
-            isAddToLocalFav = local;
-          }
-          update();
-        },
-        favoriteItem: _toFavoriteItem(),
-        updateSnapshot: updateSnapshot,
-      ),
-    );
+            update();
+          },
+          favoriteItem: item,
+          updateSnapshot: updateSnapshot,
+        );
+    if (pageContext.modernTheme != null) {
+      showAdaptivePanel<void>(
+        App.rootContext,
+        builder: (_, controller) => panel(controller),
+      );
+    } else {
+      showSideBar(App.rootContext, panel(null));
+    }
   }
 
   bool _switchingSource = false;
@@ -624,6 +633,7 @@ abstract mixin class ComicPageActions {
         id: comic.id,
         sourceKey: comic.sourceKey,
         title: comic.title,
+        originalChapters: comic.chapters,
       );
       if (selected != null && pageContext.mounted) {
         replaceSourcePage(selected);
@@ -726,6 +736,10 @@ abstract mixin class ComicPageActions {
             tags: comic.plainTags,
             updateSnapshot: updateSnapshot,
           ),
+          animationsDisabled: readerMotionPreference(
+            comic.id,
+            comic.comicType.sourceKey,
+          ),
         )
         .then((selected) {
           if (!pageContext.mounted) return;
@@ -747,12 +761,14 @@ abstract mixin class ComicPageActions {
     final source = comicSource;
     if (source == null) return;
     final pageContext = context;
-    if (isRemoteLibraryComic) {
+    final task = LocalManager().downloadFor(comic.id, comic.comicType);
+    if (isRemoteLibraryComic ||
+        task is ImagesDownloadTask && task.canAppendChapters) {
       await downloadComicChapters(App.rootContext, comic);
       if (pageContext.mounted) update();
       return;
     }
-    if (LocalManager().isDownloading(comic.id, comic.comicType)) {
+    if (task != null) {
       App.rootContext.showMessage(message: "The comic is downloading".tl);
       return;
     }
@@ -904,6 +920,15 @@ abstract mixin class ComicPageActions {
                             message: (res.errorMessage ?? "Error").tl,
                           );
                         } else {
+                          if (LocalManager().isDownloading(
+                            comic.id,
+                            comic.comicType,
+                          )) {
+                            context.showMessage(
+                              message: "The comic is downloading".tl,
+                            );
+                            return;
+                          }
                           LocalManager().addTask(
                             ArchiveDownloadTask(res.data, comic),
                           );

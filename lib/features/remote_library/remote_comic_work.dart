@@ -24,6 +24,12 @@ class RemoteComicVolume implements ComicVolumeEntry {
   @override
   String get id => archive.path;
 
+  @override
+  late final ComicVolumeName name = ComicVolumeName.parse(
+    id,
+    inferSerial: true,
+  );
+
   Map<String, dynamic> toJson() => {
     'archive': archive.toJson(),
     'title': title,
@@ -146,8 +152,27 @@ class RemoteComicWork {
 
 typedef RemoteComicVolumeName = ComicVolumeName;
 
-bool isRemoteComicEditionDirectory(String name) =>
-    isComicEditionDirectory(name);
+final _remoteEdition = RegExp(
+  r'^(?:单行本|單行本|官方同人|特别篇|特別篇|番外篇?|(?:AI\s*)?全彩版?)$',
+  caseSensitive: false,
+);
+final _colorEdition = RegExp(
+  r'^(.*?)[【\[(（]\s*(?:AI\s*)?全彩版?\s*[】\])）]$',
+  caseSensitive: false,
+);
+final _titleQuotes = RegExp(r'''["'“”‘’]''');
+
+bool isRemoteComicEditionDirectory(String name, {required String parent}) {
+  if (isComicEditionDirectory(name) || _remoteEdition.hasMatch(name)) {
+    return true;
+  }
+  final color = _colorEdition.firstMatch(name);
+  if (color == null) return false;
+  // 作者目录下可能并列存放多部全彩作品，带书名时要求与父目录一致。
+  String key(String title) =>
+      comicSeriesKey(title.replaceAll(_titleQuotes, ''));
+  return color[1]!.isEmpty || key(color[1]!) == key(parent);
+}
 
 String remoteComicSeriesKey(String title) => comicSeriesKey(title);
 
@@ -164,3 +189,22 @@ List<RemoteComicVolume> separateRemoteComicEditions(
     edition: edition,
   ),
 );
+
+bool isRemoteComicChapterName(String name) {
+  final normalized = name.trim().toLowerCase();
+  return RegExp(
+    r'^(?:'
+    r'\d+(?:[._-]\d+)?|'
+    r'第?\s*(?:\d+|[零〇一二三四五六七八九十百两兩]+)\s*(?:话|話|章|卷|册|冊|回|集)(?:[\s._:—–~\[-].*)?|'
+    r'\d+\s+第?\s*(?:\d+|[零〇一二三四五六七八九十百两兩]+)\s*(?:话|話|章|卷|册|冊|回|集)?(?:[\s._:—–~\[-].*)?|'
+    r'卷\s*(?:\d+|[零〇一二三四五六七八九十百两兩]+)(?:[\s._:—–~\[-].*)?|'
+    r'全\s*(?:\d+|[零〇一二三四五六七八九十百两兩]+)\s*(?:卷|册|冊|部|篇)(?:[\s._:—–~\[-].*)?|'
+    r'(?:上|中|下|全)\s*(?:卷|册|冊|部|篇)(?:[\s._:—–~\[-].*)?|'
+    r'(?:单行本|單行本)\s*\d+(?:[\s._:—–~\[-].*)?|'
+    r'(?:ch(?:apter)?|ep(?:isode)?|vol(?:ume)?)\.?\s*\d+(?:[._-]\d+)?(?:[\s._:—–~\[-].*)?|'
+    r'序章|终章|終章|番外(?:合集)?|外传|外傳|后日谈|後日談|后记|後記|短篇(?:集)?|特别篇(?:合集)?|附录|附錄|'
+    r'prologue|epilogue|extra|extras|bonus|special|omake|side\s*story'
+    r')$',
+    caseSensitive: false,
+  ).hasMatch(normalized);
+}
