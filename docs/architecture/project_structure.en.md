@@ -42,6 +42,7 @@ test/features/<domain>/
 
 | Domain | Core Responsibilities | Public Entry File |
 |---|---|---|
+| `ai/` | OpenAI-compatible services, device-local settings, model lists and chat requests | `features/ai/ai.dart` |
 | `app_update/` | Release checks, platform asset matching, Android APK downloads, and system installer launch | `features/app_update/app_update.dart` |
 | `bangumi/` | Bangumi token connection, subject binding, episode/volume progress uploads, ratings, and local retry queue | `features/bangumi/bangumi.dart` |
 | `comic_details/` | Comic detail page plus chapters, comments, favorite sheet, cover viewer, and thumbnail previews | `features/comic_details/comic_details.dart` |
@@ -55,9 +56,9 @@ test/features/<domain>/
 | `image_favorites/` | Single-page image favorites browser, gallery grid, and full-screen viewer | `features/image_favorites/image_favorites.dart` |
 | `local_comics/` | Local library, virtual categories, image/archive/cloud-original download tasks, multi-format import/export, and multi-volume models | `features/local_comics/local_comics.dart`, `import_export/import_export.dart` |
 | `reader/` | Reader page, layout views, gestures, chapter-completion events, clipboard image export, and volume-key listener | `features/reader/reader.dart` |
-| `remote_library/` | Cloud/WebDAV directory discovery, multi-volume grouping, metadata scraping, streaming reader, and worker-isolate SQLite index | `features/remote_library/remote_library.dart` |
+| `remote_library/` | Cloud/WebDAV directory discovery, multi-volume grouping, organization preview and execution, metadata scraping, streaming reader, and worker-isolate SQLite index | `features/remote_library/remote_library.dart` |
 | `search/` | Search home, per-source results, aggregated search, and shared local/cloud multi-tag query filters | `features/search/search.dart` |
-| `settings/` | Settings navigation (12 pages under Preferences / Content / Data / System; see [Settings Pages](../README.en.md#settings-pages)) and shared controls | `features/settings/settings.dart` |
+| `settings/` | Settings navigation (13 pages under Preferences / Content / Data / System, see [Settings Pages](../README.en.md#settings-pages)) and shared controls | `features/settings/settings.dart` |
 | `storage/` | Unified cloud/WebDAV account editor, web sign-in, token import, and remote directory picker UI | `features/storage/storage.dart` |
 | `sync/` | `.venera` app-data sync, top-bar `SyncActionButton`, manual backup/restore, and comic archive cloud backup | `features/sync/sync.dart` |
 

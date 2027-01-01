@@ -688,6 +688,38 @@ class ReadingProgress {
     );
   }
 
+  /// 目录顺序和分组已逐卷校对，仅更换路径 ID，保留最远进度和所有重读轮次。
+  ReadingProgress renameChapters(ReadingCatalog before, ReadingCatalog after) {
+    ReadingPosition rename(ReadingPosition position) {
+      final index = before.indexOf(position);
+      if (index == null) throw const FormatException('Unknown chapter');
+      final chapter = after.chapters[index];
+      if (chapter.ep != position.ep ||
+          chapter.group != position.group ||
+          (position.groupId != null && position.groupId != chapter.groupId)) {
+        throw const FormatException('Ambiguous chapter position');
+      }
+      return _positionAt(after, index, position.page);
+    }
+
+    return ReadingProgress._(
+      maximum: maximumPositions.map(rename).toList(),
+      catalog: after,
+      rounds: _rounds.map(
+        (id, round) => MapEntry(
+          id,
+          _ReadingRound(
+            anchor: rename(round.anchor),
+            cursor: rename(round.cursor),
+          ),
+        ),
+      ),
+      retired: _retired,
+      ended: _ended,
+      time: time,
+    );
+  }
+
   /// Re-resolves stable chapter IDs against the authoritative loaded source.
   ReadingProgress rebaseCatalog(ReadingCatalog catalog) {
     if (identical(catalog, this.catalog)) return this;

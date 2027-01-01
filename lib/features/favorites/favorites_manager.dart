@@ -1637,6 +1637,47 @@ class LocalFavoritesManager with ChangeNotifier {
     notifyListeners();
   }
 
+  /// 同一作品在网盘中改名。与换源不同，各文件夹的自定义标签、标题、
+  /// 排序和加入时间都保留，追更基线与身份一起迁移，不合并目标记录。
+  void relocateComic(
+    String id,
+    ComicType type,
+    String newId,
+    String Function(String) cover,
+    ComicUpdateState state,
+  ) {
+    final folders = find(id, type);
+    final key = (id, type.value);
+    final target = (newId, type.value);
+    _db.execute('BEGIN TRANSACTION');
+    try {
+      for (final folder in folders) {
+        final item = getComic(folder, id, type);
+        _db.execute(
+          'UPDATE ${quoteSqlIdentifier(folder)} SET id = ?, cover_path = ? WHERE id = ? AND type = ?',
+          [newId, cover(item.coverPath), id, type.value],
+        );
+      }
+      _db.execute(
+        'UPDATE comic_update_state SET id = ?, state = ? WHERE id = ? AND type = ?',
+        [newId, jsonEncode(state.toJson()), id, type.value],
+      );
+      _db.execute('COMMIT');
+    } catch (_) {
+      _db.execute('ROLLBACK');
+      rethrow;
+    }
+    _generation++;
+    _hashedIds.remove(key);
+    if (folders.isNotEmpty) _hashedIds[target] = folders.length;
+    if (_updateStates.remove(key) != null) _updateStates[target] = state;
+    if (_updateCheckTimes.remove(key) case final time?) {
+      _updateCheckTimes[target] = time;
+    }
+    if (_updatedIds.remove(key)) _updatedIds.add(target);
+    notifyListeners();
+  }
+
   /// Replace only this source identity, preserving each folder's position.
   void replaceComic(
     String id,
@@ -1760,6 +1801,9 @@ class LocalFavoritesManager with ChangeNotifier {
       }
     }
   }
+
+  bool hasUpdateState(String id, ComicType type) =>
+      _updateStates.containsKey((id, type.value));
 
   ComicUpdateState getUpdateState(String id, ComicType type) =>
       _updateStates[(id, type.value)] ?? ComicUpdateState.empty();

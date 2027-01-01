@@ -10,6 +10,7 @@ import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/history_contract.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/image_favorites.dart';
+import 'package:venera_plus/features/history/image_favorites_models.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/sqlite_connection.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -1551,6 +1552,84 @@ class HistoryManager with ChangeNotifier {
       _queueDelete(entry.key, entry.value);
     }
     if (changed) notifyHistoryDataChanged();
+  }
+
+  /// 整理前只读取指定作品的持久化记录；用户可能已删除历史、仍保留时长。
+  ({History? history, bool hasStats}) relocationData(
+    String id,
+    ComicType type,
+  ) {
+    final values = [id, type.value];
+    final rows = _db.select(
+      'SELECT * FROM history WHERE id = ? AND type = ?',
+      values,
+    );
+    final stats = _db.select(
+      'SELECT 1 FROM reading_stats WHERE id = ? AND type = ?',
+      values,
+    );
+    return (
+      history: rows.isEmpty ? null : History.fromRow(rows.single),
+      hasStats: stats.isNotEmpty,
+    );
+  }
+
+  /// 调用方已经清空两端的异步写入，并确认卷序和分组不变。原位改键，
+  /// 避免普通新增历史时重新合并进度、重算排序或重复计入阅读时长。
+  void relocateComic({
+    required String sourceKey,
+    required ComicType type,
+    required String oldId,
+    required String newId,
+    required History? history,
+    required List<ImageFavoritesEp>? pages,
+  }) {
+    _runWriteTransaction(_db, () {
+      if (history != null) {
+        final progress = history.readingProgress;
+        final metadata = history.readingMetadata;
+        _db.execute(
+          '''UPDATE history SET id = ?, cover = ?, reading_progress = ?,
+             reading_metadata = ?, sync_projection = NULL WHERE id = ? AND type = ?''',
+          [
+            newId,
+            history.cover,
+            progress == null ? null : jsonEncode(progress.toJson()),
+            metadata == null ? null : jsonEncode(metadata),
+            oldId,
+            type.value,
+          ],
+        );
+      }
+      if (oldId != newId) {
+        _db.execute(
+          'UPDATE reading_stats SET id = ? WHERE id = ? AND type = ?',
+          [newId, oldId, type.value],
+        );
+      }
+      if (pages != null) {
+        _db.execute(
+          '''UPDATE image_favorites SET id = ?, image_favorites_ep = ?
+             WHERE id = ? AND source_key = ?''',
+          [newId, jsonEncode(pages), oldId, sourceKey],
+        );
+        _db.execute(
+          'DELETE FROM image_favorites_sync_projection WHERE comic_id = ? AND source_key = ?',
+          [oldId, sourceKey],
+        );
+      }
+    });
+    if (history != null) {
+      final oldKey = _historyKey(oldId, type);
+      _invalidateHistory(oldKey);
+      _cachedHistoryKeys?.remove(oldKey);
+      _historyCacheEpoch++;
+      history.id = newId;
+      _cacheHistory(history);
+      notifyListeners();
+    }
+    if (pages != null) ImageFavoriteManager().notifyChanges();
+    notifyHistoryDataChanged();
   }
 
   void remove(String id, ComicType type) async {

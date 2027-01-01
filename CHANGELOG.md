@@ -6,6 +6,7 @@
 
 ### 新增
 
+- **AI 服务与网盘整理**支持配置多个 OpenAI 兼容服务，也可仅用本地规则整理。可预览作品归组、修改书名和分卷归属，在百度网盘、OneDrive 和支持条件写入的 WebDAV 上确认新建元数据、改名或移动文件，并查看本机整理记录。
 - **导航**：可在外观设置中隐藏不常用的导航入口，将设置移至左下角，或在主导航中单独显示阅读记录。by [@sanshanhyo](https://github.com/sanshanhyo) in [#18](https://github.com/Venera-Works/Venera-Plus/pull/18)
 - **点击漫画直接阅读**可在「设置 → 阅读」中开启，点击漫画时直接续读，优先使用已完整下载的本地副本。默认关闭。by [@sanshanhyo](https://github.com/sanshanhyo) in [#19](https://github.com/Venera-Works/Venera-Plus/pull/19)
 - **Android 音量键**：可开启界面滚动和长按音量上键返回，阅读器仍使用独立的翻页设置。by [@sanshanhyo](https://github.com/sanshanhyo) in [#21](https://github.com/Venera-Works/Venera-Plus/pull/21)

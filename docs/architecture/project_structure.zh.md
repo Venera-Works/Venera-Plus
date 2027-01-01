@@ -42,6 +42,7 @@ test/features/<domain>/
 
 | 功能域 | 核心职责 | 对外稳定入口 |
 |---|---|---|
+| `ai/` | OpenAI 兼容服务管理、本机配置、模型列表与对话请求 | `features/ai/ai.dart` |
 | `app_update/` | 版本更新检测、Release 说明与平台安装包匹配、Android APK 下载与调起安装 | `features/app_update/app_update.dart` |
 | `bangumi/` | Bangumi 令牌连接、条目绑定、话/卷进度回传、评分编辑与本地退避重试队列 | `features/bangumi/bangumi.dart` |
 | `comic_details/` | 漫画详情页及章节列表、评论、收藏面板、封面查看器与缩略图预览 | `features/comic_details/comic_details.dart` |
@@ -55,9 +56,9 @@ test/features/<domain>/
 | `image_favorites/` | 单页图片收藏列表、画廊视图与大图查看界面 | `features/image_favorites/image_favorites.dart` |
 | `local_comics/` | 本地书库、虚拟分类、章节图/归档/云端原件下载引擎，以及多格式导入导出与分卷模型 | `features/local_comics/local_comics.dart`、`import_export/import_export.dart` |
 | `reader/` | 阅读器主页面、排版视图、手势、章节完成通知、剪贴板写图与音量键监听 | `features/reader/reader.dart` |
-| `remote_library/` | 网盘与 WebDAV 在线漫画库的目录扫描、分卷聚合、元数据刮削、按需阅读与后台 Isolate 索引 | `features/remote_library/remote_library.dart` |
+| `remote_library/` | 网盘与 WebDAV 在线漫画库的目录扫描、分卷聚合、整理预览与执行、元数据刮削、按需阅读与后台 Isolate 索引 | `features/remote_library/remote_library.dart` |
 | `search/` | 搜索首页、单源结果页、跨库聚合搜索及本地/云端共用的查询与多标签过滤规则 | `features/search/search.dart` |
-| `settings/` | 设置主导航（偏好/内容/数据/系统四组十二项，见[设置入口](../README.md#设置入口)）及通用设置控件 | `features/settings/settings.dart` |
+| `settings/` | 设置主导航（偏好/内容/数据/系统四组十三项，见[设置入口](../README.md#设置入口)）及通用设置控件 | `features/settings/settings.dart` |
 | `storage/` | 统一网盘与 WebDAV 账号管理、网页登录授权、令牌导入及远端目录选择器 UI | `features/storage/storage.dart` |
 | `sync/` | `.venera` 应用数据同步、顶栏 `SyncActionButton`、手动数据迁移与本地漫画归档云备份 | `features/sync/sync.dart` |
 

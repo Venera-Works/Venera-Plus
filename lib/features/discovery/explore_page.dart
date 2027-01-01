@@ -14,6 +14,7 @@ import 'package:venera_plus/features/remote_library/remote_library.dart'
     show
         RemoteLibraryEngine,
         RemoteLibraryEngines,
+        RemoteOrganizationPage,
         RemoteLibrarySearchPage,
         RemoteLibrarySort;
 import 'package:venera_plus/foundation/app.dart';
@@ -921,6 +922,10 @@ class _ExplorePageState extends State<ExplorePage>
               context.to(() => const ContentSourcesPage());
             } else if (action == 'deepRefresh') {
               deepRefresh();
+            } else if (action == 'organize' && remoteEngine != null) {
+              context.to<void>(
+                () => RemoteOrganizationPage(library: remoteEngine.library),
+              );
             }
           },
           itemBuilder: (context) => [
@@ -933,6 +938,17 @@ class _ExplorePageState extends State<ExplorePage>
                     const Icon(Icons.sync, size: 20),
                     const SizedBox(width: 12),
                     Text('Full refresh'.tl),
+                  ],
+                ),
+              ),
+            if (remoteEngine != null)
+              PopupMenuItem(
+                value: 'organize',
+                child: Row(
+                  children: [
+                    const Icon(Icons.auto_awesome_outlined, size: 20),
+                    const SizedBox(width: 12),
+                    Text('AI organization'.tl),
                   ],
                 ),
               ),

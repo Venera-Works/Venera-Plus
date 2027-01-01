@@ -3,6 +3,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/features/ai/ai.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/settings/about.dart';
 import 'package:venera_plus/features/settings/app.dart';
@@ -31,6 +32,7 @@ enum SettingsDestination {
   sync,
   readingStats,
   network,
+  ai,
   advanced,
   about,
 }
@@ -48,6 +50,7 @@ Widget _buildSettingsContent(SettingsDestination destination) {
     SettingsDestination.sync => SyncSettings(key: key),
     SettingsDestination.readingStats => ReadingStatsPage(key: key),
     SettingsDestination.network => NetworkSettings(key: key),
+    SettingsDestination.ai => AiSettingsPage(key: key),
     SettingsDestination.advanced => AdvancedSettings(key: key),
     SettingsDestination.about => AboutSettings(key: key),
   };
@@ -303,6 +306,11 @@ class _SettingsPageState extends State<SettingsPage> {
             destination: SettingsDestination.network,
             title: 'Network'.tl,
             icon: Icons.public,
+          ),
+          _SettingsItem(
+            destination: SettingsDestination.ai,
+            title: 'AI services'.tl,
+            icon: Icons.auto_awesome_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.advanced,

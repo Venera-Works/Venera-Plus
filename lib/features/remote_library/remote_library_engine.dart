@@ -81,6 +81,7 @@ class _RemoteLibraryEngineState {
     const RemoteLibrarySyncStatus(isSyncing: false, lastSuccessfulSync: 0),
   );
   _RemoteLibrarySyncRun? syncRun;
+  bool organizing = false;
   int syncGeneration = 0;
   Timer? autoSyncTimer;
   Timer? contentTimer;
@@ -160,6 +161,32 @@ class RemoteLibraryEngine {
       _legacy ? RemoteLibrarySource._ops : const _RemoteFileStoreLibraryOps();
   String get _activeSourceKey => _config.configuredSourceKey;
   String get libraryId => _config.libraryId;
+  RemoteFileStore get organizationStore => _store!;
+  RemoteReadScheduler get organizationScheduler =>
+      _archiveAccount(_config).scheduler;
+
+  /// 整理时避免扫描发布中间状态，已有阅读、目录写入或后台任务结束后才允许开始。
+  Future<T> organize<T>(Future<T> Function() action) async {
+    _ensureActive();
+    if (_state.organizing ||
+        _state.syncRun != null ||
+        _state.reading.isNotEmpty ||
+        _state.coverUpdates.isNotEmpty ||
+        _metadata._metadataWriteTails.isNotEmpty ||
+        _metadata._active.isNotEmpty ||
+        _metadata._operations.isNotEmpty) {
+      throw StateError(
+        'The library is busy. Retry after reading or refresh finishes.'.tl,
+      );
+    }
+    _state.organizing = true;
+    try {
+      return await action();
+    } finally {
+      _state.organizing = false;
+    }
+  }
+
   ValueNotifier<int> get contentVersion => _state.contentVersion;
   ValueNotifier<RemoteLibrarySyncStatus> get syncStatus => _state.syncStatus;
   ValueNotifier<int> get metadataPendingVersion =>
@@ -595,6 +622,9 @@ class RemoteLibraryEngine {
     final result = await _archiveAccount(config).scheduler.run(
       () {
         _ensureActive();
+        if (_state.organizing) {
+          throw StateError('Library organization in progress.'.tl);
+        }
         if (expectedGeneration != null &&
             expectedGeneration != _state.syncGeneration) {
           throw const _RemoteSynchronizationObsoleteException();
@@ -645,6 +675,9 @@ class RemoteLibraryEngine {
     }
     await _archiveAccount(config).scheduler.run(() {
       _ensureActive();
+      if (_state.organizing) {
+        throw StateError('Library organization in progress.'.tl);
+      }
       return transfer(ops as RemoteLibraryFileTransferOps);
     }, cancelToken: _state.lifetimeToken);
     await _invalidateDirectoryForFile(config, remotePath);

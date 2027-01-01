@@ -10,6 +10,7 @@ class RemoteEntry {
     this.size,
     this.modifiedAt,
     this.eTag,
+    this.organizationVersion,
   });
   final String name;
   final String path;
@@ -17,6 +18,9 @@ class RemoteEntry {
   final int? size;
   final int? modifiedAt;
   final String? eTag;
+
+  /// 由支持整理的内核生成，独立于 HTTP 的条件请求和缓存标识。
+  final String? organizationVersion;
 }
 
 class RemoteTextFile {
@@ -56,6 +60,67 @@ class RemoteTransferProgress {
 abstract interface class ConditionalRemoteFileStore implements RemoteFileStore {
   Future<void> uploadCreateOnly(String localPath, String remotePath);
   Future<void> deleteIfMatch(String path, String strongETag);
+}
+
+typedef OrganizationCapabilities = ({bool create, bool move});
+const noOrganizationCapabilities = (create: false, move: false);
+const organizationUnsupported = RemoteStorageException(
+  '当前存储不支持安全整理此文件',
+  code: 'unsupported',
+);
+
+/// 仅允许同账号的服务端移动和排他新建，不能回退到普通上传或删除。
+abstract interface class OrganizationRemoteFileStore
+    implements RemoteFileStore {
+  Future<OrganizationCapabilities> organizationCapabilities();
+  Future<void> moveForOrganization(RemoteEntry source, String destination);
+  Future<void> createOrganizationText(String path, String content);
+}
+
+bool validOrganizationPath(String path) =>
+    path.startsWith('/') &&
+    !path.contains(RegExp(r'[\\\x00-\x1f\x7f]')) &&
+    path
+        .split('/')
+        .skip(1)
+        .every((part) => part.isNotEmpty && part != '.' && part != '..');
+
+extension RemoteFileOrganization on RemoteFileStore {
+  Future<OrganizationCapabilities> organizationCapabilities() async {
+    final store = this;
+    if (store is OrganizationRemoteFileStore) {
+      return store.organizationCapabilities();
+    }
+    return noOrganizationCapabilities;
+  }
+
+  /// 预览时还需检查账号的 move 能力，执行时由各后端重新核对源。
+  bool canMoveForOrganization(RemoteEntry source) =>
+      !source.isDirectory &&
+      validOrganizationPath(source.path) &&
+      source.path.split('/').last == source.name &&
+      switch (account.backend) {
+        StorageBackend.webdav => RegExp(
+          r'^"[^"\x00-\x20\x7f]+"$',
+        ).hasMatch(source.eTag ?? ''),
+        StorageBackend.openlist =>
+          source.organizationVersion?.isNotEmpty == true,
+      };
+
+  Future<void> moveForOrganization(
+    RemoteEntry source,
+    String destination,
+  ) async {
+    final store = this;
+    if (store is! OrganizationRemoteFileStore) throw organizationUnsupported;
+    await store.moveForOrganization(source, destination);
+  }
+
+  Future<void> createOrganizationText(String path, String content) async {
+    final store = this;
+    if (store is! OrganizationRemoteFileStore) throw organizationUnsupported;
+    await store.createOrganizationText(path, content);
+  }
 }
 
 abstract class RemoteFileStore {

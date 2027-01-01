@@ -2,6 +2,91 @@ part of 'remote_library_engine.dart';
 
 enum _ChildReadFailure { missing, transient }
 
+/// 只读模拟的作品边界。保留原始路径供整理后匹配，避免用书名猜测阅读记录归属。
+typedef OrganizationBook = ({
+  String id,
+  String title,
+  String metadataPath,
+  String? archive,
+  List<RemoteComicVolume> volumes,
+  List<String> images,
+});
+
+extension OrganizationDiscovery on RemoteLibraryEngine {
+  Future<List<OrganizationBook>> inspectOrganization(
+    List<String> roots,
+    Map<String, List<RemoteLibraryEntry>> tree,
+  ) async {
+    final result = <OrganizationBook>[];
+    final ready = Future.value(const Res(true));
+    final run = _RemoteLibrarySyncRun(
+      configurationIdentity: _configurationIdentity(_config),
+      generation: _state.syncGeneration,
+      indexReady: ready,
+      complete: ready,
+      retrying: false,
+    );
+    for (final root in roots) {
+      final parent = _config.directories.firstWhere(root.startsWith);
+      final config = _configFor(parent);
+      final entries = tree[root]!;
+      final discovered = await _scanner._discoverComicDirectories(
+        config,
+        rootEntries: entries,
+        syncRun: run,
+        priorityDirectories: _sortedDirectories(entries),
+        ordinaryDirectories: const [],
+        useCache: false,
+        wasIndexed: (_) => false,
+        refresh: false,
+        failedDirectories: {},
+        retryPaths: const {},
+        partialRoot: false,
+        onDirectoryReused: (_) {},
+        onPhaseChanged: (_) {},
+        onPriorityDiscovered: () async {},
+        onDiscovered: (_) async {},
+        preview: tree,
+        selectedDirectory: root == parent ? null : root,
+      );
+      for (final comic in discovered) {
+        final id = _stableComicPath(config, comic.id);
+        final target = _metadataTarget(config, id);
+        final archive = comic.archiveFile;
+        final images = <String>[];
+        if (archive == null && comic.work == null) {
+          void addImages(String directory) {
+            for (final image in _imageEntries(tree[directory] ?? const [])) {
+              if (!isComicCoverFileName(image.name)) {
+                images.add(config.childFilePath(directory, image.name));
+              }
+            }
+          }
+
+          addImages(target.directory);
+          for (final child in _sortedDirectories(comic.entries)) {
+            addImages(
+              config.childDirectoryPathFrom(target.directory, child.name),
+            );
+          }
+          if (images.isEmpty) continue;
+        }
+        result.add((
+          id: id,
+          title: comic.work?.title ?? comic.inferredTitle ?? target.title,
+          metadataPath: config.childFilePath(target.directory, target.fileName),
+          archive: archive == null
+              ? null
+              : config.childFilePath(target.directory, archive.name),
+          volumes: comic.work?.volumes ?? const <RemoteComicVolume>[],
+          images: images,
+        ));
+      }
+    }
+    return result;
+  }
+}
+
 class _RemoteLibraryScanner {
   _RemoteLibraryScanner(this._engine);
   final RemoteLibraryEngine _engine;
@@ -30,6 +115,18 @@ class _RemoteLibraryScanner {
   }) {
     final state = _engine._state;
     final config = _engine._config;
+    if (state.organizing) {
+      final busy = Future.value(
+        Res<bool>.error('Library organization in progress.'.tl),
+      );
+      return _RemoteLibrarySyncRun(
+        configurationIdentity: _engine._configurationIdentity(config),
+        generation: state.syncGeneration,
+        indexReady: busy,
+        complete: busy,
+        retrying: false,
+      );
+    }
     final current = state.syncRun;
     if (!force &&
         current != null &&
@@ -487,25 +584,6 @@ class _RemoteLibraryScanner {
     return names;
   }
 
-  bool _looksLikeChapterName(String name) {
-    final normalized = name.trim().toLowerCase();
-    return RegExp(
-      r'^(?:'
-      r'\d+(?:[._-]\d+)?|'
-      r'第?\s*(?:\d+|[零〇一二三四五六七八九十百两兩]+)\s*(?:话|話|章|卷|册|冊|回|集)(?:[\s._:—–~\[-].*)?|'
-      r'\d+\s+第?\s*(?:\d+|[零〇一二三四五六七八九十百两兩]+)\s*(?:话|話|章|卷|册|冊|回|集)?(?:[\s._:—–~\[-].*)?|'
-      r'卷\s*(?:\d+|[零〇一二三四五六七八九十百两兩]+)(?:[\s._:—–~\[-].*)?|'
-      r'全\s*(?:\d+|[零〇一二三四五六七八九十百两兩]+)\s*(?:卷|册|冊|部|篇)(?:[\s._:—–~\[-].*)?|'
-      r'(?:上|中|下|全)\s*(?:卷|册|冊|部|篇)(?:[\s._:—–~\[-].*)?|'
-      r'(?:单行本|單行本)\s*\d+(?:[\s._:—–~\[-].*)?|'
-      r'(?:ch(?:apter)?|ep(?:isode)?|vol(?:ume)?)\.?\s*\d+(?:[._-]\d+)?(?:[\s._:—–~\[-].*)?|'
-      r'序章|终章|終章|番外(?:合集)?|外传|外傳|后日谈|後日談|后记|後記|短篇(?:集)?|特别篇(?:合集)?|附录|附錄|'
-      r'prologue|epilogue|extra|extras|bonus|special|omake|side\s*story'
-      r')$',
-      caseSensitive: false,
-    ).hasMatch(normalized);
-  }
-
   Future<List<_RemoteDiscoveredDirectory>> _discoverComicDirectories(
     RemoteLibraryConfig config, {
     required List<RemoteLibraryEntry> rootEntries,
@@ -522,13 +600,13 @@ class _RemoteLibraryScanner {
     required void Function(RemoteLibrarySyncPhase phase) onPhaseChanged,
     required Future<void> Function() onPriorityDiscovered,
     required Future<void> Function(_RemoteDiscoveredDirectory) onDiscovered,
+    Map<String, List<RemoteLibraryEntry>>? preview,
+    String? selectedDirectory,
   }) async {
     final result = <_RemoteDiscoveredDirectory>[];
-    final concurrency = _engine
-        ._archiveAccount(config)
-        .scheduler
-        .maxConcurrent
-        .clamp(1, 8);
+    final concurrency = preview != null
+        ? 1
+        : _engine._archiveAccount(config).scheduler.maxConcurrent.clamp(1, 8);
     final seenArchives = <String>{};
     var inspectedDirectories = 0;
     final maxDirectories =
@@ -542,6 +620,15 @@ class _RemoteLibraryScanner {
       String path,
       int depth,
     ) async {
+      // 整理模拟只能读取调用方提供的目录，不能回源或污染正式索引。
+      if (preview != null) {
+        final entries = preview[path];
+        if (entries == null) {
+          throw FormatException('Incomplete directory: $path');
+        }
+        directoryReads[path] = entries;
+        return entries;
+      }
       final reuseCache = syncRun.canReuseDirectory(config, path);
       List<RemoteLibraryEntry>? prefetched;
       if (reuseCache && depth == 0) {
@@ -923,7 +1010,7 @@ class _RemoteLibraryScanner {
           ? RemoteLibrarySyncPhase.scanningCatalog
           : RemoteLibrarySyncPhase.scanningPriority,
     );
-    if (!partialRoot) {
+    if (!partialRoot && selectedDirectory == null) {
       final rootWork = await directoryWork('', rootEntries, -1);
       if (rootWork != null) return rootWork;
       result.addAll(await archives(rootEntries, ''));
@@ -1055,7 +1142,7 @@ class _RemoteLibraryScanner {
                         !entry.isDirectory && isRemoteComicArchive(entry.name),
                   )) ||
               _sortedDirectories(childEntries).isNotEmpty ||
-              (!_looksLikeChapterName(child.name) && pages.isNotEmpty);
+              (!isRemoteComicChapterName(child.name) && pages.isNotEmpty);
           final probed = (
             directory: child,
             id: childId,
@@ -1105,7 +1192,7 @@ class _RemoteLibraryScanner {
 
         if (childrenWithImages.isNotEmpty) {
           final allImagesLookLikeChapters = childrenWithImages.every(
-            (child) => _looksLikeChapterName(child.directory.name),
+            (child) => isRemoteComicChapterName(child.directory.name),
           );
           if (allImagesLookLikeChapters) {
             Log.info(
@@ -1116,7 +1203,7 @@ class _RemoteLibraryScanner {
           }
         } else if (children.isNotEmpty &&
             children.every(
-              (child) => _looksLikeChapterName(child.directory.name),
+              (child) => isRemoteComicChapterName(child.directory.name),
             )) {
           Log.info(
             'Remote Library',
@@ -1158,6 +1245,23 @@ class _RemoteLibraryScanner {
           },
         );
 
+    // 用户选择了库内目录时，从该目录本身开始识别，保留它的作品边界。
+    if (selectedDirectory != null) {
+      final id = selectedDirectory.substring(
+        config.remotePath.length,
+        selectedDirectory.length - 1,
+      );
+      return scan(
+        directory: RemoteLibraryEntry(
+          name: _directoryName(selectedDirectory),
+          isDirectory: true,
+        ),
+        id: id,
+        entries: rootEntries,
+        depth: id.split('/').length - 1,
+        preserveFallback: false,
+      );
+    }
     final initialCount = result.length;
     await scanRootDirectories(priorityDirectories);
     if (result.length > initialCount) await onPriorityDiscovered();

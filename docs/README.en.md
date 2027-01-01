@@ -20,14 +20,14 @@ This is the English index for `docs/`. Except for research notes under `experime
 
 ## Settings Pages
 
-By default, the main navigation shows **Home**, **Library**, **Explore**, and **Settings**. Under **Settings → Appearance**, you can hide unused entries, move **Settings** to the bottom left, or add **Reading Records** to the main navigation. The 12 settings pages are organized into four groups.
+By default, the main navigation shows **Home**, **Library**, **Explore**, and **Settings**. Under **Settings → Appearance**, you can hide unused entries, move **Settings** to the bottom left, or add **Reading Records** to the main navigation. The 13 settings pages are organized into four groups.
 
 | Group | Pages | What You Configure Here |
 |---|---|---|
 | **Preferences** | General · Appearance · Reader | Language, app lock, and window hotkey; theme colors and comic-card badges; global reader layout and navigation options |
 | **Content** | Library · Explore · Sources | Quick-favorite target and history retention; explore layout, search sources, and keyword filters; website extensions and cloud comic libraries |
 | **Data** | Sync · Storage · Reading statistics | Cloud accounts, app-data sync, comic archive backup, Bangumi connection, and local `.venera` import/export; local comic directory, download options, and cache cleanup; reading time and rankings |
-| **System** | Network · Advanced · About | Proxy and custom DNS, runtime logs, debug switches, source reload, update checks, release channels and download channels |
+| **System** | Network · AI services · Advanced · About | Proxy and custom DNS, [cloud file organization](user/multi_cloud.en.md#ai-organization), runtime logs, debug switches, source reload, update checks, release channels and download channels |
 
 The global **Tap comics to read directly** switch under **Settings → Reader** is off by default. Turn it on to resume reading from a comic card, using a fully downloaded local copy when available. This overrides **Settings → Library → Favorite tap action** until you turn the switch off.
 
