@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/select.dart';
@@ -70,14 +71,17 @@ class _SwitchSettingState extends State<SwitchSetting> {
 
     assert(value is bool);
 
+    final control = Switch(
+      key: AnimationPolicy.disabledOf(context) ? ValueKey(value) : null,
+      value: value,
+      onChanged: widget.enabled ? _changeValue : null,
+    );
     return ListTile(
       enabled: widget.enabled,
       title: SettingTitle(title: widget.title, help: widget.help),
-      trailing: Switch(
-        key: AnimationPolicy.disabledOf(context) ? ValueKey(value) : null,
-        value: value,
-        onChanged: widget.enabled ? _changeValue : null,
-      ),
+      trailing: context.modernTheme != null && widget.enabled
+          ? ModernPress(child: control)
+          : control,
     ).markSetting(context, widget.entry);
   }
 
@@ -233,7 +237,7 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
     final title = SettingTitle(title: widget.title, help: widget.help);
     final selection = widget.optionTranslation[value] ?? 'None'.tl;
 
-    return ListTile(
+    final tile = ListTile(
       // 空间足够时把当前值放在行尾，长文本和大字号自动换到下一行。
       title: modern
           ? OverflowBar(
@@ -241,9 +245,16 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
               spacing: 12,
               children: [
                 title,
-                Text(
-                  selection,
-                  style: Theme.of(context).listTileTheme.subtitleTextStyle,
+                AnimatedSwitcher(
+                  duration: AnimationPolicy.durationOf(
+                    context,
+                    ModernTheme.feedback,
+                  ),
+                  child: Text(
+                    selection,
+                    key: ValueKey(value),
+                    style: Theme.of(context).listTileTheme.subtitleTextStyle,
+                  ),
                 ),
               ],
             )
@@ -257,6 +268,7 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
           ? null
           : () => _selectOption(value),
     );
+    return modern && tile.onTap != null ? ModernPress(child: tile) : tile;
   }
 
   Future<void> _selectOption(Object? value) async {
@@ -270,7 +282,10 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
     final selection = await showMenu<String>(
       context: context,
       useRootNavigator: true,
-      popUpAnimationStyle: AnimationPolicy.disabledOf(context)
+      popUpAnimationStyle:
+          (context.modernTheme == null
+              ? AnimationPolicy.disabledOf(context)
+              : AnimationPolicy.reduceMotionOf(context))
           ? AnimationStyle.noAnimation
           : null,
       elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
@@ -352,19 +367,22 @@ class _EndSelectorSelectSettingState extends State<_EndSelectorSelectSetting> {
   Widget build(BuildContext context) {
     final options = widget.optionTranslation;
     final value = widget.getValue();
+    final selector = Select(
+      current: options[value],
+      values: options.values.toList(),
+      selectedIndex: options.keys.toList().indexWhere((key) => key == value),
+      minWidth: 64,
+      onTap: (index) {
+        setState(() => widget.setValue(options.keys.elementAt(index)));
+        appdata.saveData();
+        widget.onChanged?.call();
+      },
+    );
     return ListTile(
       title: SettingTitle(title: widget.title, help: widget.help),
-      trailing: Select(
-        current: options[value],
-        values: options.values.toList(),
-        selectedIndex: options.keys.toList().indexWhere((key) => key == value),
-        minWidth: 64,
-        onTap: (index) {
-          setState(() => widget.setValue(options.keys.elementAt(index)));
-          appdata.saveData();
-          widget.onChanged?.call();
-        },
-      ),
+      trailing: context.modernTheme != null && options.isNotEmpty
+          ? ModernPress(child: selector)
+          : selector,
     );
   }
 }
@@ -519,13 +537,27 @@ class _SliderSettingState extends State<SliderSetting> {
               )..layout();
               final width = painter.width.ceilToDouble();
               painter.dispose();
-              return SizedBox(
+              final modern = context.modernTheme;
+              final label = SizedBox(
                 width: width,
                 child: Text(
                   formatValue(value),
-                  style: ts.s12,
+                  style: modern == null
+                      ? ts.s12
+                      : ts.s12.withColor(
+                          context.colorScheme.onPrimaryContainer,
+                        ),
                   textAlign: TextAlign.end,
                 ),
+              );
+              if (modern == null) return label;
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: ShapeDecoration(
+                  color: context.colorScheme.primaryContainer,
+                  shape: const StadiumBorder(),
+                ),
+                child: label,
               );
             },
           ),
@@ -553,14 +585,16 @@ class PopupWindowSetting extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
+    final tile = ListTile(
       title: Text(title),
       subtitle: subtitle == null ? null : Text(subtitle!),
       trailing: const Icon(Icons.arrow_right),
       onTap: () {
         showPopUpWidget(App.rootContext, builder());
       },
-    ).markSetting(context, entry);
+    );
+    return (context.modernTheme == null ? tile : ModernPress(child: tile))
+        .markSetting(context, entry);
   }
 }
 
@@ -845,6 +879,9 @@ List<Widget> settingsSlivers(
             decoration: BoxDecoration(
               color: context.colorScheme.surfaceContainerLow,
               borderRadius: BorderRadius.circular(modern.panelRadius),
+              border: Border.all(
+                color: context.colorScheme.outlineVariant.withValues(alpha: .6),
+              ),
             ),
             sliver: SliverMainAxisGroup(slivers: rows),
           ),
@@ -881,9 +918,18 @@ class SettingsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final modern = context.modernTheme;
+    final outline = context.colorScheme.outlineVariant;
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 16),
       semanticContainer: false,
+      clipBehavior: modern == null ? null : Clip.antiAlias,
+      shape: modern == null
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(modern.panelRadius),
+              side: BorderSide(color: outline.withValues(alpha: .6)),
+            ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -894,7 +940,9 @@ class SettingsPanel extends StatelessWidget {
                 thickness: 1,
                 indent: 16,
                 endIndent: 16,
-                color: context.colorScheme.outlineVariant,
+                color: modern == null
+                    ? outline
+                    : outline.withValues(alpha: .65),
               ),
             children[i],
           ],
@@ -919,7 +967,19 @@ class SettingPartTitle extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
           child: Row(
             children: [
-              Icon(icon, size: 20, color: context.colorScheme.primary),
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: context.colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(
+                  icon,
+                  size: 18,
+                  color: context.colorScheme.onPrimaryContainer,
+                ),
+              ),
               const SizedBox(width: 9),
               Expanded(
                 child: Semantics(

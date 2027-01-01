@@ -8,6 +8,7 @@ import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -365,7 +366,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     return visibleComics.any((comic) => _sameLocalWork(comic, target));
   }
 
-  Widget buildMultiSelectMenu() {
+  Widget buildMultiSelectMenu({int slots = 4}) {
     final selection = selectedComics.keys.toList();
     bool isCurrent() {
       if (!mounted || selection.isEmpty) return false;
@@ -376,6 +377,30 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
 
     return MenuButton(
       entries: [
+        if (slots < 2)
+          MenuEntry(
+            icon: Icons.select_all,
+            text: "Select All".tl,
+            onClick: () {
+              if (mounted && multiSelectMode) selectAll();
+            },
+          ),
+        if (slots < 3)
+          MenuEntry(
+            icon: Icons.deselect,
+            text: "Deselect".tl,
+            onClick: () {
+              if (mounted && multiSelectMode) deSelect();
+            },
+          ),
+        if (slots < 4)
+          MenuEntry(
+            icon: Icons.flip,
+            text: "Invert Selection".tl,
+            onClick: () {
+              if (mounted && multiSelectMode) invertSelection();
+            },
+          ),
         MenuEntry(
           icon: Icons.delete_outline,
           text: "Delete".tl,
@@ -510,58 +535,77 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
         _searchController.text.trim().isNotEmpty ||
         _selectedTags.isNotEmpty ||
         _favoriteFilter != _FavoriteFilter.all;
-    List<Widget> selectActions = [
-      IconButton(
-        icon: const Icon(Icons.select_all),
-        tooltip: "Select All".tl,
-        onPressed: selectAll,
-      ),
-      IconButton(
-        icon: const Icon(Icons.deselect),
-        tooltip: "Deselect".tl,
-        onPressed: deSelect,
-      ),
-      IconButton(
-        icon: const Icon(Icons.flip),
-        tooltip: "Invert Selection".tl,
-        onPressed: invertSelection,
-      ),
-      buildMultiSelectMenu(),
+    final modern = context.modernTheme != null;
+    final toolbarHeight = selectionBarHeight(context);
+    final showBack = !widget.isRoot && context.canPop();
+    final title = multiSelectMode
+        ? selectedComics.length.toString()
+        : "Local Comics".tl;
+
+    void openSearch() {
+      if (mounted) setState(() => searchMode = true);
+    }
+
+    void openDownloads() {
+      if (mounted) showPopUpWidget(context, const DownloadingPage());
+    }
+
+    void openImport() {
+      if (mounted) showImportComicsDialog(context);
+    }
+
+    List<Widget> selectActions(int slots) => [
+      if (slots >= 2)
+        IconButton(
+          icon: const Icon(Icons.select_all),
+          tooltip: "Select All".tl,
+          onPressed: selectAll,
+        ),
+      if (slots >= 3)
+        IconButton(
+          icon: const Icon(Icons.deselect),
+          tooltip: "Deselect".tl,
+          onPressed: deSelect,
+        ),
+      if (slots >= 4)
+        IconButton(
+          icon: const Icon(Icons.flip),
+          tooltip: "Invert Selection".tl,
+          onPressed: invertSelection,
+        ),
+      buildMultiSelectMenu(slots: slots),
     ];
 
-    final isWide = context.width >= 600;
-    final downloadingButton = IconButton(
-      tooltip: 'Downloading'.tl,
-      icon: const Icon(Icons.download),
-      onPressed: () => showPopUpWidget(context, const DownloadingPage()),
-    );
-
-    List<Widget> normalActions;
-    if (isWide) {
-      normalActions = [
-        const PdfImportTasksButton(),
-        Tooltip(
-          message: "Search".tl,
-          child: IconButton(
-            icon: const Icon(Icons.search),
-            onPressed: () {
-              setState(() {
-                searchMode = true;
-              });
-            },
+    List<Widget> normalActions(int slots) {
+      final isWide = modern ? slots >= 7 : context.width >= 600;
+      final downloadingButton = IconButton(
+        tooltip: 'Downloading'.tl,
+        icon: const Icon(Icons.download),
+        onPressed: openDownloads,
+      );
+      return [
+        if (!modern) const PdfImportTasksButton(),
+        if (slots >= 3)
+          Tooltip(
+            message: "Search".tl,
+            child: IconButton(
+              icon: const Icon(Icons.search),
+              onPressed: openSearch,
+            ),
           ),
-        ),
-        Tooltip(
-          message: "Sort".tl,
-          child: IconButton(icon: const Icon(Icons.sort), onPressed: sort),
-        ),
-        downloadingButton,
-        IconButton(
-          tooltip: 'Rebuild missing chapter indexes'.tl,
-          icon: const Icon(Icons.playlist_add_check),
-          onPressed: () => showChapterIndexRebuild(context),
-        ),
-        if (BackupConfig.fromSettings().isValid)
+        if (isWide)
+          Tooltip(
+            message: "Sort".tl,
+            child: IconButton(icon: const Icon(Icons.sort), onPressed: sort),
+          ),
+        if (slots >= 2) downloadingButton,
+        if (isWide)
+          IconButton(
+            tooltip: 'Rebuild missing chapter indexes'.tl,
+            icon: const Icon(Icons.playlist_add_check),
+            onPressed: () => showChapterIndexRebuild(context),
+          ),
+        if (isWide && BackupConfig.fromSettings().isValid)
           Tooltip(
             message: "Archive".tl,
             child: IconButton(
@@ -571,67 +615,103 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
               },
             ),
           ),
-        Tooltip(
-          message: "Import".tl,
-          child: IconButton(
-            icon: const Icon(Icons.add),
-            onPressed: () {
-              showImportComicsDialog(context);
-            },
-          ),
-        ),
-      ];
-    } else {
-      normalActions = [
-        const PdfImportTasksButton(),
-        Tooltip(
-          message: "Search".tl,
-          child: IconButton(
-            icon: const Icon(Icons.search),
-            onPressed: () {
-              setState(() {
-                searchMode = true;
-              });
-            },
-          ),
-        ),
-        downloadingButton,
-        Tooltip(
-          message: "Import".tl,
-          child: IconButton(
-            icon: const Icon(Icons.add),
-            onPressed: () {
-              showImportComicsDialog(context);
-            },
-          ),
-        ),
-        MenuButton(
-          entries: [
-            MenuEntry(icon: Icons.sort, text: "Sort".tl, onClick: sort),
-            MenuEntry(
-              icon: Icons.playlist_add_check,
-              text: 'Rebuild missing chapter indexes'.tl,
-              onClick: () => showChapterIndexRebuild(context),
+        if (slots >= 4)
+          Tooltip(
+            message: "Import".tl,
+            child: IconButton(
+              icon: const Icon(Icons.add),
+              onPressed: openImport,
             ),
-            if (BackupConfig.fromSettings().isValid)
+          ),
+        if (!isWide)
+          MenuButton(
+            entries: [
+              if (slots < 2)
+                MenuEntry(
+                  icon: Icons.download,
+                  text: 'Downloading'.tl,
+                  onClick: openDownloads,
+                ),
+              if (slots < 3)
+                MenuEntry(
+                  icon: Icons.search,
+                  text: 'Search'.tl,
+                  onClick: openSearch,
+                ),
+              if (slots < 4)
+                MenuEntry(
+                  icon: Icons.add,
+                  text: 'Import'.tl,
+                  onClick: openImport,
+                ),
+              MenuEntry(icon: Icons.sort, text: "Sort".tl, onClick: sort),
               MenuEntry(
-                icon: Icons.archive_outlined,
-                text: "Archive".tl,
+                icon: Icons.playlist_add_check,
+                text: 'Rebuild missing chapter indexes'.tl,
+                onClick: () => showChapterIndexRebuild(context),
+              ),
+              if (BackupConfig.fromSettings().isValid)
+                MenuEntry(
+                  icon: Icons.archive_outlined,
+                  text: "Archive".tl,
+                  onClick: () {
+                    context.to(() => const ComicArchivePage());
+                  },
+                ),
+              MenuEntry(
+                icon: Icons.picture_as_pdf_outlined,
+                text: "PDF import tasks".tl,
                 onClick: () {
-                  context.to(() => const ComicArchivePage());
+                  showPdfImportTasksDialog(context: context);
                 },
               ),
-            MenuEntry(
-              icon: Icons.picture_as_pdf_outlined,
-              text: "PDF import tasks".tl,
-              onClick: () {
-                showPdfImportTasksDialog(context: context);
-              },
-            ),
-          ],
-        ),
+            ],
+          ),
       ];
     }
+
+    SliverAppbar buildHeader(int slots) => SliverAppbar(
+      toolbarHeight: toolbarHeight,
+      leading: multiSelectMode
+          ? Tooltip(
+              message: "Cancel".tl,
+              child: IconButton(
+                onPressed: () {
+                  setState(() {
+                    multiSelectMode = false;
+                    selectedComics.clear();
+                  });
+                },
+                icon: const Icon(Icons.close),
+              ),
+            )
+          : showBack
+          ? Tooltip(
+              message: "Back".tl,
+              child: IconButton(
+                onPressed: () {
+                  context.pop();
+                },
+                icon: const Icon(Icons.arrow_back),
+              ),
+            )
+          : const SizedBox.shrink(),
+      title: selectionBarTitle(
+        context,
+        Text(title),
+        selecting: multiSelectMode,
+      ),
+      actions: [
+        // 无导入任务时按钮自行收起，不为其预留空白操作位。
+        if (modern && !multiSelectMode && slots >= 5)
+          const PdfImportTasksButton(),
+        ...selectionBarActions(
+          context,
+          multiSelectMode ? selectActions(slots) : normalActions(slots),
+          selecting: multiSelectMode,
+        ),
+      ],
+    );
 
     var body = Scaffold(
       body: RefreshIndicator(
@@ -639,82 +719,46 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
         child: SmoothCustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
-            if (!searchMode)
-              SliverAppbar(
-                leading: multiSelectMode
-                    ? Tooltip(
-                        message: "Cancel".tl,
-                        child: IconButton(
-                          onPressed: () {
-                            setState(() {
-                              multiSelectMode = false;
-                              selectedComics.clear();
-                            });
-                          },
-                          icon: const Icon(Icons.close),
-                        ),
-                      )
-                    : (widget.isRoot
-                          ? const SizedBox.shrink()
-                          : (context.canPop()
-                                ? Tooltip(
-                                    message: "Back".tl,
-                                    child: IconButton(
-                                      onPressed: () {
-                                        context.pop();
-                                      },
-                                      icon: const Icon(Icons.arrow_back),
-                                    ),
-                                  )
-                                : const SizedBox.shrink())),
-                title: multiSelectMode
-                    ? Text(selectedComics.length.toString())
-                    : Text("Local Comics".tl),
-                actions: multiSelectMode ? selectActions : normalActions,
-              )
+            if (!searchMode || multiSelectMode)
+              if (modern)
+                SliverAppbar.adaptive(
+                  context,
+                  title: title,
+                  hasLeading: multiSelectMode || showBack,
+                  builder: buildHeader,
+                )
+              else
+                buildHeader(7)
             else
               SliverAppbar(
                 leading: Tooltip(
                   message: "Cancel".tl,
                   child: IconButton(
                     icon: const Icon(Icons.close),
-                    onPressed: () {
-                      if (multiSelectMode) {
-                        setState(() {
-                          multiSelectMode = false;
-                          selectedComics.clear();
-                        });
-                      } else {
-                        _closeSearch();
-                      }
-                    },
+                    onPressed: _closeSearch,
                   ),
                 ),
-                title: multiSelectMode
-                    ? Text(selectedComics.length.toString())
-                    : TextField(
-                        controller: _searchController,
-                        autofocus: true,
-                        decoration: InputDecoration(
-                          hintText: "Search".tl,
-                          border: InputBorder.none,
-                        ),
-                        onChanged: (_) => update(),
-                      ),
-                actions: multiSelectMode
-                    ? selectActions
-                    : [
-                        if (_searchController.text.isNotEmpty)
-                          IconButton(
-                            tooltip: 'Clear'.tl,
-                            iconSize: 20,
-                            icon: const Icon(Icons.clear),
-                            onPressed: () {
-                              _searchController.clear();
-                              update();
-                            },
-                          ),
-                      ],
+                title: TextField(
+                  controller: _searchController,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    hintText: "Search".tl,
+                    border: InputBorder.none,
+                  ),
+                  onChanged: (_) => update(),
+                ),
+                actions: [
+                  if (_searchController.text.isNotEmpty)
+                    IconButton(
+                      tooltip: 'Clear'.tl,
+                      iconSize: 20,
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _searchController.clear();
+                        update();
+                      },
+                    ),
+                ],
               ),
             SliverToBoxAdapter(child: _buildFilters()),
             if (comics.isEmpty)

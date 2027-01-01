@@ -25,9 +25,33 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
   static ModernTheme? forStyle(Object? interfaceStyle) =>
       interfaceStyle == 'modern' ? const ModernTheme() : null;
 
-  final double controlRadius = 12;
+  final double controlRadius = 14;
   final double coverRadius = 12;
-  final double panelRadius = 16;
+  final double panelRadius = 20;
+  final double sheetRadius = 28;
+
+  static const press = Duration(milliseconds: 90);
+  static const feedback = Duration(milliseconds: 160);
+  static const switchPage = Duration(milliseconds: 210);
+  static const selection = Duration(milliseconds: 260);
+  static const sheet = Duration(milliseconds: 300);
+  static const ease = Curves.easeOutCubic;
+  static const settle = Cubic(0.22, 1, 0.36, 1);
+
+  static Widget _buttonContent(
+    BuildContext context,
+    Set<WidgetState> states,
+    Widget? child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child!;
+    final held = states.contains(WidgetState.pressed);
+    return AnimatedScale(
+      scale: held ? 0.95 : 1,
+      duration: held ? press : feedback,
+      curve: ease,
+      child: child,
+    );
+  }
 
   @override
   ModernTheme copyWith() => this;
@@ -39,8 +63,8 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(controlRadius),
     ),
-    side: BorderSide(color: colors.outlineVariant),
-    backgroundColor: colors.surfaceContainerLow,
+    side: BorderSide.none,
+    backgroundColor: colors.surfaceContainer,
     selectedColor: colors.primaryContainer,
     secondarySelectedColor: colors.primaryContainer,
     checkmarkColor: colors.onPrimaryContainer,
@@ -49,27 +73,26 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
 
   ColorScheme colorScheme(ColorScheme source) {
     final dark = source.brightness == Brightness.dark;
-    final panel = dark ? const Color(0xff1d2025) : Colors.white;
+    // 页面和内嵌控件跟随主题色轻微着色，保留中性的内容底板。
+    Color tone(int light, int night, double amount) => Color.alphaBlend(
+      source.primary.withValues(alpha: amount),
+      Color(dark ? night : light),
+    );
+    final panel = dark ? tone(0xffffffff, 0xff202123, 0.018) : Colors.white;
     return source.copyWith(
-      surface: dark ? const Color(0xff131518) : const Color(0xfff7f8fa),
+      surface: tone(0xfff9f9fa, 0xff121315, 0.032),
       surfaceContainerLowest: dark ? const Color(0xff101114) : Colors.white,
       surfaceContainerLow: panel,
-      surfaceContainer: dark
-          ? const Color(0xff282c32)
-          : const Color(0xffeef0f4),
-      surfaceContainerHigh: dark
-          ? const Color(0xff30353b)
-          : const Color(0xffe7ebf0),
-      surfaceContainerHighest: dark
-          ? const Color(0xff393f47)
-          : const Color(0xffdfe4ea),
+      surfaceContainer: tone(0xfff2f3f5, 0xff292a2d, 0.042),
+      surfaceContainerHigh: tone(0xffecedf0, 0xff313236, 0.055),
+      surfaceContainerHighest: tone(0xffe5e6e9, 0xff383a3e, 0.07),
       onSurface: dark ? const Color(0xfff3f4f6) : const Color(0xff1a1e25),
       onSurfaceVariant: dark
           ? const Color(0xffa8b0bc)
           : const Color(0xff626b78),
-      outlineVariant: dark ? const Color(0xff30353b) : const Color(0xffe3e6ea),
-      primaryContainer: Color.lerp(panel, source.primaryContainer, 0.7),
-      onPrimaryContainer: source.primary,
+      outlineVariant: tone(0xffe1e2e6, 0xff393a3d, 0.05),
+      primaryContainer: Color.lerp(panel, source.primaryContainer, 0.78),
+      onPrimaryContainer: Color.lerp(source.primary, source.onSurface, 0.16),
     );
   }
 
@@ -86,6 +109,8 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
     final button = theme.filledButtonTheme.style ?? const ButtonStyle();
     final style = button.copyWith(
       shape: WidgetStatePropertyAll(control),
+      foregroundBuilder: _buttonContent,
+      animationDuration: feedback,
       textStyle: WidgetStatePropertyAll(
         button.textStyle?.resolve({})?.copyWith(fontWeight: FontWeight.w600),
       ),
@@ -117,6 +142,7 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
         surfaceTintColor: Colors.transparent,
       ),
       listTileTheme: theme.listTileTheme.copyWith(
+        shape: control,
         titleTextStyle: text.bodyLarge?.copyWith(
           fontSize: 15,
           fontWeight: FontWeight.w500,
@@ -134,16 +160,22 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
       outlinedButtonTheme: OutlinedButtonThemeData(style: style),
       textButtonTheme: TextButtonThemeData(style: style),
       elevatedButtonTheme: ElevatedButtonThemeData(style: style),
+      iconButtonTheme: IconButtonThemeData(
+        style: (theme.iconButtonTheme.style ?? const ButtonStyle()).copyWith(
+          foregroundBuilder: _buttonContent,
+          animationDuration: feedback,
+        ),
+      ),
       dialogTheme: theme.dialogTheme.copyWith(
         backgroundColor: panel,
         surfaceTintColor: Colors.transparent,
         elevation: 2,
-        shape: card.copyWith(side: BorderSide(color: colors.outlineVariant)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       ),
       popupMenuTheme: theme.popupMenuTheme.copyWith(
         color: panel,
         elevation: 3,
-        shape: control.copyWith(side: BorderSide(color: colors.outlineVariant)),
+        shape: control,
       ),
       menuTheme: MenuThemeData(
         style: MenuStyle(
@@ -159,7 +191,7 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
-            top: Radius.circular(panelRadius + 4),
+            top: Radius.circular(sheetRadius),
           ),
         ),
       ),

@@ -13,6 +13,7 @@ import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/select.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorite_actions.dart';
@@ -841,6 +842,11 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     final title = isAllFolder ? 'All'.tl : widget.folder;
 
     final modern = context.modernTheme != null;
+    final toolbarHeight = FavoriteFolderTitle.rowHeight(
+      context,
+      fontSize: 20,
+      minimum: 52,
+    );
 
     SliverAppbar buildHeader(int slots) {
       final sync = networkSource != null && !isAllFolder;
@@ -1153,11 +1159,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
           menu,
       ];
       return SliverAppbar(
-        toolbarHeight: FavoriteFolderTitle.rowHeight(
-          context,
-          fontSize: 20,
-          minimum: 52,
-        ),
+        toolbarHeight: toolbarHeight,
         actionsBelowTitle: !modern && context.width <= 360,
         style: context.width < changePoint
             ? AppbarStyle.shadow
@@ -1172,36 +1174,31 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                     : () => widget.onFolderSelected(false, parentName),
               )
             : const SizedBox.shrink(),
-        title: parentName != null && !narrow
-            ? Row(
-                children: [
-                  Flexible(
-                    child: TextButton(
-                      onPressed: () =>
-                          widget.onFolderSelected(false, parentName),
-                      child: FavoriteFolderTitle(parentName),
+        title: selectionBarTitle(
+          context,
+          parentName != null && !narrow
+              ? Row(
+                  children: [
+                    Flexible(
+                      child: TextButton(
+                        onPressed: () =>
+                            widget.onFolderSelected(false, parentName),
+                        child: FavoriteFolderTitle(parentName),
+                      ),
                     ),
+                    const Icon(Icons.chevron_right),
+                    Flexible(child: FavoriteFolderTitle(title)),
+                  ],
+                )
+              : GestureDetector(
+                  onTap: narrow ? widget.showFolders : null,
+                  child: Tooltip(
+                    message: currentFolder?.path ?? title,
+                    child: FavoriteFolderTitle(title),
                   ),
-                  const Icon(Icons.chevron_right),
-                  Flexible(child: FavoriteFolderTitle(title)),
-                ],
-              )
-            : GestureDetector(
-                onTap: narrow ? widget.showFolders : null,
-                child: Tooltip(
-                  message: currentFolder?.path ?? title,
-                  child: FavoriteFolderTitle(title),
                 ),
-              ),
-        actions: modern
-            ? [
-                for (final action in actions)
-                  SizedBox.square(
-                    dimension: kMinInteractiveDimension,
-                    child: action,
-                  ),
-              ]
-            : actions,
+        ),
+        actions: selectionBarActions(context, actions),
       );
     }
 
@@ -1221,6 +1218,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
             buildHeader(5)
         else if (multiSelectMode)
           SliverAppbar(
+            toolbarHeight: modern ? toolbarHeight : 52,
             style: context.width < changePoint
                 ? AppbarStyle.shadow
                 : AppbarStyle.blur,
@@ -1231,10 +1229,12 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                 onPressed: _cancel,
               ),
             ),
-            title: Text(
-              "Selected @c comics".tlParams({"c": selectedComics.length}),
+            title: selectionBarTitle(
+              context,
+              Text("Selected @c comics".tlParams({"c": selectedComics.length})),
+              selecting: true,
             ),
-            actions: [
+            actions: selectionBarActions(context, [
               if (canRead)
                 MenuButton(
                   entries: [
@@ -1334,7 +1334,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                     ],
                   ],
                 ),
-            ],
+            ], selecting: true),
           )
         else if (searchMode)
           SliverAppbar(

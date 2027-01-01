@@ -575,42 +575,50 @@ abstract mixin class ComicPageActions {
     final pageContext = context;
     final state = networkFavorites;
     final updateSnapshot = _favoriteUpdateSnapshot();
-    showSideBar(
-      App.rootContext,
-      ComicFavoritePanel(
-        cid: comic.id,
-        type: comic.comicType,
-        allowNetwork: localComic == null,
-        isFavorite: isFavorite,
-        networkState: state,
-        onFavorite: (local, network) {
-          if (!pageContext.mounted) return;
-          if (network != null) {
-            if (!state.isCurrent || !identical(networkFavorites, state)) {
-              return;
+    final item = _toFavoriteItem();
+    ComicFavoritePanel panel(ScrollController? controller) =>
+        ComicFavoritePanel(
+          scrollController: controller,
+          cid: comic.id,
+          type: comic.comicType,
+          allowNetwork: localComic == null,
+          isFavorite: isFavorite,
+          networkState: state,
+          onFavorite: (local, network) {
+            if (!pageContext.mounted) return;
+            if (network != null) {
+              if (!state.isCurrent || !identical(networkFavorites, state)) {
+                return;
+              }
+              isFavorite = network;
+              if (network && updateSnapshot != null) {
+                final manager = LocalFavoritesManager();
+                manager.saveUpdateState(
+                  comic.id,
+                  comic.comicType,
+                  manager
+                      .getUpdateState(comic.id, comic.comicType)
+                      .observe(updateSnapshot)
+                      .state,
+                );
+              }
             }
-            isFavorite = network;
-            if (network && updateSnapshot != null) {
-              final manager = LocalFavoritesManager();
-              manager.saveUpdateState(
-                comic.id,
-                comic.comicType,
-                manager
-                    .getUpdateState(comic.id, comic.comicType)
-                    .observe(updateSnapshot)
-                    .state,
-              );
+            if (local != null) {
+              isAddToLocalFav = local;
             }
-          }
-          if (local != null) {
-            isAddToLocalFav = local;
-          }
-          update();
-        },
-        favoriteItem: _toFavoriteItem(),
-        updateSnapshot: updateSnapshot,
-      ),
-    );
+            update();
+          },
+          favoriteItem: item,
+          updateSnapshot: updateSnapshot,
+        );
+    if (pageContext.modernTheme != null) {
+      showAdaptivePanel<void>(
+        App.rootContext,
+        builder: (_, controller) => panel(controller),
+      );
+    } else {
+      showSideBar(App.rootContext, panel(null));
+    }
   }
 
   bool _switchingSource = false;

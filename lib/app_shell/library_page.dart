@@ -8,6 +8,7 @@ import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/image_favorites/image_favorites.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/navigation_settings.dart';
 import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -273,12 +274,22 @@ class LibraryPageState extends State<LibraryPage>
       headerSliverBuilder: (context, innerBoxIsScrolled) => [
         SliverToBoxAdapter(
           child: Material(
-            child: AppTabBar(
-              key: ValueKey(_sections.map((section) => section.name).join(',')),
-              controller: _tabController,
-              tabs: _sections
-                  .map((section) => Tab(text: _sectionTitle(section)))
-                  .toList(),
+            color: context.modernTheme != null
+                ? context.colorScheme.surface
+                : null,
+            child: Padding(
+              padding: context.modernTheme == null
+                  ? EdgeInsets.zero
+                  : const EdgeInsets.fromLTRB(12, 2, 12, 8),
+              child: AppTabBar(
+                key: ValueKey(
+                  _sections.map((section) => section.name).join(','),
+                ),
+                controller: _tabController,
+                tabs: _sections
+                    .map((section) => Tab(text: _sectionTitle(section)))
+                    .toList(),
+              ),
             ),
           ),
         ),
@@ -298,7 +309,8 @@ class LibraryPageState extends State<LibraryPage>
                     child: KeepAliveView(
                       key: ValueKey('library_section_${section.name}'),
                       isActive: widget.isActive && _currentSection == section,
-                      isVisible: widget.isActive,
+                      // 现代主导航在退场期间仍会绘制书库，外层负责隐藏整页。
+                      isVisible: widget.isActive || context.modernTheme != null,
                       child: NestedScrollScope(
                         controller: nestedController,
                         isActive: widget.isActive && _currentSection == section,

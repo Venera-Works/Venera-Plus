@@ -6,6 +6,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
@@ -60,6 +61,7 @@ class NetworkFavoriteState extends ChangeNotifier {
 class ComicFavoritePanel extends StatefulWidget {
   const ComicFavoritePanel({
     super.key,
+    this.scrollController,
     required this.cid,
     required this.type,
     required this.isFavorite,
@@ -71,6 +73,8 @@ class ComicFavoritePanel extends StatefulWidget {
   });
 
   final String cid;
+
+  final ScrollController? scrollController;
 
   final ComicType type;
 
@@ -120,9 +124,14 @@ class _FavoritePanelState extends State<ComicFavoritePanel>
 
   @override
   Widget build(BuildContext context) {
+    final panelColor = context.modernTheme == null
+        ? null
+        : context.colorScheme.surfaceContainerLow;
     return Scaffold(
-      appBar: Appbar(title: Text("Favorite".tl)),
+      backgroundColor: panelColor,
+      appBar: Appbar(title: Text("Favorite".tl), backgroundColor: panelColor),
       body: _FavoriteList(
+        scrollController: widget.scrollController,
         cid: widget.cid,
         type: widget.type,
         networkState: networkState,
@@ -139,6 +148,7 @@ class _FavoritePanelState extends State<ComicFavoritePanel>
 
 class _FavoriteList extends StatefulWidget {
   const _FavoriteList({
+    required this.scrollController,
     required this.cid,
     required this.type,
     required this.networkState,
@@ -150,6 +160,7 @@ class _FavoriteList extends StatefulWidget {
     required this.added,
   });
 
+  final ScrollController? scrollController;
   final String cid;
   final ComicType type;
   final NetworkFavoriteState networkState;
@@ -199,6 +210,7 @@ class _FavoriteListState extends State<_FavoriteList> {
     );
 
     return ListView(
+      controller: widget.scrollController,
       children: [
         if (localFavoritesFirst) ...[
           localSection,
@@ -292,6 +304,10 @@ class _NetworkSectionState extends State<_NetworkSection> {
   }
 
   Widget _buildLoadingSkeleton() {
+    final modern = context.modernTheme != null;
+    final fill = modern
+        ? context.colorScheme.surfaceContainer
+        : context.colorScheme.surfaceContainerLow;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -306,6 +322,7 @@ class _NetworkSectionState extends State<_NetworkSection> {
           ),
         ),
         Shimmer(
+          enabled: !modern || !AnimationPolicy.reduceMotionOf(context),
           child: Column(
             children: List.generate(3, (index) {
               return ListTile(
@@ -318,7 +335,7 @@ class _NetworkSectionState extends State<_NetworkSection> {
                     alignment: Alignment.centerLeft,
                     child: Container(
                       decoration: BoxDecoration(
-                        color: context.colorScheme.surfaceContainerLow,
+                        color: fill,
                         borderRadius: BorderRadius.circular(4),
                       ),
                     ),
@@ -328,7 +345,7 @@ class _NetworkSectionState extends State<_NetworkSection> {
                   height: 28,
                   width: 60 + (index * 2),
                   decoration: BoxDecoration(
-                    color: context.colorScheme.surfaceContainerLow,
+                    color: fill,
                     borderRadius: BorderRadius.circular(12),
                   ),
                 ),
@@ -713,6 +730,22 @@ class _HoverButtonState extends State<_HoverButton> {
 
   @override
   Widget build(BuildContext context) {
+    if (context.modernTheme != null) {
+      final colors = context.colorScheme;
+      return TextButton(
+        onPressed: widget.enabled ? widget.onTap : null,
+        style: TextButton.styleFrom(
+          backgroundColor: widget.isFavorite
+              ? colors.surfaceContainer
+              : colors.primaryContainer,
+          foregroundColor: widget.isFavorite
+              ? colors.error
+              : colors.onPrimaryContainer,
+          minimumSize: const Size(64, 36),
+        ),
+        child: Text(widget.isFavorite ? 'Remove'.tl : 'Add'.tl),
+      );
+    }
     final removeColor = context.colorScheme.error;
     final removeHoverColor = Color.lerp(removeColor, Colors.black, 0.2)!;
     final addColor = context.colorScheme.primary;

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/gesture.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
@@ -38,19 +39,45 @@ class ComicDetailActionButton extends StatelessWidget {
     final modern = context.modernTheme;
     final active = isActive == true;
     final radius = BorderRadius.circular(modern?.controlRadius ?? 18);
+    final leading = !enabled
+        ? SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(
+              value: modern != null && AnimationPolicy.reduceMotionOf(context)
+                  ? .5
+                  : null,
+              strokeWidth: 1.8,
+            ),
+          )
+        : active
+        ? (activeIcon ?? icon)
+        : icon;
     final content = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (!enabled)
-          const SizedBox(
-            width: 20,
-            height: 20,
-            child: CircularProgressIndicator(strokeWidth: 1.8),
+        if (modern != null && !AnimationPolicy.reduceMotionOf(context))
+          AnimatedSwitcher(
+            duration: ModernTheme.feedback,
+            switchInCurve: ModernTheme.settle,
+            transitionBuilder: (child, animation) => ScaleTransition(
+              scale: animation,
+              child: FadeTransition(opacity: animation, child: child),
+            ),
+            child: KeyedSubtree(
+              key: ValueKey((enabled, active)),
+              child: leading,
+            ),
           )
         else
-          active ? (activeIcon ?? icon) : icon,
+          leading,
         SizedBox(width: modern == null ? 8 : 6),
-        Text(text),
+        if (modern == null)
+          Text(text)
+        else
+          Flexible(
+            child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
       ],
     );
     if (modern != null) {
@@ -65,6 +92,8 @@ class ComicDetailActionButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 4),
         // 横向列表会强制子项高 48，先解除紧约束，由按钮补齐底板外的点击区。
         child: Center(
+          widthFactor: 1,
+          heightFactor: 1,
           child: TextButton(
             onPressed: enabled ? onPressed : null,
             onLongPress: enabled ? onLongPressed : null,

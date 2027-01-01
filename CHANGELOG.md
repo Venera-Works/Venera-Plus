@@ -12,7 +12,7 @@
 - **设置搜索**支持按名称或常用别名查找，点选结果后自动定位并短暂高亮对应设置。参考 [@JieZhiF 的设置搜索](https://github.com/venera-app/venera-prime/commit/487820b7f003bbf827df40d3a87f2569c92912a8)和[弹窗定位](https://github.com/venera-app/venera-prime/commit/000b9a4cf253752c1a5311104f72354ac21cbc43)。
 - **分章图片下载**可在下载过程中追加未排队的章节，保留已有进度和暂停状态。by [@JieZhiF](https://github.com/JieZhiF) in [Venera-Prime #88](https://github.com/venera-app/venera-prime/pull/88)
 - **本地漫画**支持按章节或分卷导出独立的 CBZ，按阅读顺序打包为 ZIP。参考 [Venera-Next #81](https://github.com/CyrilPeng/Venera-Next/issues/81)。
-- **现代主题**可在「设置 → 外观 → 界面风格」中启用，统一导航、漫画卡片、详情、搜索和发现页的样式。宽屏设置页分栏对齐，设置项按功能分组。窄屏下，阅读记录和本地收藏会将放不下的操作收进「更多」。默认保留经典风格，每台设备可独立选择，沿用原有明暗模式和主题颜色。
+- **现代主题**可在「设置 → 外观 → 界面风格」中启用并预览。手机使用浮动导航和可拖动面板，宽屏支持分栏浏览漫画详情和设置。主页可选显示继续阅读，漫画卡片、搜索、发现、下载和阅读工具栏采用新的布局与动效，窄屏会将放不下的操作收进「更多」。默认保留经典风格，每台设备可独立选择，沿用原有明暗模式和主题颜色。
 - **导航**：可在外观设置中隐藏不常用的导航入口，将设置移至左下角，或在主导航中单独显示阅读记录。by [@sanshanhyo](https://github.com/sanshanhyo) in [#18](https://github.com/Venera-Works/Venera-Plus/pull/18)
 - **点击漫画直接阅读**可在「设置 → 阅读」中开启，点击漫画时直接续读，优先使用已完整下载的本地副本。默认关闭。by [@sanshanhyo](https://github.com/sanshanhyo) in [#19](https://github.com/Venera-Works/Venera-Plus/pull/19)
 - **Android 音量键**：可开启界面滚动和长按音量上键返回，阅读器仍使用独立的翻页设置。by [@sanshanhyo](https://github.com/sanshanhyo) in [#21](https://github.com/Venera-Works/Venera-Plus/pull/21)

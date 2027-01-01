@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/edge_back_gesture.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 
 const double _kBackGestureWidth = 24.0;
 const int _kMaxDroppedSwipePageForwardAnimationTime = 800;
@@ -157,7 +158,22 @@ mixin _AppRouteTransitionMixin<T> on PageRoute<T> {
         child: child,
       );
     }
-    if (animationsAreDisabled) return child;
+    if (animationsAreDisabled || MediaQuery.disableAnimationsOf(context)) {
+      return child;
+    }
+    if (App.isDesktop && Theme.of(context).extension<ModernTheme>() != null) {
+      final progress = animation.drive(CurveTween(curve: ModernTheme.ease));
+      return FadeTransition(
+        opacity: progress,
+        child: SlideTransition(
+          position: progress.drive(
+            Tween(begin: const Offset(0.035, 0), end: Offset.zero),
+          ),
+          textDirection: Directionality.of(context),
+          child: Material(child: child),
+        ),
+      );
+    }
     PageTransitionsBuilder builder;
     if (App.isAndroid) {
       builder = PredictiveBackPageTransitionsBuilder();

@@ -8,6 +8,7 @@ import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/navigation_bar.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/side_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart'
@@ -17,6 +18,7 @@ import 'package:venera_plus/features/remote_library/remote_library.dart'
         RemoteOrganizationPage,
         RemoteLibrarySearchPage,
         RemoteLibrarySort;
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -524,7 +526,12 @@ class _ExplorePageState extends State<ExplorePage>
     });
     _sectionController.animateTo(
       section.index.toDouble(),
-      curve: Curves.easeInOut,
+      duration: AnimationPolicy.reduceMotionOf(context)
+          ? Duration.zero
+          : context.modernTheme != null
+          ? ModernTheme.selection
+          : null,
+      curve: context.modernTheme != null ? ModernTheme.ease : Curves.easeInOut,
     );
   }
 
@@ -630,81 +637,92 @@ class _ExplorePageState extends State<ExplorePage>
   }
 
   void _showSourceSelector(BuildContext context) {
-    showModalBottomSheet(
-      context: context,
-      shape: context.modernTheme == null
-          ? const RoundedRectangleBorder(
-              borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-            )
-          : null,
-      builder: (sheetContext) {
-        final modern = sheetContext.modernTheme != null;
-        final text = Theme.of(sheetContext).textTheme;
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        "Comic Source".tl,
-                        style: modern ? text.titleMedium : ts.s18.bold,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+    Widget content(BuildContext sheetContext, ScrollController? scroll) {
+      final modern = sheetContext.modernTheme != null;
+      final text = Theme.of(sheetContext).textTheme;
+      return SafeArea(
+        child: Column(
+          mainAxisSize: modern ? MainAxisSize.max : MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      "Comic Source".tl,
+                      style: modern ? text.titleMedium : ts.s18.bold,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.close),
-                      onPressed: () => Navigator.pop(sheetContext),
-                    ),
-                  ],
-                ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(sheetContext),
+                  ),
+                ],
               ),
-              const Divider(height: 1),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (final source in orderedSources) ...[
-                      ListTile(
-                        leading: const Icon(Icons.source_outlined),
-                        title: Text(source.name),
-                        subtitle: Text(
-                          _getSourceCapabilitiesDesc(source),
-                          style: modern ? null : ts.s12,
-                        ),
-                        trailing: source.key == currentSourceKey
-                            ? Icon(
-                                Icons.check,
-                                color: context.colorScheme.primary,
-                              )
-                            : null,
-                        selected: source.key == currentSourceKey,
-                        onTap: () {
-                          Navigator.pop(sheetContext);
-                          selectSource(source.key);
-                        },
-                      ),
-                    ],
-                    const Divider(height: 1),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: ListView(
+                controller: scroll,
+                shrinkWrap: !modern,
+                padding: modern
+                    ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+                    : null,
+                children: [
+                  for (final source in orderedSources) ...[
                     ListTile(
-                      leading: const Icon(Icons.extension_outlined),
-                      title: Text("Content Sources".tl),
+                      leading: const Icon(Icons.source_outlined),
+                      title: Text(source.name),
+                      subtitle: Text(
+                        _getSourceCapabilitiesDesc(source),
+                        style: modern ? null : ts.s12,
+                      ),
+                      trailing: source.key == currentSourceKey
+                          ? Icon(
+                              Icons.check,
+                              color: context.colorScheme.primary,
+                            )
+                          : null,
+                      selected: source.key == currentSourceKey,
+                      selectedTileColor: modern
+                          ? sheetContext.colorScheme.primaryContainer
+                          : null,
                       onTap: () {
                         Navigator.pop(sheetContext);
-                        context.to(() => const ContentSourcesPage());
+                        selectSource(source.key);
                       },
                     ),
                   ],
-                ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.extension_outlined),
+                    title: Text("Content Sources".tl),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      context.to(() => const ContentSourcesPage());
+                    },
+                  ),
+                ],
               ),
-            ],
-          ),
-        );
-      },
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (context.modernTheme != null) {
+      showAdaptivePanel<void>(context, builder: content);
+      return;
+    }
+    showModalBottomSheet(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (sheet) => content(sheet, null),
     );
   }
 
@@ -856,7 +874,7 @@ class _ExplorePageState extends State<ExplorePage>
     return LayoutBuilder(
       builder: (context, constraints) {
         final modern = context.modernTheme;
-        final radius = BorderRadius.circular(modern?.controlRadius ?? 8);
+        final radius = BorderRadius.circular(modern == null ? 8 : 24);
         final sourceSelector = Material(
           key: const ValueKey('discovery_source_selector'),
           borderRadius: radius,
@@ -896,17 +914,16 @@ class _ExplorePageState extends State<ExplorePage>
           ),
         );
 
-        final sectionSelector = (hasBrowse && hasCategories)
-            ? SegmentedButton<DiscoverySection>(
+        final sectionSelector = !hasBrowse || !hasCategories
+            ? null
+            : modern != null
+            ? _sectionTabs(context)
+            : SegmentedButton<DiscoverySection>(
                 showSelectedIcon: false,
-                style: ButtonStyle(
-                  visualDensity: modern == null
-                      ? VisualDensity.compact
-                      : VisualDensity.standard,
-                  tapTargetSize: modern == null
-                      ? MaterialTapTargetSize.shrinkWrap
-                      : MaterialTapTargetSize.padded,
-                  padding: const WidgetStatePropertyAll(
+                style: const ButtonStyle(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: WidgetStatePropertyAll(
                     EdgeInsets.symmetric(horizontal: 10),
                   ),
                 ),
@@ -924,8 +941,7 @@ class _ExplorePageState extends State<ExplorePage>
                 onSelectionChanged: (selected) {
                   setSection(selected.first);
                 },
-              )
-            : null;
+              );
 
         final manageMenu = PopupMenuButton<String>(
           icon: const Icon(Icons.more_vert),
@@ -1009,6 +1025,39 @@ class _ExplorePageState extends State<ExplorePage>
                 .clamp(0.0, double.infinity)
                 .toDouble();
 
+        if (modern != null && sectionSelector != null) {
+          final narrow =
+              constraints.maxWidth < 444 ||
+              MediaQuery.textScalerOf(context).scale(14) > 18;
+          return Padding(
+            padding: padding,
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: sourceSelector,
+                      ),
+                    ),
+                    if (!narrow) sectionSelector,
+                    const SizedBox(width: 8),
+                    manageMenu,
+                  ],
+                ),
+                if (narrow)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, bottom: 4),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: sectionSelector,
+                    ),
+                  ),
+              ],
+            ),
+          );
+        }
         return Container(
           padding: padding,
           child: Row(
@@ -1068,6 +1117,75 @@ class _ExplorePageState extends State<ExplorePage>
           ),
         );
       },
+    );
+  }
+
+  Widget _sectionTabs(BuildContext context) {
+    final colors = context.colorScheme;
+    return SizedBox(
+      width: 224,
+      height: 48,
+      child: Material(
+        color: colors.surfaceContainerLow,
+        shape: const StadiumBorder(),
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AnimatedBuilder(
+                animation: _sectionController,
+                builder: (context, child) => Align(
+                  alignment: AlignmentDirectional(
+                    _sectionController.value * 2 - 1,
+                    0,
+                  ),
+                  child: child,
+                ),
+                child: FractionallySizedBox(
+                  widthFactor: 0.5,
+                  heightFactor: 1,
+                  child: DecoratedBox(
+                    decoration: ShapeDecoration(
+                      shape: const StadiumBorder(),
+                      color: colors.primaryContainer,
+                    ),
+                  ),
+                ),
+              ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final section in DiscoverySection.values)
+                    Expanded(
+                      child: Semantics(
+                        selected: currentSection == section,
+                        child: TextButton(
+                          onPressed: () => setSection(section),
+                          style: TextButton.styleFrom(
+                            shape: const StadiumBorder(),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            foregroundColor: currentSection == section
+                                ? colors.onPrimaryContainer
+                                : colors.onSurfaceVariant,
+                          ),
+                          child: Text(
+                            (section == DiscoverySection.browse
+                                    ? 'Browse'
+                                    : 'Categories')
+                                .tl,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

@@ -17,11 +17,13 @@ import 'package:venera_plus/foundation/widget_utils.dart';
 class ReaderSettings extends StatefulWidget {
   const ReaderSettings({
     super.key,
+    this.controller,
     this.onChanged,
     this.comicId,
     this.comicSource,
   });
 
+  final ScrollController? controller;
   final void Function(String key)? onChanged;
   final String? comicId;
   final String? comicSource;
@@ -87,7 +89,13 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         ? [SliverMainAxisGroup(slivers: slivers)]
         : slivers;
 
+    List<Widget> conditionalRow(bool visible, Widget child) =>
+        context.modernTheme == null
+        ? [if (visible) child.toSliver()]
+        : [SliverAnimatedVisibility(visible: visible, child: child)];
+
     return SmoothCustomScrollView(
+      controller: widget.controller,
       slivers: settingsSlivers(context, [
         SliverAppbar(
           title: Text('Reader'.tl),
@@ -113,7 +121,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                   await saved;
                 },
               ).toSliver(),
-              if (isEnabledSpecificSettings)
+              ...conditionalRow(
+                isEnabledSpecificSettings,
                 Center(
                   child: TextButton(
                     style: actionButtonStyle,
@@ -136,7 +145,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                       "Clear specific reader settings for this comic".tl,
                     ),
                   ),
-                ).toSliver(),
+                ),
+              ),
             ],
           ),
         if (comicId == null)
@@ -153,7 +163,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                   appdata.saveData();
                 },
               ).markSetting(context, SettingEntry.deviceSettings).toSliver(),
-              if (useDeviceSpecificSettings)
+              ...conditionalRow(
+                useDeviceSpecificSettings,
                 Center(
                   child: TextButton(
                     style: actionButtonStyle,
@@ -167,7 +178,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                       "Clear specific reader settings for this device".tl,
                     ),
                   ),
-                ).toSliver(),
+                ),
+              ),
             ],
           ),
         SettingPartTitle(title: 'Layout'.tl, icon: Icons.menu_book_outlined),
@@ -373,11 +385,13 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             settingKey: 'interfaceVolumeKeys',
             onChangedImmediately: () => setState(() {}),
           ).toSliver(),
-          if (appdata.settings['interfaceVolumeKeys'] == true)
+          ...conditionalRow(
+            appdata.settings['interfaceVolumeKeys'] == true,
             SwitchSetting(
               entry: SettingEntry.volumeUpLongPressBack,
               settingKey: 'volumeUpLongPressBack',
-            ).toSliver(),
+            ),
+          ),
         ],
         if (App.isAndroid)
           SwitchSetting(
@@ -437,7 +451,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
-        if (settingValue('autoReadingSkipUnavailableImages') == true)
+        ...conditionalRow(
+          settingValue('autoReadingSkipUnavailableImages') == true,
           SliderSetting(
             entry: SettingEntry.autoReadingImageWaitSeconds,
             settingsIndex: 'autoReadingImageWaitSeconds',
@@ -451,7 +466,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             comicId: isEnabledSpecificSettings ? widget.comicId : null,
             comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
             useDeviceSettings: useDeviceSpecificSettings,
-          ).toSliver(),
+          ),
+        ),
         if (App.isMobile)
           SwitchSetting(
             entry: SettingEntry.autoReadingKeepScreenOn,

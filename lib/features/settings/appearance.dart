@@ -9,6 +9,7 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/translations.dart';
+import 'appearance_preview.dart';
 import 'navigation_visibility_settings.dart';
 
 class AppearanceSettings extends StatelessWidget {
@@ -22,6 +23,7 @@ class AppearanceSettings extends StatelessWidget {
       slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('Appearance'.tl)),
         SettingPartTitle(title: "Theme".tl, icon: Icons.palette_outlined),
+        if (modern) const AppearancePreview(),
         SelectSetting(
           entry: SettingEntry.interfaceStyle,
           settingKey: 'interfaceStyle',

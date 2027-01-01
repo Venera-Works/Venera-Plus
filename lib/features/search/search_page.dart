@@ -10,6 +10,7 @@ import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/select.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -305,6 +306,7 @@ class _SearchPageState extends State<SearchPage> {
   Iterable<Widget> buildSlivers() sync* {
     yield SliverSearchBar(
       controller: controller,
+      fromNavigation: true,
       onChanged: (s) {
         findSuggestions();
       },
@@ -314,10 +316,13 @@ class _SearchPageState extends State<SearchPage> {
       yield buildSuggestions(context);
     } else {
       yield buildSearchTarget();
-      yield SliverAnimatedPaintExtent(
-        duration: const Duration(milliseconds: 200),
-        child: buildSearchOptions(),
-      );
+      final choices = buildSearchOptions();
+      yield AnimationPolicy.reduceMotionOf(context)
+          ? choices
+          : SliverAnimatedPaintExtent(
+              duration: const Duration(milliseconds: 200),
+              child: choices,
+            );
       yield const SearchShortcutsSliver();
       yield _SearchHistory(search, openHistory);
     }
@@ -333,6 +338,15 @@ class _SearchPageState extends State<SearchPage> {
     return SliverToBoxAdapter(
       child: Container(
         width: double.infinity,
+        margin: modern ? const EdgeInsets.fromLTRB(12, 12, 12, 4) : null,
+        decoration: modern
+            ? BoxDecoration(
+                color: context.colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(
+                  context.modernTheme!.panelRadius,
+                ),
+              )
+            : null,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,

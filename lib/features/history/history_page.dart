@@ -7,6 +7,7 @@ import 'package:venera_plus/components/flyout.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -261,10 +262,7 @@ class _HistoryPageState extends State<HistoryPage> {
         ? selectedComics.length.toString()
         : 'Reading Records'.tl;
     final showBack = !widget.isRoot && context.canPop();
-    final titleStyle = Theme.of(context).textTheme.titleLarge!;
-    final titleHeight =
-        MediaQuery.textScalerOf(context).scale(titleStyle.fontSize!) *
-        (titleStyle.height ?? 1.3);
+    final toolbarHeight = selectionBarHeight(context);
 
     SliverAppbar buildHeader(int slots, {bool belowTitle = false}) {
       final actions = <Widget>[];
@@ -425,9 +423,7 @@ class _HistoryPageState extends State<HistoryPage> {
         );
       }
       return SliverAppbar(
-        toolbarHeight: modern && titleHeight > 52
-            ? titleHeight.ceilToDouble()
-            : 52,
+        toolbarHeight: toolbarHeight,
         actionsBelowTitle: belowTitle,
         leading: multiSelectMode
             ? Tooltip(
@@ -451,16 +447,16 @@ class _HistoryPageState extends State<HistoryPage> {
                 ),
               )
             : const SizedBox.shrink(),
-        title: Text(title),
-        actions: modern
-            ? [
-                for (final action in actions)
-                  SizedBox.square(
-                    dimension: kMinInteractiveDimension,
-                    child: action,
-                  ),
-              ]
-            : actions,
+        title: selectionBarTitle(
+          context,
+          Text(title),
+          selecting: multiSelectMode,
+        ),
+        actions: selectionBarActions(
+          context,
+          actions,
+          selecting: multiSelectMode,
+        ),
       );
     }
 

@@ -1,6 +1,8 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/side_bar.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -30,7 +32,8 @@ class _FavoritesPageState extends State<FavoritesPage> {
 
   bool isNetwork = false;
 
-  FolderList? folderList;
+  // 只保存常驻侧栏。临时选择器订阅自己的列表更新，关闭时随路由释放。
+  FolderList? _sidebar;
 
   void _saveFolderSelection() {
     appdata.implicitData['favoriteFolder'] = {
@@ -66,7 +69,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
           ? null
           : LocalFavoritesManager().getFolderId(selectedFolder);
     });
-    folderList?.update();
+    _sidebar?.update();
     _saveFolderSelection();
   }
 
@@ -151,7 +154,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
       showFolders: showFolderSelector,
       onFolderSelected: setFolder,
       updateFolderList: () {
-        folderList?.updateFolders();
+        _sidebar?.updateFolders();
       },
       isActive: widget.isActive,
     );
@@ -175,13 +178,17 @@ class _FavoritesPageState extends State<FavoritesPage> {
   @override
   Widget build(BuildContext context) {
     final narrow = context.width <= favoritesTwoPanelChangeWidth;
+    final modern = context.modernTheme != null;
     return Stack(
       children: [
         AnimatedPositioned(
           left: narrow ? -_kLeftBarWidth : 0,
           top: 0,
           bottom: 0,
-          duration: const Duration(milliseconds: 200),
+          duration: modern
+              ? AnimationPolicy.durationOf(context, ModernTheme.switchPage)
+              : const Duration(milliseconds: 200),
+          curve: modern ? ModernTheme.ease : Curves.linear,
           child: ExcludeFocus(
             excluding: narrow,
             child: FavoritesFolderSidebar(
@@ -189,7 +196,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
               isNetworkSelected: isNetwork,
               onFolderSelected: setFolder,
               onFolderListReady: (list) {
-                folderList = list;
+                _sidebar = list;
               },
             ).fixWidth(_kLeftBarWidth),
           ),
@@ -206,6 +213,28 @@ class _FavoritesPageState extends State<FavoritesPage> {
   }
 
   void showFolderSelector() {
+    Widget selector(BuildContext panel, [ScrollController? scroll]) =>
+        FavoritesFolderSidebar(
+          withAppbar: true,
+          controller: scroll,
+          selectedFolder: folder,
+          isNetworkSelected: isNetwork,
+          onFolderSelected: (network, name) {
+            if (mounted) setFolder(network, name);
+          },
+          onSelected: () {
+            if (ModalRoute.of(panel)?.isCurrent == true) panel.pop();
+          },
+        );
+
+    if (context.modernTheme != null) {
+      showAdaptivePanel<void>(
+        context,
+        useRootNavigator: true,
+        builder: selector,
+      );
+      return;
+    }
     Navigator.of(App.rootContext).push(
       PageRouteBuilder(
         barrierDismissible: true,
@@ -218,18 +247,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
             child: Material(
               child: SizedBox(
                 width: min(300, context.width - 16),
-                child: FavoritesFolderSidebar(
-                  withAppbar: true,
-                  selectedFolder: folder,
-                  isNetworkSelected: isNetwork,
-                  onFolderSelected: setFolder,
-                  onFolderListReady: (list) {
-                    folderList = list;
-                  },
-                  onSelected: () {
-                    context.pop();
-                  },
-                ),
+                child: selector(context),
               ),
             ),
           );

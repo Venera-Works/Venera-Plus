@@ -457,8 +457,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           debugShowCheckedModeBanner: false,
           themeAnimationDuration:
               appdata.settings.getDeviceReaderSetting('eInkRefreshEnabled') ==
-                  true
+                      true ||
+                  MediaQuery.maybeDisableAnimationsOf(context) == true
               ? Duration.zero
+              : appdata.settings['interfaceStyle'] == 'modern'
+              ? ModernTheme.selection
               : kThemeAnimationDuration,
           theme: getTheme(primary, secondary, tertiary, Brightness.light),
           navigatorKey: App.rootNavigatorKey,

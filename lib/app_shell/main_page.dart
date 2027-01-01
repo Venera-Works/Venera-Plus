@@ -8,12 +8,14 @@ import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/search/search.dart';
 import 'package:venera_plus/features/settings/settings.dart';
 import 'package:venera_plus/features/sync/sync.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/navigation_settings.dart';
 import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/routing/app_links.dart';
 
+import '../components/appbar.dart';
 import '../components/navigation_bar.dart';
 import '../foundation/app.dart';
 import '../foundation/context.dart';
@@ -156,6 +158,10 @@ class _MainPageState extends State<MainPage> {
   @override
   Widget build(BuildContext context) {
     final visiblePages = _visiblePageIds;
+    final historyVisible =
+        showHistoryNavigationEntry ||
+        (visiblePages.contains(1) &&
+            isNavigationEntryVisible(NavigationEntry.libraryHistory));
     final settingsHeader =
         index == 3 &&
         context.modernTheme != null &&
@@ -167,13 +173,21 @@ class _MainPageState extends State<MainPage> {
         Tooltip(
           message: "Search".tl,
           child: IconButton(
-            icon: const Icon(Icons.search),
+            icon:
+                context.modernTheme != null &&
+                    !AnimationPolicy.reduceMotionOf(context)
+                ? const Hero(
+                    tag: SliverSearchBar.navigationHeroTag,
+                    transitionOnUserGestures: true,
+                    child: Icon(Icons.search),
+                  )
+                : const Icon(Icons.search),
             onPressed: () {
               to(() => const SearchPage(), preventDuplicate: true);
             },
           ),
         ),
-      if (index == 0) const ReadingFavoritesMenuButton(),
+      if (index == 0) ReadingFavoritesMenuButton(allowHistory: historyVisible),
     ];
     return NaviPane(
       key: _naviPaneKey,
@@ -231,12 +245,7 @@ class _MainPageState extends State<MainPage> {
           settingsActions: settingsHeader ? paneActions : null,
           visiblePageIds: visiblePages,
           libraryKey: _libraryKey,
-          onOpenHistory:
-              showHistoryNavigationEntry ||
-                  (visiblePages.contains(1) &&
-                      isNavigationEntryVisible(NavigationEntry.libraryHistory))
-              ? _openLibraryHistory
-              : null,
+          onOpenHistory: historyVisible ? _openLibraryHistory : null,
           initialLibrarySection: _initialLibrarySection,
           initialDiscoverySection: _initialDiscoverySection,
         );
@@ -269,12 +278,42 @@ class _MainShellPages extends StatefulWidget {
   State<_MainShellPages> createState() => _MainShellPagesState();
 }
 
-class _MainShellPagesState extends State<_MainShellPages> {
+class _MainShellPagesState extends State<_MainShellPages>
+    with SingleTickerProviderStateMixin {
   late final Set<int> _visitedIndices;
+  late final AnimationController _transition;
+  late final _enter = _transition.drive(CurveTween(curve: ModernTheme.ease));
+  late final _exit = _transition.drive(
+    Tween(begin: 1.0, end: 0.0).chain(CurveTween(curve: Curves.easeIn)),
+  );
+  int? _previous;
+
+  bool get _animate =>
+      context.modernTheme != null && !AnimationPolicy.reduceMotionOf(context);
+
+  void _finishTransition(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _previous != null) {
+      setState(() => _previous = null);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_animate && _previous != null) {
+      _previous = null;
+      _transition.value = 1;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _transition = AnimationController(
+      vsync: this,
+      value: 1,
+      duration: ModernTheme.switchPage,
+    )..addStatusListener(_finishTransition);
     _visitedIndices = {widget.currentIndex};
   }
 
@@ -282,6 +321,21 @@ class _MainShellPagesState extends State<_MainShellPages> {
   void didUpdateWidget(covariant _MainShellPages oldWidget) {
     super.didUpdateWidget(oldWidget);
     _visitedIndices.add(widget.currentIndex);
+    if (oldWidget.currentIndex == widget.currentIndex) return;
+    // 只让上一页继续绘制，焦点、手势和 Hero 立即交给新页面。
+    if (_animate && widget.visiblePageIds.contains(oldWidget.currentIndex)) {
+      _previous = oldWidget.currentIndex;
+      _transition.forward(from: 0);
+    } else {
+      _previous = null;
+      _transition.value = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _transition.dispose();
+    super.dispose();
   }
 
   Widget _buildPage(int pageIndex) {
@@ -324,15 +378,38 @@ class _MainShellPagesState extends State<_MainShellPages> {
     return Stack(
       children: [
         for (final i in widget.visiblePageIds)
-          if (_visitedIndices.contains(i))
-            Positioned.fill(
-              key: ValueKey('main_dest_$i'),
-              child: KeepAliveView(
-                isActive: widget.currentIndex == i,
-                child: _buildPage(i),
-              ),
-            ),
+          if (_visitedIndices.contains(i) && i != widget.currentIndex)
+            _destination(i),
+        _destination(widget.currentIndex),
       ],
+    );
+  }
+
+  Widget _destination(int index) {
+    final active = widget.currentIndex == index;
+    final entering = active && _previous != null;
+    final leaving = index == _previous;
+    return Positioned.fill(
+      key: ValueKey('main_dest_$index'),
+      child: FadeTransition(
+        opacity: entering
+            ? _enter
+            : leaving
+            ? _exit
+            : kAlwaysCompleteAnimation,
+        child: SlideTransition(
+          position: entering
+              ? _enter.drive(
+                  Tween(begin: const Offset(0, 0.015), end: Offset.zero),
+                )
+              : const AlwaysStoppedAnimation(Offset.zero),
+          child: KeepAliveView(
+            isActive: active,
+            isVisible: active || leaving,
+            child: _buildPage(index),
+          ),
+        ),
+      ),
     );
   }
 }

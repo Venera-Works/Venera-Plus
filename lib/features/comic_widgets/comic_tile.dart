@@ -380,7 +380,9 @@ class ComicTile extends StatelessWidget {
       'gallery' => _buildGalleryMode(context, state),
       _ => _buildBriefMode(context, state),
     };
-    if (context.modernTheme != null) return child;
+    if (context.modernTheme != null) {
+      return ModernPress(liftOnHover: true, child: child);
+    }
 
     final isFavorite = state.isFavorite && !hideFavoriteBadge;
     final historyPage = galleryProgress != null
@@ -1484,11 +1486,17 @@ class SimpleComicTile extends StatelessWidget {
       child = Hero(tag: "cover$heroID", child: child);
     }
 
-    child = AnimatedTapRegion(
-      borderRadius: modern?.coverRadius ?? 8,
-      onTap: onTap ?? () => _openComicEntry(context, comic, heroID),
-      child: child,
-    );
+    final open = onTap ?? () => _openComicEntry(context, comic, heroID);
+    child = modern == null
+        ? AnimatedTapRegion(borderRadius: 8, onTap: open, child: child)
+        : ModernPress(
+            liftOnHover: true,
+            child: ClickInkWell(
+              onTap: open,
+              borderRadius: BorderRadius.circular(modern.coverRadius),
+              child: child,
+            ),
+          );
 
     if (appdata.settings['directOpenComic'] == true && onTap == null) {
       final menu = ComicTile(comic: comic, heroID: heroID);

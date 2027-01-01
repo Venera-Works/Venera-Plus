@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
 
 import 'effects.dart';
@@ -15,6 +16,49 @@ void showMenuX(
   bool centerHorizontally = false,
 }) {
   if (entries.isEmpty) return;
+  // 长按封面用底部操作列表，鼠标右键和带锚点的菜单仍在点击处展开。
+  if (centerHorizontally &&
+      context.modernTheme != null &&
+      context.width <= changePoint) {
+    showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      scrollControlDisabledMaxHeightRatio: 0.8,
+      sheetAnimationStyle: AnimationPolicy.reduceMotionOf(context)
+          ? AnimationStyle.noAnimation
+          : const AnimationStyle(
+              duration: ModernTheme.selection,
+              reverseDuration: ModernTheme.feedback,
+            ),
+      builder: (panel) => SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          children: [
+            for (final entry in entries)
+              ListTile(
+                textColor: AnimationPolicy.disabledOf(panel)
+                    ? null
+                    : entry.color,
+                iconColor: AnimationPolicy.disabledOf(panel)
+                    ? null
+                    : entry.color ?? panel.colorScheme.primary,
+                leading: entry.icon == null ? null : Icon(entry.icon, size: 21),
+                title: Text(entry.text),
+                onTap: () {
+                  Navigator.pop(panel);
+                  entry.onClick();
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+    return;
+  }
   final navigator = Navigator.of(context, rootNavigator: true);
   final overlay = navigator.overlay!.context.findRenderObject() as RenderBox;
   navigator.push(
@@ -132,7 +176,7 @@ class _MenuRoute<T> extends PopupRoute<T> {
           ),
           width: menuWidth,
           child: ScaleTransition(
-            scale: AnimationPolicy.disabledOf(context)
+            scale: AnimationPolicy.reduceMotionOf(context)
                 ? const AlwaysStoppedAnimation(1.0)
                 : animation.drive(
                     Tween(
@@ -267,7 +311,10 @@ class _MenuRoute<T> extends PopupRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (animationPolicy?.animationsDisabled() == true) return child;
+    if (animationPolicy?.animationsDisabled() == true ||
+        MediaQuery.disableAnimationsOf(context)) {
+      return child;
+    }
     return FadeTransition(
       opacity: animation.drive(CurveTween(curve: Curves.ease)),
       child: child,

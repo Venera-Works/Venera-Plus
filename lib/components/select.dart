@@ -363,11 +363,10 @@ class OptionChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final modern = context.modernTheme;
     final colors = context.colorScheme;
-    final radius = BorderRadius.circular(modern?.controlRadius ?? 8);
+    final radius = BorderRadius.circular(modern == null ? 8 : 22);
     final selectedColor = modern == null
         ? colors.secondaryContainer
         : colors.primaryContainer;
-    final borderColor = modern == null ? colors.outline : colors.outlineVariant;
     Widget label = Text(
       text,
       style: modern != null && isSelected
@@ -387,15 +386,17 @@ class OptionChip extends StatelessWidget {
         ),
       );
     }
-    return AnimatedContainer(
+    final chip = AnimatedContainer(
       duration: AnimationPolicy.durationOf(context, fastAnimationDuration),
       decoration: BoxDecoration(
         color: isSelected
             ? selectedColor
             : modern == null
             ? colors.surface
-            : colors.surfaceContainerLow,
-        border: Border.all(color: isSelected ? selectedColor : borderColor),
+            : colors.surfaceContainer,
+        border: modern == null || AnimationPolicy.disabledOf(context)
+            ? Border.all(color: isSelected ? selectedColor : colors.outline)
+            : null,
         borderRadius: radius,
       ),
       child: Material(
@@ -403,5 +404,6 @@ class OptionChip extends StatelessWidget {
         child: ClickInkWell(borderRadius: radius, onTap: onTap, child: label),
       ),
     );
+    return modern == null ? chip : ModernPress(child: chip);
   }
 }

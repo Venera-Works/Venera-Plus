@@ -6,6 +6,7 @@ import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
 import 'consts.dart';
+import 'gesture.dart';
 import 'menu.dart';
 
 const actionButtonStyle = ButtonStyle(
@@ -250,7 +251,7 @@ class _ButtonState extends State<Button> {
           ? BorderSide(color: widget.color ?? colors.outlineVariant)
           : BorderSide.none,
     );
-    return Semantics(
+    final button = Semantics(
       button: true,
       enabled: !isLoading,
       child: Material(
@@ -269,11 +270,9 @@ class _ButtonState extends State<Button> {
           onTap: isLoading ? null : _handleTap,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 76, minHeight: 36),
-            child: AnimatedSize(
-              duration: AnimationPolicy.durationOf(
-                context,
-                fastAnimationDuration,
-              ),
+            child: AnimationPolicy.animatedSize(
+              context,
+              duration: fastAnimationDuration,
               child: SizedBox(
                 width: widget.width,
                 height: widget.height,
@@ -298,6 +297,9 @@ class _ButtonState extends State<Button> {
         ),
       ),
     );
+    return context.modernTheme == null || isLoading
+        ? button
+        : ModernPress(child: button);
   }
 }
 
@@ -355,9 +357,12 @@ class _IconButton extends StatelessWidget {
       ),
     );
     final message = tooltip;
+    final content = context.modernTheme == null || isLoading
+        ? button
+        : ModernPress(child: button);
     return message != null && message.isNotEmpty
-        ? Tooltip(message: message, child: button)
-        : button;
+        ? Tooltip(message: message, child: content)
+        : content;
   }
 }
 

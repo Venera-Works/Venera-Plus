@@ -8,8 +8,9 @@ import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 class PopUpWidget<T> extends PopupRoute<T> {
-  PopUpWidget(this.widget, {this.animationPolicy});
+  PopUpWidget(this.widget, {this.animationPolicy, this.reduceMotion = false});
   final AnimationPolicy? animationPolicy;
+  final bool reduceMotion;
 
   @override
   void install() {
@@ -83,7 +84,8 @@ class PopUpWidget<T> extends PopupRoute<T> {
                     ],
             )
           : null,
-      foregroundDecoration: showPopUp
+      foregroundDecoration:
+          showPopUp && (modern == null || AnimationPolicy.disabledOf(context))
           ? BoxDecoration(
               borderRadius: borderRadius,
               border: Border.all(color: colors.outlineVariant),
@@ -140,7 +142,7 @@ class PopUpWidget<T> extends PopupRoute<T> {
 
   @override
   Duration get transitionDuration =>
-      animationPolicy?.animationsDisabled() == true
+      reduceMotion || animationPolicy?.animationsDisabled() == true
       ? Duration.zero
       : const Duration(milliseconds: 350);
 
@@ -157,7 +159,28 @@ class PopUpWidget<T> extends PopupRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (animationPolicy?.animationsDisabled() == true) return child;
+    if (reduceMotion ||
+        MediaQuery.disableAnimationsOf(context) ||
+        animationPolicy?.animationsDisabled() == true) {
+      return child;
+    }
+    if (context.modernTheme != null) {
+      final progress = animation.drive(CurveTween(curve: ModernTheme.ease));
+      return FadeTransition(
+        opacity: progress,
+        child: context.width > 500
+            ? ScaleTransition(
+                scale: progress.drive(Tween(begin: 0.955, end: 1.0)),
+                child: child,
+              )
+            : SlideTransition(
+                position: progress.drive(
+                  Tween(begin: const Offset(0, 0.08), end: Offset.zero),
+                ),
+                child: child,
+              ),
+      );
+    }
     return FadeTransition(
       opacity: animation.drive(
         Tween(begin: 0.0, end: 1.0).chain(CurveTween(curve: Curves.ease)),
@@ -183,6 +206,9 @@ Future<T> showPopUpWidget<T>(BuildContext context, Widget widget) async {
     PopUpWidget(
       InheritedTheme.captureAll(context, widget),
       animationPolicy: AnimationPolicy.maybeOf(context),
+      reduceMotion:
+          MediaQuery.maybeDisableAnimationsOf(context) == true &&
+          !AnimationPolicy.disabledOf(context),
     ),
   );
 }

@@ -33,6 +33,10 @@ By default, the main navigation shows **Home**, **Library**, **Explore**, and **
 
 Choose **Classic** or **Modern** under **Settings → Appearance → Interface style**. New installations and upgrades default to **Classic**. The choice takes effect immediately on this device only. Theme mode, theme color, card layout, and reading preferences stay the same. You can switch back to **Classic** at any time.
 
+With **Modern** enabled, tap the navigation icons in the Appearance preview to try the current colors and transitions. On phones, drag the handle at the top of the folder, search filter, reader settings, or chapter panel to adjust its height. On wide screens these panels open from the side. When space allows, comic details keep the cover and reading controls on the left while the right pane scrolls independently. System reduced motion and E-Ink display settings limit interface animations.
+
+If Home has a linked folder and Reading Records is accessible, open the top-right menu on Home and choose **Show continue reading**. This device-only option is off by default. The card shows the most recently read comic among the last 20 records that belongs to the linked folder, has reading progress, and passes your keyword filters. If none qualify, the card stays hidden. Tap the card to resume reading.
+
 The global **Tap comics to read directly** switch under **Settings → Reader** is off by default. Turn it on to resume reading from a comic card, using a fully downloaded local copy when available. This overrides **Settings → Library → Favorite tap action** until you turn the switch off.
 
 On Android, enable **Scroll interface with volume keys** under **Settings → Reader** to scroll the current page. You can then enable **Hold Volume Up to go back**. Both options are off by default. In the reader, **Turn page by volume keys** works independently. When it is off, the keys adjust the system volume.

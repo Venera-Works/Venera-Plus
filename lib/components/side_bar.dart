@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
+import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
+import 'package:venera_plus/foundation/translations.dart';
 
 class SideBarRoute<T> extends PopupRoute<T> {
   SideBarRoute(
@@ -16,11 +18,13 @@ class SideBarRoute<T> extends PopupRoute<T> {
     this.addBottomPadding = true,
     this.addTopPadding = true,
     this.animationPolicy,
+    this.reduceMotion = false,
   });
 
   final Widget widget;
 
   final AnimationPolicy? animationPolicy;
+  final bool reduceMotion;
 
   final bool showBarrier;
 
@@ -169,7 +173,7 @@ class SideBarRoute<T> extends PopupRoute<T> {
             : colors.surface,
         shape: RoundedRectangleBorder(
           borderRadius: borderRadius,
-          side: showSideBar
+          side: showSideBar && (modern == null || eInk)
               ? BorderSide(color: colors.outlineVariant)
               : BorderSide.none,
         ),
@@ -201,7 +205,7 @@ class SideBarRoute<T> extends PopupRoute<T> {
 
   @override
   Duration get transitionDuration =>
-      animationPolicy?.animationsDisabled() == true
+      reduceMotion || animationPolicy?.animationsDisabled() == true
       ? Duration.zero
       : const Duration(milliseconds: 300);
 
@@ -218,14 +222,22 @@ class SideBarRoute<T> extends PopupRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (animationPolicy?.animationsDisabled() == true) return child;
+    if (reduceMotion ||
+        MediaQuery.disableAnimationsOf(context) ||
+        animationPolicy?.animationsDisabled() == true) {
+      return child;
+    }
     var offset = Tween<Offset>(
       begin: const Offset(1, 0),
       end: const Offset(0, 0),
     );
     return SlideTransition(
       position: offset.animate(
-        CurvedAnimation(parent: animation, curve: Curves.fastOutSlowIn),
+        CurveTween(
+          curve: context.modernTheme == null
+              ? Curves.fastOutSlowIn
+              : ModernTheme.settle,
+        ).animate(animation),
       ),
       child: child,
     );
@@ -245,6 +257,9 @@ Future<void> showSideBar(
     SideBarRoute(
       InheritedTheme.captureAll(context, widget),
       animationPolicy: AnimationPolicy.maybeOf(context),
+      reduceMotion:
+          MediaQuery.maybeDisableAnimationsOf(context) == true &&
+          !AnimationPolicy.disabledOf(context),
       showBarrier: showBarrier,
       useSurfaceTintColor: useSurfaceTintColor,
       dismissible: dismissible,
@@ -253,4 +268,193 @@ Future<void> showSideBar(
       addBottomPadding: true,
     ),
   );
+}
+
+/// 窄屏的单列表与面板共用滑动手势。拥有多个独立滚动位置的页面
+/// 由手柄控制面板高度，列表保留各自的定位和滚动控制器。
+Future<T?> showAdaptivePanel<T>(
+  BuildContext context, {
+  required Widget Function(BuildContext, ScrollController) builder,
+  double width = 460,
+  bool independentScroll = false,
+  bool useRootNavigator = false,
+}) {
+  final reduced = AnimationPolicy.reduceMotionOf(context);
+  if (context.width > changePoint) {
+    return Navigator.of(context, rootNavigator: useRootNavigator).push<T>(
+      SideBarRoute<T>(
+        InheritedTheme.captureAll(
+          context,
+          Builder(
+            builder: (panel) =>
+                builder(panel, PrimaryScrollController.of(panel)),
+          ),
+        ),
+        width: width,
+        animationPolicy: AnimationPolicy.maybeOf(context),
+        reduceMotion: reduced && !AnimationPolicy.disabledOf(context),
+      ),
+    );
+  }
+  return showModalBottomSheet<T>(
+    context: context,
+    useRootNavigator: useRootNavigator,
+    isScrollControlled: true,
+    useSafeArea: true,
+    enableDrag: false,
+    backgroundColor: Colors.transparent,
+    elevation: 0,
+    sheetAnimationStyle: reduced
+        ? AnimationStyle.noAnimation
+        : const AnimationStyle(
+            duration: ModernTheme.sheet,
+            reverseDuration: ModernTheme.switchPage,
+          ),
+    builder: (sheet) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheet).bottom),
+      child: MediaQuery.removeViewInsets(
+        context: sheet,
+        removeBottom: true,
+        child: _SnapPanel(
+          builder: builder,
+          independentScroll: independentScroll,
+        ),
+      ),
+    ),
+  );
+}
+
+class _SnapPanel extends StatefulWidget {
+  const _SnapPanel({required this.builder, required this.independentScroll});
+
+  final Widget Function(BuildContext, ScrollController) builder;
+  final bool independentScroll;
+
+  @override
+  State<_SnapPanel> createState() => _SnapPanelState();
+}
+
+class _SnapPanelState extends State<_SnapPanel> {
+  static const _half = 0.56;
+  static const _full = 0.92;
+  final _extent = DraggableScrollableController();
+
+  @override
+  void dispose() {
+    _extent.dispose();
+    super.dispose();
+  }
+
+  void _settle(double velocity) {
+    if (!_extent.isAttached) return;
+    final size = _extent.size;
+    if (size < 0.44 || (velocity > 800 && size <= _half)) {
+      Navigator.maybePop(context);
+      return;
+    }
+    final expand = velocity.abs() > 400
+        ? velocity < 0
+        : size > (_half + _full) / 2;
+    final target = expand ? _full : _half;
+    if (AnimationPolicy.reduceMotionOf(context)) {
+      _extent.jumpTo(target);
+    } else {
+      _extent.animateTo(
+        target,
+        duration: ModernTheme.switchPage,
+        curve: ModernTheme.ease,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colorScheme;
+    final reduced = AnimationPolicy.reduceMotionOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 横屏、键盘弹出或大字号时为固定标题和底部操作留出空间。
+        final short =
+            constraints.maxHeight < 560 ||
+            (constraints.maxHeight < 660 &&
+                MediaQuery.textScalerOf(context).scale(16) > 26);
+        return DraggableScrollableSheet(
+          controller: _extent,
+          expand: false,
+          minChildSize: short ? _full : 0.34,
+          initialChildSize: short ? _full : _half,
+          maxChildSize: _full,
+          shouldCloseOnMinExtent: !short,
+          snap: !short,
+          snapSizes: short ? null : const [_half],
+          snapAnimationDuration: reduced
+              ? const Duration(milliseconds: 1)
+              : ModernTheme.switchPage,
+          builder: (context, scroll) {
+            Widget handle = SizedBox(
+              height: 32,
+              width: double.infinity,
+              child: Center(
+                child: Container(
+                  width: 40,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: colors.onSurfaceVariant.withValues(alpha: 0.38),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
+            );
+            if (widget.independentScroll) {
+              handle = SingleChildScrollView(
+                controller: scroll,
+                physics: const NeverScrollableScrollPhysics(),
+                child: handle,
+              );
+            }
+            return Material(
+              color: colors.surfaceContainerLow,
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(context.modernTheme?.sheetRadius ?? 28),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  children: [
+                    if (!short)
+                      Semantics(
+                        button: true,
+                        label: '${"Expand".tl} / ${"Collapse".tl}',
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            if (_extent.isAttached) {
+                              _settle(_extent.size > _half ? 500 : -500);
+                            }
+                          },
+                          onVerticalDragUpdate: (details) {
+                            if (!_extent.isAttached) return;
+                            _extent.jumpTo(
+                              (_extent.size -
+                                      details.delta.dy / constraints.maxHeight)
+                                  .clamp(0.35, _full),
+                            );
+                          },
+                          onVerticalDragEnd: (details) =>
+                              _settle(details.primaryVelocity ?? 0),
+                          onVerticalDragCancel: () => _settle(0),
+                          child: handle,
+                        ),
+                      ),
+                    Expanded(child: widget.builder(context, scroll)),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
 }

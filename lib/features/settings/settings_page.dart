@@ -18,6 +18,7 @@ import 'package:venera_plus/features/settings/reader.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/settings/storage.dart';
 import 'package:venera_plus/features/settings/setting_search.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -226,7 +227,24 @@ class _SettingsPageState extends State<SettingsPage> {
                   alignment: Alignment.topCenter,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 960),
-                    child: buildRight(),
+                    // 每次只挂载当前分类的导航器，旧页面不会继续接收返回和搜索通知。
+                    child: TweenAnimationBuilder<double>(
+                      key: ValueKey(_detailNavKey),
+                      tween: Tween(begin: 0.0, end: 1.0),
+                      duration: AnimationPolicy.durationOf(
+                        context,
+                        ModernTheme.switchPage,
+                      ),
+                      curve: ModernTheme.ease,
+                      builder: (context, value, child) => Opacity(
+                        opacity: value,
+                        child: Transform.translate(
+                          offset: Offset(12 * (1 - value), 0),
+                          child: child,
+                        ),
+                      ),
+                      child: buildRight(),
+                    ),
                   ),
                 )
               : buildRight(),
@@ -415,22 +433,24 @@ class _SettingsPageState extends State<SettingsPage> {
 
       if (modern != null) {
         final sidebar = enableTwoViews;
+        final radius = BorderRadius.circular(modern.controlRadius);
         final tile = ListTile(
           key: ValueKey(item.destination),
           selected: selected,
           selectedColor: colors.onPrimaryContainer,
-          selectedTileColor: colors.primaryContainer,
+          selectedTileColor: Colors.transparent,
           iconColor: colors.onSurfaceVariant,
-          shape: sidebar
-              ? RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(modern.controlRadius),
-                )
-              : null,
+          shape: sidebar ? RoundedRectangleBorder(borderRadius: radius) : null,
           minTileHeight: sidebar ? 44 : 52,
           minLeadingWidth: 20,
           horizontalTitleGap: 12,
           contentPadding: EdgeInsets.symmetric(horizontal: sidebar ? 12 : 16),
-          leading: Icon(item.icon, size: 20),
+          leading: AnimatedScale(
+            scale: selected ? 1.1 : 1,
+            duration: AnimationPolicy.durationOf(context, ModernTheme.feedback),
+            curve: ModernTheme.ease,
+            child: Icon(item.icon, size: 20),
+          ),
           title: Text(
             item.title.tl,
             style: selected
@@ -440,15 +460,45 @@ class _SettingsPageState extends State<SettingsPage> {
           trailing: sidebar ? null : const Icon(Icons.arrow_right),
           onTap: () => _selectDestination(item.destination),
         );
-        return sidebar
-            ? Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 2,
+        if (!sidebar) return ModernPress(child: tile);
+        final duration = AnimationPolicy.durationOf(
+          context,
+          ModernTheme.selection,
+        );
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+          child: ModernPress(
+            child: AnimatedContainer(
+              duration: duration,
+              curve: ModernTheme.ease,
+              decoration: BoxDecoration(
+                color: selected
+                    ? colors.primaryContainer
+                    : colors.primaryContainer.withValues(alpha: 0),
+                borderRadius: radius,
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Stack(
+                  alignment: AlignmentDirectional.centerStart,
+                  children: [
+                    AnimatedContainer(
+                      duration: duration,
+                      curve: ModernTheme.settle,
+                      width: 3,
+                      height: selected ? 20 : 0,
+                      decoration: BoxDecoration(
+                        color: colors.primary,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    tile,
+                  ],
                 ),
-                child: tile,
-              )
-            : tile;
+              ),
+            ),
+          ),
+        );
       }
 
       Widget content = AnimatedContainer(
@@ -592,21 +642,22 @@ class _SettingsPageState extends State<SettingsPage> {
           ];
           final directMatch = terms.every(keywords.contains);
           final list = directMatch ? results : related;
-          list.add(
-            ListTile(
-              leading: Icon(item.icon, size: 20),
-              title: Text(
-                title,
-                style: directMatch
-                    ? TextStyle(
-                        color: colors.primary,
-                        fontWeight: FontWeight.w600,
-                      )
-                    : null,
-              ),
-              subtitle: Text(path.join(' › ')),
-              onTap: () => _selectDestination(destination, entry: entry),
+          final tile = ListTile(
+            leading: Icon(item.icon, size: 20),
+            title: Text(
+              title,
+              style: directMatch
+                  ? TextStyle(
+                      color: colors.primary,
+                      fontWeight: FontWeight.w600,
+                    )
+                  : null,
             ),
+            subtitle: Text(path.join(' › ')),
+            onTap: () => _selectDestination(destination, entry: entry),
+          );
+          list.add(
+            context.modernTheme == null ? tile : ModernPress(child: tile),
           );
         }
 

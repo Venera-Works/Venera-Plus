@@ -1041,6 +1041,7 @@ class Settings with ChangeNotifier {
     'historyGalleryColumns': 0, // 自动或固定 2～6 列
     'color': 'system', // red, pink, purple, green, orange, blue
     'interfaceStyle': 'classic',
+    'modernHomeResume': false,
     'navigationVisibility': <String, bool>{},
     'settingsNavigationPosition': 'normal',
     'showHistoryNavigationEntry': false,

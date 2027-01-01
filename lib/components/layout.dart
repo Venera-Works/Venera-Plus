@@ -2,7 +2,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/context.dart';
 
 class SliverGridViewWithFixedItemHeight extends StatelessWidget {
   const SliverGridViewWithFixedItemHeight({
@@ -215,8 +217,35 @@ class SliverAnimatedVisibility extends StatelessWidget {
   Widget build(BuildContext context) {
     var child = visible ? this.child : const SizedBox.shrink();
 
+    if (context.modernTheme != null) {
+      if (AnimationPolicy.reduceMotionOf(context)) {
+        return SliverToBoxAdapter(child: child);
+      }
+      return SliverToBoxAdapter(
+        child: AnimatedSwitcher(
+          duration: ModernTheme.switchPage,
+          reverseDuration: ModernTheme.feedback,
+          switchInCurve: ModernTheme.ease,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: _reveal,
+          // 收起时只保留绘制效果，避免旧控件仍能接收操作。
+          layoutBuilder: (active, previous) => Stack(
+            alignment: Alignment.topCenter,
+            children: [
+              for (final row in previous)
+                ExcludeFocus(
+                  child: IgnorePointer(child: ExcludeSemantics(child: row)),
+                ),
+              active ?? const SizedBox.shrink(),
+            ],
+          ),
+          child: visible ? this.child : null,
+        ),
+      );
+    }
     return SliverToBoxAdapter(
-      child: AnimatedSize(
+      child: AnimationPolicy.animatedSize(
+        context,
         duration: const Duration(milliseconds: 200),
         curve: Curves.easeInOut,
         alignment: Alignment.topCenter,
@@ -224,4 +253,11 @@ class SliverAnimatedVisibility extends StatelessWidget {
       ),
     );
   }
+
+  static Widget _reveal(Widget child, Animation<double> animation) =>
+      SizeTransition(
+        sizeFactor: animation,
+        axisAlignment: -1,
+        child: FadeTransition(opacity: animation, child: child),
+      );
 }

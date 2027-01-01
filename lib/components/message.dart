@@ -514,11 +514,9 @@ class ContentDialog extends StatelessWidget {
             : const SizedBox.shrink(),
         Flexible(
           child: SingleChildScrollView(
-            child: AnimatedSize(
-              duration: AnimationPolicy.durationOf(
-                context,
-                const Duration(milliseconds: 200),
-              ),
+            child: AnimationPolicy.animatedSize(
+              context,
+              duration: const Duration(milliseconds: 200),
               alignment: Alignment.topCenter,
               child: this.content,
             ),

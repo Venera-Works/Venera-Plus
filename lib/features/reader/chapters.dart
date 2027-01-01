@@ -121,36 +121,49 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
   @override
   Widget build(BuildContext context) {
     const tabLabelStyle = TextStyle(fontSize: 16, fontWeight: FontWeight.w500);
+    final modern = context.modernTheme != null;
     final canDownload =
         ComicSource.find(widget.reader.sourceKey)?.loadComicPages != null;
     return Scaffold(
+      backgroundColor: modern ? context.colorScheme.surfaceContainerLow : null,
       appBar: Appbar(
         style: AppbarStyle.shadow,
-        title: TabBar(
-          controller: _tabs,
-          dividerColor: Colors.transparent,
-          labelColor: context.colorScheme.primary,
-          unselectedLabelColor: context.colorScheme.onSurfaceVariant,
-          indicatorColor: context.colorScheme.primary,
-          indicatorWeight: 3,
-          labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-          labelStyle: tabLabelStyle,
-          unselectedLabelStyle: tabLabelStyle,
-          tabs: [
-            Tab(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text('Chapters'.tl),
+        title: modern
+            ? DefaultTextStyle(
+                style: Theme.of(context).textTheme.titleSmall!,
+                child: AppTabBar(
+                  controller: _tabs,
+                  tabs: [
+                    Tab(text: 'Chapters'.tl),
+                    Tab(text: 'Bookmarks'.tl),
+                  ],
+                ),
+              )
+            : TabBar(
+                controller: _tabs,
+                dividerColor: Colors.transparent,
+                labelColor: context.colorScheme.primary,
+                unselectedLabelColor: context.colorScheme.onSurfaceVariant,
+                indicatorColor: context.colorScheme.primary,
+                indicatorWeight: 3,
+                labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                labelStyle: tabLabelStyle,
+                unselectedLabelStyle: tabLabelStyle,
+                tabs: [
+                  Tab(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Chapters'.tl),
+                    ),
+                  ),
+                  Tab(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Bookmarks'.tl),
+                    ),
+                  ),
+                ],
               ),
-            ),
-            Tab(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text('Bookmarks'.tl),
-              ),
-            ),
-          ],
-        ),
         actions: [
           Visibility(
             visible: _activeTab == 0,
@@ -216,79 +229,93 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
             .find(widget.reader.cid, widget.reader.type)
             ?.downloadedChapters ??
         [];
-    return Column(
-      children: [
-        if (chapters?.isGrouped == true)
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              children: [
-                for (final group in chapters!.groups)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(group),
-                      selected: group == _selectedGroup,
-                      onSelected: (_) => setState(() => _selectedGroup = group),
-                    ),
-                  ),
-              ],
+    return LayoutBuilder(
+      builder: (context, constraints) => Column(
+        children: [
+          if (chapters?.isGrouped == true)
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: context.modernTheme == null
+                    ? double.infinity
+                    : constraints.maxHeight,
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                child: Row(
+                  children: [
+                    for (final group in chapters!.groups)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text(group),
+                          selected: group == _selectedGroup,
+                          onSelected: (_) =>
+                              setState(() => _selectedGroup = group),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
-          ),
-        Expanded(
-          child: SmoothCustomScrollView(
-            key: PageStorageKey('reader-chapters-$groupKey'),
-            controller: controller,
-            slivers: [
-              if (chapters == null)
-                SliverToBoxAdapter(
-                  child: _ChapterListTile(
-                    title: 'Full comic'.tl,
-                    isActive: true,
-                    isDownloaded:
-                        widget.reader.type == ComicType.local ||
-                        downloaded.isNotEmpty,
-                    onTap: () {
-                      widget.reader.toPage(
-                        1,
-                        source: ReadingNavigationSource.userSeek,
-                      );
-                      context.pop();
-                    },
-                  ),
-                )
-              else
-                SliverList(
-                  delegate: SliverChildBuilderDelegate((context, index) {
-                    final (rawIndex, entry) = entries[index];
-                    final chapter = groupStart + rawIndex + 1;
-                    return _ChapterListTile(
-                      title: entry.value,
-                      isActive: widget.reader.chapter == chapter,
-                      isDownloaded: downloaded.contains(entry.key),
+          Expanded(
+            child: SmoothCustomScrollView(
+              key: PageStorageKey('reader-chapters-$groupKey'),
+              controller: controller,
+              slivers: [
+                if (chapters == null)
+                  SliverToBoxAdapter(
+                    child: _ChapterListTile(
+                      title: 'Full comic'.tl,
+                      isActive: true,
+                      isDownloaded:
+                          widget.reader.type == ComicType.local ||
+                          downloaded.isNotEmpty,
                       onTap: () {
-                        widget.reader.toChapter(
-                          chapter,
+                        widget.reader.toPage(
+                          1,
                           source: ReadingNavigationSource.userSeek,
                         );
                         context.pop();
                       },
-                    );
-                  }, childCount: entries.length),
+                    ),
+                  )
+                else
+                  SliverList(
+                    delegate: SliverChildBuilderDelegate((context, index) {
+                      final (rawIndex, entry) = entries[index];
+                      final chapter = groupStart + rawIndex + 1;
+                      return _ChapterListTile(
+                        title: entry.value,
+                        isActive: widget.reader.chapter == chapter,
+                        isDownloaded: downloaded.contains(entry.key),
+                        onTap: () {
+                          widget.reader.toChapter(
+                            chapter,
+                            source: ReadingNavigationSource.userSeek,
+                          );
+                          context.pop();
+                        },
+                      );
+                    }, childCount: entries.length),
+                  ),
+                SliverPadding(
+                  padding: EdgeInsets.only(bottom: 96 + context.padding.bottom),
                 ),
-              SliverPadding(
-                padding: EdgeInsets.only(bottom: 96 + context.padding.bottom),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
   Widget _buildBookmarks() {
     if (_bookmarks.isEmpty) return Center(child: Text('No bookmarks'.tl));
+    final modern = context.modernTheme;
     return GridView.builder(
       key: const PageStorageKey('reader-bookmarks'),
       padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + context.padding.bottom),
@@ -301,9 +328,9 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
       itemCount: _bookmarks.length,
       itemBuilder: (context, index) {
         final bookmark = _bookmarks[index];
-        return Material(
+        final card = Material(
           color: context.colorScheme.surfaceContainer,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(modern?.coverRadius ?? 8),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: () {
@@ -350,6 +377,9 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
             ),
           ),
         );
+        return modern == null
+            ? card
+            : ModernPress(liftOnHover: true, child: card);
       },
     );
   }
@@ -373,6 +403,71 @@ class _ChapterListTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final modern = context.modernTheme;
+    final colors = context.colorScheme;
+    final labelStyle = modern == null
+        ? isActive
+              ? ts.withColor(colors.primary).bold.s16
+              : ts.s16
+        : Theme.of(context).textTheme.bodyLarge?.copyWith(
+            color: isActive ? colors.onPrimaryContainer : colors.onSurface,
+            fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
+          );
+    final row = Row(
+      children: [
+        if (modern != null && isActive) ...[
+          Icon(
+            Icons.menu_book_rounded,
+            size: 18,
+            color: colors.onPrimaryContainer,
+          ),
+          const SizedBox(width: 8),
+        ],
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: labelStyle,
+          ),
+        ),
+        if (isDownloaded)
+          Icon(
+            Icons.download_done_rounded,
+            size: modern == null ? null : 20,
+            color: colors.secondary,
+          ),
+      ],
+    );
+    if (modern != null) {
+      final radius = BorderRadius.circular(modern.controlRadius);
+      return Semantics(
+        selected: isActive,
+        child: ModernPress(
+          child: Material(
+            type: MaterialType.transparency,
+            child: ClickInkWell(
+              onTap: onTap,
+              borderRadius: radius,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Ink(
+                  height: 48,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: isActive
+                        ? colors.primaryContainer
+                        : Colors.transparent,
+                    borderRadius: radius,
+                  ),
+                  child: row,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return ClickInkWell(
       onTap: onTap,
       child: Container(
@@ -381,32 +476,12 @@ class _ChapterListTile extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border(
             left: BorderSide(
-              color: isActive
-                  ? context.colorScheme.primary
-                  : Colors.transparent,
+              color: isActive ? colors.primary : Colors.transparent,
               width: 4,
             ),
           ),
         ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: isActive
-                    ? ts.withColor(context.colorScheme.primary).bold.s16
-                    : ts.s16,
-              ),
-            ),
-            if (isDownloaded)
-              Icon(
-                Icons.download_done_rounded,
-                color: context.colorScheme.secondary,
-              ),
-          ],
-        ),
+        child: row,
       ),
     );
   }

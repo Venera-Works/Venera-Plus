@@ -52,6 +52,7 @@ const appdataDefaultDisabledSyncFields = <String>{
   'disableSyncFields',
   'deviceId',
   'interfaceStyle',
+  'modernHomeResume',
   'interfaceVolumeKeys',
   'volumeUpLongPressBack',
   'deviceSpecificSettings',

@@ -79,8 +79,30 @@ class AnimationPolicy extends InheritedTheme {
           ?.disabled ??
       false;
 
+  /// 系统减少动态效果只影响过渡，不启用墨水屏的灰阶和刷新策略。
+  static bool reduceMotionOf(BuildContext context) =>
+      disabledOf(context) ||
+      MediaQuery.maybeDisableAnimationsOf(context) == true;
+
   static Duration durationOf(BuildContext context, Duration duration) =>
-      disabledOf(context) ? Duration.zero : duration;
+      reduceMotionOf(context) ? Duration.zero : duration;
+
+  /// AnimatedSize 在布局期间启动动画。零时长会同步请求再次布局，
+  /// 因此减少动态效果时直接使用内容本身。
+  static Widget animatedSize(
+    BuildContext context, {
+    required Widget child,
+    required Duration duration,
+    AlignmentGeometry alignment = Alignment.center,
+    Curve curve = Curves.linear,
+  }) => reduceMotionOf(context)
+      ? child
+      : AnimatedSize(
+          duration: duration,
+          curve: curve,
+          alignment: alignment,
+          child: child,
+        );
 
   @override
   bool updateShouldNotify(AnimationPolicy oldWidget) =>

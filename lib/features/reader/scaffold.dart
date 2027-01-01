@@ -68,6 +68,10 @@ class ReaderScaffoldState extends State<ReaderScaffold>
 
   static const kBottomBarHeight = 105.0;
 
+  static const _panelMargin = 12.0;
+  static const _badgeSpace = 80.0;
+  static const _badgeHeight = 30.0;
+
   static const _chapterButtonSize = 56.0;
 
   bool get isOpen => _isOpen;
@@ -224,6 +228,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     _isOnChapterCommentsPage = context.reader.isOnChapterCommentsPage;
     final brightnessBarVisible = _isOpen && !_isOnChapterCommentsPage;
     final padding = MediaQuery.paddingOf(context);
+    final modern = context.modernTheme != null;
+    final compactMobilePanel =
+        modern &&
+        App.isMobile &&
+        context.width - padding.horizontal - 2 * _panelMargin <
+            (App.isAndroid ? 4 : 3) * kMinInteractiveDimension + _badgeSpace;
     return Stack(
       children: [
         Positioned.fill(
@@ -251,31 +261,16 @@ class ReaderScaffoldState extends State<ReaderScaffold>
               : 48 + padding.bottom,
           child: buildEpChangeButton(),
         ),
-        AnimatedPositioned(
-          duration: AnimationPolicy.durationOf(
-            context,
-            const Duration(milliseconds: 180),
-          ),
-          top: _isOpen ? 0 : -(kTopBarHeight + padding.top),
-          left: 0,
-          right: 0,
-          height: kTopBarHeight + padding.top,
-          child: _buildToolbar(_topBarFocus, buildTop),
-        ),
-        AnimatedPositioned(
-          duration: AnimationPolicy.durationOf(
-            context,
-            const Duration(milliseconds: 180),
-          ),
-          bottom: _isOpen ? 0 : -(kBottomBarHeight + padding.bottom),
-          left: 0,
-          right: 0,
-          child: _buildToolbar(_bottomBarFocus, buildBottom),
-        ),
+        _buildToolbar(top: true, padding: padding),
+        _buildToolbar(top: false, padding: padding),
         if (App.isMobile)
           Positioned(
             top: kTopBarHeight + padding.top + 12,
-            bottom: kBottomBarHeight + padding.bottom + 12,
+            bottom:
+                kBottomBarHeight +
+                padding.bottom +
+                12 +
+                (compactMobilePanel ? _badgeHeight : 0),
             // The 32px surface starts 4px from the safe edge inside its 48px touch area.
             left: padding.left - 4,
             child: ExcludeFocus(
@@ -319,15 +314,56 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     );
   }
 
-  Widget _buildToolbar(FocusNode node, Widget Function() buildBar) {
-    return Focus(
-      focusNode: node,
+  Widget _buildToolbar({required bool top, required EdgeInsets padding}) {
+    final buildBar = top ? buildTop : buildBottom;
+    final height = top
+        ? kTopBarHeight + padding.top
+        : kBottomBarHeight + padding.bottom;
+    final bar = Focus(
+      focusNode: top ? _topBarFocus : _bottomBarFocus,
       child: ExcludeFocus(
         excluding: !_isOpen,
         child: ListenableBuilder(
           listenable: _pageChanges,
           builder: (context, child) => child ?? buildBar(),
           child: _isOpen ? null : buildBar(),
+        ),
+      ),
+    );
+    if (context.modernTheme == null) {
+      final position = _isOpen ? 0.0 : -height;
+      return AnimatedPositioned(
+        duration: AnimationPolicy.durationOf(
+          context,
+          const Duration(milliseconds: 180),
+        ),
+        top: top ? position : null,
+        bottom: top ? null : position,
+        left: 0,
+        right: 0,
+        height: top ? height : null,
+        child: bar,
+      );
+    }
+    return Positioned(
+      top: top ? 0 : null,
+      bottom: top ? null : 0,
+      left: 0,
+      right: 0,
+      height: top ? height : null,
+      child: IgnorePointer(
+        ignoring: !_isOpen,
+        child: ExcludeSemantics(
+          excluding: !_isOpen,
+          child: AnimatedSlide(
+            offset: _isOpen ? Offset.zero : Offset(0, top ? -1.2 : 1.2),
+            duration: AnimationPolicy.durationOf(
+              context,
+              _isOpen ? ModernTheme.selection : ModernTheme.feedback,
+            ),
+            curve: _isOpen ? ModernTheme.settle : ModernTheme.ease,
+            child: bar,
+          ),
         ),
       ),
     );
@@ -382,74 +418,80 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         ],
       ),
     ];
-    return BlurEffect(
-      blur: modern ? 0 : 15,
-      child: Container(
-        padding: EdgeInsets.only(top: padding.top),
-        color: modern
-            ? context.colorScheme.surfaceContainerLow
-            : context.colorScheme.surface.withValues(alpha: 0.92),
-        child: Padding(
-          padding: EdgeInsets.only(left: padding.left, right: padding.right),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              if (constraints.maxWidth < 240) {
-                return Row(
-                  children: [
-                    const Expanded(child: BackButton()),
-                    for (final action in actions) Expanded(child: action),
-                  ],
-                );
-              }
+    final content = Container(
+      padding: EdgeInsets.only(top: padding.top),
+      color: modern
+          ? context.colorScheme.surfaceContainerLow
+          : context.colorScheme.surface.withValues(alpha: 0.92),
+      child: Padding(
+        padding: EdgeInsets.only(left: padding.left, right: padding.right),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth < 240) {
               return Row(
                 children: [
-                  const SizedBox(width: 8),
-                  const BackButton(),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: epName == null
-                        ? Text(
-                            context.reader.widget.name,
-                            style: modern ? ts.s18.bold : ts.s18,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(
-                                context.reader.widget.name,
-                                style: modern
-                                    ? ts.s16.copyWith(
-                                        fontWeight: FontWeight.w600,
-                                      )
-                                    : ts.s16,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                epName,
-                                style: modern
-                                    ? ts.s12.withColor(
-                                        context.colorScheme.onSurfaceVariant,
-                                      )
-                                    : ts.s12,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
-                  ),
-                  const SizedBox(width: 8),
-                  ...actions,
-                  const SizedBox(width: 8),
+                  const Expanded(child: BackButton()),
+                  for (final action in actions) Expanded(child: action),
                 ],
               );
-            },
-          ),
+            }
+            return Row(
+              children: [
+                const SizedBox(width: 8),
+                const BackButton(),
+                const SizedBox(width: 8),
+                Expanded(
+                  child:
+                      epName == null ||
+                          (modern &&
+                              MediaQuery.textScalerOf(context).scale(16) > 22)
+                      ? Text(
+                          context.reader.widget.name,
+                          style: modern ? ts.s18.bold : ts.s18,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              context.reader.widget.name,
+                              style: modern
+                                  ? ts.s16.copyWith(fontWeight: FontWeight.w600)
+                                  : ts.s16,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              epName,
+                              style: modern
+                                  ? ts.s12.withColor(
+                                      context.colorScheme.onSurfaceVariant,
+                                    )
+                                  : ts.s12,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                ),
+                const SizedBox(width: 8),
+                ...actions,
+                const SizedBox(width: 8),
+              ],
+            );
+          },
         ),
       ),
+    );
+    if (!modern) return BlurEffect(child: content);
+    return Material(
+      color: context.colorScheme.surfaceContainerLow,
+      elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
+      shadowColor: context.colorScheme.shadow.withValues(alpha: 0.25),
+      surfaceTintColor: Colors.transparent,
+      child: content,
     );
   }
 
@@ -791,43 +833,113 @@ class ReaderScaffoldState extends State<ReaderScaffold>
       ),
     ];
 
-    final child = SizedBox(
-      height: kBottomBarHeight,
-      child: Column(
-        children: [
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              const SizedBox(width: 8),
-              _buildChapterNavigationButton(
-                next: isReversed,
-                icon: Icons.first_page,
-              ),
-              Expanded(child: buildSlider()),
-              _buildChapterNavigationButton(
-                next: !isReversed,
-                icon: Icons.last_page,
-              ),
-              const SizedBox(width: 8),
-            ],
-          ),
-          Row(
-            children: [
-              for (final button in buttons)
-                Expanded(child: Center(child: button)),
-            ],
-          ),
-        ],
-      ),
+    final progress = Row(
+      children: [
+        const SizedBox(width: 8),
+        _buildChapterNavigationButton(next: isReversed, icon: Icons.first_page),
+        Expanded(child: buildSlider()),
+        _buildChapterNavigationButton(next: !isReversed, icon: Icons.last_page),
+        const SizedBox(width: 8),
+      ],
     );
+    final actions = Row(
+      children: [
+        for (final button in buttons) Expanded(child: Center(child: button)),
+      ],
+    );
+    if (modern) {
+      final colors = context.colorScheme;
+      final reader = context.reader;
+      final total = reader.hasMoreImages ? '…' : reader.maxPage;
+      final pageLabel = _isOnChapterCommentsPage
+          ? 'Chapter Comments'.tl
+          : '${reader.page} / $total';
+      final badge = DecoratedBox(
+        decoration: ShapeDecoration(
+          color: colors.primaryContainer,
+          shape: const StadiumBorder(),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              pageLabel,
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: colors.onPrimaryContainer,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ),
+      );
+      final panel = LayoutBuilder(
+        builder: (context, constraints) {
+          // 极窄窗口将页码单独成行，给每个操作保留完整的触控宽度。
+          final room =
+              constraints.maxWidth - buttons.length * kMinInteractiveDimension;
+          final compact = room < _badgeSpace;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (compact)
+                SizedBox(height: _badgeHeight, width: 94, child: badge),
+              progress,
+              if (compact)
+                actions
+              else
+                Row(
+                  children: [
+                    const SizedBox(width: 14),
+                    SizedBox(
+                      width: (room - 20).clamp(60.0, 94.0),
+                      height: _badgeHeight,
+                      child: badge,
+                    ),
+                    Expanded(child: actions),
+                    const SizedBox(width: 6),
+                  ],
+                ),
+            ],
+          );
+        },
+      );
+      return Padding(
+        padding: EdgeInsets.fromLTRB(
+          padding.left + _panelMargin,
+          0,
+          padding.right + _panelMargin,
+          padding.bottom + 10,
+        ),
+        child: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: Material(
+              color: colors.surfaceContainerLow,
+              surfaceTintColor: Colors.transparent,
+              elevation: AnimationPolicy.disabledOf(context) ? 0 : 5,
+              shadowColor: colors.shadow.withValues(alpha: 0.32),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(
+                  context.modernTheme!.panelRadius,
+                ),
+                side: BorderSide(color: colors.outlineVariant),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: panel,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return BlurEffect(
-      blur: modern ? 0 : 15,
       child: Container(
         decoration: BoxDecoration(
-          color: modern
-              ? context.colorScheme.surfaceContainerLow
-              : context.colorScheme.surface.withValues(alpha: 0.92),
+          color: context.colorScheme.surface.withValues(alpha: 0.92),
           border: isOpen
               ? Border(
                   top: BorderSide(
@@ -843,7 +955,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           padding.right,
           padding.bottom,
         ),
-        child: child,
+        child: SizedBox(
+          height: kBottomBarHeight,
+          child: Column(
+            children: [const SizedBox(height: 8), progress, actions],
+          ),
+        ),
       ),
     );
   }
@@ -935,10 +1052,31 @@ class ReaderScaffoldState extends State<ReaderScaffold>
 
   Widget buildPageInfoText() {
     var epName = context.reader.chapterTitle ?? "E${context.reader.chapter}";
+    final total = context.reader.hasMoreImages ? '…' : context.reader.maxPage;
+    if (context.modernTheme != null) {
+      return _buildStatusCapsule(
+        child: Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: '${context.reader.page} / $total',
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              if (context.reader.currentChapters != null)
+                TextSpan(text: '  ·  $epName'),
+            ],
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      );
+    }
     if (epName.length > 8) {
       epName = "${epName.substring(0, 8)}...";
     }
-    final total = context.reader.hasMoreImages ? '…' : context.reader.maxPage;
     var pageText = "${context.reader.page}/$total";
     var text = context.reader.currentChapters != null
         ? "$epName : $pageText"
@@ -976,37 +1114,40 @@ class ReaderScaffoldState extends State<ReaderScaffold>
       left: 16 + padding.left,
       right: 16 + padding.right,
       bottom: 12 + padding.bottom,
-      child: IgnorePointer(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            if (showPageInfo)
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: ListenableBuilder(
-                    listenable: _pageChanges,
-                    builder: (context, child) => buildPageInfoText(),
+      child: Offstage(
+        offstage: context.modernTheme != null && _isOpen,
+        child: IgnorePointer(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (showPageInfo)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: ListenableBuilder(
+                      listenable: _pageChanges,
+                      builder: (context, child) => buildPageInfoText(),
+                    ),
                   ),
                 ),
-              ),
-            if (showPageInfo && showClock) const SizedBox(width: 8),
-            if (showClock)
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: _buildStatusCapsule(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [_ClockWidget(), _BatteryWidget()],
+              if (showPageInfo && showClock) const SizedBox(width: 8),
+              if (showClock)
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: _buildStatusCapsule(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [_ClockWidget(), _BatteryWidget()],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1030,7 +1171,8 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   void openChapterDrawer() {
-    _openSideBar(ReaderChaptersView(context.reader), width: 400);
+    final reader = context.reader;
+    _openSideBar((_) => ReaderChaptersView(reader), independentScroll: true);
   }
 
   void saveCurrentImage() async {
@@ -1123,10 +1265,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   void openSetting() {
+    final reader = context.reader;
     _openSideBar(
-      ReaderSettings(
-        comicId: context.reader.cid,
-        comicSource: context.reader.type.sourceKey,
+      (controller) => ReaderSettings(
+        controller: controller,
+        comicId: reader.cid,
+        comicSource: reader.type.sourceKey,
         onChanged: (key) {
           final scopeChanged = key == 'comicSpecificSettings';
           if (key == "readerMode" || scopeChanged) {
@@ -1161,21 +1305,30 @@ class ReaderScaffoldState extends State<ReaderScaffold>
           context.reader.update();
         },
       ),
-      width: 400,
     );
   }
 
-  void _openSideBar(Widget widget, {double width = 400}) {
+  void _openSideBar(
+    Widget Function(ScrollController?) builder, {
+    bool independentScroll = false,
+  }) {
     context.reader.autoReading.pause('sidebar', true);
     gestureDetectorState?.ignoreNextTap();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      showSideBar(
-        context,
-        MouseDragScrollRegion(child: widget),
-        width: width,
-        dismissible: true,
-      ).whenComplete(() {
+      final panel = context.modernTheme == null
+          ? showSideBar(
+              context,
+              MouseDragScrollRegion(child: builder(null)),
+              width: 400,
+            )
+          : showAdaptivePanel<void>(
+              context,
+              independentScroll: independentScroll,
+              builder: (_, controller) =>
+                  MouseDragScrollRegion(child: builder(controller)),
+            );
+      panel.whenComplete(() {
         if (!mounted) return;
         context.reader.autoReading.pause('sidebar', false);
         gestureDetectorState?.clearIgnoreNextTap();
