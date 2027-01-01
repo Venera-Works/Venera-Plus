@@ -3543,17 +3543,26 @@ class _NativeMount {
           error == 'auth_service_error' ||
           error == 'operation_failed');
 
-  RemoteStorageException get failure => openListRpcError({
-    'code': !persisted
-        ? 'auth_persist_failed'
-        : error ??
-              (unconfirmed
-                  ? 'auth_refresh_uncertain'
-                  : invalid
-                  ? 'invalid_grant'
-                  : 'operation_failed'),
-    'message': 'Storage authorization was not updated',
-  }, structured: true);
+  RemoteStorageException get failure {
+    // 旧内核可能同时记录 115 服务错误和刷新未确认，此时不能重用原刷新令牌。
+    if (persisted &&
+        driver == '115 Open' &&
+        unconfirmed &&
+        error == 'auth_service_error') {
+      return _uncertain;
+    }
+    return openListRpcError({
+      'code': !persisted
+          ? 'auth_persist_failed'
+          : error ??
+                (unconfirmed
+                    ? 'auth_refresh_uncertain'
+                    : invalid
+                    ? 'invalid_grant'
+                    : 'operation_failed'),
+      'message': 'Storage authorization was not updated',
+    }, structured: true);
+  }
 }
 
 bool _needsAuthCheck(String? code) => const {

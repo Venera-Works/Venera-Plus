@@ -1409,6 +1409,72 @@ void main() {
     expect(rpc.calls.where((c) => c.$1 == 'saveAccount'), isEmpty);
   });
 
+  test('115 重启时区分旧内核未确认刷新和可重试的服务故障', () async {
+    const local = StorageAccount(
+      id: 'drive',
+      name: '115',
+      backend: StorageBackend.openlist,
+      driver: '115 Open',
+      authorization: {
+        'access_token': 'expired',
+        'refresh_token': 'single-use',
+        'auth_version': 'v1',
+      },
+    );
+    const unavailable = 'The storage authorization service is unavailable.';
+    final rpc = _MergeRpc()
+      ..protocol = true
+      ..driver = local.driver
+      ..revision = 1
+      ..values[local.id] = local.authorization
+      ..statuses[local.id] = 'mount failed'
+      ..refreshFields = {
+        'auth_state': 'unknown',
+        'refresh_error_code': 'auth_service_error',
+      };
+    appdata.settings[remoteStorageAccountsSetting] = [local.toJson()];
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    expect(storage.accounts.single.authUnconfirmed, isFalse);
+    expect(storage.accounts.single.statusMessage, unavailable);
+
+    rpc.unconfirmed = true;
+    rpc.exchange = 'attempt';
+    await storage.beforeExportSettings();
+    final observed = storage.accounts.single;
+    expect(observed.authUnconfirmed, isTrue);
+    storage.dispose();
+    // 模拟旧版把暂时不可用的提示和本机未确认记录一起保存。
+    appdata.settings[remoteStorageAccountsSetting] = [
+      observed.copyWith(statusMessage: unavailable).toJson(),
+    ];
+    storage = RemoteStorageAccounts();
+    storage.configureOpenList(rpc, dataDir: dataDir.path);
+    await storage.ensureInitialized();
+    final restored = storage.accounts.single;
+    expect(restored.authUnconfirmed, isTrue);
+    expect(restored.authExchangeId, 'attempt');
+    expect(restored.authorization, local.authorization);
+    expect(
+      restored.statusMessage,
+      'Storage authorization refresh could not be confirmed.',
+    );
+    final store = storage.storeFor(local.id);
+    addTearDown(() => storage.release(store));
+    await expectLater(
+      store.list('/'),
+      throwsA(
+        isA<RemoteStorageException>().having(
+          (e) => e.code,
+          'code',
+          'auth_refresh_uncertain',
+        ),
+      ),
+    );
+    expect(rpc.calls.map((call) => call.$1), isNot(contains('list')));
+    expect(rpc.calls.map((call) => call.$1), isNot(contains('saveAccount')));
+  });
+
   test('115 旧别名在途兑换只更换刷新令牌，排空后再迁移并拒绝旧 store', () async {
     const old = StorageAccount(
       id: 'z',

@@ -23,6 +23,7 @@
 
 ### 修复
 
+- **115 网盘**修复访问令牌过期后刷新失败、重启应用又要重新登录的问题。无法确认刷新结果时，账号页会提示授权状态待确认。
 - **Android 端 115 网盘**在设备唤醒后短暂等待网络恢复，减少 Wi-Fi 重连期间的请求失败。感谢 [@sanshanhyo](https://github.com/sanshanhyo) 的贡献（[#17](https://github.com/Venera-Works/Venera-Plus/pull/17)）。
 - **云端漫画库**个别配置损坏时，其他漫画库仍可正常显示和编辑，损坏的记录会原样保留。感谢 [@sanshanhyo](https://github.com/sanshanhyo) 的贡献（[#14](https://github.com/Venera-Works/Venera-Plus/pull/14)）。
 - **云端漫画库**部分子目录读取失败时保留其旧索引，其他目录仍可正常更新。首次扫描失败后不再反复重扫，已发现的作品仍可浏览。感谢 [@sanshanhyo](https://github.com/sanshanhyo) 的贡献（[#15](https://github.com/Venera-Works/Venera-Plus/pull/15)）。
