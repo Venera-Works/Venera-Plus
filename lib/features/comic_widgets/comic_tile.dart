@@ -357,19 +357,17 @@ class ComicTile extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = type == 'gallery' && constraints.maxWidth < 88;
+        final isGallery = type == 'gallery';
+        final compact = isGallery && constraints.maxWidth < 88;
+        final galleryPadding = isGallery ? _galleryPadding(compact) : null;
         final badgeSize = compact ? 18.0 : 24.0;
         final detailedProgress = state.historyDescription;
         return Stack(
           children: [
             Positioned.fill(child: child),
             Positioned(
-              left: type == 'detailed'
-                  ? 16
-                  : compact
-                  ? 4
-                  : 6,
-              top: compact ? 6 : 8,
+              left: galleryPadding?.left ?? (type == 'detailed' ? 16 : 6),
+              top: galleryPadding?.top ?? 8,
               child: Container(
                 height: detailedProgress == null ? badgeSize : null,
                 decoration: BoxDecoration(
@@ -630,6 +628,10 @@ class ComicTile extends StatelessWidget {
     );
   }
 
+  static EdgeInsets _galleryPadding(bool compact) => compact
+      ? const EdgeInsets.fromLTRB(4, 5, 4, 4)
+      : const EdgeInsets.fromLTRB(6, 8, 6, 6);
+
   Widget _buildGalleryMode(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -660,9 +662,7 @@ class ComicTile extends StatelessWidget {
           onLongPress: enableLongPressed ? () => _onLongPressed(context) : null,
           onSecondaryTapDown: (detail) => onSecondaryTap(detail, context),
           child: Padding(
-            padding: compact
-                ? const EdgeInsets.fromLTRB(4, 5, 4, 4)
-                : const EdgeInsets.fromLTRB(6, 8, 6, 6),
+            padding: _galleryPadding(compact),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [

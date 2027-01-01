@@ -30,6 +30,33 @@ class _Adapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _FailedCleanupFile extends Fake implements File {
+  _FailedCleanupFile(this.file, {required this.failExists});
+
+  final File file;
+  final bool failExists;
+  bool cleanupFailed = false;
+
+  @override
+  String get path => file.path;
+
+  @override
+  Future<int> length() => file.length();
+
+  @override
+  Future<bool> exists() async {
+    if (!failExists) return file.exists();
+    cleanupFailed = true;
+    throw FileSystemException('无法检查临时文件', path);
+  }
+
+  @override
+  Future<File> delete({bool recursive = false}) async {
+    cleanupFailed = true;
+    throw FileSystemException('无法删除临时文件', path);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory root;
@@ -601,6 +628,50 @@ void main() {
       expect(root.listSync(recursive: true).whereType<File>(), isEmpty);
     },
   );
+
+  for (final cancel in [false, true]) {
+    test('清理临时文件失败仍保留${cancel ? '取消下载' : '安装包校验失败'}异常', () async {
+      final token = CancelToken();
+      final updater = service(
+        _Adapter((_) async {
+          if (cancel) token.cancel('取消下载');
+          return body(bytes);
+        }),
+      );
+      final io = Zone.current;
+      _FailedCleanupFile? partial;
+      final download = IOOverrides.runZoned(
+        () => updater.downloadApk(
+          asset(size: bytes.length + 1),
+          cancelToken: token,
+          onProgress: (_, _) {},
+        ),
+        createFile: (path) {
+          final file = io.run(() => File(path));
+          // 只拦截更新服务持有的文件，Dio 仍向真实路径写入。
+          if (!path.endsWith('.part') || partial != null) return file;
+          return partial = _FailedCleanupFile(file, failExists: cancel);
+        },
+      );
+      await expectLater(
+        download,
+        cancel
+            ? throwsA(
+                isA<DioException>().having(
+                  (error) => error.type,
+                  'type',
+                  DioExceptionType.cancel,
+                ),
+              )
+            : throwsFormatException,
+      );
+      expect(partial?.cleanupFailed, isTrue);
+      expect(
+        root.listSync(recursive: true).where((e) => e.path.endsWith('.apk')),
+        isEmpty,
+      );
+    });
+  }
 
   test('uses native ABI, permission and installation methods', () async {
     final calls = <MethodCall>[];

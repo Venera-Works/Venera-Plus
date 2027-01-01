@@ -16,6 +16,49 @@ void main() {
     expect(normalizeFavoriteGalleryColumns(9), 6);
   });
 
+  testWidgets('紧凑和普通画廊中角标与封面左上角对齐', (tester) async {
+    const comic = Comic('Book', '', '1', null, null, '', 'test', null, null);
+    configureComicWidgets(
+      tileStateResolver: (_) => const ComicTileState(
+        isFavorite: true,
+        historyPage: 3,
+        hasNewUpdate: true,
+      ),
+    );
+    addTearDown(configureComicWidgets);
+    for (final width in [72.0, 88.0]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+                child: SizedBox(
+                  width: width,
+                  height: 160,
+                  child: const ComicTile(
+                    comic: comic,
+                    displayMode: ComicTileDisplayMode.gallery,
+                    heroID: 1,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final badges = find.ancestor(
+        of: find.byIcon(Icons.bookmark_rounded),
+        matching: find.byType(Row),
+      );
+      expect(
+        tester.getTopLeft(badges),
+        tester.getTopLeft(find.byType(Hero)),
+        reason: '卡片宽度为 $width',
+      );
+    }
+  });
+
   testWidgets('favorite display settings switch list and gallery layouts', (
     tester,
   ) async {
