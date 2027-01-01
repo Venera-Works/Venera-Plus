@@ -102,6 +102,10 @@ String? debugNormalizeComicSourceArchiveDownloadUrl(dynamic value) {
 
 class ComicSourceManager with ChangeNotifier, Init {
   final List<ComicSource> _sources = [];
+  final _syncChanges = ValueNotifier<int>(0);
+
+  /// 仅通知本地源文件的变更。运行时状态仍由管理器自身通知界面。
+  Listenable get syncChanges => _syncChanges;
 
   static ComicSourceManager? _instance;
 
@@ -354,12 +358,18 @@ class ComicSourceManager with ChangeNotifier, Init {
     final loaded = <ComicSource>[];
     final parsers = <ComicSourceParser>[];
     final directory = Directory('${App.dataPath}/comic_source');
+    var filesChanged = false;
     try {
       // Keep the old registry usable throughout asynchronous disk reads.
       // Its pending saves and complete session maps survive replacement.
       if (original == null) {
         for (final source in previous.values) {
+          final oldData = source.data;
           await source.loadData();
+          if (source.filePath.isNotEmpty &&
+              !_sameJsonValue(oldData, source.data)) {
+            filesChanged = true;
+          }
         }
       } else {
         for (final source in original) {
@@ -386,6 +396,7 @@ class ComicSourceManager with ChangeNotifier, Init {
         previousKeys: previousKeys,
         importing: original != null,
       );
+      if (candidates.length != previousKeys.length) filesChanged = true;
       var selectionChanged = false;
       for (final entry in candidates.entries) {
         final key = entry.key;
@@ -394,6 +405,11 @@ class ComicSourceManager with ChangeNotifier, Init {
         final file = selected.file;
         final script = selected.script;
         final old = previous[key];
+        if (old == null ||
+            old.filePath != file.absolute.path ||
+            old.scriptDigest != selected.digest) {
+          filesChanged = true;
+        }
         final parser = ComicSourceParser();
         parsers.add(parser);
         final source = await parser.parse(
@@ -487,6 +503,9 @@ class ComicSourceManager with ChangeNotifier, Init {
             old.commitImportedSession(source);
           }
         }
+      }
+      if (original == null && (filesChanged || selectionChanged)) {
+        _syncChanges.value++;
       }
       notifyListeners();
       unawaited(
@@ -807,6 +826,7 @@ class ComicSourceManager with ChangeNotifier, Init {
         originFilename: originFilename,
       );
       parser.commit();
+      _syncChanges.value++;
       notifyListeners();
       return source;
     } catch (error, stackTrace) {
@@ -1109,6 +1129,9 @@ class ComicSourceManager with ChangeNotifier, Init {
         originalSessionDigest: originalSessionDigest,
       );
       await journal.clear();
+      if (source.scriptDigest != newDigest || originalDigest != newDigest) {
+        _syncChanges.value++;
+      }
       notifyListeners();
     } catch (error, stackTrace) {
       _sources[index] = source;
@@ -1509,6 +1532,7 @@ class ComicSourceManager with ChangeNotifier, Init {
   Future<void> uninstallScript(ComicSource source) => _mutate(() async {
     await File(source.filePath).deleteIfExists();
     remove(source.key);
+    _syncChanges.value++;
     JsEngine().runCode(
       'delete ComicSource.sources[${jsonEncode(source.key)}];',
     );

@@ -51,6 +51,13 @@ class RemoteTransferProgress {
   final String? message;
 }
 
+/// Optional atomic operations. A backend must never fall back to overwriting
+/// an existing file or deleting an unrelated revision.
+abstract interface class ConditionalRemoteFileStore implements RemoteFileStore {
+  Future<void> uploadCreateOnly(String localPath, String remotePath);
+  Future<void> deleteIfMatch(String path, String strongETag);
+}
+
 abstract class RemoteFileStore {
   StorageAccount get account;
   Future<void> test();

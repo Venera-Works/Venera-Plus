@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show SliverConstraints;
 import 'package:flutter/services.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/button.dart';
@@ -39,6 +40,10 @@ import 'package:venera_plus/foundation/widget_utils.dart';
 /// fetched asynchronously.
 const _asyncDataFetchLimit = 500;
 
+typedef _ComicKey = (ComicType, String);
+
+_ComicKey _keyOf(FavoriteItem comic) => (comic.type, comic.id);
+
 class LocalFavoritesPage extends StatefulWidget {
   const LocalFavoritesPage({
     required this.folder,
@@ -72,10 +77,6 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
 
   Map<FavoriteItem, bool> selectedComics = {};
 
-  var selectedLocalFolders = <String>{};
-
-  late List<String> added = [];
-
   final _searchController = TextEditingController();
 
   String keyword = "";
@@ -84,6 +85,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
   bool searchMode = false;
 
   void _clearSearchState() {
+    _gridStart = null;
     searchMode = false;
     keyword = "";
     searchHasUpper = false;
@@ -109,12 +111,20 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
 
   bool get isAllFolder => widget.folder == localAllFolderLabel;
 
-  LocalFavoritesManager get manager => LocalFavoritesManager();
+  late final manager = LocalFavoritesManager();
 
   bool isLoading = false;
   String? loadError;
   String? _readFilterError;
   int _loadGeneration = 0;
+  int _folderGeneration = 0;
+  String? _folderId;
+  late int _folderManagerGeneration;
+  bool _comicsDirty = false;
+  int _readFilteredCount = 0;
+  bool _showReadNotice = false;
+  ({double extent, bool reading, bool keywords})? _gridStart;
+
   late String readFilterSelect;
   Map<String, HistoryPageProgress>? _readingProgressByKey;
   int _readFilterGeneration = 0;
@@ -125,6 +135,50 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
   var displayedComics = <FavoriteItem>[];
   List<KeywordRule> _blockedRules = [];
   String? _comicDisplayMode;
+
+  bool get _busy => isLoading || _isFilteringReadStatus;
+  String? get _error => loadError ?? _readFilterError;
+
+  bool get _canReadObservedFolder {
+    if (!mounted ||
+        !identical(manager, LocalFavoritesManager.cache) ||
+        !manager.isCurrentGeneration(manager.generation)) {
+      return false;
+    }
+    return isAllFolder ||
+        (_folderId != null && manager.getFolderId(widget.folder) == _folderId);
+  }
+
+  // A notification can precede publication of the new grid, especially
+  // while a dialog covers this route. Check the source at commit time.
+  bool _stillInFolder(FavoriteItem comic) => isAllFolder
+      ? manager.isExist(comic.id, comic.type)
+      : manager.comicExists(widget.folder, comic.id, comic.type);
+
+  // Folder generations change on navigation or replacement, never on a
+  // same-folder refresh. Resolve menu targets against the latest publication.
+  List<FavoriteItem> _resolveTargets(
+    int folderGeneration,
+    Set<_ComicKey> requested, {
+    bool selectedOnly = false,
+    bool checkMembership = false,
+  }) {
+    if (folderGeneration != _folderGeneration || !_canReadObservedFolder) {
+      return const [];
+    }
+    final visible = {
+      for (final comic in displayedComics)
+        if (requested.contains(_keyOf(comic)) &&
+            (!selectedOnly || selectedComics.containsKey(comic)))
+          _keyOf(comic),
+    };
+    return [
+      for (final comic in comics)
+        if (visible.contains(_keyOf(comic)) &&
+            (!checkMembership || _stillInFolder(comic)))
+          comic,
+    ];
+  }
 
   bool get _filtersHistory =>
       readFilterSelect == 'UnCompleted' || readFilterSelect == 'Completed';
@@ -154,29 +208,24 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     }
   }
 
+  void _publishReadFilter(List<FavoriteItem> candidates) {
+    _readFilteredComics = _filtersHistory && candidates.isNotEmpty
+        ? _filterByProgress(candidates, _readingProgressByKey!)
+        : candidates;
+    _readFilteredCount = candidates.length - _readFilteredComics.length;
+    _showReadNotice = _filtersHistory;
+    _updateDisplayedComics(comicKeywordFilter());
+  }
+
   void _refreshReadFilter() {
+    if (isLoading || _comicsDirty) return;
     _historyDirty = false;
     _readFilterError = null;
     final candidates = searchMode ? searchResults : comics;
-    if (!_filtersHistory) {
+    if (!_filtersHistory || comics.isEmpty || _readingProgressByKey != null) {
       _isFilteringReadStatus = false;
       _readFilterGeneration++;
-      _readFilteredComics = candidates;
-      _updateDisplayedComics(comicKeywordFilter());
-      return;
-    }
-    if (comics.isEmpty) {
-      _isFilteringReadStatus = false;
-      _readFilterGeneration++;
-      _readFilteredComics = const [];
-      _updateDisplayedComics(comicKeywordFilter());
-      return;
-    }
-    final cachedProgress = _readingProgressByKey;
-    if (cachedProgress != null) {
-      _isFilteringReadStatus = false;
-      _readFilteredComics = _filterByProgress(candidates, cachedProgress);
-      _updateDisplayedComics(comicKeywordFilter());
+      _publishReadFilter(candidates);
       return;
     }
     if (_isFilteringReadStatus) return;
@@ -190,8 +239,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     if (syncProgress != null) {
       _readingProgressByKey = syncProgress;
       _isFilteringReadStatus = false;
-      _readFilteredComics = _filterByProgress(candidates, syncProgress);
-      _updateDisplayedComics(comicKeywordFilter());
+      _publishReadFilter(candidates);
       return;
     }
     unawaited(_startAsyncReadFilter(targets));
@@ -204,56 +252,37 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     final loadGeneration = _loadGeneration;
     final targetFolder = widget.folder;
     final targetComics = comics;
+    final managerGen = manager.generation;
     _isFilteringReadStatus = true;
-    _readFilterError = null;
-    _readFilteredComics = const [];
-    displayedComics = const [];
-    _retainDisplayedSelection();
+    // Keep the last published grid, counts and selection together until ready.
+    Map<String, HistoryPageProgress>? progress;
     try {
-      final progress = await HistoryManager().findReadingProgressBatchAsync(
-        targets,
-      );
-      if (!mounted ||
-          requestId != _readFilterGeneration ||
-          loadGeneration != _loadGeneration ||
-          widget.folder != targetFolder ||
-          !identical(comics, targetComics) ||
-          !_filtersHistory) {
-        return;
-      }
-      setState(() {
-        _readingProgressByKey = progress;
-        _isFilteringReadStatus = false;
-        _readFilterError = null;
-        _historyDirty = false;
-        _readFilteredComics = _filterByProgress(
-          searchMode ? searchResults : comics,
-          progress,
-        );
-        _updateDisplayedComics(comicKeywordFilter());
-      });
+      progress = await HistoryManager().findReadingProgressBatchAsync(targets);
     } catch (error, stackTrace) {
       Log.error("LocalFavoritesPage._refreshReadFilter", error, stackTrace);
-      if (mounted &&
-          requestId == _readFilterGeneration &&
-          loadGeneration == _loadGeneration &&
-          widget.folder == targetFolder &&
-          identical(comics, targetComics) &&
-          _filtersHistory) {
-        setState(() {
-          _isFilteringReadStatus = false;
-          _readFilterError = "Failed to load reading status".tl;
-          _readFilteredComics = const [];
-          displayedComics = const [];
-          _retainDisplayedSelection();
-        });
-        context.showMessage(message: "Failed to load reading status".tl);
-      }
     }
+    if (!mounted ||
+        requestId != _readFilterGeneration ||
+        loadGeneration != _loadGeneration ||
+        widget.folder != targetFolder ||
+        !identical(comics, targetComics) ||
+        !_filtersHistory) {
+      return;
+    }
+    if (!manager.isCurrentGeneration(managerGen)) {
+      updateComics();
+      return;
+    }
+    setState(() {
+      _isFilteringReadStatus = false;
+      if (progress == null) {
+        _readFilterError = "Failed to load reading status".tl;
+        return;
+      }
+      _readingProgressByKey = progress;
+      _publishReadFilter(searchMode ? searchResults : comics);
+    });
   }
-
-  List<FavoriteItem> get selectedMembers =>
-      displayedComics.where(selectedComics.containsKey).toList();
 
   void _refreshComics() {
     searchResults = !searchMode || keyword.trim().isEmpty
@@ -276,7 +305,10 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
         if (selectedComics.containsKey(comic)) comic: true,
     };
     if (selectedComics.isEmpty) multiSelectMode = false;
-    if (!visible.contains(lastSelectedComic)) lastSelectedComic = null;
+    if (lastSelectedComic != null) {
+      final index = visible.indexOf(lastSelectedComic!);
+      lastSelectedComic = index < 0 ? null : visible[index];
+    }
   }
 
   void updateSearchResult() {
@@ -301,129 +333,109 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     super.didChangeDependencies();
     _route = ModalRoute.of(context);
     _tickerModeEnabled = TickerMode.valuesOf(context).enabled;
-    if (_isVisible) {
-      if (_historyDirty) _refreshReadFilter();
-      _refreshKeywordFilter();
+    _resumeVisibleRefresh();
+  }
+
+  void _resumeVisibleRefresh() {
+    if (!_isVisible) return;
+    if (_comicsDirty && !isLoading) {
+      unawaited(loadComics());
+    } else if (_historyDirty) {
+      _refreshReadFilter();
     }
+    _refreshKeywordFilter();
   }
 
   void updateComics() {
+    if (!mounted) return;
+    if (!isAllFolder && _folderManagerGeneration != manager.generation) {
+      _folderManagerGeneration = manager.generation;
+      if (manager.getFolderId(widget.folder) != _folderId) {
+        _enterFolder();
+        return;
+      }
+    }
+    if (isLoading || !_isVisible) {
+      _comicsDirty = true;
+      _invalidateReadingProgress();
+      return;
+    }
     unawaited(loadComics());
+  }
+
+  FutureOr<List<FavoriteItem>> _fetchComics(String folder) {
+    if (folder == localAllFolderLabel) {
+      return manager.totalComics < _asyncDataFetchLimit
+          ? manager.getAllComics()
+          : manager.getAllComicsAsync();
+    }
+    if (!manager.existsFolder(folder)) return [];
+    return manager.folderComics(folder) < _asyncDataFetchLimit
+        ? manager.getFolderComics(folder)
+        : manager.getFolderComicsAsync(folder);
   }
 
   Future<void> loadComics() async {
     if (!mounted) return;
     final generation = ++_loadGeneration;
+    final targetFolder = widget.folder;
     final managerGen = manager.generation;
+    _comicsDirty = false;
     _invalidateReadingProgress();
+    loadError = null;
+    List<FavoriteItem>? result;
+    try {
+      final snapshot = _fetchComics(targetFolder);
+      if (snapshot is Future<List<FavoriteItem>>) {
+        setState(() => isLoading = true);
+        result = await snapshot;
+        if (mounted &&
+            generation == _loadGeneration &&
+            targetFolder != localAllFolderLabel &&
+            manager.isCurrentGeneration(managerGen) &&
+            !manager.existsFolder(targetFolder)) {
+          result = [];
+        }
+      } else {
+        result = snapshot;
+      }
+    } catch (error, stackTrace) {
+      result = null;
+      Log.error("LocalFavoritesPage.loadComics", error, stackTrace);
+    }
 
-    if (isAllFolder) {
-      final totalComics = manager.totalComics;
-      if (totalComics < _asyncDataFetchLimit) {
-        comics = manager.getAllComics();
-        isLoading = false;
-        loadError = null;
-        _refreshComics();
-        if (mounted) setState(() {});
+    if (!mounted ||
+        generation != _loadGeneration ||
+        widget.folder != targetFolder) {
+      return;
+    }
+    isLoading = false;
+    // A burst invalidates both successes and errors. Only the owning request
+    // can consume the dirty flag, even after a fast A -> B -> A transition.
+    if (_comicsDirty || !manager.isCurrentGeneration(managerGen)) {
+      _comicsDirty = true;
+      if (_isVisible && manager.isCurrentGeneration(manager.generation)) {
+        updateComics();
+      } else {
+        setState(() {});
+      }
+      return;
+    }
+    setState(() {
+      if (result == null) {
+        loadError = "Failed to load comics".tl;
         return;
       }
+      comics = result;
+      _refreshComics();
+    });
+  }
 
-      setState(() {
-        isLoading = true;
-        loadError = null;
-      });
-
-      final future = manager.getAllComicsAsync();
-      try {
-        final value = await future;
-        if (mounted &&
-            _loadGeneration == generation &&
-            manager.isCurrentGeneration(managerGen) &&
-            isAllFolder) {
-          setState(() {
-            isLoading = false;
-            comics = value;
-            loadError = null;
-            _invalidateReadingProgress();
-            _refreshComics();
-          });
-        }
-      } catch (error, stackTrace) {
-        Log.error("LocalFavoritesPage.loadComics", error, stackTrace);
-        if (mounted &&
-            _loadGeneration == generation &&
-            manager.isCurrentGeneration(managerGen) &&
-            isAllFolder) {
-          setState(() {
-            isLoading = false;
-            comics = [];
-            loadError = "Failed to load comics".tl;
-            _invalidateReadingProgress();
-            _refreshComics();
-          });
-          context.showMessage(message: "Failed to load comics".tl);
-        }
-      }
+  void _retry() {
+    if (loadError != null) {
+      unawaited(loadComics());
     } else {
-      if (!manager.existsFolder(widget.folder)) {
-        comics = [];
-        isLoading = false;
-        loadError = null;
-        _refreshComics();
-        if (mounted) setState(() {});
-        return;
-      }
-
-      final folderComics = manager.folderComics(widget.folder);
-      if (folderComics < _asyncDataFetchLimit) {
-        comics = manager.getFolderComics(widget.folder);
-        isLoading = false;
-        loadError = null;
-        _refreshComics();
-        if (mounted) setState(() {});
-        return;
-      }
-
-      setState(() {
-        isLoading = true;
-        loadError = null;
-      });
-
-      final targetFolder = widget.folder;
-      final future = manager.getFolderComicsAsync(targetFolder);
-      try {
-        final value = await future;
-        if (mounted &&
-            _loadGeneration == generation &&
-            manager.isCurrentGeneration(managerGen) &&
-            !isAllFolder &&
-            widget.folder == targetFolder &&
-            manager.existsFolder(targetFolder)) {
-          setState(() {
-            isLoading = false;
-            comics = value;
-            loadError = null;
-            _invalidateReadingProgress();
-            _refreshComics();
-          });
-        }
-      } catch (error, stackTrace) {
-        Log.error("LocalFavoritesPage.loadComics", error, stackTrace);
-        if (mounted &&
-            _loadGeneration == generation &&
-            manager.isCurrentGeneration(managerGen) &&
-            !isAllFolder &&
-            widget.folder == targetFolder) {
-          setState(() {
-            isLoading = false;
-            comics = [];
-            loadError = "Failed to load comics".tl;
-            _invalidateReadingProgress();
-            _refreshComics();
-          });
-          context.showMessage(message: "Failed to load comics".tl);
-        }
-      }
+      setState(_refreshReadFilter);
     }
   }
 
@@ -505,48 +517,50 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     readFilterSelect =
         appdata.implicitData["local_favorites_read_filter"] ??
         readFilterList[0];
-    if (!isAllFolder) {
-      var (a, b) = LocalFavoritesManager().findLinked(widget.folder);
-      networkSource = a;
-      networkFolder = b;
-    } else {
-      networkSource = null;
-      networkFolder = null;
-    }
-    comics = [];
-    loadComics();
-    LocalFavoritesManager().addListener(updateComics);
+    _enterFolder();
+    manager.addListener(updateComics);
     appdata.settings.addListener(_onSettingsChanged);
     HistoryManager().addListener(_onHistoryChanged);
     super.initState();
+  }
+
+  void _enterFolder() {
+    _folderGeneration++;
+    _folderManagerGeneration = manager.generation;
+    _folderId = isAllFolder ? null : manager.getFolderId(widget.folder);
+    comics = [];
+    searchResults = [];
+    _readFilteredComics = [];
+    displayedComics = [];
+    _readFilteredCount = 0;
+    _showReadNotice = false;
+    selectedComics = {};
+    multiSelectMode = false;
+    lastSelectedComic = null;
+    _clearSearchState();
+    _historyDirty = false;
+    final linked = isAllFolder
+        ? (null, null)
+        : manager.findLinked(widget.folder);
+    networkSource = linked.$1;
+    networkFolder = linked.$2;
+    unawaited(loadComics());
   }
 
   @override
   void didUpdateWidget(covariant LocalFavoritesPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.folder != widget.folder) {
-      selectedComics.clear();
-      multiSelectMode = false;
-      lastSelectedComic = null;
-      _clearSearchState();
-      _invalidateReadingProgress();
-      _historyDirty = false;
-      final linked = isAllFolder
-          ? (null, null)
-          : manager.findLinked(widget.folder);
-      networkSource = linked.$1;
-      networkFolder = linked.$2;
-      loadComics();
-    } else if (_isVisible) {
-      if (_historyDirty) _refreshReadFilter();
-      _refreshKeywordFilter();
+      _enterFolder();
+    } else {
+      _resumeVisibleRefresh();
     }
   }
 
   @override
   void dispose() {
     _readFilterGeneration++;
-    LocalFavoritesManager().removeListener(updateComics);
+    manager.removeListener(updateComics);
     appdata.settings.removeListener(_onSettingsChanged);
     HistoryManager().removeListener(_onHistoryChanged);
     _searchController.dispose();
@@ -557,7 +571,8 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
   Future<void> _onRefresh() async {
     UpdateProgress? lastProgress;
     String? lastError;
-    final targetFolder = isAllFolder ? localAllFolderLabel : widget.folder;
+    final targetFolder = widget.folder;
+    final folderGeneration = _folderGeneration;
     try {
       if (!isAllFolder && !LocalFavoritesManager().existsFolder(targetFolder)) {
         if (mounted) {
@@ -571,8 +586,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
           lastError = progress.errorMessage;
         }
       }
-      final currentFolder = isAllFolder ? localAllFolderLabel : widget.folder;
-      if (mounted && currentFolder == targetFolder) {
+      if (mounted && _folderGeneration == folderGeneration) {
         if (lastProgress != null) {
           final summary = buildRefreshSummary(
             total: lastProgress.total,
@@ -589,14 +603,14 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
       }
     } catch (e, s) {
       Log.error("LocalFavoritesPage._onRefresh", e, s);
-      if (mounted) {
+      if (mounted && _folderGeneration == folderGeneration) {
         final errorText = e is StateError ? e.message : e.toString();
         context.showMessage(
           message: "Failed to check for updates: @e".tlParams({'e': errorText}),
         );
       }
     } finally {
-      if (mounted) {
+      if (mounted && _folderGeneration == folderGeneration) {
         await loadComics();
       }
     }
@@ -636,6 +650,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
       final visible = displayedComics;
       final start = visible.indexWhere((entry) => entry == lastSelectedComic);
       final end = visible.indexOf(group);
+      if (end < 0) return;
       if (!multiSelectMode || start < 0) {
         selectedComics[group] = true;
       } else {
@@ -656,7 +671,11 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     });
   }
 
-  Future<void> _downloadComics(List<FavoriteItem> groups) async {
+  Future<void> _downloadComics(
+    List<FavoriteItem> groups, {
+    bool selectedOnly = false,
+  }) async {
+    final folderGeneration = _folderGeneration;
     final manager = LocalManager();
     bool canDownload(FavoriteItem comic) =>
         !manager.isDownloading(comic.id, comic.type) &&
@@ -667,6 +686,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
         if (comic.type.comicSource case final source? when canDownload(comic))
           (comic, source),
     ];
+    final requested = {for (final (comic, _) in targets) _keyOf(comic)};
     final cloudCount = targets
         .where((target) => isCloudDownloadSource(target.$2))
         .length;
@@ -695,13 +715,20 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
           ),
         ),
       );
-      if (selectedFormat == null || !mounted) return;
+      if (selectedFormat == null) return;
       asImages = selectedFormat;
     }
 
+    final current = _resolveTargets(
+      folderGeneration,
+      requested,
+      selectedOnly: selectedOnly,
+      checkMembership: true,
+    );
     int count = 0;
-    for (final (comic, source) in targets) {
-      if (!canDownload(comic)) continue;
+    for (final comic in current) {
+      final source = comic.type.comicSource;
+      if (source == null || !canDownload(comic)) continue;
       manager.addTask(
         createComicDownloadTask(
           source: source,
@@ -719,10 +746,6 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     }
   }
 
-  void downloadSelected() {
-    unawaited(_downloadComics(selectedMembers));
-  }
-
   void _openComic(FavoriteItem group, {required bool read, int? heroID}) {
     unawaited(
       openComic(
@@ -734,15 +757,79 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     );
   }
 
-  var scrollController = ScrollController();
+  final scrollController = ScrollController();
+
+  // SliverGridComics anchors row changes during build. Measure the independent
+  // change above the grid during layout, then add it to the corrected offset.
+  Widget _measureGridStart(
+    BuildContext context,
+    SliverConstraints constraints,
+  ) {
+    final previous = _gridStart;
+    final current = (
+      extent: constraints.precedingScrollExtent,
+      reading: _showReadNotice,
+      keywords: _readFilteredComics.length > displayedComics.length,
+    );
+    _gridStart = current;
+    if (previous != null &&
+        previous.extent != current.extent &&
+        (previous.reading != current.reading ||
+            previous.keywords != current.keywords)) {
+      final position = Scrollable.of(context).position;
+      if (position.pixels > position.minScrollExtent) {
+        final delta = current.extent - previous.extent;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!context.mounted ||
+              _gridStart != current ||
+              !position.hasContentDimensions) {
+            return;
+          }
+          position.jumpTo(
+            (position.pixels + delta).clamp(
+              position.minScrollExtent,
+              position.maxScrollExtent,
+            ),
+          );
+        });
+      }
+    }
+    return const SliverToBoxAdapter();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final matchingComics = searchMode ? searchResults : comics;
-    final readFilteredCount =
-        matchingComics.length - _readFilteredComics.length;
+    final folderGeneration = _folderGeneration;
+    final snapshot = displayedComics;
+    final error = _error;
+    // Menus may outlive the grid that opened them.
+    final sourceFolder = widget.folder;
+    final wasSearching = searchMode;
+    bool sameFolder() =>
+        folderGeneration == _folderGeneration &&
+        _canReadObservedFolder &&
+        widget.folder == sourceFolder;
+    FavoriteItem? currentTile(_ComicKey key) {
+      if (!sameFolder() || wasSearching != searchMode) return null;
+      return displayedComics.where((comic) => _keyOf(comic) == key).firstOrNull;
+    }
+
+    // A popup route retains these callbacks while the page below it rebuilds.
+    final selection = selectedComics.keys.map(_keyOf).toSet();
+    VoidCallback whenSelected(void Function(List<FavoriteItem>) action) => () {
+      if (!multiSelectMode || wasSearching != searchMode) return;
+      final current = _resolveTargets(
+        folderGeneration,
+        selection,
+        selectedOnly: true,
+      );
+      if (current.isNotEmpty) action(current);
+    };
     final blockedCount = _readFilteredComics.length - displayedComics.length;
-    final folders = isAllFolder ? const <FavoriteFolder>[] : manager.folders;
+    final canRead = _canReadObservedFolder;
+    final folders = isAllFolder || !canRead
+        ? const <FavoriteFolder>[]
+        : manager.folders;
     final currentFolder = folders
         .where((folder) => folder.name == widget.folder)
         .firstOrNull;
@@ -823,6 +910,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                             child: Text("Update".tl),
                             onPressed: () {
                               context.pop();
+                              if (!sameFolder()) return;
                               importNetworkFolder(
                                 networkSource!,
                                 selectUpdatePageNumKey
@@ -865,6 +953,10 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                         return _LocalFavoritesFilterDialog(
                           initReadFilterSelect: readFilterSelect,
                           updateConfig: (readFilter) {
+                            if (!mounted ||
+                                folderGeneration != _folderGeneration) {
+                              return;
+                            }
                             setState(() {
                               readFilterSelect = readFilter;
                               _refreshReadFilter();
@@ -896,6 +988,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                       icon: Icons.edit_outlined,
                       text: "Rename".tl,
                       onClick: () {
+                        if (!sameFolder()) return;
                         showInputDialog(
                           context: App.rootContext,
                           title: "Rename".tl,
@@ -904,7 +997,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                           selectInitialValue: true,
                           onConfirm: (value) {
                             final originalName = currentFolder.name;
-                            if (!mounted ||
+                            if (!sameFolder() ||
                                 manager.getFolderNameById(currentFolder.id) !=
                                     originalName) {
                               return 'This favorite folder has changed. Reopen it and try again.'
@@ -931,10 +1024,11 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                         icon: Icons.create_new_folder_outlined,
                         text: 'New subfolder'.tl,
                         onClick: () async {
+                          if (!sameFolder()) return;
                           final folder = await newFolder(
                             parentFolderId: currentFolder.id,
                           );
-                          if (mounted && folder != null) {
+                          if (sameFolder() && folder != null) {
                             widget.onFolderSelected(false, folder);
                           }
                         },
@@ -949,14 +1043,19 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                       MenuEntry(
                         icon: Icons.drive_file_move_outlined,
                         text: 'Move folder'.tl,
-                        onClick: () => moveFavoriteFolder(currentFolder),
+                        onClick: () {
+                          if (sameFolder()) moveFavoriteFolder(currentFolder);
+                        },
                       ),
                     if (hasSubfolders)
                       MenuEntry(
                         icon: Icons.sort,
                         text: 'Sort subfolders'.tl,
-                        onClick: () =>
-                            sortFolders(parentFolderId: currentFolder.id),
+                        onClick: () {
+                          if (sameFolder()) {
+                            sortFolders(parentFolderId: currentFolder.id);
+                          }
+                        },
                       ),
                     MenuEntry(
                       icon: manager.readingFolder == widget.folder
@@ -968,6 +1067,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                                   : "Show on Home Page")
                               .tl,
                       onClick: () {
+                        if (!sameFolder()) return;
                         unawaited(
                           manager.setReadingFolder(
                             manager.readingFolder == widget.folder
@@ -981,13 +1081,15 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                       icon: Icons.reorder,
                       text: "Reorder".tl,
                       onClick: () {
-                        context.to(() => ReorderComicsPage(widget.folder));
+                        if (!sameFolder()) return;
+                        context.to(() => ReorderComicsPage(sourceFolder));
                       },
                     ),
                     MenuEntry(
                       icon: Icons.upload_file,
                       text: "Export".tl,
                       onClick: () {
+                        if (!sameFolder()) return;
                         var json = LocalFavoritesManager().folderToJson(
                           widget.folder,
                         );
@@ -1001,6 +1103,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                       icon: Icons.update,
                       text: "Update Comics Info".tl,
                       onClick: () {
+                        if (!sameFolder()) return;
                         updateComicsInfo(widget.folder).then((_) {
                           if (mounted) updateComics();
                         });
@@ -1011,6 +1114,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                       text: "Delete Folder".tl,
                       color: context.colorScheme.error,
                       onClick: () {
+                        if (!sameFolder()) return;
                         if (hasSubfolders) {
                           context.showMessage(
                             message: 'Move or delete subfolders first'.tl,
@@ -1025,6 +1129,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                           }),
                           btnColor: context.colorScheme.error,
                           onConfirm: () {
+                            if (!sameFolder()) return;
                             final folders = manager.folders;
                             final folder = folders
                                 .where(
@@ -1067,86 +1172,105 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
               "Selected @c comics".tlParams({"c": selectedComics.length}),
             ),
             actions: [
-              MenuButton(
-                entries: [
-                  if (!isAllFolder)
+              if (canRead)
+                MenuButton(
+                  entries: [
+                    if (!isAllFolder)
+                      MenuEntry(
+                        icon: Icons.drive_file_move,
+                        text: "Move to folder".tl,
+                        onClick: whenSelected(
+                          (items) => favoriteOption('move', items),
+                        ),
+                      ),
+                    if (!isAllFolder)
+                      MenuEntry(
+                        icon: Icons.copy,
+                        text: "Copy to folder".tl,
+                        onClick: whenSelected(
+                          (items) => favoriteOption('add', items),
+                        ),
+                      ),
                     MenuEntry(
-                      icon: Icons.drive_file_move,
-                      text: "Move to folder".tl,
-                      onClick: () => favoriteOption('move'),
+                      icon: Icons.select_all,
+                      text: "Select All".tl,
+                      onClick: whenSelected((_) => selectAll()),
                     ),
-                  if (!isAllFolder)
                     MenuEntry(
-                      icon: Icons.copy,
-                      text: "Copy to folder".tl,
-                      onClick: () => favoriteOption('add'),
+                      icon: Icons.deselect,
+                      text: "Deselect".tl,
+                      onClick: whenSelected((_) => _cancel()),
                     ),
-                  MenuEntry(
-                    icon: Icons.select_all,
-                    text: "Select All".tl,
-                    onClick: selectAll,
-                  ),
-                  MenuEntry(
-                    icon: Icons.deselect,
-                    text: "Deselect".tl,
-                    onClick: _cancel,
-                  ),
-                  MenuEntry(
-                    icon: Icons.flip,
-                    text: "Invert Selection".tl,
-                    onClick: invertSelection,
-                  ),
-                  if (!isAllFolder)
                     MenuEntry(
-                      icon: Icons.delete_outline,
-                      text: "Delete Comic".tl,
-                      color: context.colorScheme.error,
-                      onClick: () {
-                        showConfirmDialog(
-                          context: context,
-                          title: "Delete".tl,
-                          content: "Delete @c comics?".tlParams({
-                            "c": selectedComics.length,
-                          }),
-                          btnColor: context.colorScheme.error,
-                          onConfirm: () {
-                            _deleteComicWithId();
-                          },
-                        );
-                      },
+                      icon: Icons.flip,
+                      text: "Invert Selection".tl,
+                      onClick: whenSelected((_) => invertSelection()),
                     ),
-                  MenuEntry(
-                    icon: Icons.download,
-                    text: "Download".tl,
-                    onClick: downloadSelected,
-                  ),
-                  if (selectedComics.length == 1)
+                    if (!isAllFolder)
+                      MenuEntry(
+                        icon: Icons.delete_outline,
+                        text: "Delete Comic".tl,
+                        color: context.colorScheme.error,
+                        onClick: whenSelected((items) {
+                          final requested = items.map(_keyOf).toSet();
+                          showConfirmDialog(
+                            context: context,
+                            title: "Delete".tl,
+                            content: "Delete @c comics?".tlParams({
+                              "c": requested.length,
+                            }),
+                            btnColor: context.colorScheme.error,
+                            onConfirm: () {
+                              final targets = _resolveTargets(
+                                folderGeneration,
+                                requested,
+                                selectedOnly: true,
+                                checkMembership: true,
+                              );
+                              if (targets.isEmpty) return;
+                              manager.batchDeleteComics(sourceFolder, targets);
+                              _cancel();
+                            },
+                          );
+                        }),
+                      ),
                     MenuEntry(
-                      icon: Icons.copy,
-                      text: "Copy Title".tl,
-                      onClick: () {
-                        Clipboard.setData(
-                          ClipboardData(text: selectedComics.keys.first.title),
-                        );
-                        context.showMessage(message: "Copied".tl);
-                      },
+                      icon: Icons.download,
+                      text: "Download".tl,
+                      onClick: whenSelected(
+                        (items) => unawaited(
+                          _downloadComics(items, selectedOnly: true),
+                        ),
+                      ),
                     ),
-                  if (selectedComics.length == 1)
-                    MenuEntry(
-                      icon: Icons.chrome_reader_mode_outlined,
-                      text: "Read".tl,
-                      onClick: () =>
-                          _openComic(selectedMembers.single, read: true),
-                    ),
-                  if (selectedComics.length == 1)
-                    MenuEntry(
-                      icon: Icons.arrow_forward_ios,
-                      text: "Jump to Detail".tl,
-                      onClick: () =>
-                          _openComic(selectedMembers.single, read: false),
-                    ),
-                ],
-              ),
+                    if (selection.length == 1) ...[
+                      MenuEntry(
+                        icon: Icons.copy,
+                        text: "Copy Title".tl,
+                        onClick: whenSelected((items) {
+                          Clipboard.setData(
+                            ClipboardData(text: items.single.title),
+                          );
+                          context.showMessage(message: "Copied".tl);
+                        }),
+                      ),
+                      MenuEntry(
+                        icon: Icons.chrome_reader_mode_outlined,
+                        text: "Read".tl,
+                        onClick: whenSelected(
+                          (items) => _openComic(items.single, read: true),
+                        ),
+                      ),
+                      MenuEntry(
+                        icon: Icons.arrow_forward_ios,
+                        text: "Jump to Detail".tl,
+                        onClick: whenSelected(
+                          (items) => _openComic(items.single, read: false),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
             ],
           )
         else if (searchMode)
@@ -1183,14 +1307,14 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                 ),
             ],
           ),
-        if (isLoading || _isFilteringReadStatus)
+        if (_busy && snapshot.isEmpty)
           SliverToBoxAdapter(
             child: SizedBox(
               height: 200,
               child: const Center(child: CircularProgressIndicator()),
             ),
           )
-        else if (loadError != null || _readFilterError != null)
+        else if (error != null && snapshot.isEmpty)
           SliverToBoxAdapter(
             child: SizedBox(
               height: 200,
@@ -1205,25 +1329,21 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      loadError ?? _readFilterError!,
+                      error,
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.error,
                       ),
                     ),
                     const SizedBox(height: 8),
-                    Button.filled(
-                      onPressed: loadError != null
-                          ? loadComics
-                          : () => setState(_refreshReadFilter),
-                      child: Text("Retry".tl),
-                    ),
+                    Button.filled(onPressed: _retry, child: Text("Retry".tl)),
                   ],
                 ),
               ),
             ),
           )
         else ...[
-          if (readFilteredCount > 0)
+          // Reserve the same line even when a batch hides zero comics.
+          if (_showReadNotice)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.symmetric(
@@ -1232,8 +1352,10 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                 ),
                 child: Text(
                   'Hidden by reading-status filter: @a comics'.tlParams({
-                    'a': readFilteredCount,
+                    'a': _readFilteredCount,
                   }),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ),
@@ -1244,65 +1366,91 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                 comics: () => _readFilteredComics,
               ),
             ),
-          SliverGridComics(
-            comics: displayedComics,
-            selections: selectedComics,
-            useFavoriteDisplaySettings: true,
-            hideFavoriteBadge: true,
-            menuBuilder: (c) {
-              final group = c as FavoriteItem;
-              final readOnTap =
-                  group.type != ComicType.local &&
-                  appdata.settings['onClickFavorite'] != 'viewDetail';
-              return [
-                if (!isAllFolder)
+          if (canRead) SliverLayoutBuilder(builder: _measureGridStart),
+          if (canRead)
+            SliverGridComics(
+              key: ValueKey((folderGeneration, wasSearching)),
+              preserveScrollPosition: true,
+              comics: snapshot,
+              selections: selectedComics,
+              useFavoriteDisplaySettings: true,
+              hideFavoriteBadge: true,
+              menuBuilder: (c) {
+                final group = c as FavoriteItem;
+                final key = _keyOf(group);
+                VoidCallback whenCurrent(void Function(FavoriteItem) action) =>
+                    () {
+                      if (wasSearching != searchMode) return;
+                      final current = _resolveTargets(folderGeneration, {key});
+                      if (current.isNotEmpty) action(current.first);
+                    };
+                final readOnTap =
+                    group.type != ComicType.local &&
+                    appdata.settings['onClickFavorite'] != 'viewDetail';
+                return [
+                  if (!isAllFolder)
+                    MenuEntry(
+                      icon: Icons.delete,
+                      text: "Delete".tl,
+                      onClick: whenCurrent((group) {
+                        if (_stillInFolder(group)) {
+                          manager.batchDeleteComics(sourceFolder, [group]);
+                        }
+                      }),
+                    ),
                   MenuEntry(
-                    icon: Icons.delete,
-                    text: "Delete".tl,
-                    onClick: () =>
-                        manager.batchDeleteComics(widget.folder, [group]),
+                    icon: Icons.check,
+                    text: "Select".tl,
+                    onClick: whenCurrent(_toggleSelection),
                   ),
-                MenuEntry(
-                  icon: Icons.check,
-                  text: "Select".tl,
-                  onClick: () => _toggleSelection(group),
-                ),
-                MenuEntry(
-                  icon: Icons.download,
-                  text: "Download".tl,
-                  onClick: () => unawaited(_downloadComics([group])),
-                ),
-                MenuEntry(
-                  icon: readOnTap
-                      ? Icons.info_outline
-                      : Icons.menu_book_outlined,
-                  text: (readOnTap ? 'View Detail' : 'Read').tl,
-                  onClick: () => _openComic(group, read: !readOnTap),
-                ),
-                if (manager.hasNewUpdate(group.id, group.type))
                   MenuEntry(
-                    icon: Icons.done_all,
-                    text: 'Mark as read'.tl,
-                    onClick: () => manager.markAsRead(group.id, group.type),
+                    icon: Icons.download,
+                    text: "Download".tl,
+                    onClick: whenCurrent(
+                      (group) => unawaited(_downloadComics([group])),
+                    ),
                   ),
-              ];
-            },
-            onTap: (c, heroID) {
-              final group = c as FavoriteItem;
-              if (multiSelectMode) {
-                _toggleSelection(group);
-              } else {
-                _openComic(
-                  group,
-                  read:
-                      group.type != ComicType.local &&
-                      appdata.settings['onClickFavorite'] != 'viewDetail',
-                  heroID: heroID,
-                );
-              }
-            },
-            onLongPressed: (c, heroID) => _selectRange(c as FavoriteItem),
-          ),
+                  MenuEntry(
+                    icon: readOnTap
+                        ? Icons.info_outline
+                        : Icons.menu_book_outlined,
+                    text: (readOnTap ? 'View Detail' : 'Read').tl,
+                    onClick: whenCurrent(
+                      (group) => _openComic(group, read: !readOnTap),
+                    ),
+                  ),
+                  if (manager.hasNewUpdate(group.id, group.type))
+                    MenuEntry(
+                      icon: Icons.done_all,
+                      text: 'Mark as read'.tl,
+                      onClick: whenCurrent((group) {
+                        if (_stillInFolder(group)) {
+                          manager.markAsRead(group.id, group.type);
+                        }
+                      }),
+                    ),
+                ];
+              },
+              onTap: (c, heroID) {
+                final group = currentTile(_keyOf(c as FavoriteItem));
+                if (group == null) return;
+                if (multiSelectMode) {
+                  _toggleSelection(group);
+                } else {
+                  _openComic(
+                    group,
+                    read:
+                        group.type != ComicType.local &&
+                        appdata.settings['onClickFavorite'] != 'viewDetail',
+                    heroID: heroID,
+                  );
+                }
+              },
+              onLongPressed: (c, heroID) {
+                final group = currentTile(_keyOf(c as FavoriteItem));
+                if (group != null) _selectRange(group);
+              },
+            ),
         ],
       ],
     );
@@ -1316,6 +1464,48 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
           child: body,
         ),
       ),
+    );
+    // Keep the scrollable at the same element depth through every transition.
+    body = Stack(
+      fit: StackFit.expand,
+      children: [
+        body,
+        if (snapshot.isNotEmpty && _busy)
+          const Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: LinearProgressIndicator(),
+          )
+        else if (snapshot.isNotEmpty && error != null)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Material(
+              color: context.colorScheme.errorContainer,
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          error,
+                          style: TextStyle(
+                            color: context.colorScheme.onErrorContainer,
+                          ),
+                        ),
+                      ),
+                      TextButton(onPressed: _retry, child: Text('Retry'.tl)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
     final canPopScope =
         !widget.isActive ||
@@ -1336,22 +1526,29 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     );
   }
 
-  void favoriteOption(String option) {
-    selectedLocalFolders.clear();
+  void favoriteOption(String option, List<FavoriteItem> items) {
+    final folderGeneration = _folderGeneration;
+    final sourceFolder = widget.folder;
+    final requested = items.map(_keyOf).toSet();
+    final destinations = <String, String>{};
     var query = '';
 
     showPopUpWidget(
       App.rootContext,
       StatefulBuilder(
         builder: (context, setState) {
+          if (folderGeneration != _folderGeneration ||
+              !_canReadObservedFolder) {
+            return const SizedBox.shrink();
+          }
           final targetFolders = manager.folders
               .where(
                 (folder) =>
-                    folder.name != widget.folder && folder.matchesPath(query),
+                    folder.name != sourceFolder && folder.matchesPath(query),
               )
               .toList();
           return PopUpWidgetScaffold(
-            title: widget.folder,
+            title: sourceFolder,
             body: Padding(
               padding: EdgeInsets.only(bottom: context.padding.bottom + 16),
               child: Container(
@@ -1392,30 +1589,18 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                           }
                           final target = targetFolders[index];
                           final folder = target.name;
-                          var disabled = false;
-                          if (selectedLocalFolders.isNotEmpty) {
-                            if (added.contains(folder) &&
-                                !added.contains(selectedLocalFolders.first)) {
-                              disabled = true;
-                            } else if (!added.contains(folder) &&
-                                added.contains(selectedLocalFolders.first)) {
-                              disabled = true;
-                            }
-                          }
                           return CheckboxListTile(
                             title: Text(target.path),
-                            value: selectedLocalFolders.contains(folder),
-                            onChanged: disabled
-                                ? null
-                                : (v) {
-                                    setState(() {
-                                      if (v!) {
-                                        selectedLocalFolders.add(folder);
-                                      } else {
-                                        selectedLocalFolders.remove(folder);
-                                      }
-                                    });
-                                  },
+                            value: destinations[folder] == target.id,
+                            onChanged: (checked) {
+                              setState(() {
+                                if (checked == true) {
+                                  destinations[folder] = target.id;
+                                } else {
+                                  destinations.remove(folder);
+                                }
+                              });
+                            },
                           );
                         },
                       ),
@@ -1423,21 +1608,33 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                     Center(
                       child: FilledButton(
                         onPressed: () {
-                          if (selectedLocalFolders.isEmpty) {
+                          if (destinations.isEmpty) return;
+                          final comics = _resolveTargets(
+                            folderGeneration,
+                            requested,
+                            selectedOnly: true,
+                            checkMembership: true,
+                          );
+                          if (comics.isEmpty ||
+                              destinations.entries.any(
+                                (entry) =>
+                                    manager.getFolderId(entry.key) !=
+                                    entry.value,
+                              )) {
+                            App.rootContext.pop();
                             return;
                           }
-                          final comics = selectedMembers;
-                          final folders = selectedLocalFolders.toList();
+                          final folders = destinations.keys.toList();
                           for (final folder in folders) {
                             if (option == 'move' && folder == folders.last) {
                               manager.batchMoveFavorites(
-                                widget.folder,
+                                sourceFolder,
                                 folder,
                                 comics,
                               );
                             } else {
                               manager.batchCopyFavorites(
-                                widget.folder,
+                                sourceFolder,
                                 folder,
                                 comics,
                               );
@@ -1466,11 +1663,6 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
       multiSelectMode = false;
       lastSelectedComic = null;
     });
-  }
-
-  void _deleteComicWithId() {
-    LocalFavoritesManager().batchDeleteComics(widget.folder, selectedMembers);
-    _cancel();
   }
 }
 

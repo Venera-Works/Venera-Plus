@@ -11,11 +11,15 @@ When an extension source goes offline or you want to move a favorite to another 
 1. Open the comic details page or reader and tap **⋯ → Switch source**.
 2. VeneraPlus searches all enabled searchable sources using the current title (you can edit the query to handle alternate translations; no Bangumi binding is required).
 3. Tap any candidate to preview its cover, synopsis, and chapter list, or open a specific source's full search results.
-4. Tap **Use this source** to confirm the replacement (merely previewing candidates or backing out leaves your library untouched).
+4. Tap **Use this source**. If the reading positions differ, compare the chapters and pages shown, then choose **Use the original source’s progress** or **Keep the new source’s progress**. Cancel or go back to abandon the switch. Previewing a source leaves your history and favorites unchanged.
+
+Switching from the reader resumes reading when a position is available. If you switched from the details page, tap **Continue** on the new details page. You can pick a chapter manually if there is no saved position.
 
 **What happens after switching**:
 - **Favorites updated in place**: Every local favorite folder containing the original entry switches to the new source while keeping folder placement, added timestamp, and custom order (deduplicating automatically if the target already exists in that folder). Home and follow-updates track the new source immediately.
-- **History & downloads preserved**: Existing reading history and downloaded files for the old source remain intact; chapter numbers and page indices are not blindly copied across sources. Switching from inside the reader resumes existing progress on the new source if found, or opens its details page so you can pick a chapter.
+- **One-time progress transfer**. When the new source has no progress or you choose the original position, the app matches chapters by group, title, episode number, or volume number. It carries over the reading position and read markers for uniquely matched chapters. If the current chapter has no unique match, the new source keeps its own history.
+- **Page differences**. The app uses the original image number, capped at the last page of a shorter chapter. If it cannot verify the page count, reading starts on the first page of the matched chapter. Covers, inserts, and split pages can change which image appears at the same page number.
+- **Separate reading histories**. The original source keeps its history, reading time, and downloaded files. Each source tracks future reading independently.
 - **Bangumi binding carried over**: If the old comic was bound to Bangumi and the target has no binding yet, the new source inherits that Bangumi subject and re-evaluates chapter progress automatically.
 
 ## Sharing

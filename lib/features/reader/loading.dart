@@ -39,7 +39,7 @@ class _ReaderWithLoadingState
   int get maxAutoRetries => 0;
 
   @override
-  Widget buildLoading() => ReaderStatusFrame(child: super.buildLoading());
+  Widget buildLoading() => ReaderEntryLoading(child: super.buildLoading());
 
   @override
   Widget buildError() => ReaderStatusFrame(

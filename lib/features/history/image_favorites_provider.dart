@@ -7,6 +7,7 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/image_provider/base_image_provider.dart';
+import 'package:venera_plus/network/image_http3_fallback.dart';
 import 'package:venera_plus/network/images.dart';
 import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/features/history/image_favorites_models.dart';
@@ -56,13 +57,17 @@ class ImageFavoritesProvider
     try {
       image = await getImageFromNetwork(imageKey, chunkEvents, checkStop);
     } catch (e) {
-      if (gotImageKey) {
+      checkStop?.call();
+      if (gotImageKey ||
+          imageRequestBlock(e) != null ||
+          ImageRequestBudget.current?.exhausted == true) {
         rethrow;
-      } else {
-        imageKey = await getImageKey();
-        image = await getImageFromNetwork(imageKey, chunkEvents, checkStop);
       }
+      imageKey = await getImageKey();
+      checkStop?.call();
+      image = await getImageFromNetwork(imageKey, chunkEvents, checkStop);
     }
+    checkStop?.call();
     await writeToCache(image);
     return image;
   }
@@ -150,6 +155,9 @@ class ImageFavoritesProvider
       sourceKey,
       cid,
       eid,
+      cancelSignal: checkStop == null
+          ? null
+          : BaseImageProvider.cancelSignalOf(checkStop),
     )) {
       checkStop?.call();
       if (chunkEvents != null) {
@@ -164,6 +172,7 @@ class ImageFavoritesProvider
         return progress.imageBytes!;
       }
     }
+    checkStop?.call();
     throw "Error: Empty response body.";
   }
 

@@ -21,6 +21,12 @@ class ReadingSessionTracker {
 
   static final _sessions = <ReadingSessionTracker>{};
   static AsyncError? _failedSession;
+  static Future<void> Function()? onReaderClosed;
+
+  /// 进入后台时等待所有阅读器的最后一段计时写入，恢复前台后仍可继续阅读。
+  static Future<void> pauseAll() async {
+    await Future.wait(_sessions.map((session) => session.pause()));
+  }
 
   /// Includes sessions whose reader has popped but whose writes are pending.
   static Future<void> finishAll() async {

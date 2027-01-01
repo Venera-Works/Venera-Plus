@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/network/image_http3_fallback.dart';
 
 class ReaderImagePreload {
   const ReaderImagePreload({
@@ -20,6 +21,7 @@ class ReaderImagePreloader {
   final _active = <Object>{};
   final _finished = <Object>{};
   final _failures = <Object, int>{};
+  final _budgets = <Object, ImageRequestBudget>{};
   final _retryTimers = <Object, Timer>{};
   bool _paused = false;
   bool _disposed = false;
@@ -42,6 +44,7 @@ class ReaderImagePreloader {
       final task = _wanted[key];
       return task == null || task.isCached?.call() == false;
     });
+    _budgets.removeWhere((key, _) => !_wanted.containsKey(key));
     _failures.removeWhere((key, _) => !_wanted.containsKey(key));
     _retryTimers.removeWhere((key, timer) {
       if (_wanted.containsKey(key)) return false;
@@ -67,19 +70,23 @@ class ReaderImagePreloader {
 
   Future<void> _run(ReaderImagePreload task) async {
     var succeeded = false;
+    var terminal = false;
+    final budget = _budgets.putIfAbsent(task.key, () => ImageRequestBudget(4));
     try {
-      await task.load();
+      await budget.run(task.load);
       succeeded = true;
-    } catch (error, stack) {
-      Log.warning('Reader preload', '$error\n$stack');
+    } catch (error) {
+      terminal = budget.exhausted || imageRequestBlock(error) != null;
+      Log.warning('Reader preload', imageFailureSummary(error));
     } finally {
       _active.remove(task.key);
       if (!_disposed && _wanted.containsKey(task.key)) {
         if (succeeded) {
+          _budgets.remove(task.key);
           _finished.add(task.key);
           _failures.remove(task.key);
         } else {
-          final failures = (_failures[task.key] ?? 0) + 1;
+          final failures = terminal ? 2 : (_failures[task.key] ?? 0) + 1;
           _failures[task.key] = failures;
           // Retry once without occupying a slot or looping on a broken image.
           if (failures < 2) {
@@ -99,6 +106,7 @@ class ReaderImagePreloader {
     _wanted.clear();
     _finished.clear();
     _failures.clear();
+    _budgets.clear();
     for (final timer in _retryTimers.values) {
       timer.cancel();
     }

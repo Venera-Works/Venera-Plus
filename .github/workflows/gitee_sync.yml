@@ -1,0 +1,146 @@
+name: 同步 Gitee
+run-name: 同步 Gitee ${{ inputs.release_tag || github.ref_name }}
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_call:
+    inputs:
+      release_tag:
+        description: '需要同步到 Gitee Release 的版本标签（如 v3.2.5）'
+        required: false
+        type: string
+        default: ''
+    secrets:
+      GITEE_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '需要同步到 Gitee Release 的版本标签（如 v3.2.5；留空则仅同步 main 分支与 v* 标签）'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  Sync_Gitee:
+    name: 同步代码与 Release 至 Gitee
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    concurrency:
+      group: gitee-sync-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: 检查同步凭据与参数
+        id: prepare
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          RAW_RELEASE_TAG: ${{ inputs.release_tag || '' }}
+        run: |
+          set -euo pipefail
+          release_tag="${RAW_RELEASE_TAG//[[:space:]]/}"
+          if [[ -n "${release_tag}" && ! "${release_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::release_tag 格式无效：${release_tag}（示例：v3.2.5 或 v3.3.0-beta1）" >&2
+            exit 1
+          fi
+          echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
+
+          if [[ -z "${GITEE_TOKEN}" ]]; then
+            if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+              echo "::error::未配置 GITEE_TOKEN Secret（需在 GitHub 仓库 Secrets 中配置具备 projects 权限的 Gitee 私人令牌）。" >&2
+              exit 1
+            fi
+            echo "::warning::未配置 GITEE_TOKEN Secret，跳过 Gitee 自动同步。"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.prepare.outputs.enabled == 'true'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 同步 main 分支与 v* 标签到 Gitee
+        if: steps.prepare.outputs.enabled == 'true'
+        id: sync_git
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          RELEASE_TAG: ${{ steps.prepare.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          GITEE_LOGIN="$(python3 .github/scripts/sync_gitee_release.py --print-login)"
+          export GITEE_LOGIN
+
+          git fetch --prune origin \
+            '+refs/heads/main:refs/remotes/origin/main' \
+            '+refs/tags/v*:refs/tags/v*'
+
+          if [[ -n "${RELEASE_TAG}" ]]; then
+            if ! git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}^{commit}" >/dev/null; then
+              git fetch origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+            fi
+            target_commit="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
+            echo "target_commit=${target_commit}" >> "$GITHUB_OUTPUT"
+          fi
+
+          askpass_script="$(mktemp)"
+          trap 'rm -f "${askpass_script}"' EXIT
+          printf '%s\n' \
+            '#!/usr/bin/env sh' \
+            'case "$1" in' \
+            '  *Username*) printf "%s\n" "${GITEE_LOGIN}" ;;' \
+            '  *) printf "%s\n" "${GITEE_TOKEN}" ;;' \
+            'esac' > "${askpass_script}"
+          chmod 700 "${askpass_script}"
+
+          push_refspecs=('refs/remotes/origin/main:refs/heads/main')
+          if git show-ref --tags | grep -q ' refs/tags/v'; then
+            push_refspecs+=('refs/tags/v*:refs/tags/v*')
+          fi
+
+          GIT_ASKPASS="${askpass_script}" GIT_TERMINAL_PROMPT=0 \
+            git push "https://gitee.com/venera-works/Venera-Plus.git" "${push_refspecs[@]}"
+
+      - name: 同步 GitHub Release 产物到 Gitee Release
+        if: steps.prepare.outputs.enabled == 'true' && steps.prepare.outputs.release_tag != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          RELEASE_TAG: ${{ steps.prepare.outputs.release_tag }}
+          TARGET_COMMIT: ${{ steps.sync_git.outputs.target_commit }}
+        run: |
+          set -euo pipefail
+
+          work_dir="${RUNNER_TEMP}/gitee-sync"
+          assets_dir="${work_dir}/assets"
+          meta_file="${work_dir}/release_meta.json"
+          rm -rf "${work_dir}"
+          mkdir -p "${assets_dir}"
+
+          gh release view "${RELEASE_TAG}" \
+            --repo "${GH_REPO}" \
+            --json tagName,name,body,isDraft,isPrerelease,assets \
+            > "${meta_file}"
+
+          gh release download "${RELEASE_TAG}" \
+            --repo "${GH_REPO}" \
+            --dir "${assets_dir}"
+
+          python3 .github/scripts/sync_gitee_release.py \
+            --owner venera-works \
+            --repo Venera-Plus \
+            --release-json "${meta_file}" \
+            --assets-dir "${assets_dir}" \
+            --target-commitish "${TARGET_COMMIT}"

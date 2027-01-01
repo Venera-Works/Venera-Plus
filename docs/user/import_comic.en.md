@@ -77,6 +77,8 @@ If you kept your local download directory across a reinstall or migration but lo
 2. Open **Library → Local Comics → Import → Restore local downloads**.
 3. VeneraPlus scans the directory and registers entries without copying files or modifying favorites (existing titles, folders occupied by active/paused download tasks, and partially cleaned canceled downloads are skipped automatically).
 
+When you download a multi-chapter comic as images, VeneraPlus saves `venera_chapters.json` in the comic's root folder. Copy this file along with the chapter folders to preserve chapter titles, groups and order. If the index is missing or unreadable, VeneraPlus uses folder names. The index only matches chapters present on disk and cannot restore deleted images.
+
 > [!TIP]
 > Changing **Storage path** in **Settings → Storage** pauses active downloads, copies your library to the new location, updates database references, and cleans up the old folder last. If interrupted, the migration resumes on the next launch.
 >
@@ -271,5 +273,7 @@ Any archive can place a UTF-8 `<full_filename>.metadata.json` beside it (`Book.c
 
 #### Range Reads and Caching
 
-- **Priority scheduling & coalesced reads**: Libraries under the same account share a rate-limited queue where **the active reader page always takes top priority** over covers, preloads, and background scans (see [Refresh, caches, and rate limits](multi_cloud.en.md#refresh-caches-and-rate-limits)). Small adjacent `ZIP / CBZ` and `EPUB` entries coalesce into aligned reads up to `2 MiB` backed by a `16 MiB` per-account in-memory range cache.
+- **Reading on demand**. The reader uses one active content transfer per archive on each account and displays pages as their data arrives. Browsing folders and loading covers do not trigger large reads. Image folders still load one file at a time per page.
+- **Data usage**. For files under `128 MiB`, the reader normally streams from the block containing the current page to the end of the file. Larger files start with `32 MiB` ranges, or `16 MiB` for files over `512 MiB`. Ranges grow during sequential reading. Jumping ahead prioritizes the new location. Closing the reader stops prefetching, though a fast connection may already have transferred a small archive in full.
+- **Cache and rate limits**. Completed blocks count toward the cache limit in **Settings → Storage**. Reopening an archive reuses cached blocks after verifying the remote version. Smaller cache limits reduce read-ahead. The current page takes priority over covers, preloads, and background scans in the [shared account queue](multi_cloud.en.md#refresh-caches-and-rate-limits).
 - **Server & container requirements**: Storage endpoints (including redirects and proxies) must return valid HTTP `206 Partial Content` responses. `ZIP / ZIP64` supports Store and Deflate only (encrypted, multi-part, or `7Z / CB7` streaming is unsupported).

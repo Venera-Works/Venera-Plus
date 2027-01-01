@@ -225,60 +225,75 @@ void main() {
     },
   );
 
-  test(
-    'sync snapshots retain cloud accounts and keep the sync target local',
-    () async {
-      final previousSettings = Map<String, dynamic>.from(
-        appdata.toJson()['settings'] as Map,
-      );
-      addTearDown(() async {
-        appdata.settings.replaceAll(previousSettings);
-        await appdata.saveData(false);
-      });
-      final accounts = [
-        {
-          'id': 'cloud',
-          'backend': 'openlist',
-          'driver': 'GoogleDrive',
-          'name': 'Unused cloud account',
-          'authorization': {'refresh_token': 'cloud-refresh'},
-        },
-        {
-          'id': 'webdav',
-          'backend': 'webdav',
-          'driver': 'webdav',
-          'name': 'WebDAV漫画库',
-          'authorization': {
-            'url': 'https://example.test/dav',
-            'user': 'user',
-            'password': 'password',
-          },
-        },
-      ];
-      final syncLocation = {'accountId': 'cloud', 'directory': '/Local sync/'};
-      appdata.settings.replaceAll({
-        'remoteStorageAccounts': accounts,
-        'syncRemoteLocation': syncLocation,
-      });
+  test('同步快照默认包含网盘账号、同步位置和调度，并遵守高级排除', () async {
+    final previousSettings = Map<String, dynamic>.from(
+      appdata.toJson()['settings'] as Map,
+    );
+    addTearDown(() async {
+      appdata.settings.replaceAll(previousSettings);
       await appdata.saveData(false);
-      final snapshot =
-          jsonDecode(
-                await File(
-                  p.join(App.dataPath, 'syncdata.json'),
-                ).readAsString(),
-              )
-              as Map<String, dynamic>;
-      final settings = snapshot['settings'] as Map;
-      expect(settings['remoteStorageAccounts'], accounts);
-      expect(settings.containsKey('syncRemoteLocation'), isFalse);
-      expect(appdata.exportSyncSettings()['remoteStorageAccounts'], accounts);
+    });
+    final accounts = [
+      {
+        'id': 'cloud',
+        'backend': 'openlist',
+        'driver': 'GoogleDrive',
+        'name': 'Unused cloud account',
+        'authorization': {'refresh_token': 'cloud-refresh'},
+      },
+      {
+        'id': 'webdav',
+        'backend': 'webdav',
+        'driver': 'webdav',
+        'name': 'WebDAV漫画库',
+        'authorization': {
+          'url': 'https://example.test/dav',
+          'user': 'user',
+          'password': 'password',
+        },
+      },
+    ];
+    final previousImplicit = Map<String, dynamic>.of(appdata.implicitData);
+    addTearDown(() => appdata.implicitData = previousImplicit);
+    appdata.implicitData.addAll({
+      'webdavSyncMode': 'scheduled',
+      'webdavSyncIntervalMinutes': 15,
+      'webdavSyncPending': true,
+    });
+    final syncLocation = {'accountId': 'cloud', 'directory': '/Local sync/'};
+    appdata.settings.replaceAll({
+      'remoteStorageAccounts': accounts,
+      'syncRemoteLocation': syncLocation,
+    });
+    await appdata.saveData(false);
+    final snapshot =
+        jsonDecode(
+              await File(p.join(App.dataPath, 'syncdata.json')).readAsString(),
+            )
+            as Map<String, dynamic>;
+    final settings = snapshot['settings'] as Map;
+    expect(settings['remoteStorageAccounts'], accounts);
+    expect(settings['syncRemoteLocation'], syncLocation);
+    expect(settings['webdavSyncMode'], 'scheduled');
+    expect(settings['webdavSyncIntervalMinutes'], 15);
+    expect(settings.containsKey('webdavSyncPending'), isFalse);
+    expect(appdata.exportSyncSettings()['remoteStorageAccounts'], accounts);
 
-      appdata.settings['remoteStorageAccounts'] = [];
-      await appdata.syncData(snapshot);
-      expect(appdata.settings['remoteStorageAccounts'], accounts);
-      expect(appdata.settings['syncRemoteLocation'], syncLocation);
-    },
-  );
+    appdata.settings['remoteStorageAccounts'] = [];
+    await appdata.syncData(snapshot);
+    expect(appdata.settings['remoteStorageAccounts'], accounts);
+    expect(appdata.settings['syncRemoteLocation'], syncLocation);
+    const excluded = [
+      'syncRemoteLocation',
+      'backupRemoteLocation',
+      'remoteStorageAccounts',
+      'webdavSyncMode',
+      'webdavSyncIntervalMinutes',
+    ];
+    appdata.settings['backupRemoteLocation'] = syncLocation;
+    appdata.settings['disableSyncFields'] = excluded.join(',');
+    expect(appdata.exportSyncSettings().keys.where(excluded.contains), isEmpty);
+  });
 
   test('reader settings resolve from global, device, then comic scope', () {
     final previousDeviceId = appdata.settings['deviceId'];

@@ -37,6 +37,10 @@ void main() {
   final clients = <Dio>[];
   Completer<void>? responseGate;
   Completer<void>? responseStarted;
+  const blockSize = 1024 * 1024;
+  var directoryPadding = 0;
+  Completer<void>? disconnectAfterBlock;
+  Socket? heldSocket;
 
   Uint8List createZip(
     int revision, {
@@ -97,6 +101,8 @@ void main() {
     downloadModified = null;
     responseGate = null;
     responseStarted = null;
+    directoryPadding = 0;
+    disconnectAfterBlock = null;
     revision = 1;
     archiveName = '漫画 %.cbz';
     zip = createZip(revision);
@@ -115,8 +121,12 @@ void main() {
       } else {
         final start = int.parse(match.group(1)!);
         final end = int.parse(match.group(2)!);
+        if (end > start) {
+          expect(heldSocket, isNull, reason: '旧正文连接尚未关闭就开始了新请求');
+        }
         ranges.add((start, end - start + 1));
         final bytes = zip;
+        final padding = directoryPadding;
         final currentRevision = revision;
         final gate = responseGate;
         responseGate = null;
@@ -126,7 +136,7 @@ void main() {
         request.response.statusCode = 206;
         request.response.headers.set(
           'content-range',
-          'bytes $start-$end/${bytes.length}',
+          'bytes $start-$end/${bytes.length + padding}',
         );
         if (downloadETagPrefix != null) {
           request.response.headers.set(
@@ -140,7 +150,28 @@ void main() {
             HttpDate.format(downloadModified!),
           );
         }
-        request.response.add(bytes.sublist(start, end + 1));
+        final disconnected = disconnectAfterBlock;
+        if (disconnected != null && end - start + 1 > blockSize) {
+          // 仅发首块，保留其余正文，直接观察客户端是否主动断开连接。
+          disconnectAfterBlock = null;
+          request.response.contentLength = end - start + 1;
+          final socket = heldSocket = await request.response.detachSocket();
+          try {
+            socket.add(Uint8List.sublistView(bytes, start, start + blockSize));
+            await socket.flush();
+            await socket.drain<void>();
+          } on SocketException {
+            // Windows 上取消连接也可能收到 TCP 重置。
+          } finally {
+            socket.destroy();
+            heldSocket = null;
+            disconnected.complete();
+          }
+          return;
+        }
+        // 大文件用例只访问原始文件头部和移位后的 ZIP 尾部。
+        final shift = start >= bytes.length ? padding : 0;
+        request.response.add(bytes.sublist(start - shift, end + 1 - shift));
       }
       await request.response.close();
     });
@@ -149,7 +180,7 @@ void main() {
         name: archiveName,
         path: '/library/$archiveName',
         isDirectory: false,
-        size: zip.length,
+        size: zip.length + directoryPadding,
         eTag: '"version-$revision"',
         modifiedAt: DateTime.utc(2026, 10, 20).millisecondsSinceEpoch,
       ),
@@ -199,6 +230,7 @@ void main() {
       client.close(force: true);
     }
     clients.clear();
+    heldSocket?.destroy();
     await server.close(force: true);
     directory.deleteSync(recursive: true);
   });
@@ -289,6 +321,120 @@ void main() {
       expect(store.downloads, 0);
     },
   );
+
+  group('在线阅读压缩包', () {
+    const comicId = '/library/漫画 %.cbz';
+    const timeout = Duration(seconds: 5);
+
+    Future<List<String>> openPages() async {
+      final pages = await source.loadComicPages!(comicId, null);
+      expect(pages.success, isTrue, reason: pages.errorMessage);
+      ranges.clear();
+      return pages.data;
+    }
+
+    Future<Uint8List> readPage(String key) async {
+      final config = await engine.getImageLoadingConfig(key, comicId, '');
+      return (config['loadBytes'] as ComicImageBytesLoader)(CancelToken());
+    }
+
+    test('连续翻页跨块读取共用一个正文请求', () async {
+      zip = createZip(revision, distantPage: true);
+      final pages = await openPages();
+      final endReading = engine.beginArchiveReading(comicId);
+      addTearDown(endReading);
+      expect(await Future.wait(pages.map(readPage)), [
+        [2, 1],
+        [10, 1],
+        [20, 1],
+      ]);
+      expect(ranges.where((range) => range.$2 > 1), [(0, zip.length)]);
+    });
+
+    for (final (size, window) in [(512, 32), (513, 16)]) {
+      test('$size MiB 压缩包首段请求 $window MiB，退出时中止', () async {
+        // 在中央目录前虚拟插入填充，仅改无注释 ZIP 的 EOCD 目录偏移。
+        zip = createZip(revision, includeMetadata: false);
+        directoryPadding = size * blockSize - zip.length;
+        final footer = ByteData.sublistView(zip, zip.length - 22);
+        footer.setUint32(
+          16,
+          footer.getUint32(16, Endian.little) + directoryPadding,
+          Endian.little,
+        );
+        final pages = await openPages();
+        final endReading = engine.beginArchiveReading(comicId);
+        final disconnected = disconnectAfterBlock = Completer<void>();
+        expect(await readPage(pages.first).timeout(timeout), [2, 1]);
+        expect(await readPage(pages.last).timeout(timeout), [10, 1]);
+        expect(ranges.where((range) => range.$2 > 1), [
+          (0, window * blockSize),
+        ]);
+        expect(disconnected.isCompleted, isFalse);
+        endReading();
+        await disconnected.future.timeout(timeout);
+      });
+    }
+
+    test('首块可提前阅读，远跳取消旧流并从目标块继续', () async {
+      zip = zipFiles({
+        'Book/cover.jpg': [9],
+        'Book/1.jpg': [1],
+        'Book/padding.bin': Uint8List(6 * blockSize),
+        'Book/2.jpg': [2],
+        'Book/tail.bin': Uint8List(blockSize ~/ 2),
+      });
+      final pages = await openPages();
+      final endReading = engine.beginArchiveReading(comicId);
+      addTearDown(endReading);
+      final disconnected = disconnectAfterBlock = Completer<void>();
+      expect(await readPage(pages.first).timeout(timeout), [1]);
+      expect(disconnected.isCompleted, isFalse);
+      expect(await readPage(pages.last).timeout(timeout), [2]);
+      await disconnected.future.timeout(timeout);
+      expect(ranges.where((range) => range.$2 > 1), [
+        (0, zip.length),
+        (6 * blockSize, zip.length - 6 * blockSize),
+      ]);
+    });
+
+    test('退出中止正文，重开复用完整块，版本变化后读取新内容', () async {
+      expect((await engine.synchronize()).success, isTrue);
+      await engine.waitForBackgroundTasks();
+      final pages = await openPages();
+      final endReading = engine.beginArchiveReading(comicId);
+      final disconnected = disconnectAfterBlock = Completer<void>();
+      expect(await readPage(pages.first).timeout(timeout), [2, 1]);
+      expect(disconnected.isCompleted, isFalse);
+      // 页数据在首块写完前即可交付，此用例验证退出后已完整落盘的块可复用。
+      final timer = Stopwatch()..start();
+      while (CacheManager().currentSize < blockSize &&
+          timer.elapsed < timeout) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(CacheManager().currentSize, greaterThanOrEqualTo(blockSize));
+      endReading();
+      await disconnected.future.timeout(timeout);
+
+      final library = engine.library;
+      await engine.cancel();
+      engine = RemoteLibraryEngine(library: library, store: store);
+      source = engine.create();
+      final reopened = await openPages();
+      final closeReopened = engine.beginArchiveReading(comicId);
+      expect(await readPage(reopened.last), [10, 1]);
+      expect(ranges.where((range) => range.$2 > 1), isEmpty);
+      closeReopened();
+
+      zip = createZip(++revision);
+      expect((await engine.synchronize(force: true)).success, isTrue);
+      await engine.waitForBackgroundTasks();
+      final updated = await openPages();
+      addTearDown(engine.beginArchiveReading(comicId));
+      expect(await readPage(updated.last), [10, 2]);
+      expect(ranges.where((range) => range.$2 > 1), [(0, zip.length)]);
+    });
+  });
 
   test(
     'flat archive chapter stays readable using old root and numeric progress',
