@@ -1,15 +1,22 @@
-import 'dart:ui' show Tristate;
+import 'dart:ui' show PointerDeviceKind, Tristate;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/comic_details/action_button.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 
-Future<void> _pumpActionRow(WidgetTester tester, Widget action) async {
+Future<void> _pumpActionRow(
+  WidgetTester tester,
+  Widget action, {
+  ThemeData? theme,
+}) async {
   await tester.pumpWidget(
     MaterialApp(
-      theme: ThemeData(useMaterial3: true, platform: TargetPlatform.android),
+      theme:
+          theme ??
+          ThemeData(useMaterial3: true, platform: TargetPlatform.android),
       home: Scaffold(
         body: Align(
           alignment: Alignment.topLeft,
@@ -29,6 +36,55 @@ Future<void> _pumpActionRow(WidgetTester tester, Widget action) async {
 }
 
 void main() {
+  testWidgets('现代详情按钮的悬停高亮贴合底板，48 高度上下边缘仍可点击和长按', (tester) async {
+    var taps = 0;
+    var holds = 0;
+    await _pumpActionRow(
+      tester,
+      ComicDetailActionButton(
+        icon: const Icon(Icons.bookmark_outline_outlined),
+        text: '收藏',
+        onPressed: () => taps++,
+        onLongPressed: () => holds++,
+      ),
+      theme: const ModernTheme().apply(
+        ThemeData(platform: TargetPlatform.windows),
+      ),
+    );
+    final action = find.byType(ComicDetailActionButton);
+    final bounds = tester.getRect(action);
+    expect(bounds.height, 48);
+    final ink = find.descendant(of: action, matching: find.byType(InkWell));
+    final surface = find.descendant(
+      of: action,
+      matching: find.byType(Material),
+    );
+    final plate = tester.getRect(surface);
+    expect(plate.height, 36);
+    expect(plate.center, bounds.center);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(500, 200));
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(plate.center);
+    await tester.pumpAndSettle();
+    final highlight = tester.widget<InkWell>(ink);
+    expect(highlight.statesController!.value, contains(WidgetState.hovered));
+    expect(tester.getRect(ink), plate);
+    expect(highlight.customBorder, tester.widget<Material>(surface).shape);
+    await mouse.moveTo(const Offset(500, 200));
+    await tester.pumpAndSettle();
+    for (final y in [bounds.top + 1, bounds.bottom - 1]) {
+      final edge = Offset(bounds.center.dx, y);
+      await tester.tapAt(edge);
+      await tester.pump();
+      await tester.longPressAt(edge);
+      await tester.pump();
+    }
+    expect(taps, 2);
+    expect(holds, 2);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('the full detail action row remains a labeled button target', (
     tester,
   ) async {

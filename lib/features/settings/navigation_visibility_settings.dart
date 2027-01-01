@@ -5,7 +5,6 @@ import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 
 class NavigationVisibilitySettings extends StatelessWidget {
   const NavigationVisibilitySettings({super.key});
@@ -15,14 +14,14 @@ class NavigationVisibilitySettings extends StatelessWidget {
     title: Text(title.tl),
     value: isNavigationEntryVisible(entry),
     onChanged: (visible) => setNavigationEntryVisible(entry, visible),
-  ).toSliver();
+  );
 
   @override
   Widget build(BuildContext context) => Scaffold(
     body: ListenableBuilder(
       listenable: appdata.settings,
       builder: (context, _) => SmoothCustomScrollView(
-        slivers: [
+        slivers: settingsSlivers(context, [
           SliverAppbar(title: Text('Navigation entry management'.tl)),
           SettingPartTitle(
             title: 'Primary navigation'.tl,
@@ -31,7 +30,7 @@ class NavigationVisibilitySettings extends StatelessWidget {
           _entry(NavigationEntry.home, 'Home'),
           _entry(NavigationEntry.library, 'Library'),
           _entry(NavigationEntry.explore, 'Explore'),
-          ListTile(title: Text('Settings'.tl)).toSliver(),
+          ListTile(title: Text('Settings'.tl)),
           SettingPartTitle(title: 'Home actions'.tl, icon: Icons.tune),
           _entry(NavigationEntry.homeDataSync, 'Data Sync'),
           _entry(NavigationEntry.homeSearch, 'Search'),
@@ -49,7 +48,7 @@ class NavigationVisibilitySettings extends StatelessWidget {
           ),
           _entry(NavigationEntry.exploreBrowse, 'Browse'),
           _entry(NavigationEntry.exploreCategories, 'Categories'),
-        ],
+        ]),
       ),
     ),
   );

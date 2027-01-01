@@ -229,6 +229,19 @@ Future<void> showAddWebsiteSource(BuildContext context) async {
   }
 }
 
+Widget _sourcePanel(BuildContext context, Widget child) {
+  return SliverToBoxAdapter(
+    child: context.modernTheme == null
+        ? child
+        : Card(
+            margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            semanticContainer: false,
+            clipBehavior: Clip.antiAlias,
+            child: child,
+          ),
+  );
+}
+
 class ComicSourcesSliverList extends StatefulWidget {
   const ComicSourcesSliverList({super.key});
 
@@ -260,11 +273,26 @@ class _ComicSourcesSliverListState extends State<ComicSourcesSliverList> {
     final sources = ComicSource.all()
         .where((source) => source.filePath.isNotEmpty)
         .toList();
+    final modern = context.modernTheme != null;
+    final tools = [
+      IconButton(
+        tooltip: 'Help'.tl,
+        icon: const Icon(Icons.help_outline),
+        onPressed: () => launchUrlString(
+          'https://github.com/Venera-Works/Venera-Plus/blob/main/docs/api/comic_source.zh.md',
+        ),
+      ),
+      const SourceInstallationSummary(compact: true),
+    ];
     return SliverMainAxisGroup(
       slivers: [
-        SliverToBoxAdapter(
-          child: Wrap(
+        _sourcePanel(
+          context,
+          Wrap(
             spacing: 4,
+            crossAxisAlignment: modern
+                ? WrapCrossAlignment.center
+                : WrapCrossAlignment.start,
             children: [
               TextButton.icon(
                 onPressed: () => showSourceRepositories(context),
@@ -280,20 +308,14 @@ class _ComicSourcesSliverListState extends State<ComicSourcesSliverList> {
                 label: Text('Import Link or File'.tl),
               ),
               const _CheckUpdatesButton(),
-              IconButton(
-                tooltip: 'Help'.tl,
-                icon: const Icon(Icons.help_outline),
-                onPressed: () => launchUrlString(
-                  'https://github.com/Venera-Works/Venera-Plus/blob/main/docs/api/comic_source.zh.md',
-                ),
-              ),
-              const SourceInstallationSummary(compact: true),
+              if (modern) Wrap(children: tools) else ...tools,
             ],
-          ).paddingHorizontal(12).paddingVertical(8),
+          ).paddingHorizontal(modern ? 8 : 12).paddingVertical(modern ? 4 : 8),
         ),
         if (sources.isEmpty)
-          SliverToBoxAdapter(
-            child: SourceManagementEmptyState(
+          _sourcePanel(
+            context,
+            SourceManagementEmptyState(
               icon: Icons.language_outlined,
               title: 'No Website Sources'.tl,
               description: 'Install from a repository, link or file.'.tl,
@@ -608,15 +630,35 @@ class _CallbackSettingState extends State<_CallbackSetting> {
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      title: Text(title.ts(widget.sourceKey)),
-      trailing: Button.normal(
-        onPressed: onClick,
-        isLoading: isLoading,
-        child: Text(buttonText.ts(widget.sourceKey)),
-      ).fixHeight(32),
+    final button = Button.normal(
+      onPressed: onClick,
+      isLoading: isLoading,
+      child: Text(buttonText.ts(widget.sourceKey)),
+    );
+    return _sourceSettingTile(
+      context,
+      title: title.ts(widget.sourceKey),
+      control: context.modernTheme == null ? button.fixHeight(32) : button,
     );
   }
+}
+
+Widget _sourceSettingTile(
+  BuildContext context, {
+  required String title,
+  required Widget control,
+}) {
+  if (context.modernTheme == null) {
+    return ListTile(title: Text(title), trailing: control);
+  }
+  return ListTile(
+    title: OverflowBar(
+      alignment: MainAxisAlignment.spaceBetween,
+      spacing: 12,
+      overflowSpacing: 4,
+      children: [Text(title), control],
+    ),
+  );
 }
 
 class _SliverComicSource extends StatefulWidget {
@@ -649,80 +691,81 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
     bool hasUpdate =
         newVersion != null && compareSemVer(newVersion, source.version);
 
-    return SliverMainAxisGroup(
-      slivers: [
-        SliverToBoxAdapter(
-          child: ListTile(
-            onTap: () {
-              setState(() {
-                _expanded = !_expanded;
-              });
-            },
-            leading: const Icon(Icons.extension_outlined),
-            title: Text(source.name),
-            subtitle: Text(
-              [
-                source.version,
-                SourceRepositories.instance.originLabel(source.key),
-                if (hasUpdate) '${'New Version'.tl}: $newVersion',
-              ].join(' · '),
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                PopupMenuButton<String>(
-                  tooltip: 'Source actions'.tl,
-                  onSelected: (action) {
-                    switch (action) {
-                      case 'edit':
-                        widget.edit(source);
-                      case 'update':
-                        widget.update(source);
-                      case 'delete':
-                        widget.delete(source);
-                      case 'origin':
-                        showSourceOriginPicker(context, source);
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    PopupMenuItem(value: 'edit', child: Text('Edit'.tl)),
-                    PopupMenuItem(value: 'update', child: Text('Update'.tl)),
-                    PopupMenuItem(
-                      value: 'origin',
-                      child: Text('Manage source origin'.tl),
-                    ),
-                    PopupMenuItem(value: 'delete', child: Text('Delete'.tl)),
-                  ],
+    final modern = context.modernTheme != null;
+    final rows = [
+      ListTile(
+        onTap: () {
+          setState(() {
+            _expanded = !_expanded;
+          });
+        },
+        contentPadding: modern
+            ? const EdgeInsets.symmetric(horizontal: 16)
+            : null,
+        horizontalTitleGap: modern ? 12 : null,
+        titleTextStyle: modern ? Theme.of(context).textTheme.titleSmall : null,
+        leading: Icon(
+          Icons.extension_outlined,
+          color: modern ? context.colorScheme.primary : null,
+        ),
+        title: Text(source.name),
+        subtitle: Text(
+          [
+            source.version,
+            SourceRepositories.instance.originLabel(source.key),
+            if (hasUpdate) '${'New Version'.tl}: $newVersion',
+          ].join(' · '),
+        ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            PopupMenuButton<String>(
+              tooltip: 'Source actions'.tl,
+              onSelected: (action) {
+                switch (action) {
+                  case 'edit':
+                    widget.edit(source);
+                  case 'update':
+                    widget.update(source);
+                  case 'delete':
+                    widget.delete(source);
+                  case 'origin':
+                    showSourceOriginPicker(context, source);
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(value: 'edit', child: Text('Edit'.tl)),
+                PopupMenuItem(value: 'update', child: Text('Update'.tl)),
+                PopupMenuItem(
+                  value: 'origin',
+                  child: Text('Manage source origin'.tl),
                 ),
-                AnimatedRotation(
-                  turns: _expanded ? 0.5 : 0.0,
-                  duration: const Duration(milliseconds: 200),
-                  child: const Icon(Icons.expand_more),
-                ),
+                PopupMenuItem(value: 'delete', child: Text('Delete'.tl)),
               ],
             ),
-          ),
-        ),
-        if (_expanded) ...[
-          SliverToBoxAdapter(
-            child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 8),
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: context.colorScheme.outlineVariant,
-                    width: 0.6,
-                  ),
-                ),
-              ),
+            AnimatedRotation(
+              turns: _expanded ? 0.5 : 0.0,
+              duration: const Duration(milliseconds: 200),
+              child: const Icon(Icons.expand_more),
             ),
-          ),
-          SliverToBoxAdapter(
-            child: Column(children: buildSourceSettings().toList()),
-          ),
-          SliverToBoxAdapter(child: Column(children: _buildAccount().toList())),
-        ],
+          ],
+        ),
+      ),
+      if (_expanded) ...[
+        Divider(
+          height: modern ? 1 : 0.6,
+          thickness: modern ? 1 : 0.6,
+          indent: modern ? 16 : 8,
+          endIndent: modern ? 16 : 8,
+          color: context.colorScheme.outlineVariant,
+        ),
+        Column(children: buildSourceSettings().toList()),
+        Column(children: _buildAccount().toList()),
       ],
+    ];
+    if (modern) return _sourcePanel(context, Column(children: rows));
+    return SliverMainAxisGroup(
+      slivers: [for (final row in rows) SliverToBoxAdapter(child: row)],
     );
   }
 
@@ -762,9 +805,10 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
                 ),
               )
               .toList();
-          yield ListTile(
-            title: Text((value['title'] as String).ts(source.key)),
-            trailing: Select(
+          yield _sourceSettingTile(
+            context,
+            title: (value['title'] as String).ts(source.key),
+            control: Select(
               current: labels.isEmpty ? null : labels[index],
               selectedIndex: index,
               values: labels,

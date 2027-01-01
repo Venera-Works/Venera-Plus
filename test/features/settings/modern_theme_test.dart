@@ -3,10 +3,16 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:venera_plus/app_shell/main_page.dart';
+import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/features/settings/about.dart';
 import 'package:venera_plus/features/settings/appearance.dart';
+import 'package:venera_plus/features/settings/content_sources_page.dart';
 import 'package:venera_plus/features/settings/general.dart';
 import 'package:venera_plus/features/settings/reader.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
+import 'package:venera_plus/features/settings/settings_page.dart';
+import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -159,6 +165,106 @@ void main() {
     await mount(const ReaderSettings(), classic);
     expect(find.byType(DecoratedSliver), findsNothing);
     expect(margins, findsOneWidget);
+  });
+
+  testWidgets('宽屏现代设置的两栏标题顶对齐，子页面板切回经典时恢复原布局', (tester) async {
+    DataSync.resetForTesting();
+    DataSync.debugDisableWindowCloseHandler = true;
+    addTearDown(DataSync.resetForTesting);
+    final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
+    addTearDown(() => appdata.settings.replaceAll(previous));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    appdata.settings.replaceAll({
+      'language': 'en-US',
+      'navigationVisibility': {
+        'home': false,
+        'library': false,
+        'explore': false,
+      },
+    });
+    await tester.binding.setSurfaceSize(const Size(1680, 1100));
+    final classic = ThemeData();
+    Future<void> mount(ThemeData theme) async {
+      await tester.pumpWidget(
+        MaterialApp(theme: theme, home: const MainPage()),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> select(SettingsDestination destination) async {
+      final tile = find.byKey(ValueKey(destination));
+      await tester.ensureVisible(tile);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+    }
+
+    Finder heading(String text) => find.descendant(
+      of: find.byType(SliverAppbar),
+      matching: find.text(text),
+    );
+    await mount(const ModernTheme().apply(classic));
+    await select(SettingsDestination.about);
+    final leftTitle = find.descendant(
+      of: find.byType(SettingsPage),
+      matching: find.text('Settings'),
+    );
+    final center = tester.getCenter(leftTitle);
+    expect(center.dy, lessThan(32));
+    expect(
+      tester.getCenter(find.byIcon(Icons.settings)).dy,
+      closeTo(center.dy, 1),
+    );
+    expect(tester.getCenter(heading('About')).dy, closeTo(center.dy, 1));
+    expect(
+      tester.getCenter(find.byType(SyncActionButton)).dy,
+      closeTo(center.dy, 1),
+    );
+    expect(find.byTooltip('Search'), findsOneWidget);
+    expect(find.byType(SettingsPanel), findsNWidgets(3));
+    expect(
+      tester.getSize(find.byType(AboutSettings)).width,
+      lessThanOrEqualTo(960),
+    );
+
+    await select(SettingsDestination.sources);
+    expect(
+      find.descendant(
+        of: find.byType(ContentSourcesPage),
+        matching: find.byType(Card),
+      ),
+      findsWidgets,
+    );
+    expect(
+      tester.getCenter(find.byKey(const Key('add-content-source'))).dy,
+      closeTo(center.dy, 1),
+    );
+    await select(SettingsDestination.appearance);
+    await tester.tap(find.text('Navigation entry management'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(heading('Navigation entry management')).dy,
+      closeTo(center.dy, 1),
+    );
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey('navigation-entry-home')),
+        matching: find.byType(SettingsPanel),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+    await select(SettingsDestination.about);
+    await mount(classic);
+    expect(leftTitle, findsNothing);
+    expect(find.byType(SettingsPanel), findsNothing);
+    expect(tester.getSize(find.byType(AboutSettings)).width, greaterThan(960));
+    expect(
+      tester.getCenter(heading('About')).dy -
+          tester.getCenter(find.byType(SyncActionButton)).dy,
+      closeTo(50, 1),
+    );
+    expect(tester.takeException(), isNull);
   });
 
   test('现代风格保持深浅主题的强调色，墨水屏仅将界面转为灰阶', () {

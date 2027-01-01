@@ -60,12 +60,16 @@ class SettingsPage extends StatefulWidget {
     this.initialDestination,
     this.isRoot = false,
     this.isActive = true,
+    this.headerActions,
     super.key,
   });
 
   final SettingsDestination? initialDestination;
   final bool isRoot;
   final bool isActive;
+  final List<Widget>? headerActions;
+
+  static bool useTwoViews(BuildContext context) => context.width > 720;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -107,7 +111,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   ColorScheme get colors => Theme.of(context).colorScheme;
 
-  bool get enableTwoViews => context.width > 720;
+  bool get enableTwoViews => SettingsPage.useTwoViews(context);
 
   @override
   void initState() {
@@ -215,7 +219,18 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ],
-        Expanded(key: const ValueKey('settings-detail'), child: buildRight()),
+        Expanded(
+          key: const ValueKey('settings-detail'),
+          child: enableTwoViews && context.modernTheme != null
+              ? Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 960),
+                    child: buildRight(),
+                  ),
+                )
+              : buildRight(),
+        ),
       ],
     );
   }
@@ -233,24 +248,36 @@ class _SettingsPageState extends State<SettingsPage> {
       color: modern && enableTwoViews ? colors.surfaceContainerLow : null,
       child: Column(
         children: [
-          if (!widget.isRoot) ...[
+          if (!widget.isRoot || widget.headerActions != null) ...[
             SizedBox(height: MediaQuery.of(context).padding.top),
             SizedBox(
-              height: 56,
+              height: modern && enableTwoViews ? 52 : 56,
               child: Row(
                 children: [
-                  if (currentPage == null) ...[
+                  if (!widget.isRoot && currentPage == null) ...[
                     const SizedBox(width: 8),
                     _buildBackButton(),
                     const SizedBox(width: 24),
                   ] else
                     const SizedBox(width: 16),
-                  Text(
-                    "Settings".tl,
-                    style: modern
-                        ? Theme.of(context).textTheme.titleLarge
-                        : ts.s20,
-                  ),
+                  if (widget.headerActions case final actions?) ...[
+                    Expanded(
+                      child: Text(
+                        "Settings".tl,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                    ),
+                    ...actions,
+                    const SizedBox(width: 8),
+                  ] else
+                    Text(
+                      "Settings".tl,
+                      style: modern
+                          ? Theme.of(context).textTheme.titleLarge
+                          : ts.s20,
+                    ),
                 ],
               ),
             ),

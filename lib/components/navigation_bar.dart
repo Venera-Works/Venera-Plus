@@ -33,6 +33,7 @@ class NaviPane extends StatefulWidget {
   const NaviPane({
     required this.paneItems,
     required this.paneActions,
+    this.showTopBar = true,
     required this.pageBuilder,
     this.pageIds,
     this.footerPageIds = const [],
@@ -54,6 +55,7 @@ class NaviPane extends StatefulWidget {
   final List<int> footerPageIds;
 
   final List<Widget> paneActions;
+  final bool showTopBar;
 
   final Widget Function(int page) pageBuilder;
 
@@ -370,6 +372,7 @@ class NaviPaneState extends State<NaviPane>
   }
 
   Widget buildTop(BuildContext context) {
+    if (!widget.showTopBar) return const SizedBox.shrink();
     final modern = context.modernTheme != null;
     return Material(
       color: modern ? context.colorScheme.surface : null,
@@ -502,9 +505,11 @@ class NaviPaneState extends State<NaviPane>
                     ),
                   );
                   final inset = math.min(16.0, constraints.maxHeight / 8);
-                  final height = constraints.maxHeight - inset * 2;
+                  // 现代导航首项本身高 52，与设置栏和详情栏的标题对齐。
+                  final top = context.modernTheme == null ? inset : 0.0;
+                  final height = constraints.maxHeight - top - inset;
                   return Padding(
-                    padding: EdgeInsets.symmetric(vertical: inset),
+                    padding: EdgeInsets.only(top: top, bottom: inset),
                     child: Column(
                       children: [
                         Expanded(child: entries(main)),

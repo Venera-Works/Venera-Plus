@@ -9,6 +9,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 
 import '../../widget_test_io.dart';
 
@@ -119,6 +120,55 @@ void main() {
         unorderedEquals([(0, '42'), (101, '42'), (202, '42')]),
       );
       expect(find.byTooltip('Multi-Select'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('现代阅读记录在窄屏和大字号下保持标题操作同排，收起的操作仍可用', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      for (final (width, scale) in [(390.0, 1.0), (320.0, 1.6)]) {
+        tester.view.physicalSize = Size(width, 760);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: const ModernTheme().apply(ThemeData()),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(scale)),
+              child: child!,
+            ),
+            home: const HistoryPage(isRoot: true),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final title = tester.getRect(find.text('Reading Records'));
+        expect(find.byTooltip('History display mode'), findsOneWidget);
+        expect(find.byIcon(Icons.checklist), findsOneWidget);
+        for (final icon in find.byType(Icon).evaluate()) {
+          final rect = tester.getRect(find.byWidget(icon.widget));
+          expect(rect.center.dy, closeTo(title.center.dy, 1));
+          expect(rect.left, greaterThanOrEqualTo(title.right));
+          expect(rect.right, lessThanOrEqualTo(width));
+        }
+        await tester.tap(find.byIcon(Icons.checklist));
+        await tester.pumpAndSettle();
+        expect(find.byIcon(Icons.playlist_add), findsOneWidget);
+        expect(find.byIcon(Icons.delete_outline), findsOneWidget);
+        await tester.tap(find.byIcon(Icons.close));
+        await tester.pumpAndSettle();
+        expect(find.text('Reading Records'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+      await tester.tap(find.byIcon(Icons.more_horiz));
+      await tester.pumpAndSettle();
+      expect(find.text('Reading statistics'), findsOneWidget);
+      expect(find.text('Refresh All Histories'), findsOneWidget);
+      await tester.tap(find.text('Clear History'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Clear reading history? Reading statistics will be kept.'),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     });
 

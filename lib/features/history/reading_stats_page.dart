@@ -39,6 +39,57 @@ class _ReadingStatsPageState extends State<ReadingStatsPage> {
     );
     final longestReadTitle = histories.isEmpty ? null : histories.first.title;
 
+    final modern = context.modernTheme;
+    Widget buildHistory(BuildContext context, int index) {
+      final history = histories[index];
+      final duration = formatReadingDuration(
+        Duration(milliseconds: history.readDurationMs),
+      );
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 520;
+          final subtitle = history.subtitle.isEmpty
+              ? null
+              : Text(
+                  history.subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                );
+          return ListTile(
+            leading: SizedBox(
+              width: 32,
+              child: Text(
+                '${index + 1}',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: context.colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            title: Text(
+              history.title,
+              maxLines: compact ? null : 2,
+              overflow: compact ? null : TextOverflow.ellipsis,
+            ),
+            subtitle: compact
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [?subtitle, Text(duration)],
+                  )
+                : subtitle,
+            trailing: compact
+                ? null
+                : Text(
+                    duration,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+          );
+        },
+      );
+    }
+
     return Scaffold(
       body: SmoothCustomScrollView(
         slivers: [
@@ -73,67 +124,60 @@ class _ReadingStatsPageState extends State<ReadingStatsPage> {
             ),
           ),
           SliverToBoxAdapter(
-            child: ListTile(title: Text('Reading time by comic'.tl)),
+            child: modern == null
+                ? ListTile(title: Text('Reading time by comic'.tl))
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.bar_chart_outlined,
+                          size: 20,
+                          color: context.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Semantics(
+                            header: true,
+                            child: Text(
+                              'Reading time by comic'.tl,
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
           ),
           if (histories.isEmpty)
             SliverFillRemaining(
               hasScrollBody: false,
               child: Center(child: Text('No reading time recorded'.tl)),
             )
-          else
+          else if (modern == null)
             SliverList.builder(
               itemCount: histories.length,
-              itemBuilder: (context, index) {
-                final history = histories[index];
-                final duration = formatReadingDuration(
-                  Duration(milliseconds: history.readDurationMs),
-                );
-                return LayoutBuilder(
-                  builder: (context, constraints) {
-                    final compact = constraints.maxWidth < 520;
-                    final subtitle = history.subtitle.isEmpty
-                        ? null
-                        : Text(
-                            history.subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          );
-                    return ListTile(
-                      leading: SizedBox(
-                        width: 32,
-                        child: Text(
-                          '${index + 1}',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: context.colorScheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      title: Text(
-                        history.title,
-                        maxLines: compact ? null : 2,
-                        overflow: compact ? null : TextOverflow.ellipsis,
-                      ),
-                      subtitle: compact
-                          ? Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [?subtitle, Text(duration)],
-                            )
-                          : subtitle,
-                      trailing: compact
-                          ? null
-                          : Text(
-                              duration,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                    );
-                  },
-                );
-              },
+              itemBuilder: buildHistory,
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: DecoratedSliver(
+                decoration: BoxDecoration(
+                  color: context.colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(modern.panelRadius),
+                ),
+                sliver: SliverList.separated(
+                  itemCount: histories.length,
+                  itemBuilder: buildHistory,
+                  separatorBuilder: (context, index) => Divider(
+                    height: 1,
+                    indent: 16,
+                    endIndent: 16,
+                    color: context.colorScheme.outlineVariant,
+                  ),
+                ),
+              ),
             ),
           const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
         ],
@@ -156,18 +200,28 @@ class ReadingStatsSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final modern = context.modernTheme;
     return Container(
       width: double.infinity,
-      color: context.colorScheme.surfaceContainerLow,
-      padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+      margin: modern == null ? null : const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      decoration: BoxDecoration(
+        color: context.colorScheme.surfaceContainerLow,
+        borderRadius: modern == null
+            ? null
+            : BorderRadius.circular(modern.panelRadius),
+      ),
+      padding: modern == null
+          ? const EdgeInsets.fromLTRB(24, 28, 24, 24)
+          : const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             formatReadingDuration(totalDuration),
-            style: Theme.of(
-              context,
-            ).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w600),
+            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+              color: modern == null ? null : context.colorScheme.primary,
+            ),
           ),
           const SizedBox(height: 4),
           Text(

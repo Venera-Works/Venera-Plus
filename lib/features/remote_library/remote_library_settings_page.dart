@@ -5,6 +5,7 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/storage/storage.dart';
 import 'package:venera_plus/features/remote_library/remote_library_engine.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
@@ -312,35 +313,43 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
       listenable: Listenable.merge([_storage, ComicSourceManager()]),
       builder: (context, _) {
         final libraries = _storage.mountableLibraries;
+        final modern = context.modernTheme != null;
+        const margin = EdgeInsets.fromLTRB(16, 8, 16, 0);
         if (libraries.isEmpty) {
           final theme = Theme.of(context);
           final color = theme.colorScheme.onSurfaceVariant;
+          final empty = Padding(
+            padding: modern
+                ? const EdgeInsets.symmetric(horizontal: 24, vertical: 40)
+                : const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.cloud_off_outlined, size: 40, color: color),
+                const SizedBox(height: 12),
+                Text(
+                  'No Cloud Comic Libraries'.tl,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Add a cloud comic library to browse comics from your cloud storage.'
+                      .tl,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: color),
+                ),
+              ],
+            ),
+          );
+          if (modern) {
+            return SliverToBoxAdapter(
+              child: Card(margin: margin, child: empty),
+            );
+          }
           return SliverFillRemaining(
             hasScrollBody: false,
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.cloud_off_outlined, size: 40, color: color),
-                    const SizedBox(height: 12),
-                    Text(
-                      'No Cloud Comic Libraries'.tl,
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Add a cloud comic library to browse comics from your cloud storage.'
-                          .tl,
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodyMedium?.copyWith(color: color),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            child: Center(child: empty),
           );
         }
         return SliverList.builder(
@@ -356,8 +365,50 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
                   _refreshing.contains(library.id);
               final failures = engine?.failedPaths ?? const <String>{};
               final error = status?.errorMessage ?? _refreshErrors[library.id];
-              return ListTile(
-                leading: const Icon(Icons.folder_open_outlined),
+              final actions = [
+                IconButton(
+                  tooltip: 'Refresh'.tl,
+                  icon: const Icon(Icons.refresh),
+                  onPressed: engine == null || refreshing
+                      ? null
+                      : () => _refresh(library.id, engine, deep: false),
+                ),
+                IconButton(
+                  tooltip: 'Full refresh'.tl,
+                  icon: const Icon(Icons.sync),
+                  onPressed: engine == null || refreshing
+                      ? null
+                      : () => _refresh(library.id, engine, deep: true),
+                ),
+                IconButton(
+                  tooltip: 'Delete'.tl,
+                  color: modern ? context.colorScheme.error : null,
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => showConfirmDialog(
+                    context: context,
+                    title: 'Delete'.tl,
+                    content: library.name,
+                    confirmText: 'Delete',
+                    btnColor: Theme.of(context).colorScheme.error,
+                    onConfirm: () async {
+                      _removePageVisibility(library);
+                      await _storage.removeLibrary(library.id);
+                    },
+                  ),
+                ),
+              ];
+              Widget tile({bool stacked = false}) => ListTile(
+                contentPadding: modern
+                    ? const EdgeInsets.symmetric(horizontal: 16)
+                    : null,
+                horizontalTitleGap: modern ? 12 : null,
+                titleTextStyle: modern
+                    ? Theme.of(context).textTheme.titleSmall
+                    : null,
+                leading: Icon(
+                  Icons.folder_open_outlined,
+                  color: modern ? context.colorScheme.primary : null,
+                ),
                 title: Text(library.name),
                 subtitle: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -415,39 +466,32 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
                     error != null ||
                     failures.isNotEmpty,
                 onTap: () => showRemoteLibraryEditor(context, initial: library),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: 'Refresh'.tl,
-                      icon: const Icon(Icons.refresh),
-                      onPressed: engine == null || refreshing
-                          ? null
-                          : () => _refresh(library.id, engine, deep: false),
-                    ),
-                    IconButton(
-                      tooltip: 'Full refresh'.tl,
-                      icon: const Icon(Icons.sync),
-                      onPressed: engine == null || refreshing
-                          ? null
-                          : () => _refresh(library.id, engine, deep: true),
-                    ),
-                    IconButton(
-                      tooltip: 'Delete'.tl,
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () => showConfirmDialog(
-                        context: context,
-                        title: 'Delete'.tl,
-                        content: library.name,
-                        confirmText: 'Delete',
-                        btnColor: Theme.of(context).colorScheme.error,
-                        onConfirm: () async {
-                          _removePageVisibility(library);
-                          await _storage.removeLibrary(library.id);
-                        },
-                      ),
-                    ),
-                  ],
+                trailing: stacked
+                    ? null
+                    : Row(mainAxisSize: MainAxisSize.min, children: actions),
+              );
+              if (!modern) return tile();
+              return Card(
+                margin: margin,
+                semanticContainer: false,
+                clipBehavior: Clip.antiAlias,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (constraints.maxWidth >= 440) return tile();
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        tile(stacked: true),
+                        Padding(
+                          padding: const EdgeInsetsDirectional.only(
+                            end: 8,
+                            bottom: 4,
+                          ),
+                          child: Wrap(children: actions),
+                        ),
+                      ],
+                    );
+                  },
                 ),
               );
             }

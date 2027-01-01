@@ -156,6 +156,25 @@ class _MainPageState extends State<MainPage> {
   @override
   Widget build(BuildContext context) {
     final visiblePages = _visiblePageIds;
+    final settingsHeader =
+        index == 3 &&
+        context.modernTheme != null &&
+        SettingsPage.useTwoViews(context);
+    final paneActions = <Widget>[
+      if (index != 0 || isNavigationEntryVisible(NavigationEntry.homeDataSync))
+        SyncActionButton(onConfigure: () => showDataSyncSettings(context)),
+      if (index != 0 || isNavigationEntryVisible(NavigationEntry.homeSearch))
+        Tooltip(
+          message: "Search".tl,
+          child: IconButton(
+            icon: const Icon(Icons.search),
+            onPressed: () {
+              to(() => const SearchPage(), preventDuplicate: true);
+            },
+          ),
+        ),
+      if (index == 0) const ReadingFavoritesMenuButton(),
+    ];
     return NaviPane(
       key: _naviPaneKey,
       initialPage: index,
@@ -203,26 +222,13 @@ class _MainPageState extends State<MainPage> {
           index = i;
         });
       },
-      paneActions: [
-        if (index != 0 ||
-            isNavigationEntryVisible(NavigationEntry.homeDataSync))
-          SyncActionButton(onConfigure: () => showDataSyncSettings(context)),
-        if (index != 0 || isNavigationEntryVisible(NavigationEntry.homeSearch))
-          Tooltip(
-            message: "Search".tl,
-            child: IconButton(
-              icon: const Icon(Icons.search),
-              onPressed: () {
-                to(() => const SearchPage(), preventDuplicate: true);
-              },
-            ),
-          ),
-        if (index == 0) const ReadingFavoritesMenuButton(),
-      ],
+      showTopBar: !settingsHeader,
+      paneActions: paneActions,
       pageBuilder: (pageIndex) {
         return _MainShellPages(
           key: const ValueKey('main_shell_pages_container'),
           currentIndex: pageIndex,
+          settingsActions: settingsHeader ? paneActions : null,
           visiblePageIds: visiblePages,
           libraryKey: _libraryKey,
           onOpenHistory:
@@ -242,6 +248,7 @@ class _MainPageState extends State<MainPage> {
 class _MainShellPages extends StatefulWidget {
   const _MainShellPages({
     super.key,
+    this.settingsActions,
     required this.currentIndex,
     required this.visiblePageIds,
     required this.libraryKey,
@@ -251,6 +258,7 @@ class _MainShellPages extends StatefulWidget {
   });
 
   final int currentIndex;
+  final List<Widget>? settingsActions;
   final List<int> visiblePageIds;
   final GlobalKey<LibraryPageState> libraryKey;
   final VoidCallback? onOpenHistory;
@@ -295,7 +303,11 @@ class _MainShellPagesState extends State<_MainShellPages> {
           initialSection: widget.initialDiscoverySection,
         );
       case 3:
-        return SettingsPage(isRoot: true, isActive: widget.currentIndex == 3);
+        return SettingsPage(
+          isRoot: true,
+          isActive: widget.currentIndex == 3,
+          headerActions: widget.settingsActions,
+        );
       case 4:
         return HistoryPage(
           key: const PageStorageKey('main_history'),

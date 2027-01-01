@@ -256,123 +256,213 @@ class _HistoryPageState extends State<HistoryPage> {
   @override
   Widget build(BuildContext context) {
     final galleryColumns = _galleryColumns;
-    List<Widget> selectActions = [
-      IconButton(
-        icon: const Icon(Icons.select_all),
-        tooltip: "Select All".tl,
-        onPressed: selectAll,
-      ),
-      IconButton(
-        icon: const Icon(Icons.deselect),
-        tooltip: "Deselect".tl,
-        onPressed: deSelect,
-      ),
-      IconButton(
-        icon: const Icon(Icons.flip),
-        tooltip: "Invert Selection".tl,
-        onPressed: invertSelection,
-      ),
-      IconButton(
-        icon: const Icon(Icons.playlist_add),
-        tooltip: 'Add to local favorites'.tl,
-        onPressed: selectedComics.isEmpty ? null : _addSelectedToFavorites,
-      ),
-      IconButton(
-        icon: const Icon(Icons.delete_outline),
-        tooltip: "Delete".tl,
-        onPressed: selectedComics.isEmpty
-            ? null
-            : () => _confirmRemoveHistories(
-                selectedComics.keys,
-                exitMultiSelect: true,
-              ),
-      ),
-    ];
+    final modern = context.modernTheme != null;
+    final title = multiSelectMode
+        ? selectedComics.length.toString()
+        : 'Reading Records'.tl;
+    final showBack = !widget.isRoot && context.canPop();
+    final titleStyle = Theme.of(context).textTheme.titleLarge!;
+    final titleHeight =
+        MediaQuery.textScalerOf(context).scale(titleStyle.fontSize!) *
+        (titleStyle.height ?? 1.3);
 
-    List<Widget> normalActions = [
-      Builder(
-        builder: (context) => Button.icon(
-          icon: Icon(
-            galleryColumns == null ? Icons.view_list : Icons.grid_view,
-          ),
-          tooltip: 'History display mode'.tl,
-          onPressed: () => showComicDisplayMenu(
-            context,
-            modeKey: 'historyDisplayMode',
-            columnsKey: 'historyGalleryColumns',
-          ),
-        ),
-      ),
-      IconButton(
-        icon: const Icon(Icons.query_stats),
-        tooltip: 'Reading statistics'.tl,
-        onPressed: () => context.to(() => const ReadingStatsPage()),
-      ),
-      IconButton(
-        icon: const Icon(Icons.refresh),
-        tooltip: 'Refresh All Histories'.tl,
-        onPressed: _refreshAllHistories,
-      ),
-      IconButton(
-        icon: const Icon(Icons.checklist),
-        tooltip: multiSelectMode ? "Exit Multi-Select".tl : "Multi-Select".tl,
-        onPressed: () {
-          setState(() {
-            multiSelectMode = !multiSelectMode;
-          });
-        },
-      ),
-      Tooltip(
-        message: 'Clear History'.tl,
-        child: Flyout(
-          controller: controller,
-          flyoutBuilder: (context) {
-            final keepLocalFavorites = 'Clear Except Local Favorites'.tl;
-            return FlyoutContent(
-              title: 'Clear History'.tl,
-              content: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Clear reading history? Reading statistics will be kept.'
-                        .tl,
+    SliverAppbar buildHeader(int slots, {bool belowTitle = false}) {
+      final actions = <Widget>[];
+      final overflow = <MenuEntry>[];
+      void addAction(
+        int requiredSlots,
+        IconData icon,
+        String label,
+        VoidCallback? onPressed,
+      ) {
+        if (slots >= requiredSlots) {
+          actions.add(
+            IconButton(icon: Icon(icon), tooltip: label, onPressed: onPressed),
+          );
+        } else if (onPressed != null) {
+          overflow.add(
+            MenuEntry(
+              icon: icon,
+              text: label,
+              onClick: () {
+                if (mounted) onPressed();
+              },
+            ),
+          );
+        }
+      }
+
+      if (multiSelectMode) {
+        addAction(4, Icons.select_all, "Select All".tl, selectAll);
+        addAction(5, Icons.deselect, "Deselect".tl, deSelect);
+        addAction(5, Icons.flip, "Invert Selection".tl, invertSelection);
+        addAction(
+          2,
+          Icons.playlist_add,
+          'Add to local favorites'.tl,
+          selectedComics.isEmpty ? null : _addSelectedToFavorites,
+        );
+        addAction(
+          3,
+          Icons.delete_outline,
+          "Delete".tl,
+          selectedComics.isEmpty
+              ? null
+              : () => _confirmRemoveHistories(
+                  selectedComics.keys,
+                  exitMultiSelect: true,
+                ),
+        );
+        if (overflow.isNotEmpty) actions.add(MenuButton(entries: overflow));
+      } else {
+        void showDisplay(BuildContext anchor) => showComicDisplayMenu(
+          anchor,
+          modeKey: 'historyDisplayMode',
+          columnsKey: 'historyGalleryColumns',
+        );
+        final displayIcon = galleryColumns == null
+            ? Icons.view_list
+            : Icons.grid_view;
+        if (slots >= 2) {
+          actions.add(
+            Builder(
+              builder: (context) => Button.icon(
+                icon: Icon(displayIcon),
+                tooltip: 'History display mode'.tl,
+                onPressed: () => showDisplay(context),
+              ),
+            ),
+          );
+        }
+        addAction(
+          4,
+          Icons.query_stats,
+          'Reading statistics'.tl,
+          () => context.to(() => const ReadingStatsPage()),
+        );
+        addAction(
+          5,
+          Icons.refresh,
+          'Refresh All Histories'.tl,
+          _refreshAllHistories,
+        );
+        addAction(
+          3,
+          Icons.checklist,
+          "Multi-Select".tl,
+          () => setState(() => multiSelectMode = true),
+        );
+        actions.add(
+          Flyout(
+            controller: controller,
+            flyoutBuilder: (context) {
+              final keepLocalFavorites = 'Clear Except Local Favorites'.tl;
+              return FlyoutContent(
+                title: 'Clear History'.tl,
+                content: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Clear reading history? Reading statistics will be kept.'
+                          .tl,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '@action keeps reading progress only for works in local favorite folders and clears progress for works saved only in network favorites.'
+                          .tlParams({'action': keepLocalFavorites}),
+                    ),
+                  ],
+                ),
+                actions: [
+                  Button.outlined(
+                    onPressed: () {
+                      HistoryManager().clearUnfavoritedHistory();
+                      context.pop();
+                    },
+                    child: Text(keepLocalFavorites),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '@action keeps reading progress only for works in local favorite folders and clears progress for works saved only in network favorites.'
-                        .tlParams({'action': keepLocalFavorites}),
+                  const SizedBox(width: 4),
+                  Button.filled(
+                    color: context.colorScheme.error,
+                    onPressed: () {
+                      HistoryManager().clearHistory();
+                      context.pop();
+                    },
+                    child: Text('Clear'.tl),
                   ),
                 ],
-              ),
-              actions: [
-                Button.outlined(
-                  onPressed: () {
-                    HistoryManager().clearUnfavoritedHistory();
-                    context.pop();
-                  },
-                  child: Text(keepLocalFavorites),
-                ),
-                const SizedBox(width: 4),
-                Button.filled(
-                  color: context.colorScheme.error,
-                  onPressed: () {
-                    HistoryManager().clearHistory();
-                    context.pop();
-                  },
-                  child: Text('Clear'.tl),
-                ),
-              ],
-            );
-          },
-          child: IconButton(
-            icon: const Icon(Icons.clear_all),
-            onPressed: () {
-              controller.show();
+              );
             },
+            child: overflow.isEmpty
+                ? IconButton(
+                    tooltip: 'Clear History'.tl,
+                    icon: const Icon(Icons.clear_all),
+                    onPressed: controller.show,
+                  )
+                : Builder(
+                    builder: (anchor) => MenuButton(
+                      entries: [
+                        if (slots < 2)
+                          MenuEntry(
+                            icon: displayIcon,
+                            text: 'History display mode'.tl,
+                            onClick: () {
+                              if (anchor.mounted) showDisplay(anchor);
+                            },
+                          ),
+                        ...overflow,
+                        MenuEntry(
+                          icon: Icons.clear_all,
+                          text: 'Clear History'.tl,
+                          onClick: () {
+                            if (anchor.mounted) Flyout.of(anchor).show();
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
           ),
-        ),
-      ),
-    ];
+        );
+      }
+      return SliverAppbar(
+        toolbarHeight: modern && titleHeight > 52
+            ? titleHeight.ceilToDouble()
+            : 52,
+        actionsBelowTitle: belowTitle,
+        leading: multiSelectMode
+            ? Tooltip(
+                message: "Cancel".tl,
+                child: IconButton(
+                  onPressed: () {
+                    setState(() {
+                      multiSelectMode = false;
+                      selectedComics.clear();
+                    });
+                  },
+                  icon: const Icon(Icons.close),
+                ),
+              )
+            : showBack
+            ? Tooltip(
+                message: "Back".tl,
+                child: IconButton(
+                  onPressed: () => context.pop(),
+                  icon: const Icon(Icons.arrow_back),
+                ),
+              )
+            : const SizedBox.shrink(),
+        title: Text(title),
+        actions: modern
+            ? [
+                for (final action in actions)
+                  SizedBox.square(
+                    dimension: kMinInteractiveDimension,
+                    child: action,
+                  ),
+              ]
+            : actions,
+      );
+    }
 
     final canPopScope = widget.isActive ? !multiSelectMode : true;
     return PopScope(
@@ -389,43 +479,22 @@ class _HistoryPageState extends State<HistoryPage> {
       child: Scaffold(
         body: SmoothCustomScrollView(
           slivers: [
-            SliverLayoutBuilder(
-              builder: (context, constraints) => SliverAppbar(
-                actionsBelowTitle:
-                    constraints.crossAxisExtent <
-                    320 + MediaQuery.textScalerOf(context).scale(160),
-                leading: multiSelectMode
-                    ? Tooltip(
-                        message: "Cancel".tl,
-                        child: IconButton(
-                          onPressed: () {
-                            setState(() {
-                              multiSelectMode = false;
-                              selectedComics.clear();
-                            });
-                          },
-                          icon: const Icon(Icons.close),
-                        ),
-                      )
-                    : (widget.isRoot
-                          ? const SizedBox.shrink()
-                          : (context.canPop()
-                                ? Tooltip(
-                                    message: "Back".tl,
-                                    child: IconButton(
-                                      onPressed: () {
-                                        context.pop();
-                                      },
-                                      icon: const Icon(Icons.arrow_back),
-                                    ),
-                                  )
-                                : const SizedBox.shrink())),
-                title: multiSelectMode
-                    ? Text(selectedComics.length.toString())
-                    : Text('Reading Records'.tl),
-                actions: multiSelectMode ? selectActions : normalActions,
+            if (modern)
+              SliverAppbar.adaptive(
+                context,
+                title: title,
+                hasLeading: multiSelectMode || showBack,
+                builder: buildHeader,
+              )
+            else
+              SliverLayoutBuilder(
+                builder: (context, constraints) => buildHeader(
+                  5,
+                  belowTitle:
+                      constraints.crossAxisExtent <
+                      320 + MediaQuery.textScalerOf(context).scale(160),
+                ),
               ),
-            ),
             if (comics.length > visibleComics.length)
               SliverToBoxAdapter(
                 child: KeywordHiddenNotice(

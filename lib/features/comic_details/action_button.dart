@@ -38,9 +38,57 @@ class ComicDetailActionButton extends StatelessWidget {
     final modern = context.modernTheme;
     final active = isActive == true;
     final radius = BorderRadius.circular(modern?.controlRadius ?? 18);
-    final foreground = active
-        ? context.colorScheme.onPrimaryContainer
-        : context.colorScheme.onSurfaceVariant;
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!enabled)
+          const SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(strokeWidth: 1.8),
+          )
+        else
+          active ? (activeIcon ?? icon) : icon,
+        SizedBox(width: modern == null ? 8 : 6),
+        Text(text),
+      ],
+    );
+    if (modern != null) {
+      final colors = context.colorScheme;
+      final foreground = active
+          ? colors.onPrimaryContainer
+          : colors.onSurfaceVariant;
+      final background = active
+          ? colors.primaryContainer
+          : colors.surfaceContainerLow;
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        // 横向列表会强制子项高 48，先解除紧约束，由按钮补齐底板外的点击区。
+        child: Center(
+          child: TextButton(
+            onPressed: enabled ? onPressed : null,
+            onLongPress: enabled ? onLongPressed : null,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(48, 36),
+              tapTargetSize: MaterialTapTargetSize.padded,
+              visualDensity: VisualDensity.standard,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              shape: RoundedRectangleBorder(borderRadius: radius),
+              foregroundColor: foreground,
+              disabledForegroundColor: foreground,
+              backgroundColor: background,
+              disabledBackgroundColor: background,
+              iconSize: 18,
+              textStyle: Theme.of(context).textTheme.labelLarge!.copyWith(
+                fontSize: 13,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+            child: content,
+          ),
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Semantics(
@@ -55,54 +103,18 @@ class ComicDetailActionButton extends StatelessWidget {
                 ? SystemMouseCursors.click
                 : SystemMouseCursors.basic,
             borderRadius: radius,
-            // Keep the compact outline inside the full-height touch target.
             child: Container(
               margin: const EdgeInsets.symmetric(vertical: 6),
               decoration: BoxDecoration(
                 borderRadius: radius,
-                color: modern == null
-                    ? null
-                    : active
-                    ? context.colorScheme.primaryContainer
-                    : context.colorScheme.surfaceContainerLow,
-                border: modern != null
-                    ? null
-                    : Border.all(
-                        color: context.colorScheme.outlineVariant,
-                        width: 0.6,
-                      ),
+                border: Border.all(
+                  color: context.colorScheme.outlineVariant,
+                  width: 0.6,
+                ),
               ),
               child: IconTheme.merge(
-                data: IconThemeData(
-                  size: modern == null ? 20 : 18,
-                  color: modern == null ? iconColor : foreground,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!enabled)
-                      const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 1.8),
-                      )
-                    else
-                      (isActive ?? false) ? (activeIcon ?? icon) : icon,
-                    SizedBox(width: modern == null ? 8 : 6),
-                    Text(
-                      text,
-                      style: modern == null
-                          ? null
-                          : TextStyle(
-                              color: foreground,
-                              fontSize: 13,
-                              fontWeight: active
-                                  ? FontWeight.w600
-                                  : FontWeight.w500,
-                            ),
-                    ),
-                  ],
-                ).paddingHorizontal(modern == null ? 16 : 12),
+                data: IconThemeData(size: 20, color: iconColor),
+                child: content.paddingHorizontal(16),
               ),
             ),
           ),

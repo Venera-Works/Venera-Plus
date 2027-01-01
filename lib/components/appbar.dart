@@ -217,6 +217,48 @@ class SliverAppbar extends StatelessWidget {
 
   final AppbarStyle style;
 
+  /// 在滚动布局前测量标题。仅当可容纳的按钮数改变时重建工具栏。
+  static Widget adaptive(
+    BuildContext context, {
+    required String title,
+    required bool hasLeading,
+    required SliverAppbar Function(int slots) builder,
+  }) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: title,
+        style: Theme.of(context).textTheme.titleLarge,
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final titleWidth = painter.width;
+    painter.dispose();
+    var previousSlots = 0;
+    late SliverAppbar bar;
+    return SliverLayoutBuilder(
+      builder: (context, constraints) {
+        // 标题行留白为 8 + 16 + 8。长标题允许省略，尽量保留三个常用操作位。
+        final available =
+            constraints.crossAxisExtent -
+            32 -
+            (hasLeading ? kMinInteractiveDimension : 0);
+        final fit = ((available - titleWidth) / kMinInteractiveDimension)
+            .floor();
+        final minimum = ((available - 64) / kMinInteractiveDimension)
+            .floor()
+            .clamp(1, 3);
+        final slots = fit < minimum ? minimum : fit;
+        if (previousSlots != slots) {
+          bar = builder(slots);
+          previousSlots = slots;
+        }
+        return bar;
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return SliverPersistentHeader(
@@ -448,6 +490,14 @@ class _AppTabBarState extends State<AppTabBar> {
     previousIndex = null;
     _tabAnimation = controller.animation;
     _tabAnimation?.addListener(onTabChanged);
+    // 从上次的标签恢复时没有切换动画，窄屏要等布局完成后再滚动到选中项。
+    if (context.modernTheme != null && controller.index > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && controller == _tabController) {
+          updateScrollOffset(controller.index);
+        }
+      });
+    }
   }
 
   void initPainter() {
