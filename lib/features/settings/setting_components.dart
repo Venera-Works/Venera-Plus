@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
@@ -107,7 +105,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
   }
 }
 
-class SelectSetting extends StatelessWidget {
+class SelectSetting extends StatefulWidget {
   const SelectSetting({
     super.key,
     required this.entry,
@@ -172,218 +170,30 @@ class SelectSetting extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (constraints.maxWidth < 450) {
-            return _DoubleLineSelectSettings(
-              title: title,
-              optionTranslation: optionTranslation,
-              onChanged: onChanged,
-              help: help,
-              getValue: _getValue,
-              setValue: _setValue,
-            );
-          } else {
-            return _EndSelectorSelectSetting(
-              title: title,
-              optionTranslation: optionTranslation,
-              onChanged: onChanged,
-              help: help,
-              getValue: _getValue,
-              setValue: _setValue,
-            );
-          }
-        },
-      ),
-    ).markSetting(context, entry);
-  }
+  State<SelectSetting> createState() => _SelectSettingState();
 }
 
-class _DoubleLineSelectSettings extends StatefulWidget {
-  const _DoubleLineSelectSettings({
-    required this.title,
-    required this.optionTranslation,
-    required this.getValue,
-    required this.setValue,
-    this.onChanged,
-    this.help,
-  });
-
-  final String title;
-
-  final Map<String, String> optionTranslation;
-
-  final VoidCallback? onChanged;
-
-  final String? help;
-
-  final Object? Function() getValue;
-
-  final ValueChanged<String> setValue;
-
-  @override
-  State<_DoubleLineSelectSettings> createState() =>
-      _DoubleLineSelectSettingsState();
-}
-
-class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
-  @override
-  Widget build(BuildContext context) {
-    final value = widget.getValue();
-    final modern = context.modernTheme != null;
-    final title = SettingTitle(title: widget.title, help: widget.help);
-    final selection = widget.optionTranslation[value] ?? 'None'.tl;
-
-    final tile = ListTile(
-      // 空间足够时把当前值放在行尾，长文本和大字号自动换到下一行。
-      title: modern
-          ? OverflowBar(
-              alignment: MainAxisAlignment.spaceBetween,
-              spacing: 12,
-              children: [
-                title,
-                AnimatedSwitcher(
-                  duration: AnimationPolicy.durationOf(
-                    context,
-                    ModernTheme.feedback,
-                  ),
-                  child: Text(
-                    selection,
-                    key: ValueKey(value),
-                    style: Theme.of(context).listTileTheme.subtitleTextStyle,
-                  ),
-                ),
-              ],
-            )
-          : title,
-      subtitle: modern ? null : Text(selection),
-      horizontalTitleGap: modern ? 8 : null,
-      trailing: modern
-          ? const Icon(Icons.keyboard_arrow_down, size: 20)
-          : const Icon(Icons.arrow_drop_down),
-      onTap: widget.optionTranslation.isEmpty
-          ? null
-          : () => _selectOption(value),
-    );
-    return modern && tile.onTap != null ? ModernPress(child: tile) : tile;
-  }
-
-  Future<void> _selectOption(Object? value) async {
-    final renderBox = context.findRenderObject() as RenderBox;
-    final navigator = Navigator.of(context, rootNavigator: true);
-    final overlay = navigator.overlay!.context.findRenderObject() as RenderBox;
-    final offset = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
-    final screenSize = overlay.size;
-    final colors = context.colorScheme;
-    final maxWidth = math.max(0.0, math.min(280.0, screenSize.width - 32));
-    final selection = await showMenu<String>(
-      context: context,
-      useRootNavigator: true,
-      popUpAnimationStyle:
-          (context.modernTheme == null
-              ? AnimationPolicy.disabledOf(context)
-              : AnimationPolicy.reduceMotionOf(context))
-          ? AnimationStyle.noAnimation
-          : null,
-      elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
-      color: context.modernTheme == null ? colors.surfaceContainerHigh : null,
-      shape: context.modernTheme == null
-          ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))
-          : null,
-      clipBehavior: Clip.antiAlias,
-      constraints: BoxConstraints(
-        minWidth: math.min(136.0, maxWidth),
-        maxWidth: maxWidth,
-        maxHeight: math.min(360.0, screenSize.height * 0.6),
-      ),
-      position: RelativeRect.fromRect(
-        offset & renderBox.size,
-        Offset.zero & screenSize,
-      ),
-      initialValue: value is String ? value : null,
-      items: [
-        for (final option in widget.optionTranslation.entries)
-          PopupMenuItem<String>(
-            value: option.key,
-            height: App.isMobile ? 46 : 40,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    option.value,
-                    style: option.key == value
-                        ? TextStyle(color: colors.primary)
-                        : null,
-                  ),
-                ),
-                if (option.key == value) ...[
-                  const SizedBox(width: 8),
-                  Icon(Icons.check, size: 18, color: colors.primary),
-                ],
-              ],
-            ),
-          ),
-      ],
-    );
-    if (selection == null || !mounted) return;
-    setState(() => widget.setValue(selection));
-    appdata.saveData();
-    widget.onChanged?.call();
-  }
-}
-
-class _EndSelectorSelectSetting extends StatefulWidget {
-  const _EndSelectorSelectSetting({
-    required this.title,
-    required this.optionTranslation,
-    required this.getValue,
-    required this.setValue,
-    this.onChanged,
-    this.help,
-  });
-
-  final String title;
-
-  final Map<String, String> optionTranslation;
-
-  final VoidCallback? onChanged;
-
-  final String? help;
-
-  final Object? Function() getValue;
-
-  final ValueChanged<String> setValue;
-
-  @override
-  State<_EndSelectorSelectSetting> createState() =>
-      _EndSelectorSelectSettingState();
-}
-
-class _EndSelectorSelectSettingState extends State<_EndSelectorSelectSetting> {
+class _SelectSettingState extends State<SelectSetting> {
   @override
   Widget build(BuildContext context) {
     final options = widget.optionTranslation;
-    final value = widget.getValue();
-    final selector = Select(
-      current: options[value],
-      values: options.values.toList(),
-      selectedIndex: options.keys.toList().indexWhere((key) => key == value),
-      minWidth: 64,
-      onTap: (index) {
-        setState(() => widget.setValue(options.keys.elementAt(index)));
-        appdata.saveData();
-        widget.onChanged?.call();
-      },
-    );
-    return ListTile(
-      title: SettingTitle(title: widget.title, help: widget.help),
-      trailing: context.modernTheme != null && options.isNotEmpty
-          ? ModernPress(child: selector)
-          : selector,
-    );
+    final value = widget._getValue();
+    final keys = options.keys.toList();
+    return LayoutBuilder(
+      builder: (context, constraints) => Select(
+        title: SettingTitle(title: widget.title, help: widget.help),
+        compact: constraints.maxWidth < 450,
+        current: options[value] ?? 'None'.tl,
+        values: options.values.toList(),
+        selectedIndex: keys.indexWhere((key) => key == value),
+        minWidth: 64,
+        onTap: (index) {
+          setState(() => widget._setValue(keys[index]));
+          appdata.saveData();
+          widget.onChanged?.call();
+        },
+      ),
+    ).markSetting(context, widget.entry);
   }
 }
 

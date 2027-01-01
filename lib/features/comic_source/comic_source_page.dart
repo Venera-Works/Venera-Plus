@@ -635,30 +635,19 @@ class _CallbackSettingState extends State<_CallbackSetting> {
       isLoading: isLoading,
       child: Text(buttonText.ts(widget.sourceKey)),
     );
-    return _sourceSettingTile(
-      context,
-      title: title.ts(widget.sourceKey),
-      control: context.modernTheme == null ? button.fixHeight(32) : button,
+    final label = Text(title.ts(widget.sourceKey));
+    if (context.modernTheme == null) {
+      return ListTile(title: label, trailing: button.fixHeight(32));
+    }
+    return ListTile(
+      title: OverflowBar(
+        alignment: MainAxisAlignment.spaceBetween,
+        spacing: 12,
+        overflowSpacing: 4,
+        children: [label, button],
+      ),
     );
   }
-}
-
-Widget _sourceSettingTile(
-  BuildContext context, {
-  required String title,
-  required Widget control,
-}) {
-  if (context.modernTheme == null) {
-    return ListTile(title: Text(title), trailing: control);
-  }
-  return ListTile(
-    title: OverflowBar(
-      alignment: MainAxisAlignment.spaceBetween,
-      spacing: 12,
-      overflowSpacing: 4,
-      children: [Text(title), control],
-    ),
-  );
 }
 
 class _SliverComicSource extends StatefulWidget {
@@ -805,19 +794,16 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
                 ),
               )
               .toList();
-          yield _sourceSettingTile(
-            context,
-            title: (value['title'] as String).ts(source.key),
-            control: Select(
-              current: labels.isEmpty ? null : labels[index],
-              selectedIndex: index,
-              values: labels,
-              onTap: (i) {
-                (source.data['settings'] ??= {})[key] = options[i]['value'];
-                source.saveData();
-                setState(() {});
-              },
-            ),
+          yield Select(
+            title: Text((value['title'] as String).ts(source.key)),
+            current: labels.isEmpty ? null : labels[index],
+            selectedIndex: index,
+            values: labels,
+            onTap: (i) {
+              (source.data['settings'] ??= {})[key] = options[i]['value'];
+              source.saveData();
+              setState(() {});
+            },
           );
         } else if (type == "switch") {
           var current = source.data['settings']?[key] ?? value['default'];

@@ -19,6 +19,7 @@ class SettingTitle extends StatelessWidget {
     if (description == null) return label;
 
     return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Flexible(child: label),
         const SizedBox(width: 4),

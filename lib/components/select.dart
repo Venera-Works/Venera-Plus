@@ -18,6 +18,8 @@ class Select extends StatelessWidget {
     this.onTap,
     this.minWidth,
     this.selectedIndex,
+    this.title,
+    this.compact = false,
   });
 
   final String? current;
@@ -31,6 +33,10 @@ class Select extends StatelessWidget {
   /// 已知实际索引时，可用它区分同名选项。
   final int? selectedIndex;
 
+  /// 提供标题时整行可点，右侧选项只负责显示和定位。
+  final Widget? title;
+  final bool compact;
+
   static const _maxMenuWidth = 280.0;
 
   Future<void> _showOptions(BuildContext context) async {
@@ -39,8 +45,15 @@ class Select extends StatelessWidget {
     final overlay = navigator.overlay!.context.findRenderObject() as RenderBox;
     final size = renderBox.size;
     final screenSize = overlay.size;
-    final offset = renderBox.localToGlobal(Offset.zero, ancestor: overlay);
-    final anchor = (offset & size).translate(0, size.height + 2);
+    Rect anchorFor() {
+      final bounds = MatrixUtils.transformRect(
+        renderBox.getTransformTo(overlay),
+        Offset.zero & renderBox.size,
+      );
+      return bounds.translate(0, bounds.height + 2);
+    }
+
+    var anchor = anchorFor();
     final maxWidth = math.max(
       0.0,
       math.min(_maxMenuWidth, screenSize.width - 32),
@@ -55,7 +68,10 @@ class Select extends StatelessWidget {
     final value = await showMenu<int>(
       context: context,
       useRootNavigator: true,
-      popUpAnimationStyle: AnimationPolicy.disabledOf(context)
+      popUpAnimationStyle:
+          (modern == null
+              ? AnimationPolicy.disabledOf(context)
+              : AnimationPolicy.reduceMotionOf(context))
           ? AnimationStyle.noAnimation
           : null,
       elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
@@ -69,7 +85,13 @@ class Select extends StatelessWidget {
         maxWidth: maxWidth,
         maxHeight: math.min(360.0, screenSize.height * 0.6),
       ),
-      position: RelativeRect.fromRect(anchor, Offset.zero & screenSize),
+      positionBuilder: (_, constraints) {
+        // 窗口调整时跟随行尾。主题切换可能在菜单退场前卸载原控件。
+        if (renderBox.attached && overlay.attached) {
+          anchor = anchorFor();
+        }
+        return RelativeRect.fromRect(anchor, Offset.zero & constraints.biggest);
+      },
       initialValue: currentIndex,
       items: [
         for (var index = 0; index < values.length; index++)
@@ -100,6 +122,11 @@ class Select extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (title != null) return _SelectTile(selector: this);
+    return _buildControl(context);
+  }
+
+  Widget _buildControl(BuildContext context) {
     final modern = context.modernTheme;
     final borderRadius = BorderRadius.circular(modern?.controlRadius ?? 8);
     final minimumWidth = minWidth ?? 0.0;
@@ -107,6 +134,37 @@ class Select extends StatelessWidget {
       minimumWidth,
       math.min(_maxMenuWidth, context.width / 2),
     );
+    final label =
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Flexible(
+              child: Text(
+                current ?? ' ',
+                style: modern == null
+                    ? ts.s14
+                    : ts.s14.withColor(context.colorScheme.onSurfaceVariant),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              modern == null
+                  ? Icons.arrow_drop_down
+                  : Icons.keyboard_arrow_down,
+              size: modern == null ? null : 20,
+              color: modern == null
+                  ? context.colorScheme.primary
+                  : context.colorScheme.onSurfaceVariant,
+            ),
+          ],
+        ).padding(
+          modern == null
+              ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
+              : const EdgeInsets.fromLTRB(10, 10, 2, 10),
+        );
     return Container(
       constraints: BoxConstraints(minWidth: minimumWidth, maxWidth: maxWidth),
       decoration: BoxDecoration(
@@ -115,44 +173,76 @@ class Select extends StatelessWidget {
             : null,
         borderRadius: borderRadius,
       ),
-      child: ClickInkWell(
-        borderRadius: borderRadius,
-        onTap: values.isEmpty ? null : () => _showOptions(context),
-        child:
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: title != null
+          ? label
+          : ClickInkWell(
+              borderRadius: borderRadius,
+              onTap: values.isEmpty ? null : () => _showOptions(context),
+              child: label,
+            ),
+    );
+  }
+}
+
+class _SelectTile extends StatefulWidget {
+  const _SelectTile({required this.selector});
+
+  final Select selector;
+
+  @override
+  State<_SelectTile> createState() => _SelectTileState();
+}
+
+class _SelectTileState extends State<_SelectTile> {
+  final _anchor = GlobalKey();
+
+  @override
+  Widget build(BuildContext context) {
+    final modern = context.modernTheme != null;
+    final selector = widget.selector;
+    final enabled = selector.values.isNotEmpty && selector.onTap != null;
+    final compact = selector.compact;
+    final tile = ListTile(
+      enabled: enabled,
+      onTap: enabled
+          ? () => selector._showOptions(_anchor.currentContext!)
+          : null,
+      title: modern
+          ? OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              overflowAlignment: OverflowBarAlignment.end,
+              spacing: 12,
               children: [
-                Flexible(
+                selector.title!,
+                AnimatedSwitcher(
+                  duration: AnimationPolicy.durationOf(
+                    context,
+                    ModernTheme.feedback,
+                  ),
                   child: Text(
-                    current ?? ' ',
-                    style: modern == null
-                        ? ts.s14
-                        : ts.s14.withColor(
-                            context.colorScheme.onSurfaceVariant,
-                          ),
-                    maxLines: 1,
+                    selector.current ?? '',
+                    key: ValueKey(selector.current),
+                    style: Theme.of(context).listTileTheme.subtitleTextStyle,
+                    textAlign: TextAlign.end,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                const SizedBox(width: 8),
-                Icon(
-                  modern == null
-                      ? Icons.arrow_drop_down
-                      : Icons.keyboard_arrow_down,
-                  size: modern == null ? null : 20,
-                  color: modern == null
-                      ? context.colorScheme.primary
-                      : context.colorScheme.onSurfaceVariant,
-                ),
               ],
-            ).padding(
-              modern == null
-                  ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
-                  : const EdgeInsets.fromLTRB(10, 10, 2, 10),
-            ),
+            )
+          : selector.title,
+      subtitle: compact && !modern ? Text(selector.current ?? '') : null,
+      horizontalTitleGap: modern ? 8 : null,
+      trailing: SizedBox(
+        key: _anchor,
+        child: modern
+            ? const Icon(Icons.keyboard_arrow_down, size: 20)
+            : compact
+            ? const Icon(Icons.arrow_drop_down)
+            : selector._buildControl(context),
       ),
     );
+    return modern && enabled ? ModernPress(child: tile) : tile;
   }
 }
 
