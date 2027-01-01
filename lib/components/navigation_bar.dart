@@ -10,6 +10,7 @@ import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/foundation/edge_back_gesture.dart';
+import 'package:window_manager/window_manager.dart';
 
 import 'consts.dart';
 import 'gesture.dart';
@@ -77,9 +78,11 @@ class NaviPane extends StatefulWidget {
 typedef NaviItemTapListener = void Function(int);
 
 class NaviPaneState extends State<NaviPane>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WindowListener {
   final _volumeNavigationObserver = VolumeNavigationObserver();
   bool _canPop = true;
+  bool _windowMinimized = false;
+  bool _snapOnRestore = false;
 
   late int _currentPage = _resolvePage(widget.initialPage);
 
@@ -177,6 +180,7 @@ class NaviPaneState extends State<NaviPane>
       vsync: this,
     );
     widget.observer.addListener(onNavigatorStateChange);
+    if (App.isWindows) windowManager.addListener(this);
     super.initState();
   }
 
@@ -203,10 +207,30 @@ class NaviPaneState extends State<NaviPane>
 
   @override
   void dispose() {
+    if (App.isWindows) windowManager.removeListener(this);
     controller.dispose();
     widget.observer.removeListener(onNavigatorStateChange);
     super.dispose();
   }
+
+  @override
+  void onWindowMinimize() {
+    _windowMinimized = true;
+    controller.stop();
+  }
+
+  @override
+  void onWindowRestore() {
+    if (!_windowMinimized) return;
+    setState(() {
+      _windowMinimized = false;
+      _snapOnRestore = true;
+    });
+  }
+
+  // Windows 从最小化回到最大化时只发送 maximize 事件。
+  @override
+  void onWindowMaximize() => onWindowRestore();
 
   double targetFormContext(BuildContext context) {
     var width = MediaQuery.of(context).size.width;
@@ -223,8 +247,10 @@ class NaviPaneState extends State<NaviPane>
   double? animationTarget;
 
   void onRebuild(BuildContext context) {
+    if (_windowMinimized) return;
     double target = targetFormContext(context);
-    if (AnimationPolicy.disabledOf(context)) {
+    if (AnimationPolicy.disabledOf(context) || _snapOnRestore) {
+      _snapOnRestore = false;
       if (controller.value != target || controller.isAnimating) {
         controller.value = target;
       }
@@ -271,6 +297,7 @@ class NaviPaneState extends State<NaviPane>
       popGesture: App.isIOS && !App.isDesktop && context.width >= changePoint,
       child: AnimatedBuilder(
         animation: controller,
+        child: buildMainView(),
         builder: (context, child) {
           final value = controller.value;
           Widget content = Stack(
@@ -286,7 +313,7 @@ class NaviPaneState extends State<NaviPane>
                     _kFoldedSideBarWidth * ((value - 1).clamp(0, 1)) +
                     (_kSideBarWidth - _kFoldedSideBarWidth) *
                         ((value - 2).clamp(0, 1)),
-                child: buildMainView(),
+                child: child!,
               ),
             ],
           );
@@ -874,7 +901,6 @@ class _NaviMainViewState extends State<_NaviMainView> {
 
   @override
   Widget build(BuildContext context) {
-    var shouldShowBottomBar = state.controller.value < 2;
     return Column(
       children: [
         state.buildTop().paddingTop(context.padding.top),
@@ -891,8 +917,12 @@ class _NaviMainViewState extends State<_NaviMainView> {
             ),
           ),
         ),
-        if (shouldShowBottomBar)
-          state.buildBottom().paddingBottom(context.padding.bottom),
+        AnimatedBuilder(
+          animation: state.controller,
+          builder: (context, _) => state.controller.value < 2
+              ? state.buildBottom().paddingBottom(context.padding.bottom)
+              : const SizedBox.shrink(),
+        ),
       ],
     );
   }
