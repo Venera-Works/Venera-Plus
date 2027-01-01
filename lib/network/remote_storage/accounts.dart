@@ -96,6 +96,7 @@ class RemoteStorageAccounts with ChangeNotifier {
   Future<void>? _initialization;
   bool _openListReady = false;
   bool _protocol = false;
+  Map<Object?, Object?> _organizationDrivers = const {};
   final _revisions = <String, int>{};
   final _lifetimes = <String, int>{};
   final _tasks = <String, OpenListTasks>{};
@@ -167,6 +168,7 @@ class RemoteStorageAccounts with ChangeNotifier {
       return false;
     });
     _protocol = false;
+    _organizationDrivers = const {};
     _rotationPending = false;
     _revisions.clear();
     _ambiguous.clear();
@@ -186,6 +188,14 @@ class RemoteStorageAccounts with ChangeNotifier {
         data is Map &&
         data['auth_protocol'] is int &&
         data['auth_protocol'] == 1;
+    _organizationDrivers =
+        _protocol &&
+            data is Map &&
+            data['organization_protocol'] is int &&
+            data['organization_protocol'] == 1 &&
+            data['organization_drivers'] is Map
+        ? data['organization_drivers'] as Map
+        : const {};
   }
 
   Future<void>? _proxyUpdate;
@@ -1001,6 +1011,21 @@ class RemoteStorageAccounts with ChangeNotifier {
           }
         },
         hasAuthProtocol: () => _protocol,
+        organizationSupport: () async {
+          checkBinding();
+          await ensureInitialized();
+          checkBinding();
+          final supported = _organizationDrivers[account.driver];
+          if (supported is! Map ||
+              openListOrganizationIdDrivers.contains(account.driver) &&
+                  supported['idDirectories'] != true) {
+            return noOrganizationCapabilities;
+          }
+          return (
+            create: supported['create'] == true,
+            move: supported['move'] == true,
+          );
+        },
         onAuthResult: (revision, code) async {
           if (!active()) return;
           if (!_protocol &&
@@ -1023,6 +1048,7 @@ class RemoteStorageAccounts with ChangeNotifier {
         if (active()) await _recordResult(value, version, error);
       },
       readSchedulerFor(account),
+      checkBinding,
     );
   }
 
@@ -4551,14 +4577,20 @@ class _OperationTimes {
   }
 }
 
-class _StatusTrackingStore implements ConditionalRemoteFileStore {
+class _StatusTrackingStore
+    implements
+        ConditionalRemoteFileStore,
+        OrganizationRemoteFileStore,
+        OrganizationDirectoryStore {
   _StatusTrackingStore(
     this._delegate,
     this._version,
     this._record,
     this._scheduler,
+    this._checkBinding,
   );
   final RemoteFileStore _delegate;
+  final void Function() _checkBinding;
   final int Function() _version;
   final Future<void> Function(
     StorageAccount account,
@@ -4647,6 +4679,36 @@ class _StatusTrackingStore implements ConditionalRemoteFileStore {
   @override
   Future<void> deleteIfMatch(String path, String strongETag) =>
       _run(() => _conditional.deleteIfMatch(path, strongETag));
+
+  // 本地读取内核声明的能力不能据此把失效的授权标记为有效。
+  @override
+  Future<OrganizationCapabilities> organizationCapabilities() =>
+      _delegate.organizationCapabilities();
+
+  @override
+  Future<List<RemoteEntry>> listForOrganization(String directory) =>
+      _run(() => _delegate.listForOrganization(directory));
+
+  @override
+  Future<void> mkdirForOrganization(String directory) =>
+      _organize(() => _delegate.mkdirForOrganization(directory));
+
+  Future<void> _organize(Future<void> Function() operation) {
+    Future<void> send() {
+      _checkBinding();
+      return _run(operation);
+    }
+
+    return _scheduler.isExecuting ? send() : _scheduler.run(send);
+  }
+
+  @override
+  Future<void> moveForOrganization(RemoteEntry source, String destination) =>
+      _organize(() => _delegate.moveForOrganization(source, destination));
+
+  @override
+  Future<void> createOrganizationText(String path, String content) =>
+      _organize(() => _delegate.createOrganizationText(path, content));
 
   @override
   Future<void> mkdir(String path) => _run(() => _delegate.mkdir(path));

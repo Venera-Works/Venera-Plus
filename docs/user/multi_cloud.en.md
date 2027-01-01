@@ -49,6 +49,22 @@ After selecting a cloud library in **Explore**, tap **Sort** in the toolbar to s
 - **Recently added**: Newest indexed works first.
 - **Recently updated**: Ordered by remote modification timestamp, falling back to first-indexed time when unavailable.
 
+## AI organization
+
+Under **Settings → AI services**, add an OpenAI-compatible service with its base URL, optional key and model name. A bare host uses `/v1`. Include the full base path for a custom endpoint. Fetch the model list or test the connection, then select the service under **Cloud file organization**. The default is off. Local rules remain available.
+
+**Data sent to the service.** Starting AI analysis shares file names, nearby folder names and temporary labels with the selected service. Comic images, cloud credentials and download links stay out of the request. The provider may charge for requests. The app stores keys in plain text in its local data directory. Service profiles and organization history are excluded from `.venera` snapshots. Remote services with a key require HTTPS.
+
+1. In **Explore**, select a cloud comic library and open **AI organization** from the menu. Choose the library or a folder and select metadata creation, file naming or work folders.
+2. Check the proposed works and paths. Edit titles and authors, or reassign volumes within a flat folder when they have no shared attachments. Select moves and new metadata separately. Possible duplicates and uncertain changes start unchecked. Unassigned files stay in place.
+3. Preview how the library scanner would group the resulting files. Preview makes no remote changes. After confirmation, the app rechecks file versions, verifies the results and refreshes the library. Existing metadata is preserved. Deselect any works whose personal records cannot be mapped reliably after a merge, split or change in volume order.
+4. Check **Organization history** in the top bar. If a batch stops, some changes may already have taken effect. Check the files before scanning again. Completed move-only batches can be reversed if file versions still match. New metadata and empty folders are kept.
+
+The pinned OpenList **beta.15** core supports creating metadata, renaming files and moving files on Baidu Netdisk, 115, 123 Cloud, Quark Drive, OneDrive and Google Drive. WebDAV requires exclusive creation. Moves also require strong ETags and MOVE with overwrite disabled. If the core does not advertise support for a drive, the app offers preview only.
+
+- **Duplicate names** can make a path ambiguous. Resolve them on the drive and scan again. Google Drive allows duplicate names. Shortcuts reserve their names, but the organizer leaves them in place and does not follow them.
+- **During organization**, avoid changing files on other devices. Baidu can only recheck the source version before submitting a request. On 115, 123 Cloud and Quark Drive, moving and renaming a file may take two steps. New metadata may also start as a temporary file. If the operation stops, check the original path, any intermediate path shown in **Organization history** and the destination before scanning again.
+
 ## Refresh, caches, and rate limits
 
 - Opening a **cloud library** shows cached or newly discovered entries first. During a scan, covers for the current list take priority. The app loads authors and tags in the background. Chapter lists and archive contents load on demand when you open details or volumes. Both **Explore** and **Settings → Sources → Cloud Libraries** display scan progress, metadata updates, and rate-limit status.

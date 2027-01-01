@@ -6,6 +6,13 @@ import 'package:venera_plus/foundation/translations.dart';
 import 'models.dart';
 import 'remote_file_store.dart';
 
+const openListOrganizationIdDrivers = {
+  '115 Open',
+  '123 Open',
+  'Quark',
+  'GoogleDrive',
+};
+
 abstract class OpenListRpcClient {
   Future<Map<String, dynamic>> invoke(
     String method,
@@ -73,6 +80,13 @@ RemoteStorageException openListRpcError(
   }
   return RemoteStorageException(
     switch (code) {
+      'conflict' =>
+        'More than one item matches this path or the destination already exists.'
+            .tl,
+      'source_changed' =>
+        'The source has changed. Scan the directory again.'.tl,
+      'organization_unconfirmed' =>
+        'The cloud service did not confirm the file change.'.tl,
       'auth_conflict' => 'Storage account changed',
       'auth_persist_failed' =>
         'Could not persist storage authorization. Try again before syncing.',
@@ -84,6 +98,10 @@ RemoteStorageException openListRpcError(
     },
     structured: structured,
     code: code,
+    organizationPath: switch (error['organizationPath']) {
+      final String path when validOrganizationPath(path) => path,
+      _ => null,
+    },
     retryAfter: error['retryAfter']?.toString(),
   );
 }
@@ -166,7 +184,8 @@ class OpenListTasks {
 
 /// Native adapters provide this bridge. All messages deliberately use JSON-safe
 /// values so Android/iOS channels and desktop C ABI have the same contract.
-class OpenListFileStore implements RemoteFileStore {
+class OpenListFileStore
+    implements OrganizationRemoteFileStore, OrganizationDirectoryStore {
   OpenListFileStore(
     this.account,
     this._rpc, {
@@ -176,6 +195,7 @@ class OpenListFileStore implements RemoteFileStore {
     this.dispatch,
     this.checkBinding,
     this.hasAuthProtocol,
+    this.organizationSupport,
     this.onAuthResult,
     this.canCheckBaidu,
     this.checkBaidu,
@@ -214,6 +234,7 @@ class OpenListFileStore implements RemoteFileStore {
   final Future<bool> Function(bool readOnly)? prepareAccount;
   final void Function()? checkBinding;
   final bool Function()? hasAuthProtocol;
+  final Future<OrganizationCapabilities> Function()? organizationSupport;
   final Future<void> Function(int? revision, String? code)? onAuthResult;
   final bool Function()? canCheckBaidu;
   final Future<bool> Function()? checkBaidu;
@@ -321,6 +342,86 @@ class OpenListFileStore implements RemoteFileStore {
   @override
   Future<void> mkdir(String path) async =>
       _operation('mkdir', {'path': normalizeRemoteDirectory(path)});
+
+  @override
+  Future<OrganizationCapabilities> organizationCapabilities() async =>
+      await organizationSupport?.call() ?? noOrganizationCapabilities;
+
+  @override
+  Future<List<RemoteEntry>> listForOrganization(String directory) async {
+    if (!openListOrganizationIdDrivers.contains(account.driver) ||
+        await organizationCapabilities() == noOrganizationCapabilities) {
+      return list(directory, refresh: true);
+    }
+    final result = await _operation('listForOrganization', {
+      'organization_protocol': 1,
+      'path': normalizeRemoteDirectory(directory),
+    }, readOnly: true);
+    final entries = result['entries'];
+    if (entries is! List ||
+        entries.any(
+          (entry) => entry is! Map || entry['isDirectory'] is! bool,
+        )) {
+      throw const RemoteStorageException(
+        'Incomplete organization listing',
+        code: 'invalid_response',
+      );
+    }
+    return entries.cast<Map>().map(_entry).toList();
+  }
+
+  @override
+  Future<void> mkdirForOrganization(String directory) async {
+    if (!openListOrganizationIdDrivers.contains(account.driver)) {
+      return mkdir(directory);
+    }
+    final path = directory.endsWith('/')
+        ? directory.substring(0, directory.length - 1)
+        : directory;
+    if (!validOrganizationPath(path) ||
+        await organizationCapabilities() == noOrganizationCapabilities) {
+      throw organizationUnsupported;
+    }
+    final response = await _operation('mkdirForOrganization', {
+      'organization_protocol': 1,
+      'path': path,
+    });
+    if (response['created'] != true) throw organizationUnsupported;
+  }
+
+  @override
+  Future<void> moveForOrganization(
+    RemoteEntry source,
+    String destination,
+  ) async {
+    if (!canMoveForOrganization(source) ||
+        !validOrganizationPath(destination) ||
+        source.path == destination ||
+        !(await organizationCapabilities()).move) {
+      throw organizationUnsupported;
+    }
+    final result = await _operation('moveForOrganization', {
+      'organization_protocol': 1,
+      'path': source.path,
+      'sourceVersion': source.organizationVersion,
+      'destination': destination,
+    });
+    if (result['moved'] != true) throw organizationUnsupported;
+  }
+
+  @override
+  Future<void> createOrganizationText(String path, String content) async {
+    if (!validOrganizationPath(path) ||
+        !(await organizationCapabilities()).create) {
+      throw organizationUnsupported;
+    }
+    final result = await _operation('createOrganizationText', {
+      'organization_protocol': 1,
+      'path': path,
+      'content': content,
+    });
+    if (result['created'] != true) throw organizationUnsupported;
+  }
 
   @override
   Future<void> delete(String path) async =>
@@ -665,6 +766,8 @@ class OpenListFileStore implements RemoteFileStore {
     size: (item['size'] as num?)?.toInt(),
     modifiedAt: (item['modifiedAt'] as num?)?.toInt(),
     eTag: item['eTag'] as String?,
+    organizationVersion: item['organizationVersion'] as String?,
+    organizationBlocked: item['organizationBlocked'] == true,
   );
 }
 

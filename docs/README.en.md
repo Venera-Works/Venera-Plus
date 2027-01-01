@@ -22,14 +22,14 @@ This is the English index for `docs/`. Except for research notes under `experime
 
 Use **Search settings** to find an option by name or keyword, such as “preload” or “cache”. Select a result to open the relevant page or dialog, scroll to the option and briefly highlight it. Searching leaves your preferences unchanged.
 
-By default, the main navigation shows **Home**, **Library**, **Explore**, and **Settings**. Under **Settings → Appearance**, you can hide unused entries, move **Settings** to the bottom left, or add **Reading Records** to the main navigation. The 12 settings pages are organized into four groups.
+By default, the main navigation shows **Home**, **Library**, **Explore**, and **Settings**. Under **Settings → Appearance**, you can hide unused entries, move **Settings** to the bottom left, or add **Reading Records** to the main navigation. The 13 settings pages are organized into four groups.
 
 | Group | Pages | What You Configure Here |
 |---|---|---|
 | **Preferences** | General · Appearance · Reader | Language, app lock, and window hotkey; theme colors and comic-card badges; global reader layout and navigation options |
 | **Content** | Library · Explore · Sources | Quick-favorite target and history retention; explore layout, search sources, and keyword filters; website extensions and cloud comic libraries |
 | **Data** | Sync · Storage · Reading statistics | Cloud accounts, app-data sync, comic archive backup, Bangumi connection, and local `.venera` import/export; local comic directory, download options, and cache cleanup; reading time and rankings |
-| **System** | Network · Advanced · About | Proxy and custom DNS, runtime logs, debug switches, source reload, update checks, release channels and download channels |
+| **System** | Network · AI services · Advanced · About | Proxy and custom DNS, [cloud file organization](user/multi_cloud.en.md#ai-organization), runtime logs, debug switches, source reload, update checks, release channels and download channels |
 
 Choose **Classic** or **Modern** under **Settings → Appearance → Interface style**. New installations and upgrades default to **Classic**. The choice takes effect immediately on this device only. Theme mode, theme color, card layout, and reading preferences stay the same. You can switch back to **Classic** at any time.
 

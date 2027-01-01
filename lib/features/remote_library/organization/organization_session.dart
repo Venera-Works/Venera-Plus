@@ -1,0 +1,439 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart' show CancelToken;
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
+import 'package:venera_plus/features/comic_storage/comic_storage.dart';
+import 'package:venera_plus/foundation/translations.dart';
+import 'package:venera_plus/network/remote_storage/remote_storage.dart';
+
+import '../remote_library_engine.dart';
+import '../remote_comic_work.dart';
+import 'organization_executor.dart';
+import 'organization_history.dart';
+import 'organization_links.dart';
+import 'organization_plan.dart';
+
+/// 一次整理绑定原书库引擎、列目录结果和用户最后预览的操作。
+class OrganizationSession {
+  OrganizationSession(this.library)
+    : _engine = RemoteLibraryEngines.find(library.sourceKey);
+
+  final RemoteLibrary library;
+  final RemoteLibraryEngine? _engine;
+  RemoteLibraryEngine get _current {
+    final engine = _engine;
+    if ((_disposed && !_executing) ||
+        engine == null ||
+        !identical(RemoteLibraryEngines.find(library.sourceKey), engine) ||
+        engine.library.id != library.id ||
+        engine.library.accountId != library.accountId ||
+        !listEquals(engine.library.directories, library.directories)) {
+      throw StateError('Library configuration changed. Scan again.'.tl);
+    }
+    return engine;
+  }
+
+  bool _disposed = false;
+  bool _executing = false;
+  List<String> _roots = const [];
+  final _listing = <String, List<RemoteEntry>>{};
+  List<OrganizationBook>? _before;
+  OrganizationProjection? _projection;
+  bool get needsRescan => _roots.isEmpty;
+  List<OrganizationBook> get previewBooks => _projection?.after ?? const [];
+  RemoteFileStore get _store => _current.organizationStore;
+
+  void dispose() => _disposed = true;
+
+  Future<T> _run<T>(Future<T> Function() request, [CancelToken? token]) =>
+      _current.organizationScheduler.run(
+        request,
+        cancelToken: token,
+        context: RemoteReadContext(priority: RemoteReadPriority.background),
+      );
+
+  Future<OrganizationCapabilities> capabilities() =>
+      _store.organizationCapabilities();
+  bool canMove(RemoteEntry source) => _store.canMoveForOrganization(source);
+
+  void _checkDirectory(String directory) {
+    if (!library.directories.any(directory.startsWith) ||
+        directory != normalizeRemoteDirectory(directory) ||
+        directory != '/' &&
+            !validOrganizationPath(
+              directory.substring(0, directory.length - 1),
+            )) {
+      throw FormatException('Select a directory in this library.'.tl);
+    }
+  }
+
+  Future<List<RemoteEntry>> _read(
+    String directory, [
+    CancelToken? token,
+  ]) async {
+    _checkDirectory(directory);
+    final entries = await _run(
+      () => _store.listForOrganization(directory),
+      token,
+    );
+    final result = <RemoteEntry>[];
+    final names = <String>{};
+    for (final entry in entries) {
+      final path = '$directory${entry.name}';
+      if (!validOrganizationPath(path) ||
+          entry.name.contains('/') ||
+          (entry.path != path &&
+              !(entry.isDirectory && entry.path == '$path/')) ||
+          !names.add(entry.name.toLowerCase())) {
+        throw FormatException(
+          'Invalid or ambiguous remote path: @path'.tlParams({'path': path}),
+        );
+      }
+      if (isIgnoredComicStorageEntry(entry.name)) continue;
+      result.add(
+        entry.isDirectory
+            ? RemoteEntry(
+                name: entry.name,
+                path: '$path/',
+                isDirectory: true,
+                modifiedAt: entry.modifiedAt,
+                eTag: entry.eTag,
+              )
+            : entry,
+      );
+    }
+    return result;
+  }
+
+  Future<List<RemoteEntry>> listDirectories(String directory) async =>
+      (await _read(directory)).where((entry) => entry.isDirectory).toList();
+
+  Future<List<RemoteEntry>> scan(
+    List<String> roots, {
+    required CancelToken cancelToken,
+    required void Function(int) onProgress,
+  }) async {
+    if (_executing || roots.isEmpty || _listing.isNotEmpty) {
+      throw StateError('Start a new organization scan.'.tl);
+    }
+    for (final root in roots) {
+      _checkDirectory(root);
+      if (roots.where(root.startsWith).length != 1) {
+        throw FormatException('Select non-overlapping directories.'.tl);
+      }
+    }
+    final queue = List.of(roots);
+    final files = <RemoteEntry>[];
+    for (var i = 0; i < queue.length; i++) {
+      if (cancelToken.isCancelled) throw cancelToken.cancelError!;
+      final path = queue[i];
+      final root = library.directories.firstWhere(path.startsWith);
+      if (i >= 2000 || path.substring(root.length).split('/').length > 10) {
+        throw StateError(
+          'Too many files or directories. Select a smaller folder.'.tl,
+        );
+      }
+      final entries = await _read(path, cancelToken);
+      _listing[path] = entries;
+      files.addAll(entries);
+      if (files.length > 100000) {
+        throw StateError(
+          'Too many files or directories. Select a smaller folder.'.tl,
+        );
+      }
+      queue.addAll(
+        entries.where((entry) => entry.isDirectory).map((entry) => entry.path),
+      );
+      onProgress(i + 1);
+    }
+    if (cancelToken.isCancelled) throw cancelToken.cancelError!;
+    _roots = List.unmodifiable(roots);
+    return files;
+  }
+
+  Future<String> preview(List<OrganizationChange> changes) async {
+    _projection = null;
+    if (_roots.isEmpty || _executing) {
+      throw StateError('Start a new organization scan.'.tl);
+    }
+    _before ??= await _current.inspectOrganization(
+      _roots,
+      organizationTree(_listing),
+    );
+    final plan = await OrganizationProjection.make(
+      _current,
+      _roots,
+      _listing,
+      _before!,
+      changes,
+    );
+    _projection = plan;
+    return plan.summary();
+  }
+
+  /// 逐目录复核。文件变化、同名目标和目录结构变化均要求重新预览。
+  Future<void> _verify(OrganizationProjection plan) async {
+    final caps = await capabilities();
+    if (plan.changes.any(
+      (change) => change.source == null
+          ? !caps.create
+          : !caps.move || !canMove(change.source!),
+    )) {
+      throw organizationUnsupported;
+    }
+    // 子目录可能只是上层作品的一个版本或章节，局部预览无法覆盖整本书的记录。
+    for (final root in _roots) {
+      if (library.directories.contains(root)) continue;
+      final parts = root.split('/');
+      final name = parts[parts.length - 2];
+      final parent = root.substring(0, root.length - name.length - 1);
+      if (library.directories.contains(parent)) continue;
+      if (isRemoteComicChapterName(name) ||
+          isRemoteComicEditionDirectory(
+            name,
+            parent: parts[parts.length - 3],
+          ) ||
+          (await _read(
+            parent,
+          )).any((entry) => entry.name.toLowerCase() == 'metadata.json')) {
+        throw StateError(
+          'Select the parent work folder before applying changes: @path'
+              .tlParams({'path': parent}),
+        );
+      }
+    }
+    final pending = _current.metadataPendingStatuses
+        .map((item) => item.comicId)
+        .toSet();
+    for (final book in plan.before) {
+      if (pending.contains(book.id) &&
+          (plan.moves.containsKey(book.archive) ||
+              plan.moves.containsKey(book.metadataPath) ||
+              book.images.any(plan.moves.containsKey) ||
+              book.volumes.any(
+                (volume) => plan.moves.containsKey(volume.id),
+              ))) {
+        throw StateError(
+          'Metadata updates are pending for @title.'.tlParams({
+            'title': book.title,
+          }),
+        );
+      }
+    }
+    for (final path in plan.checkDirectories) {
+      Map<String, Object> versions(List<RemoteEntry> entries) => {
+        for (final entry in entries)
+          entry.path: (
+            entry.isDirectory,
+            entry.size,
+            entry.eTag,
+            entry.modifiedAt,
+            entry.organizationVersion,
+            entry.organizationBlocked,
+          ),
+      };
+      if (!mapEquals(versions(_listing[path]!), versions(await _read(path)))) {
+        throw StateError(
+          'Directory changed. Scan again: @path'.tlParams({'path': path}),
+        );
+      }
+    }
+  }
+
+  /// 重新列出变动目录，按网盘实况复查识别结果。中断时只关联已确认移完的作品。
+  Future<Map<String, RemoteEntry>> _readBack(
+    OrganizationProjection plan,
+    int completed,
+  ) async {
+    final observed = {..._listing};
+    final actual = <String, RemoteEntry>{};
+    for (final directory in {
+      ...plan.checkDirectories,
+      ...plan.createDirectories,
+      ...plan.changedDirectories,
+    }) {
+      final entries = await _read(directory);
+      observed[directory] = entries;
+      for (final entry in entries) {
+        actual[entry.path] = entry;
+      }
+    }
+    final confirmed = plan.changes.take(completed);
+    for (final change in confirmed) {
+      final file = actual[change.destination];
+      final source = change.source;
+      final expectedSize = source == null
+          ? utf8.encode(change.content!).length
+          : source.size;
+      if (file == null ||
+          file.isDirectory ||
+          file.size != null &&
+              expectedSize != null &&
+              file.size != expectedSize ||
+          source != null && actual.containsKey(source.path)) {
+        throw StateError(
+          'Remote verification failed: @path'.tlParams({
+            'path': change.destination,
+          }),
+        );
+      }
+    }
+    final books = await _current.inspectOrganization(
+      _roots,
+      organizationTree(observed),
+    );
+    if (completed == plan.changes.length) {
+      final predicted = {for (final book in plan.after) book.id: book};
+      for (final book in books) {
+        final expected = predicted.remove(book.id);
+        if (expected == null ||
+            expected.archive != book.archive ||
+            !listEquals(expected.images, book.images) ||
+            !listEquals(
+              expected.volumes.map((v) => (v.id, v.edition)).toList(),
+              book.volumes.map((v) => (v.id, v.edition)).toList(),
+            )) {
+          throw StateError('Library configuration changed. Scan again.'.tl);
+        }
+      }
+      if (predicted.isNotEmpty) {
+        throw StateError('Library configuration changed. Scan again.'.tl);
+      }
+    } else {
+      final moved = {
+        for (final change in confirmed)
+          if (change.source case final file?) file.path: change.destination,
+      };
+      final finished = plan.before.where((book) {
+        final paths = [
+          ?book.archive,
+          ...book.images,
+          for (final volume in book.volumes) volume.id,
+        ].where(plan.moves.containsKey);
+        return paths.isNotEmpty && paths.every(moved.containsKey);
+      }).toList();
+      final links = await OrganizationLinks.prepare(
+        library.sourceKey,
+        finished,
+        books,
+        moved,
+      );
+      await links.apply();
+    }
+    return actual;
+  }
+
+  Future<String> execute(
+    List<OrganizationChange> changes, {
+    required void Function(int) onProgress,
+  }) async {
+    final plan = _projection;
+    if (_executing ||
+        plan == null ||
+        !plan.matches(changes) ||
+        changes.isEmpty) {
+      throw StateError('Preview the selected changes again.'.tl);
+    }
+    final engine = _current;
+    _projection = null;
+    _executing = true;
+    var attempted = false;
+    var verified = false;
+    var completed = 0;
+    var refreshed = false;
+    final log = OrganizationLog(library);
+    try {
+      await engine.organize(() async {
+        await _verify(plan);
+        final links = await OrganizationLinks.prepare(
+          library.sourceKey,
+          _before!,
+          plan.after,
+          plan.moves,
+        );
+        await log.begin(_roots, plan.changes);
+        try {
+          for (final directory in plan.createDirectories) {
+            attempted = true;
+            await _run(() => _store.mkdirForOrganization(directory));
+            if ((await _read(directory)).isNotEmpty) {
+              throw StateError(
+                'Directory changed. Scan again: @path'.tlParams({
+                  'path': directory,
+                }),
+              );
+            }
+            await log.createdDirectory(directory);
+          }
+          try {
+            for (final change in plan.changes) {
+              attempted = true;
+              final source = change.source;
+              final path = change.destination;
+              if (source != null) {
+                await _run(() => _store.moveForOrganization(source, path));
+              } else {
+                await _run(
+                  () => _store.createOrganizationText(path, change.content!),
+                );
+              }
+              await log.completed(path);
+              onProgress(++completed);
+            }
+          } finally {
+            if (completed > 0 && completed < plan.changes.length) {
+              await _readBack(plan, completed);
+            }
+          }
+          final actual = await _readBack(plan, completed);
+          verified = true;
+          await links.apply();
+          await log.finish(plan.changes.map((c) => actual[c.destination]!));
+        } catch (error) {
+          // 网络超时后写入结果可能未知，绝不自动重放，也不伪造撤销记录。
+          final hint = error is RemoteStorageException
+              ? error.organizationPath
+              : null;
+          final location = hint != null && _roots.any(hint.startsWith)
+              ? hint
+              : null;
+          await log.interrupted(verified, location);
+          final reason =
+              (verified
+                      ? 'Remote files verified. Local record migration or logging failed. Check organization history.'
+                      : 'Stopped after @count confirmed operations. Check organization history and rescan.')
+                  .tlParams({'count': completed});
+          throw StateError(
+            [
+              reason,
+              if (error is RemoteStorageException &&
+                  const {
+                    'source_changed',
+                    'conflict',
+                    'organization_unconfirmed',
+                  }.contains(error.code))
+                error.message,
+              if (location != null)
+                'Check this intermediate path: @path'.tlParams({
+                  'path': location,
+                }),
+            ].join('\n'),
+          );
+        }
+      });
+    } finally {
+      _executing = false;
+      if (attempted) {
+        _roots = const [];
+        if (identical(RemoteLibraryEngines.find(library.sourceKey), engine)) {
+          final refresh = await engine.synchronize(force: true, deep: true);
+          refreshed = !refresh.error && engine.failedPaths.isEmpty;
+        }
+      }
+    }
+    return (refreshed
+            ? 'Verified @count file changes and refreshed the library.'
+            : 'Verified @count file changes. Library refresh is incomplete. Run a full refresh.')
+        .tlParams({'count': completed});
+  }
+}

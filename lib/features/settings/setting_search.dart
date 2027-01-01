@@ -19,6 +19,7 @@ enum SettingsDestination {
   sync,
   readingStats,
   network,
+  ai,
   advanced,
   about,
 }
