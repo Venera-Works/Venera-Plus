@@ -5,6 +5,7 @@ import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/settings/logs.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/js_engine.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -45,22 +46,22 @@ class _AdvancedSettingsState extends State<AdvancedSettings> {
           icon: Icons.bug_report_outlined,
         ),
         ListTile(
-          title: Text('Logs'.tl),
+          title: Text(SettingEntry.logs.title),
           trailing: const Icon(Icons.arrow_right),
           onTap: () => context.to(() => const LogsPage()),
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.logs).toSliver(),
         CallbackSetting(
-          title: 'Reload Comic Sources'.tl,
+          title: SettingEntry.reloadComicSources.title,
           actionTitle: 'Reload'.tl,
           isLoading: _isReloading,
           callback: _reloadSources,
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.reloadComicSources).toSliver(),
         SettingPartTitle(title: 'Developer'.tl, icon: Icons.code),
         ListTile(
-          title: Text('JS Evaluator'.tl),
+          title: Text(SettingEntry.jsEvaluator.title),
           trailing: const Icon(Icons.arrow_right),
           onTap: () => context.to(() => const _JsEvaluatorPage()),
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.jsEvaluator).toSliver(),
       ],
     );
   }

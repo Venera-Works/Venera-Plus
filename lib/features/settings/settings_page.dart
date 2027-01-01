@@ -15,27 +15,18 @@ import 'package:venera_plus/features/settings/library.dart';
 import 'package:venera_plus/features/settings/network.dart';
 import 'package:venera_plus/features/settings/reader.dart';
 import 'package:venera_plus/features/settings/storage.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
-enum SettingsDestination {
-  general,
-  appearance,
-  reader,
-  library,
-  explore,
-  sources,
-  storage,
-  sync,
-  readingStats,
-  network,
-  advanced,
-  about,
-}
+export 'setting_search.dart' show SettingsDestination;
 
-Widget _buildSettingsContent(SettingsDestination destination) {
+Widget _buildSettingsContent(
+  SettingsDestination destination,
+  SettingSearchRequest? request,
+) {
   final key = ValueKey(destination);
   final content = switch (destination) {
     SettingsDestination.general => GeneralSettings(key: key),
@@ -43,7 +34,12 @@ Widget _buildSettingsContent(SettingsDestination destination) {
     SettingsDestination.reader => ReaderSettings(key: key),
     SettingsDestination.library => LibrarySettings(key: key),
     SettingsDestination.explore => ExploreSettings(key: key),
-    SettingsDestination.sources => ContentSourcesPage(key: key),
+    SettingsDestination.sources => ContentSourcesPage(
+      key: key,
+      initialSection: request?.target == SettingEntry.cloudLibraries
+          ? ContentSourceSection.cloudLibraries
+          : ContentSourceSection.websites,
+    ),
     SettingsDestination.storage => StorageSettings(key: key),
     SettingsDestination.sync => SyncSettings(key: key),
     SettingsDestination.readingStats => ReadingStatsPage(key: key),
@@ -51,7 +47,9 @@ Widget _buildSettingsContent(SettingsDestination destination) {
     SettingsDestination.advanced => AdvancedSettings(key: key),
     SettingsDestination.about => AboutSettings(key: key),
   };
-  return MouseDragScrollRegion(child: content);
+  return MouseDragScrollRegion(
+    child: SettingSearchScope(request: request, child: content),
+  );
 }
 
 class SettingsPage extends StatefulWidget {
@@ -95,6 +93,14 @@ class _SettingsPageState extends State<SettingsPage> {
   List<Page<void>> _detailPages = const [];
   bool _innerCanPop = false;
   bool _confirmingDestination = false;
+  final _search = TextEditingController();
+  SettingSearchRequest? _request;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   ColorScheme get colors => Theme.of(context).colorScheme;
 
@@ -106,11 +112,20 @@ class _SettingsPageState extends State<SettingsPage> {
     currentPage = widget.initialDestination;
   }
 
-  Future<void> _selectDestination(SettingsDestination destination) async {
-    if (currentPage == destination || _confirmingDestination) return;
+  Future<void> _selectDestination(
+    SettingsDestination destination, {
+    SettingEntry? entry,
+  }) async {
+    if (_confirmingDestination ||
+        (currentPage == destination && _search.text.isEmpty)) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final request = entry == null ? null : SettingSearchRequest(entry);
     if (!App.isDesktop && !enableTwoViews && currentPage == null) {
+      _search.clear();
       await context.to(
-        () => Material(child: _buildSettingsContent(destination)),
+        () => Material(child: _buildSettingsContent(destination, request)),
       );
       return;
     }
@@ -131,7 +146,10 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       if (!mounted || !confirmed) return;
     }
+    _search.clear();
     setState(() {
+      _request = request;
+      _detailPages = const [];
       _detailNavKey = GlobalKey<NavigatorState>();
       currentPage = destination;
       _innerCanPop = false;
@@ -228,95 +246,126 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             const SizedBox(height: 4),
           ],
-          Expanded(child: buildCategories()),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: TextField(
+              controller: _search,
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.search),
+                hintText: 'Search settings'.tl,
+                isDense: true,
+                suffixIcon: ValueListenableBuilder(
+                  valueListenable: _search,
+                  builder: (_, value, _) => value.text.isEmpty
+                      ? const SizedBox.shrink()
+                      : IconButton(
+                          icon: const Icon(Icons.clear, size: 20),
+                          tooltip: 'Clear'.tl,
+                          onPressed: _search.clear,
+                        ),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: ValueListenableBuilder(
+              valueListenable: _search,
+              builder: (_, value, _) => buildCategories(value.text.trim()),
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget buildCategories() {
-    final groups = [
+  Widget buildCategories(String query) {
+    const groups = [
       _SettingsGroup(
-        title: 'Preferences'.tl,
+        title: 'Preferences',
         destinations: [
           _SettingsItem(
             destination: SettingsDestination.general,
-            title: 'General'.tl,
+            title: 'General',
             icon: Icons.settings_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.appearance,
-            title: 'Appearance'.tl,
+            title: 'Appearance',
             icon: Icons.palette_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.reader,
-            title: 'Reader'.tl,
+            title: 'Reader',
             icon: Icons.menu_book_outlined,
           ),
         ],
       ),
       _SettingsGroup(
-        title: 'Content'.tl,
+        title: 'Content',
         destinations: [
           _SettingsItem(
             destination: SettingsDestination.library,
-            title: 'Library'.tl,
+            title: 'Library',
             icon: Icons.collections_bookmark_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.explore,
-            title: 'Explore'.tl,
+            title: 'Explore',
             icon: Icons.explore_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.sources,
-            title: 'Sources'.tl,
+            title: 'Sources',
             icon: Icons.extension_outlined,
           ),
         ],
       ),
       _SettingsGroup(
-        title: 'Data'.tl,
+        title: 'Data',
         destinations: [
           _SettingsItem(
             destination: SettingsDestination.sync,
-            title: 'Sync'.tl,
+            title: 'Sync',
             icon: Icons.cloud_sync_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.storage,
-            title: 'Storage'.tl,
+            title: 'Storage',
             icon: Icons.storage_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.readingStats,
-            title: 'Reading statistics'.tl,
+            title: 'Reading statistics',
             icon: Icons.query_stats,
           ),
         ],
       ),
       _SettingsGroup(
-        title: 'System'.tl,
+        title: 'System',
         destinations: [
           _SettingsItem(
             destination: SettingsDestination.network,
-            title: 'Network'.tl,
+            title: 'Network',
             icon: Icons.public,
           ),
           _SettingsItem(
             destination: SettingsDestination.advanced,
-            title: 'Advanced'.tl,
+            title: 'Advanced',
             icon: Icons.tune,
           ),
           _SettingsItem(
             destination: SettingsDestination.about,
-            title: 'About'.tl,
+            title: 'About',
             icon: Icons.info_outline,
           ),
         ],
       ),
     ];
+
+    if (query.isNotEmpty) {
+      return _searchResults(groups, query);
+    }
 
     Widget buildItem(_SettingsItem item) {
       final bool selected = item.destination == currentPage;
@@ -342,7 +391,7 @@ class _SettingsPageState extends State<SettingsPage> {
             const SizedBox(width: 14),
             Expanded(
               child: Text(
-                item.title,
+                item.title.tl,
                 style: ts.s16.copyWith(
                   fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
                   color: selected ? colors.primary : null,
@@ -377,7 +426,7 @@ class _SettingsPageState extends State<SettingsPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: Text(
-              group.title,
+              group.title.tl,
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
@@ -392,6 +441,76 @@ class _SettingsPageState extends State<SettingsPage> {
       ],
     );
     return MouseDragScrollRegion(child: categoryList);
+  }
+
+  Widget _searchResults(List<_SettingsGroup> groups, String query) {
+    String normalize(String text) =>
+        text.toLowerCase().replaceAll(RegExp(r'[\s_\-]+'), '');
+    final terms = query.split(RegExp(r'\s+')).map(normalize).toList();
+    final results = <Widget>[];
+    final related = <Widget>[];
+
+    for (final group in groups) {
+      for (final item in group.destinations) {
+        final destination = item.destination;
+        final category =
+            '${group.title.tl} ${group.title} ${item.title.tl} ${item.title} ${destination.name}';
+        final aliases = destination == SettingsDestination.readingStats
+            ? '阅读时长 阅读排行 阅读时间 reading time duration ranking'
+            : '';
+
+        void match(SettingEntry? entry) {
+          final title = entry?.title ?? item.title.tl;
+          final keywords = normalize(
+            entry == null
+                ? '$title ${item.title} $aliases'
+                : '$title ${entry.titleKey} ${entry.name} ${entry.aliases}',
+          );
+          final section = entry?.section ?? '';
+          final all = normalize('$keywords $category $section ${section.tl}');
+          if (!terms.every(all.contains)) return;
+          if (entry != null && !entry.visible(context)) return;
+          final path = [
+            group.title.tl,
+            if (entry != null) item.title.tl,
+            if (section.isNotEmpty) section.tl,
+          ];
+          final directMatch = terms.every(keywords.contains);
+          final list = directMatch ? results : related;
+          list.add(
+            ListTile(
+              leading: Icon(item.icon, size: 20),
+              title: Text(
+                title,
+                style: directMatch
+                    ? TextStyle(
+                        color: colors.primary,
+                        fontWeight: FontWeight.w600,
+                      )
+                    : null,
+              ),
+              subtitle: Text(path.join(' › ')),
+              onTap: () => _selectDestination(destination, entry: entry),
+            ),
+          );
+        }
+
+        match(null);
+        for (final entry in SettingEntry.values) {
+          if (entry.destination == destination) match(entry);
+        }
+      }
+    }
+    if (results.isEmpty && related.isEmpty) {
+      return Center(child: Text('No matching settings'.tl));
+    }
+    return MouseDragScrollRegion(
+      child: ListView(
+        key: ValueKey(query),
+        padding: EdgeInsets.zero,
+        children: [...results, ...related],
+      ),
+    );
   }
 
   Widget buildRight() {
@@ -412,7 +531,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         MaterialPage<void>(
           key: pageKey,
-          child: _buildSettingsContent(destination),
+          child: _buildSettingsContent(destination, _request),
         ),
       ];
     }

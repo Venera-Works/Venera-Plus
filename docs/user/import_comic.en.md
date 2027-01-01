@@ -71,6 +71,8 @@ Under **Library → Local Comics → Import**, you can import multi-volume serie
 
 ## Restore Local Downloads
 
+**Before moving your library**, choose **Rebuild missing chapter indexes** from the toolbar or More menu in **Library → Local Comics**. You can check the whole library or a selection. VeneraPlus uses the existing database and matching image folders to build missing indexes. Existing files are preserved. The summary lists missing folders, ambiguous mappings and busy downloads. If both the database and index are gone, folder IDs alone cannot recover the original chapter titles.
+
 If you kept your local download directory across a reinstall or migration but lost `local.db`, rebuild your local library index in place:
 
 1. Verify under **Settings → Storage → Local Comics** that **Storage path** points to the folder containing your comics.
@@ -133,6 +135,12 @@ CatsEye.cbz
 
 - Supports fixed-layout comic EPUBs where the OPF `spine` references raster images directly or via static XHTML `<img>` / SVG `<image>` wrappers.
 - Reading order follows `spine`, metadata comes from OPF (overridable by companion `.metadata.json`), and multiple valid `nav` / `NCX` entries become chapters. Reflowable text EPUBs, raw vector SVG pages, external/out-of-bounds image URLs, and DRM files are rejected explicitly.
+
+## Export separate CBZ files
+
+Choose **Export separate CBZ files by chapter or volume** from a comic's menu or a multi-selection in **Local Comics**. The saved ZIP contains one CBZ per chapter or volume in reading order. Each has its own cover, page numbers starting at 1, `metadata.json` and `ComicInfo.xml`. Sequence numbers distinguish repeated titles. Volume names include the edition when available. Comics without chapters in a mixed selection export as whole books. Repair missing pages before exporting.
+
+Use **Export as cbz** to keep all chapters of a comic in one file.
 
 ## Comic Archive and Restore
 

@@ -1977,11 +1977,30 @@ class LocalManager with ChangeNotifier {
       identical(activeDownloadTask, task) ||
       !downloadingTasks.any((entry) => identical(entry, task));
 
-  bool isDownloading(String id, ComicType type) {
-    return downloadingTasks.any(
-      (element) => element.id == id && element.comicType == type,
-    );
+  DownloadTask? downloadFor(
+    String id,
+    ComicType type, {
+    bool includeFinishing = false,
+  }) {
+    bool matches(DownloadTask task) => task.id == id && task.comicType == type;
+    final finishing = _downloadHandoff?.completedTask;
+    if (includeFinishing && finishing != null && matches(finishing)) {
+      return finishing;
+    }
+    return downloadingTasks.where(matches).firstOrNull;
   }
+
+  bool isDownloading(String id, ComicType type) =>
+      downloadFor(id, type) != null;
+
+  bool isDownloadDirectoryBusy(LocalComic comic) =>
+      _queueIncomplete ||
+      downloadWaitingForStorage ||
+      downloadsWithUnfinishedOutput.any(
+        (task) =>
+            task.id == comic.id && task.comicType == comic.comicType ||
+            task.path != null && p.equals(task.path!, comic.baseDir),
+      );
 
   ({Directory directory, LocalComic? local}) findValidDirectory(
     String id,

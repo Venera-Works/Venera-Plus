@@ -632,6 +632,21 @@ void main() {
           await task.pendingCleanup.timeout(_queueDeadline);
           final downloaded = manager.find(id, task.comicType)!;
           final index = File('${downloaded.baseDir}/venera_chapters.json');
+          final original = await index.readAsString();
+          await index.delete();
+          expect(
+            await LocalComicMetadata.rebuildDownloadedChapters(
+              downloaded,
+              isCancelled: () => true,
+            ),
+            ChapterIndexResult.cancelled,
+          );
+          expect(index.existsSync(), isFalse);
+          expect(
+            await LocalComicMetadata.rebuildDownloadedChapters(downloaded),
+            ChapterIndexResult.created,
+          );
+          expect(await index.readAsString(), original);
           manager.removeComic(downloaded);
           expect(await const ImportComic().localDownloads(), isTrue);
           final book = manager.getComics(LocalSortType.name).single;
@@ -660,6 +675,55 @@ void main() {
           }
         });
         await tester.pumpAndSettle();
+      });
+
+      test('补建章节索引保留源顺序和缺页，重复执行不覆盖已有文件', () async {
+        final book = await seedIncompleteBook(
+          'old-download',
+          {'z:1': '第一话', 'a': '后记'},
+          {
+            'z:1': IncompleteChapter(pageCount: 3, missing: [1, 2]),
+            'a': IncompleteChapter(pageCount: 2, missing: [1]),
+          },
+        );
+        final index = File('${book.baseDir}/venera_chapters.json');
+        final before = await manager.getImages(book.id, book.comicType, 'z:1');
+        expect(index.existsSync(), isFalse);
+        final results = await Future.wait([
+          for (var i = 0; i < 2; i++)
+            LocalComicMetadata.rebuildDownloadedChapters(book),
+        ]);
+        expect(
+          results,
+          unorderedEquals([
+            ChapterIndexResult.created,
+            ChapterIndexResult.existing,
+          ]),
+        );
+        final data = jsonDecode(await index.readAsString()) as Map;
+        expect(data['format'], 'venera-plus-chapters-1');
+        final rows = (data['chapters'] as List).cast<Map>();
+        expect(rows.map((row) => row['title']), ['第一话', '后记']);
+        expect(rows.map((row) => row['directory']), ['z_1', 'a']);
+        expect(
+          rows.first['incomplete'],
+          book.incompleteChapters['z:1']!.toJson(),
+        );
+        const custom = '{"format":"custom","chapters":[]}';
+        await index.writeAsString(custom);
+        expect(
+          await LocalComicMetadata.rebuildDownloadedChapters(book),
+          ChapterIndexResult.unknown,
+        );
+        expect(await index.readAsString(), custom);
+        expect(await manager.getImages(book.id, book.comicType, 'z:1'), before);
+        await index.delete();
+        await Directory('${book.baseDir}/a').rename('${book.baseDir}/moved');
+        expect(
+          await LocalComicMetadata.rebuildDownloadedChapters(book),
+          ChapterIndexResult.missing,
+        );
+        expect(index.existsSync(), isFalse);
       });
 
       test('分项补页只请求选中章节和页，失败、重启与全部补齐保留未选记录', () async {
@@ -2283,6 +2347,126 @@ void main() {
         expect(restored.chapterProgress?.downloadedPages, 2);
         expect(restored.toJson()['chapterDownloadedCount'], 2);
       });
+
+      testWidgets('再次选章时已排队章节不可勾选，下载全部仅向暂停任务追加剩余章节', (tester) async {
+        const id = 'append-picker';
+        final catalog = details(id, chapterCount: 3);
+        await runWidgetIo(tester, () async {
+          configureImages((_, chapter) async => Res([chapter!]));
+        });
+        final task = ImagesDownloadTask(
+          source: ComicSource.find(sourceKey)!,
+          comicId: id,
+          comic: catalog,
+          chapters: ['ch2'],
+        )..isPausedByUser = true;
+        await runWidgetIo(tester, () async {
+          manager.addTask(task);
+          await manager.pendingDownloadTaskWrites;
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => FilledButton(
+                  onPressed: () => downloadComicChapters(context, catalog),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        final queued = tester.widget<CheckboxListTile>(
+          find.widgetWithText(CheckboxListTile, 'Chapter 2'),
+        );
+        expect(queued.value, isTrue);
+        expect(queued.onChanged, isNull);
+        await tester.tap(find.text('Download All'));
+        await tester.pumpAndSettle();
+        expect(manager.downloadingTasks.single, same(task));
+        expect(task.chapters, ['ch2', 'ch1', 'ch3']);
+        expect(task.isPausedByUser, isTrue);
+        expect(task.isPaused, isTrue);
+        // 在真实 IO 区域排空弹窗发起的写入，并用恢复后的任务核对落盘状态。
+        await runWidgetIo(tester, restartQueue);
+        final restored = manager.downloadingTasks.single as ImagesDownloadTask;
+        expect(restored.chapters, task.chapters);
+        expect(restored.isPausedByUser, isTrue);
+      });
+
+      for (final restart in [false, true]) {
+        test('下载中追加去重，${restart ? '暂停重启' : '继续下载'}不重复请求已完成页面', () async {
+          const id = 'append-running';
+          final catalog = details(id, chapterCount: 3);
+          final requests = <String>[];
+          configureImages((_, chapter) async {
+            return Res([if (chapter == 'ch2') 'saved', chapter!]);
+          });
+          final gate = StreamController<ImageDownloadProgress>.broadcast();
+          addTearDown(gate.close);
+          var hold = true;
+          ImageDownloader.debugLoadComicImageUnwrapped =
+              (image, _, _, _, {target}) {
+                requests.add(image);
+                if (image == 'ch2' && hold) return gate.stream;
+                return Stream.value(imageData);
+              };
+          var task = ImagesDownloadTask(
+            source: ComicSource.find(sourceKey)!,
+            comicId: id,
+            comic: catalog,
+            chapters: ['ch2'],
+          );
+          manager.addTask(task);
+          await _waitForDownload(() => gate.hasListener);
+          expect(task.chapterProgress?.downloadedPages, 1);
+          expect(
+            await task.appendChapters(details('other', chapterCount: 3), [
+              'ch1',
+            ]),
+            0,
+          );
+          expect(
+            await task.appendChapters(catalog, ['ch2', 'ch1', 'ch1', 'absent']),
+            1,
+          );
+          expect(await task.appendChapters(catalog, ['ch1', 'ch2']), 0);
+          expect(task.chapters, ['ch2', 'ch1']);
+          expect(task.chapterProgress?.downloadedPages, 1);
+          expect(manager.downloadingTasks.single, same(task));
+          hold = false;
+          if (restart) {
+            await manager.pauseTask(task);
+            await task.pendingCleanup.timeout(_queueDeadline);
+            expect(await task.appendChapters(catalog, ['ch3']), 1);
+            expect(task.isPausedByUser, isTrue);
+            await restartQueue();
+            task = manager.downloadingTasks.single as ImagesDownloadTask;
+            expect(task.chapters, ['ch2', 'ch1', 'ch3']);
+            expect(task.isPausedByUser, isTrue);
+            await manager.resumeTask(task);
+          } else {
+            gate.add(imageData);
+            await gate.close();
+          }
+          await task.pendingCleanup.timeout(_queueDeadline);
+          expect(manager.downloadingTasks, isEmpty);
+          expect(requests.where((image) => image == 'saved'), hasLength(1));
+          expect(requests.where((image) => image == 'ch1'), hasLength(1));
+          final book = manager.find(id, task.comicType)!;
+          expect(
+            book.downloadedChapters,
+            unorderedEquals(['ch2', 'ch1', if (restart) 'ch3']),
+          );
+          expect(book.chapters!.ids, ['ch1', 'ch2', 'ch3']);
+          expect(
+            await manager.getImages(id, task.comicType, 'ch2'),
+            hasLength(2),
+          );
+        });
+      }
 
       test('章节窗口只预取后两章，重启保留图集并从磁盘续传', () async {
         final chapters = _ChapterRequests();

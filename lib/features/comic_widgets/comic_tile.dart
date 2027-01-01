@@ -235,6 +235,7 @@ class ComicTile extends StatelessWidget {
     this.onBlocked,
     this.heroID,
     this.displayMode,
+    this.galleryProgress,
     this.hideFavoriteBadge = false,
   });
 
@@ -255,6 +256,8 @@ class ComicTile extends StatelessWidget {
   final int? heroID;
 
   final ComicTileDisplayMode? displayMode;
+
+  final String? galleryProgress;
 
   final bool hideFavoriteBadge;
 
@@ -348,7 +351,11 @@ class ComicTile extends StatelessWidget {
     final state = _tileState(comic);
 
     final isFavorite = state.isFavorite && !hideFavoriteBadge;
-    final historyPage = state.historyPage == 0 ? 1 : state.historyPage;
+    final historyPage = galleryProgress != null
+        ? null
+        : state.historyPage == 0
+        ? 1
+        : state.historyPage;
     final hasUpdate = state.hasNewUpdate;
 
     if (!isFavorite && historyPage == null && !hasUpdate) {
@@ -361,7 +368,9 @@ class ComicTile extends StatelessWidget {
         final compact = isGallery && constraints.maxWidth < 88;
         final galleryPadding = isGallery ? _galleryPadding(compact) : null;
         final badgeSize = compact ? 18.0 : 24.0;
-        final detailedProgress = state.historyDescription;
+        final detailedProgress = historyPage == null
+            ? null
+            : state.historyDescription;
         return Stack(
           children: [
             Positioned.fill(child: child),
@@ -636,6 +645,10 @@ class ComicTile extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 88;
+        final progress = galleryProgress;
+        final titleSize = compact ? 10.0 : 13.0;
+        final largeText =
+            MediaQuery.textScalerOf(context).scale(titleSize) > 16;
         Widget image = Container(
           decoration: BoxDecoration(
             color: context.colorScheme.secondaryContainer,
@@ -656,6 +669,46 @@ class ComicTile extends StatelessWidget {
           image = Hero(tag: 'cover$heroID', child: image);
         }
 
+        if (progress != null && progress.isNotEmpty) {
+          image = Stack(
+            fit: StackFit.expand,
+            children: [
+              image,
+              Align(
+                alignment: Alignment.bottomCenter,
+                child: Tooltip(
+                  message: progress,
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 3,
+                      vertical: 2,
+                    ),
+                    decoration: const BoxDecoration(
+                      color: Colors.black87,
+                      borderRadius: BorderRadius.vertical(
+                        bottom: Radius.circular(8),
+                      ),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        compact
+                            ? progress.split('\n').last
+                            : progress.replaceAll('\n', ' · '),
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: compact ? 10 : 12,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
         return ClickInkWell(
           borderRadius: BorderRadius.circular(8),
           onTap: () => _onTap(context),
@@ -672,10 +725,10 @@ class ComicTile extends StatelessWidget {
                   height: compact ? 24 : 36,
                   child: Text(
                     comic.title.replaceAll('\n', ''),
-                    maxLines: compact ? 1 : 2,
+                    maxLines: compact || largeText ? 1 : 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: compact ? 10 : 13,
+                      fontSize: titleSize,
                       fontWeight: FontWeight.w500,
                     ),
                   ),

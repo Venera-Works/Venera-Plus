@@ -6,6 +6,11 @@
 
 ### 新增
 
+- **阅读记录**支持切换画廊、单独设置列数，并将多条记录一次加入本地收藏夹。by [@CyrilPeng](https://github.com/CyrilPeng) in [Venera-Next #329](https://github.com/CyrilPeng/Venera-Next/pull/329)
+- **单源搜索**支持跨页勾选、区间选择和批量收藏，切换搜索源后可逐级返回原结果，保留筛选条件和浏览位置。by [@CyrilPeng](https://github.com/CyrilPeng) in [Venera-Next #291](https://github.com/CyrilPeng/Venera-Next/pull/291)、[Venera-Next #332](https://github.com/CyrilPeng/Venera-Next/pull/332)
+- **设置搜索**支持按名称或常用别名查找，点选结果后自动定位并短暂高亮对应设置。参考 [@JieZhiF 的设置搜索](https://github.com/venera-app/venera-prime/commit/487820b7f003bbf827df40d3a87f2569c92912a8)和[弹窗定位](https://github.com/venera-app/venera-prime/commit/000b9a4cf253752c1a5311104f72354ac21cbc43)。
+- **分章图片下载**可在下载过程中追加未排队的章节，保留已有进度和暂停状态。by [@JieZhiF](https://github.com/JieZhiF) in [Venera-Prime #88](https://github.com/venera-app/venera-prime/pull/88)
+- **本地漫画**支持按章节或分卷导出独立的 CBZ，按阅读顺序打包为 ZIP。参考 [Venera-Next #81](https://github.com/CyrilPeng/Venera-Next/issues/81)。
 - **导航**：可在外观设置中隐藏不常用的导航入口，将设置移至左下角，或在主导航中单独显示阅读记录。by [@sanshanhyo](https://github.com/sanshanhyo) in [#18](https://github.com/Venera-Works/Venera-Plus/pull/18)
 - **点击漫画直接阅读**可在「设置 → 阅读」中开启，点击漫画时直接续读，优先使用已完整下载的本地副本。默认关闭。by [@sanshanhyo](https://github.com/sanshanhyo) in [#19](https://github.com/Venera-Works/Venera-Plus/pull/19)
 - **Android 音量键**：可开启界面滚动和长按音量上键返回，阅读器仍使用独立的翻页设置。by [@sanshanhyo](https://github.com/sanshanhyo) in [#21](https://github.com/Venera-Works/Venera-Plus/pull/21)
@@ -34,7 +39,7 @@
 - **云端漫画库**部分子目录读取失败时保留其旧索引，其他目录仍可正常更新。首次扫描失败后不再反复重扫，已发现的作品仍可浏览。by [@sanshanhyo](https://github.com/sanshanhyo) in [#15](https://github.com/Venera-Works/Venera-Plus/pull/15)
 - **阅读器**修复进入漫画时加载圈偏下的问题，返回按钮独立显示在顶部。
 - **本地漫画导入**修复保留阅读历史后，新导入的漫画可能沿用旧漫画阅读进度的问题。
-- **下载漫画恢复**按图片下载的分章漫画会保存章节索引，重新导入目录时可还原章名、分组和顺序。
+- **下载漫画恢复**按图片下载的分章漫画会保存章节索引，重新导入目录时可还原章名、分组和顺序。旧下载可在本地漫画页批量补建缺失的索引，保留已有文件。参考 [@JieZhiF 的章节索引补建](https://github.com/venera-app/venera-prime/commit/e12a21518f96d4ce0fbce37f0bea1abdbe1860ed)。
 - **EhViewer 导入**修复取消扫描后留下空收藏夹、标签含英文单引号时导入中断的问题。扫描出错时不会导入部分漫画。
 - **Android 应用更新**修复清理临时文件失败时掩盖原始错误、将取消下载误报为失败的问题。
 - **漫画源解析**修复 `HtmlNode.toElement()` 无法将 HTML 元素节点转换为可读取的元素对象的问题。

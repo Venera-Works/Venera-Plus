@@ -739,26 +739,91 @@ abstract class CBZ {
               (chapter) => MapEntry(chapter.title, chapter.pages.length),
             ),
           );
+    return _writeArchive(
+      comic,
+      outFilePath,
+      images,
+      chapters,
+      writeSidecars: writeSidecars,
+    );
+  }
+
+  /// 使用与合并导出一致的阅读顺序，版本名由 localComicExportChapters 保留。
+  static Future<void> exportChapters(
+    LocalComic comic,
+    Directory directory,
+    Set<String> usedFileNames, {
+    required void Function() checkStop,
+    required void Function(int completed, int total) onProgress,
+  }) async {
+    final groups = await localComicExportChapters(comic, checkStop: checkStop);
+    if (groups.isEmpty || groups.any((group) => group.pages.isEmpty)) {
+      throw const FormatException('No images found in the archive');
+    }
+    for (final (index, group) in groups.indexed) {
+      checkStop();
+      final number = index + 1;
+      final title = group.title.trim().isEmpty
+          ? number.toString()
+          : group.title;
+      // 外层 ZIP 按文件名排序。序号放在最前面，避免长标题被截断时丢失顺序。
+      final order = (usedFileNames.length + 1).toString().padLeft(6, '0');
+      final fileName = allocateExportFileName(
+        '$order - $title - ${comic.title}',
+        '.cbz',
+        usedFileNames,
+      );
+      await _writeArchive(
+        comic,
+        directory.joinFile(fileName).path,
+        group.pages,
+        [ComicChapter(title: title, start: 1, end: group.pages.length)],
+        chapterNumber: number,
+        checkStop: checkStop,
+      );
+      checkStop();
+      onProgress(number, groups.length);
+    }
+  }
+
+  static Future<File> _writeArchive(
+    LocalComic comic,
+    String outFilePath,
+    List<String> images,
+    List<ComicChapter>? chapters, {
+    bool writeSidecars = false,
+    int? chapterNumber,
+    void Function()? checkStop,
+  }) async {
     final cache = await Directory(App.cachePath).createTemp('cbz_export_');
     try {
       for (var i = 0; i < images.length; i++) {
+        checkStop?.call();
         final imageKey = images[i];
         final name = compatiblePageFileName(
           i + 1,
           localComicPageExtension(imageKey),
         );
-        await cache
-            .joinFile(name)
-            .writeAsBytes(await readLocalComicPage(imageKey));
+        final bytes = await readLocalComicPage(imageKey, checkStop: checkStop);
+        await cache.joinFile(name).writeAsBytes(bytes);
+        if (chapterNumber != null && i == 0) {
+          await cache
+              .joinFile('cover.${localComicPageExtension(imageKey)}')
+              .writeAsBytes(bytes);
+        }
       }
-      final cover = await readLocalComicCover(comic);
-      final coverName = 'cover.${cover.extension}';
-      final coverFile = writeSidecars
-          ? File('$outFilePath.$coverName')
-          : cache.joinFile(coverName);
-      await coverFile.writeAsBytes(cover.bytes, flush: true);
+      if (chapterNumber == null) {
+        final cover = await readLocalComicCover(comic);
+        final coverName = 'cover.${cover.extension}';
+        final coverFile = writeSidecars
+            ? File('$outFilePath.$coverName')
+            : cache.joinFile(coverName);
+        await coverFile.writeAsBytes(cover.bytes, flush: true);
+      }
       final metaData = ComicMetaData(
-        title: comic.title,
+        title: chapterNumber == null
+            ? comic.title
+            : '${comic.title} - ${chapters!.single.title}',
         author: comic.subtitle,
         tags: comic.tags,
         description: comic.description,
@@ -773,11 +838,22 @@ abstract class CBZ {
         await cache
             .joinFile('ComicInfo.xml')
             .writeAsString(
-              _buildComicInfoXml(metaData, pageCount: images.length),
+              _buildComicInfoXml(
+                metaData,
+                pageCount: images.length,
+                series: comic.title,
+                chapterNumber: chapterNumber,
+              ),
             );
       }
+      checkStop?.call();
       final cbz = File(outFilePath);
-      if (cbz.existsSync()) cbz.deleteSync();
+      if (cbz.existsSync()) {
+        if (chapterNumber != null) {
+          throw FileSystemException('File already exists', outFilePath);
+        }
+        cbz.deleteSync();
+      }
       await _compress(cache.path, cbz.path);
       return cbz;
     } finally {
@@ -830,6 +906,8 @@ abstract class CBZ {
   static String _buildComicInfoXml(
     ComicMetaData data, {
     required int pageCount,
+    String? series,
+    int? chapterNumber,
   }) {
     final buffer = StringBuffer();
     buffer.writeln('<?xml version="1.0" encoding="utf-8"?>');
@@ -838,7 +916,10 @@ abstract class CBZ {
     );
 
     buffer.writeln('  <Title>${_escapeXml(data.title)}</Title>');
-    buffer.writeln('  <Series>${_escapeXml(data.title)}</Series>');
+    buffer.writeln('  <Series>${_escapeXml(series ?? data.title)}</Series>');
+    if (chapterNumber != null) {
+      buffer.writeln('  <Number>$chapterNumber</Number>');
+    }
 
     final comicInfoTags = _buildComicInfoTags(data);
 

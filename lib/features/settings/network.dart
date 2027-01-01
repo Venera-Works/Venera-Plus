@@ -6,6 +6,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -35,17 +36,17 @@ class NetworkSettings extends StatelessWidget {
           slivers: [
             SliverAppbar(title: Text('Network'.tl)),
             PopupWindowSetting(
-              title: 'Proxy'.tl,
+              entry: SettingEntry.proxy,
               subtitle: proxy,
               builder: () => const _ProxySettingView(),
             ).toSliver(),
             PopupWindowSetting(
-              title: 'DNS Overrides'.tl,
+              entry: SettingEntry.dnsOverrides,
               subtitle: dns,
               builder: () => const _DNSOverrides(),
             ).toSliver(),
             SwitchSetting(
-              title: 'Ignore Certificate Errors'.tl,
+              entry: SettingEntry.ignoreBadCertificate,
               help:
                   'Skip HTTPS certificate verification. Enable only if needed.'
                       .tl,

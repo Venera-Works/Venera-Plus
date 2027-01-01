@@ -1037,6 +1037,8 @@ class Settings with ChangeNotifier {
     'comicTileScale': 1.00, // 0.75-1.25
     'favoritesDisplayMode': 'list', // list, gallery
     'favoritesGalleryColumns': 0, // 0 means automatic, 2-6 are fixed
+    'historyDisplayMode': 'list',
+    'historyGalleryColumns': 0, // 自动或固定 2～6 列
     'color': 'system', // red, pink, purple, green, orange, blue
     'navigationVisibility': <String, bool>{},
     'settingsNavigationPosition': 'normal',

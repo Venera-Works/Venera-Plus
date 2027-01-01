@@ -29,6 +29,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import 'local_bangumi_tags.dart';
 import 'local_category_picker.dart';
+import 'download_chapter_index_dialog.dart';
 import 'local_comic_metadata_rules.dart' show localComicRangeChapterPrefix;
 
 class LocalComicsPage extends StatefulWidget {
@@ -422,6 +423,14 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
               }
             },
           ),
+        if (selection.isNotEmpty)
+          MenuEntry(
+            icon: Icons.playlist_add_check,
+            text: 'Rebuild missing chapter indexes'.tl,
+            onClick: () {
+              if (isCurrent()) showChapterIndexRebuild(context, selection);
+            },
+          ),
         if (selection.length == 1 &&
             selection.single.comicType == ComicType.local)
           MenuEntry(
@@ -547,6 +556,11 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
           child: IconButton(icon: const Icon(Icons.sort), onPressed: sort),
         ),
         downloadingButton,
+        IconButton(
+          tooltip: 'Rebuild missing chapter indexes'.tl,
+          icon: const Icon(Icons.playlist_add_check),
+          onPressed: () => showChapterIndexRebuild(context),
+        ),
         if (BackupConfig.fromSettings().isValid)
           Tooltip(
             message: "Archive".tl,
@@ -594,6 +608,11 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
         MenuButton(
           entries: [
             MenuEntry(icon: Icons.sort, text: "Sort".tl, onClick: sort),
+            MenuEntry(
+              icon: Icons.playlist_add_check,
+              text: 'Rebuild missing chapter indexes'.tl,
+              onClick: () => showChapterIndexRebuild(context),
+            ),
             if (BackupConfig.fromSettings().isValid)
               MenuEntry(
                 icon: Icons.archive_outlined,
@@ -957,6 +976,18 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
           }
         },
       ),
+      if (comics.any((comic) => comic.hasChapters))
+        MenuEntry(
+          icon: Icons.library_books_outlined,
+          text: 'Export separate CBZ files by chapter or volume'.tl,
+          onClick: () {
+            if (isCurrent?.call() != false) {
+              unawaited(
+                exportComics(comics, CBZ.export, '.cbz', splitChapters: true),
+              );
+            }
+          },
+        ),
       MenuEntry(
         icon: Icons.picture_as_pdf_outlined,
         text: "Export as pdf".tl,
@@ -982,19 +1013,20 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
   Future<void> exportComics(
     List<LocalComic> comics,
     ExportComicFunc export,
-    String ext,
-  ) async {
+    String ext, {
+    bool splitChapters = false,
+  }) async {
     if (comics.isEmpty) return;
-    final isBatch = comics.length > 1;
-    var canceled = false;
+    final isBatch = comics.length > 1 || splitChapters;
+    final cancellation = DocumentImportCancellation(
+      shouldCancel: () => !mounted,
+    );
     final loadingController = showLoadingDialog(
       context,
       allowCancel: true,
       message: "${"Exporting".tl} 0/${comics.length}",
       withProgress: isBatch,
-      onCancel: () {
-        canceled = true;
-      },
+      onCancel: cancellation.cancel,
     );
     Directory? workspace;
     try {
@@ -1007,12 +1039,34 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
               FilePath.join(exportDirectory.path, 'comics'),
             ).create()
           : exportDirectory;
-      if (canceled || !mounted) return;
+      cancellation.throwIfCancelled();
 
       final usedFileNames = <String>{};
       for (final (index, comic) in comics.indexed) {
+        if (splitChapters && comic.hasChapters) {
+          await CBZ.exportChapters(
+            comic,
+            outputDirectory,
+            usedFileNames,
+            checkStop: cancellation.throwIfCancelled,
+            onProgress: (current, total) {
+              final position = comics.length > 1
+                  ? '${index + 1}/${comics.length} · '
+                  : '';
+              loadingController.setMessage(
+                '${"Exporting".tl} $position$current/$total',
+              );
+              loadingController.setProgress(
+                (index + current / total) / comics.length,
+              );
+            },
+          );
+          continue;
+        }
         final filename = CBZ.allocateExportFileName(
-          comic.title,
+          splitChapters
+              ? "${(usedFileNames.length + 1).toString().padLeft(6, '0')} - ${comic.title}"
+              : comic.title,
           ext,
           usedFileNames,
         );
@@ -1020,7 +1074,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
           comic,
           FilePath.join(outputDirectory.path, filename),
         );
-        if (canceled || !mounted) return;
+        cancellation.throwIfCancelled();
         if (!isBatch) {
           await saveFile(file: file, filename: filename);
           return;
@@ -1034,14 +1088,18 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
 
       loadingController.setProgress(null);
       loadingController.setMessage("Compressing".tl);
-      const filename = 'comics_export.zip';
+      final filename = comics.length == 1
+          ? CBZ.allocateExportFileName(comics.single.title, '.zip', <String>{})
+          : 'comics_export.zip';
       final archive = File(FilePath.join(exportDirectory.path, filename));
       await CBZ.compressDirectory(outputDirectory.path, archive.path);
-      if (canceled || !mounted) return;
+      cancellation.throwIfCancelled();
       await saveFile(file: archive, filename: filename);
+    } on DocumentImportCancelled {
+      return;
     } catch (error, stack) {
       Log.error("Export Comics", error, stack);
-      if (mounted && !canceled) {
+      if (!cancellation.isCancelled) {
         context.showMessage(message: error.toString());
       }
     } finally {

@@ -8,6 +8,7 @@ import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
+import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -29,6 +30,14 @@ class _HistoryPageState extends State<HistoryPage> {
   bool _tickerModeEnabled = true;
   bool _needsRefresh = true;
   List<KeywordRule> _blockedRules = [];
+
+  int? get _galleryColumns =>
+      appdata.settings['historyDisplayMode'] == favoriteDisplayGallery
+      ? normalizeFavoriteGalleryColumns(
+          appdata.settings['historyGalleryColumns'],
+        )
+      : null;
+  int? _lastGalleryColumns;
 
   bool get _isVisible =>
       widget.isActive && _tickerModeEnabled && (_route?.isCurrent ?? true);
@@ -63,7 +72,8 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   void _onSettingsChanged() {
-    if (listEquals(_blockedRules, comicKeywordFilter().rules)) {
+    if (_lastGalleryColumns == _galleryColumns &&
+        listEquals(_blockedRules, comicKeywordFilter().rules)) {
       return;
     }
     if (_isVisible) setState(_refreshIfVisible);
@@ -78,6 +88,11 @@ class _HistoryPageState extends State<HistoryPage> {
 
   void _refreshIfVisible() {
     if (!_isVisible) return;
+    _lastGalleryColumns = _galleryColumns;
+    _refreshComics();
+  }
+
+  void _refreshComics() {
     final filter = comicKeywordFilter();
     if (!_needsRefresh && listEquals(_blockedRules, filter.rules)) return;
     if (_needsRefresh) {
@@ -124,6 +139,30 @@ class _HistoryPageState extends State<HistoryPage> {
         for (final comic in visibleComics)
           if (!selectedComics.containsKey(comic)) comic: true,
       };
+    });
+  }
+
+  Future<void> _addSelectedToFavorites() async {
+    final requested = selectedComics.keys.toSet();
+    final folder = await selectLocalFavoriteFolder();
+    if (!mounted || folder == null || !multiSelectMode) return;
+
+    // 弹窗覆盖期间历史和屏蔽规则可能已经同步，先应用待处理的刷新。
+    _refreshComics();
+    LocalFavoritesManager().batchAddFavorites(folder, [
+      for (final history in selectedComics.keys.where(requested.contains))
+        FavoriteItem(
+          id: history.id,
+          name: history.title,
+          coverPath: history.cover,
+          author: history.subtitle,
+          type: history.type,
+          tags: const [],
+        ),
+    ]);
+    setState(() {
+      multiSelectMode = false;
+      selectedComics.clear();
     });
   }
 
@@ -216,6 +255,7 @@ class _HistoryPageState extends State<HistoryPage> {
 
   @override
   Widget build(BuildContext context) {
+    final galleryColumns = _galleryColumns;
     List<Widget> selectActions = [
       IconButton(
         icon: const Icon(Icons.select_all),
@@ -233,6 +273,11 @@ class _HistoryPageState extends State<HistoryPage> {
         onPressed: invertSelection,
       ),
       IconButton(
+        icon: const Icon(Icons.playlist_add),
+        tooltip: 'Add to local favorites'.tl,
+        onPressed: selectedComics.isEmpty ? null : _addSelectedToFavorites,
+      ),
+      IconButton(
         icon: const Icon(Icons.delete_outline),
         tooltip: "Delete".tl,
         onPressed: selectedComics.isEmpty
@@ -245,6 +290,19 @@ class _HistoryPageState extends State<HistoryPage> {
     ];
 
     List<Widget> normalActions = [
+      Builder(
+        builder: (context) => Button.icon(
+          icon: Icon(
+            galleryColumns == null ? Icons.view_list : Icons.grid_view,
+          ),
+          tooltip: 'History display mode'.tl,
+          onPressed: () => showComicDisplayMenu(
+            context,
+            modeKey: 'historyDisplayMode',
+            columnsKey: 'historyGalleryColumns',
+          ),
+        ),
+      ),
       IconButton(
         icon: const Icon(Icons.query_stats),
         tooltip: 'Reading statistics'.tl,
@@ -331,37 +389,42 @@ class _HistoryPageState extends State<HistoryPage> {
       child: Scaffold(
         body: SmoothCustomScrollView(
           slivers: [
-            SliverAppbar(
-              leading: multiSelectMode
-                  ? Tooltip(
-                      message: "Cancel".tl,
-                      child: IconButton(
-                        onPressed: () {
-                          setState(() {
-                            multiSelectMode = false;
-                            selectedComics.clear();
-                          });
-                        },
-                        icon: const Icon(Icons.close),
-                      ),
-                    )
-                  : (widget.isRoot
-                        ? const SizedBox.shrink()
-                        : (context.canPop()
-                              ? Tooltip(
-                                  message: "Back".tl,
-                                  child: IconButton(
-                                    onPressed: () {
-                                      context.pop();
-                                    },
-                                    icon: const Icon(Icons.arrow_back),
-                                  ),
-                                )
-                              : const SizedBox.shrink())),
-              title: multiSelectMode
-                  ? Text(selectedComics.length.toString())
-                  : Text('Reading Records'.tl),
-              actions: multiSelectMode ? selectActions : normalActions,
+            SliverLayoutBuilder(
+              builder: (context, constraints) => SliverAppbar(
+                actionsBelowTitle:
+                    constraints.crossAxisExtent <
+                    320 + MediaQuery.textScalerOf(context).scale(160),
+                leading: multiSelectMode
+                    ? Tooltip(
+                        message: "Cancel".tl,
+                        child: IconButton(
+                          onPressed: () {
+                            setState(() {
+                              multiSelectMode = false;
+                              selectedComics.clear();
+                            });
+                          },
+                          icon: const Icon(Icons.close),
+                        ),
+                      )
+                    : (widget.isRoot
+                          ? const SizedBox.shrink()
+                          : (context.canPop()
+                                ? Tooltip(
+                                    message: "Back".tl,
+                                    child: IconButton(
+                                      onPressed: () {
+                                        context.pop();
+                                      },
+                                      icon: const Icon(Icons.arrow_back),
+                                    ),
+                                  )
+                                : const SizedBox.shrink())),
+                title: multiSelectMode
+                    ? Text(selectedComics.length.toString())
+                    : Text('Reading Records'.tl),
+                actions: multiSelectMode ? selectActions : normalActions,
+              ),
             ),
             if (comics.length > visibleComics.length)
               SliverToBoxAdapter(
@@ -376,52 +439,75 @@ class _HistoryPageState extends State<HistoryPage> {
                 child: Center(child: Text('No reading records'.tl)),
               )
             else
-              SliverGridComics(
-                comics: visibleComics,
-                selections: selectedComics,
-                onLongPressed: null,
-                onTap: (c, heroID) {
-                  final group = c as History;
-                  if (!multiSelectMode) {
-                    openComicFromEntry(context, group, heroID: heroID);
-                    return;
-                  }
-                  setState(() {
-                    if (selectedComics.containsKey(group)) {
-                      selectedComics.remove(group);
-                    } else {
-                      selectedComics[group] = true;
-                    }
-                    if (selectedComics.isEmpty) {
-                      multiSelectMode = false;
-                    }
-                  });
-                },
-                badgeBuilder: (c) {
-                  return c.sourceKey == 'local'
-                      ? 'Local'.tl
-                      : ComicSource.find(c.sourceKey)?.name ?? c.sourceKey;
-                },
-                menuBuilder: (c) {
-                  final group = c as History;
-                  return [
-                    MenuEntry(
-                      icon: Icons.play_arrow,
-                      text: 'Continue'.tl,
-                      onClick: () => openComic(context, group, read: true),
-                    ),
-                    MenuEntry(
-                      icon: Icons.refresh,
-                      text: 'Refresh Info'.tl,
-                      onClick: () => _refreshHistory(group),
-                    ),
-                    MenuEntry(
-                      icon: Icons.remove,
-                      text: 'Remove'.tl,
-                      color: context.colorScheme.error,
-                      onClick: () => _confirmRemoveHistories([group]),
-                    ),
-                  ];
+              SliverLayoutBuilder(
+                builder: (context, constraints) {
+                  final minWidth =
+                      56 + MediaQuery.textScalerOf(context).scale(18);
+                  // 列数只在本次布局中收窄，放宽窗口时恢复已保存的选择。
+                  final columns = galleryColumns == null || galleryColumns == 0
+                      ? galleryColumns
+                      : (constraints.crossAxisExtent ~/ minWidth).clamp(
+                          1,
+                          galleryColumns,
+                        );
+                  return SliverGridComics(
+                    comics: visibleComics,
+                    galleryColumns: columns,
+                    galleryProgressBuilder: galleryColumns == null
+                        ? null
+                        : (comic) => (comic as History).progressDescription(
+                            showTotals:
+                                appdata
+                                    .settings['showDetailedReadingProgress'] ==
+                                true,
+                            compact: true,
+                          ),
+                    selections: selectedComics,
+                    onLongPressed: null,
+                    onTap: (c, heroID) {
+                      final group = c as History;
+                      if (!multiSelectMode) {
+                        openComicFromEntry(context, group, heroID: heroID);
+                        return;
+                      }
+                      setState(() {
+                        if (selectedComics.containsKey(group)) {
+                          selectedComics.remove(group);
+                        } else {
+                          selectedComics[group] = true;
+                        }
+                        if (selectedComics.isEmpty) {
+                          multiSelectMode = false;
+                        }
+                      });
+                    },
+                    badgeBuilder: (c) {
+                      return c.sourceKey == 'local'
+                          ? 'Local'.tl
+                          : ComicSource.find(c.sourceKey)?.name ?? c.sourceKey;
+                    },
+                    menuBuilder: (c) {
+                      final group = c as History;
+                      return [
+                        MenuEntry(
+                          icon: Icons.play_arrow,
+                          text: 'Continue'.tl,
+                          onClick: () => openComic(context, group, read: true),
+                        ),
+                        MenuEntry(
+                          icon: Icons.refresh,
+                          text: 'Refresh Info'.tl,
+                          onClick: () => _refreshHistory(group),
+                        ),
+                        MenuEntry(
+                          icon: Icons.remove,
+                          text: 'Remove'.tl,
+                          color: context.colorScheme.error,
+                          onClick: () => _confirmRemoveHistories([group]),
+                        ),
+                      ];
+                    },
+                  );
                 },
               ),
           ],

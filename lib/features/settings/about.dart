@@ -7,6 +7,7 @@ import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/app_update/app_update.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -56,7 +57,7 @@ class _AboutSettingsState extends State<AboutSettings> {
           ],
         ).toSliver(),
         ListTile(
-          title: Text("Check for updates".tl),
+          title: Text(SettingEntry.checkForUpdates.title),
           trailing: FilledButton(
             style: actionButtonStyle,
             onPressed: isCheckingUpdate
@@ -76,33 +77,33 @@ class _AboutSettingsState extends State<AboutSettings> {
               child: Text("Check".tl),
             ),
           ),
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.checkForUpdates).toSliver(),
         SwitchSetting(
-          title: "Check for updates on startup".tl,
+          entry: SettingEntry.checkUpdateOnStart,
           settingKey: "checkUpdateOnStart",
         ).toSliver(),
         SelectSetting(
-          title: 'Update channel'.tl,
+          entry: SettingEntry.appUpdateChannel,
           settingKey: 'appUpdateChannel',
           optionTranslation: {'stable': 'Stable'.tl, 'beta': 'Beta'.tl},
         ).toSliver(),
         SelectSetting(
-          title: 'Download channel'.tl,
+          entry: SettingEntry.appDownloadChannel,
           settingKey: 'appDownloadChannel',
           optionTranslation: const {'github': 'GitHub', 'gitee': 'Gitee'},
         ).toSliver(),
         ListTile(
-          title: Text('Changelog'.tl),
+          title: Text(SettingEntry.changelog.title),
           trailing: const Icon(Icons.arrow_right),
           onTap: () => context.to(() => const ChangelogPage()),
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.changelog).toSliver(),
         ListTile(
-          title: Text('GitHub'.tl),
+          title: Text(SettingEntry.github.title),
           trailing: const Icon(Icons.open_in_new),
           onTap: () {
             launchUrlString("https://github.com/Venera-Works/Venera-Plus");
           },
-        ).toSliver(),
+        ).markSetting(context, SettingEntry.github).toSliver(),
       ],
     );
   }

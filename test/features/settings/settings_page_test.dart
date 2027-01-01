@@ -163,6 +163,69 @@ void main() {
     }
   });
 
+  for (final width in [420.0, 1000.0]) {
+    testWidgets('设置搜索按别名定位屏幕外选项并短暂高亮，不改变开关（宽度 $width）', (tester) async {
+      _setupTestView(tester, Size(width, 490));
+      appdata.settings['directOpenComic'] = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: App.rootNavigatorKey,
+          home: const SettingsPage(),
+        ),
+      );
+      final search = find.byType(TextField);
+      await tester.enterText(search, 'missing-setting-123456');
+      await tester.pump();
+      expect(find.text('No matching settings'), findsOneWidget);
+      await tester.enterText(search, '直接阅读');
+      await tester.pump();
+      final target = find.text('Tap comics to read directly');
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+      expect(target.hitTestable(), findsOneWidget);
+      final highlight = find.ancestor(
+        of: target,
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is DecoratedBox &&
+              w.position == DecorationPosition.foreground &&
+              w.decoration is BoxDecoration &&
+              (w.decoration as BoxDecoration).color != null,
+        ),
+      );
+      expect(highlight, findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      expect(highlight, findsNothing);
+      expect(appdata.settings['directOpenComic'], isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('搜索自动同步只打开一次同步设置，返回后保持手动模式', (tester) async {
+    _setupTestView(tester, const Size(990, 700));
+    appdata.implicitData['webdavSyncMode'] = 'manual';
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), '自动同步');
+    await tester.pump();
+    await tester.tap(find.text('Sync Timing'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byType(DropdownButton<DataSyncMode>).hitTestable(),
+      findsOneWidget,
+    );
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.byType(DropdownButton<DataSyncMode>), findsNothing);
+    expect(find.byKey(const Key('data-sync-entry')), findsOneWidget);
+    expect(DataSync.mode, DataSyncMode.manual);
+  });
+
   testWidgets('首次开启自动同步时展示目标和方向，取消后保持手动模式', (tester) async {
     _setupTestView(tester, const Size(700, 1200));
     final storage = RemoteStorageAccounts.instance;

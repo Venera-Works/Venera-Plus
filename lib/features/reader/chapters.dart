@@ -92,7 +92,9 @@ class ReaderChaptersViewState extends State<ReaderChaptersView>
     final reader = widget.reader;
     final source = ComicSource.find(reader.sourceKey);
     if (source == null || _openingDownload) return;
-    if (LocalManager().isDownloading(reader.cid, reader.type)) {
+    final task = LocalManager().downloadFor(reader.cid, reader.type);
+    if (task != null &&
+        !(task is ImagesDownloadTask && task.canAppendChapters)) {
       context.showMessage(message: 'The comic is downloading'.tl);
       return;
     }

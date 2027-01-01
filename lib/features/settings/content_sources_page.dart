@@ -4,6 +4,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
@@ -110,10 +111,15 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
                   key: const PageStorageKey('content_sources_tabs'),
                   controller: _tabController,
                   tabs: [
-                    Tab(text: '${'Website Sources'.tl} · $websiteCount'),
                     Tab(
-                      text:
-                          '${'Cloud Comic Libraries'.tl} · ${storage.mountableLibraries.length}',
+                      child: Text(
+                        '${SettingEntry.websites.title} · $websiteCount',
+                      ).markSetting(context, SettingEntry.websites),
+                    ),
+                    Tab(
+                      child: Text(
+                        '${SettingEntry.cloudLibraries.title} · ${storage.mountableLibraries.length}',
+                      ).markSetting(context, SettingEntry.cloudLibraries),
                     ),
                   ],
                 ),

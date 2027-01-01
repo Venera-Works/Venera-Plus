@@ -8,6 +8,7 @@ import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/components/setting_tile.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
@@ -18,7 +19,7 @@ import 'package:venera_plus/foundation/widget_utils.dart';
 class SwitchSetting extends StatefulWidget {
   const SwitchSetting({
     super.key,
-    required this.title,
+    required this.entry,
     required this.settingKey,
     this.onChanged,
     this.onChangedImmediately,
@@ -29,7 +30,9 @@ class SwitchSetting extends StatefulWidget {
     this.enabled = true,
   });
 
-  final String title;
+  final SettingEntry entry;
+
+  String get title => entry.title;
 
   final String settingKey;
 
@@ -75,7 +78,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
         value: value,
         onChanged: widget.enabled ? _changeValue : null,
       ),
-    );
+    ).markSetting(context, widget.entry);
   }
 
   void _changeValue(bool value) {
@@ -103,7 +106,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
 class SelectSetting extends StatelessWidget {
   const SelectSetting({
     super.key,
-    required this.title,
+    required this.entry,
     required this.settingKey,
     required this.optionTranslation,
     this.onChanged,
@@ -113,7 +116,9 @@ class SelectSetting extends StatelessWidget {
     this.useDeviceSettings = false,
   });
 
-  final String title;
+  final SettingEntry entry;
+
+  String get title => entry.title;
 
   final String settingKey;
 
@@ -189,7 +194,7 @@ class SelectSetting extends StatelessWidget {
           }
         },
       ),
-    );
+    ).markSetting(context, entry);
   }
 }
 
@@ -346,7 +351,7 @@ class _EndSelectorSelectSettingState extends State<_EndSelectorSelectSetting> {
 class SliderSetting extends StatefulWidget {
   const SliderSetting({
     super.key,
-    required this.title,
+    required this.entry,
     required this.settingsIndex,
     required this.interval,
     required this.min,
@@ -359,7 +364,9 @@ class SliderSetting extends StatefulWidget {
     this.valueFormatter,
   });
 
-  final String title;
+  final SettingEntry entry;
+
+  String get title => entry.title;
 
   final String settingsIndex;
 
@@ -503,21 +510,23 @@ class _SliderSettingState extends State<SliderSetting> {
           ),
         ],
       ),
-    );
+    ).markSetting(context, widget.entry);
   }
 }
 
 class PopupWindowSetting extends StatelessWidget {
   const PopupWindowSetting({
     super.key,
-    required this.title,
+    required this.entry,
     required this.builder,
     this.subtitle,
   });
 
   final Widget Function() builder;
 
-  final String title;
+  final SettingEntry entry;
+
+  String get title => entry.title;
 
   final String? subtitle;
 
@@ -530,7 +539,7 @@ class PopupWindowSetting extends StatelessWidget {
       onTap: () {
         showPopUpWidget(App.rootContext, builder());
       },
-    );
+    ).markSetting(context, entry);
   }
 }
 
