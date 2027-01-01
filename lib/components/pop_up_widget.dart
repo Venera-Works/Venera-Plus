@@ -62,11 +62,15 @@ class PopUpWidget<T> extends PopupRoute<T> {
       ),
     );
     final colors = context.colorScheme;
-    const borderRadius = BorderRadius.all(Radius.circular(12));
+    final modern = context.modernTheme;
+    final borderRadius = BorderRadius.circular(modern?.panelRadius ?? 12);
+    final panel = modern == null || AnimationPolicy.disabledOf(context)
+        ? colors.surface
+        : colors.surfaceContainerLow;
     Widget body = Container(
       decoration: showPopUp
           ? BoxDecoration(
-              color: colors.surface,
+              color: panel,
               borderRadius: borderRadius,
               boxShadow: AnimationPolicy.disabledOf(context)
                   ? null
@@ -112,7 +116,7 @@ class PopUpWidget<T> extends PopupRoute<T> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (!showPopUp) IgnorePointer(child: ColoredBox(color: colors.surface)),
+        if (!showPopUp) IgnorePointer(child: ColoredBox(color: panel)),
         Padding(
           padding: insets,
           child: MediaQuery(
@@ -205,7 +209,12 @@ class _PopUpWidgetScaffoldState extends State<PopUpWidgetScaffold> {
   @override
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
+    final modern = context.modernTheme;
+    final colors = context.colorScheme;
     return Material(
+      color: modern == null || AnimationPolicy.disabledOf(context)
+          ? null
+          : colors.surfaceContainerLow,
       child: Column(
         children: [
           Container(
@@ -215,9 +224,9 @@ class _PopUpWidgetScaffoldState extends State<PopUpWidgetScaffold> {
             decoration: BoxDecoration(
               color: top
                   ? null
-                  : AnimationPolicy.disabledOf(context)
-                  ? context.colorScheme.surfaceContainer
-                  : Theme.of(context).colorScheme.surfaceTint.withAlpha(20),
+                  : modern != null || AnimationPolicy.disabledOf(context)
+                  ? colors.surfaceContainer
+                  : colors.surfaceTint.withAlpha(20),
             ),
             child: Row(
               children: [
@@ -225,7 +234,12 @@ class _PopUpWidgetScaffoldState extends State<PopUpWidgetScaffold> {
                 Tooltip(
                   message: "Back".tl,
                   child: IconButton(
-                    icon: const Icon(Icons.arrow_back),
+                    icon: modern == null
+                        ? const Icon(Icons.arrow_back)
+                        : Icon(
+                            Icons.arrow_back_rounded,
+                            color: colors.onSurface,
+                          ),
                     onPressed: () => Navigator.of(
                       context,
                       rootNavigator:
@@ -239,10 +253,12 @@ class _PopUpWidgetScaffoldState extends State<PopUpWidgetScaffold> {
                     widget.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w500,
-                    ),
+                    style: modern == null
+                        ? const TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w500,
+                          )
+                        : Theme.of(context).textTheme.titleLarge,
                   ),
                 ),
                 if (widget.tailing != null) ...widget.tailing!,

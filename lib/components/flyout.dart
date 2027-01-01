@@ -216,7 +216,8 @@ class FlyoutContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colorScheme;
-    const borderRadius = BorderRadius.all(Radius.circular(12));
+    final modern = context.modernTheme;
+    final borderRadius = BorderRadius.circular(modern?.controlRadius ?? 12);
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: borderRadius,
@@ -232,11 +233,13 @@ class FlyoutContent extends StatelessWidget {
       ),
       child: BlurEffect(
         borderRadius: borderRadius,
-        blur: 10,
+        blur: modern == null ? 10 : 0,
         child: Material(
           color: AnimationPolicy.disabledOf(context)
               ? colors.surface
-              : colors.surfaceContainerHigh.withValues(alpha: 0.96),
+              : modern == null
+              ? colors.surfaceContainerHigh.withValues(alpha: 0.96)
+              : colors.surfaceContainerLow,
           shape: RoundedRectangleBorder(
             borderRadius: borderRadius,
             side: BorderSide(color: colors.outlineVariant),
@@ -253,11 +256,15 @@ class FlyoutContent extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                    ),
+                    style: modern == null
+                        ? const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          )
+                        : Theme.of(context).textTheme.titleMedium,
                   ),
+                  if (modern != null && content != null)
+                    const SizedBox(height: 8),
                   ?content,
                   if (actions.isNotEmpty) ...[
                     const SizedBox(height: 12),

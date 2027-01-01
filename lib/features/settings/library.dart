@@ -11,7 +11,6 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 
 import 'setting_components.dart';
 
@@ -63,22 +62,22 @@ class LibrarySettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SmoothCustomScrollView(
-      slivers: [
+      slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('Library'.tl)),
         SettingPartTitle(title: 'Favorites'.tl, icon: Icons.favorite_border),
         SwitchSetting(
           title: 'Show local favorites first'.tl,
           settingKey: 'localFavoritesFirst',
-        ).toSliver(),
+        ),
         SwitchSetting(
           title: 'Auto close favorite panel after operation'.tl,
           settingKey: 'autoCloseFavoritePanel',
-        ).toSliver(),
+        ),
         SelectSetting(
           title: 'Add new favorite to'.tl,
           settingKey: 'newFavoriteAddTo',
           optionTranslation: {'start': 'Start'.tl, 'end': 'End'.tl},
-        ).toSliver(),
+        ),
         SelectSetting(
           title: 'Move favorite after reading'.tl,
           settingKey: 'moveFavoriteAfterRead',
@@ -87,7 +86,7 @@ class LibrarySettings extends StatelessWidget {
             'end': 'End'.tl,
             'start': 'Start'.tl,
           },
-        ).toSliver(),
+        ),
         SelectSetting(
           title: 'Quick Favorite'.tl,
           settingKey: 'quickFavorite',
@@ -98,7 +97,7 @@ class LibrarySettings extends StatelessWidget {
             for (final folder in LocalFavoritesManager().folders)
               folder.name: folder.path,
           },
-        ).toSliver(),
+        ),
         SelectSetting(
           title: 'Favorite tap action'.tl,
           settingKey: 'onClickFavorite',
@@ -106,7 +105,7 @@ class LibrarySettings extends StatelessWidget {
             'viewDetail': 'View Detail'.tl,
             'read': 'Read'.tl,
           },
-        ).toSliver(),
+        ),
         ListTile(
           title: Text('Clean unavailable local favorites'.tl),
           trailing: FilledButton.tonal(
@@ -114,7 +113,7 @@ class LibrarySettings extends StatelessWidget {
             onPressed: () => _cleanUnavailableFavorites(context),
             child: Text('Delete'.tl),
           ),
-        ).toSliver(),
+        ),
         SettingPartTitle(title: 'History'.tl, icon: Icons.history),
         SliderSetting(
           title: 'Auto Clear History'.tl,
@@ -152,8 +151,8 @@ class LibrarySettings extends StatelessWidget {
               HistoryManager().clearExpiredHistory(retentionDays);
             }
           },
-        ).toSliver(),
-      ],
+        ),
+      ]),
     );
   }
 }

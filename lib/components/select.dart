@@ -100,9 +100,8 @@ class Select extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final borderRadius = BorderRadius.circular(
-      context.modernTheme?.controlRadius ?? 8,
-    );
+    final modern = context.modernTheme;
+    final borderRadius = BorderRadius.circular(modern?.controlRadius ?? 8);
     final minimumWidth = minWidth ?? 0.0;
     final maxWidth = math.max(
       minimumWidth,
@@ -111,28 +110,47 @@ class Select extends StatelessWidget {
     return Container(
       constraints: BoxConstraints(minWidth: minimumWidth, maxWidth: maxWidth),
       decoration: BoxDecoration(
-        border: Border.all(color: context.colorScheme.outlineVariant),
+        border: modern == null
+            ? Border.all(color: context.colorScheme.outlineVariant)
+            : null,
         borderRadius: borderRadius,
       ),
       child: ClickInkWell(
         borderRadius: borderRadius,
         onTap: values.isEmpty ? null : () => _showOptions(context),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Flexible(
-              child: Text(
-                current ?? ' ',
-                style: ts.s14,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+        child:
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Flexible(
+                  child: Text(
+                    current ?? ' ',
+                    style: modern == null
+                        ? ts.s14
+                        : ts.s14.withColor(
+                            context.colorScheme.onSurfaceVariant,
+                          ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(
+                  modern == null
+                      ? Icons.arrow_drop_down
+                      : Icons.keyboard_arrow_down,
+                  size: modern == null ? null : 20,
+                  color: modern == null
+                      ? context.colorScheme.primary
+                      : context.colorScheme.onSurfaceVariant,
+                ),
+              ],
+            ).padding(
+              modern == null
+                  ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
+                  : const EdgeInsets.fromLTRB(10, 10, 2, 10),
             ),
-            const SizedBox(width: 8),
-            Icon(Icons.arrow_drop_down, color: context.colorScheme.primary),
-          ],
-        ).padding(const EdgeInsets.symmetric(horizontal: 12, vertical: 6)),
       ),
     );
   }
@@ -350,31 +368,39 @@ class OptionChip extends StatelessWidget {
         ? colors.secondaryContainer
         : colors.primaryContainer;
     final borderColor = modern == null ? colors.outline : colors.outlineVariant;
+    Widget label = Text(
+      text,
+      style: modern != null && isSelected
+          ? TextStyle(
+              color: colors.onPrimaryContainer,
+              fontWeight: FontWeight.w600,
+            )
+          : null,
+    ).padding(const EdgeInsets.symmetric(horizontal: 16, vertical: 6));
+    if (modern != null) {
+      label = Semantics(
+        button: true,
+        selected: isSelected,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 44),
+          child: Center(widthFactor: 1, heightFactor: 1, child: label),
+        ),
+      );
+    }
     return AnimatedContainer(
       duration: AnimationPolicy.durationOf(context, fastAnimationDuration),
       decoration: BoxDecoration(
-        color: isSelected ? selectedColor : colors.surface,
+        color: isSelected
+            ? selectedColor
+            : modern == null
+            ? colors.surface
+            : colors.surfaceContainerLow,
         border: Border.all(color: isSelected ? selectedColor : borderColor),
         borderRadius: radius,
       ),
       child: Material(
         color: Colors.transparent,
-        child: ClickInkWell(
-          borderRadius: radius,
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Text(
-              text,
-              style: modern != null && isSelected
-                  ? TextStyle(
-                      color: colors.primary,
-                      fontWeight: FontWeight.w600,
-                    )
-                  : null,
-            ),
-          ),
-        ),
+        child: ClickInkWell(borderRadius: radius, onTap: onTap, child: label),
       ),
     );
   }

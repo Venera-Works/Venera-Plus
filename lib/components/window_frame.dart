@@ -219,10 +219,18 @@ class _WindowBrand extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final foreground = dark ? Colors.white : Colors.black;
+    final modern = context.modernTheme;
     final title = Text(
       'VeneraPlus',
-      style: TextStyle(fontSize: 13, color: foreground),
+      style: TextStyle(
+        fontSize: 13,
+        color: modern != null
+            ? context.colorScheme.onSurface
+            : dark
+            ? Colors.white
+            : Colors.black,
+        fontWeight: modern == null ? null : FontWeight.w600,
+      ),
       overflow: TextOverflow.ellipsis,
       maxLines: 1,
     );
@@ -305,8 +313,14 @@ class _WindowButtonsState extends State<_WindowButtons> with WindowListener {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final modern = context.modernTheme;
+    final colors = context.colorScheme;
     final color = dark ? Colors.white : Colors.black;
-    final hoverColor = dark ? Colors.white30 : Colors.black12;
+    final hoverColor = modern != null
+        ? colors.surfaceContainerHigh
+        : dark
+        ? Colors.white30
+        : Colors.black12;
 
     return SizedBox(
       width: 138,
@@ -314,7 +328,9 @@ class _WindowButtonsState extends State<_WindowButtons> with WindowListener {
       child: Row(
         children: [
           WindowButton(
-            icon: MinimizeIcon(color: color),
+            icon: modern == null
+                ? MinimizeIcon(color: color)
+                : Icon(Icons.remove_rounded, size: 18, color: colors.onSurface),
             hoverColor: hoverColor,
             onPressed: () async {
               bool isMinimized = await windowManager.isMinimized();
@@ -327,7 +343,13 @@ class _WindowButtonsState extends State<_WindowButtons> with WindowListener {
           ),
           if (isMaximized)
             WindowButton(
-              icon: RestoreIcon(color: color),
+              icon: modern == null
+                  ? RestoreIcon(color: color)
+                  : Icon(
+                      Icons.filter_none_rounded,
+                      size: 14,
+                      color: colors.onSurface,
+                    ),
               hoverColor: hoverColor,
               onPressed: () {
                 windowManager.unmaximize();
@@ -335,16 +357,26 @@ class _WindowButtonsState extends State<_WindowButtons> with WindowListener {
             )
           else
             WindowButton(
-              icon: MaximizeIcon(color: color),
+              icon: modern == null
+                  ? MaximizeIcon(color: color)
+                  : Icon(
+                      Icons.crop_square_rounded,
+                      size: 17,
+                      color: colors.onSurface,
+                    ),
               hoverColor: hoverColor,
               onPressed: () {
                 windowManager.maximize();
               },
             ),
           WindowButton(
-            icon: CloseIcon(color: color),
-            hoverIcon: CloseIcon(color: !dark ? Colors.white : Colors.black),
-            hoverColor: Colors.red,
+            icon: modern == null
+                ? CloseIcon(color: color)
+                : Icon(Icons.close_rounded, size: 18, color: colors.onSurface),
+            hoverIcon: modern == null
+                ? CloseIcon(color: !dark ? Colors.white : Colors.black)
+                : Icon(Icons.close_rounded, size: 18, color: colors.onError),
+            hoverColor: modern == null ? Colors.red : colors.error,
             onPressed: widget.onClose,
           ),
         ],

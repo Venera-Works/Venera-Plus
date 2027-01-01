@@ -6,7 +6,7 @@
 
 ### 新增
 
-- **现代主题**可在「设置 → 外观 → 界面风格」中启用，调整导航、漫画卡片、详情和设置等界面的样式。默认保留经典风格，每台设备可独立选择，沿用原有明暗模式和主题颜色。
+- **现代主题**可在「设置 → 外观 → 界面风格」中启用，统一导航、漫画卡片、详情、搜索和发现页的样式，设置项按功能分组显示。默认保留经典风格，每台设备可独立选择，沿用原有明暗模式和主题颜色。
 - **导航**：可在外观设置中隐藏不常用的导航入口，将设置移至左下角，或在主导航中单独显示阅读记录。by [@sanshanhyo](https://github.com/sanshanhyo) in [#18](https://github.com/Venera-Works/Venera-Plus/pull/18)
 - **点击漫画直接阅读**可在「设置 → 阅读」中开启，点击漫画时直接续读，优先使用已完整下载的本地副本。默认关闭。by [@sanshanhyo](https://github.com/sanshanhyo) in [#19](https://github.com/Venera-Works/Venera-Plus/pull/19)
 - **Android 音量键**：可开启界面滚动和长按音量上键返回，阅读器仍使用独立的翻页设置。by [@sanshanhyo](https://github.com/sanshanhyo) in [#21](https://github.com/Venera-Works/Venera-Plus/pull/21)

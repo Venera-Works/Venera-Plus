@@ -35,6 +35,18 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
   @override
   ModernTheme lerp(ModernTheme? other, double t) => this;
 
+  ChipThemeData chipTheme(ColorScheme colors) => ChipThemeData(
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(controlRadius),
+    ),
+    side: BorderSide(color: colors.outlineVariant),
+    backgroundColor: colors.surfaceContainerLow,
+    selectedColor: colors.primaryContainer,
+    secondarySelectedColor: colors.primaryContainer,
+    checkmarkColor: colors.onPrimaryContainer,
+    deleteIconColor: colors.onSurfaceVariant,
+  );
+
   ColorScheme colorScheme(ColorScheme source) {
     final dark = source.brightness == Brightness.dark;
     final panel = dark ? const Color(0xff1d2025) : Colors.white;
@@ -82,6 +94,7 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
       extensions: [...theme.extensions.values, this],
       cardColor: panel,
       dividerColor: colors.outlineVariant,
+      chipTheme: chipTheme(colors),
       textTheme: text.copyWith(
         titleLarge: text.titleLarge?.copyWith(
           fontSize: 22,

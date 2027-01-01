@@ -6,7 +6,6 @@ import 'package:venera_plus/features/search/search.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 import 'keyword_blocking.dart';
 
 class ExploreSettings extends StatelessWidget {
@@ -15,26 +14,26 @@ class ExploreSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SmoothCustomScrollView(
-      slivers: [
+      slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('Explore'.tl)),
         SettingPartTitle(title: "Pages".tl, icon: Icons.view_carousel_outlined),
         PopupWindowSetting(
           title: "Explore Pages".tl,
           builder: setExplorePagesWidget,
-        ).toSliver(),
+        ),
         PopupWindowSetting(
           title: "Category Pages".tl,
           builder: setCategoryPagesWidget,
-        ).toSliver(),
+        ),
         PopupWindowSetting(
           title: "Network Favorite Pages".tl,
           builder: setFavoritesPagesWidget,
-        ).toSliver(),
+        ),
         SettingPartTitle(title: 'Search'.tl, icon: Icons.search),
         PopupWindowSetting(
           title: "Search Sources".tl,
           builder: setSearchSourcesWidget,
-        ).toSliver(),
+        ),
         SelectSetting(
           title: 'Aggregated search scope'.tl,
           settingKey: 'aggregateSearchMode',
@@ -43,7 +42,7 @@ class ExploreSettings extends StatelessWidget {
             'subset': 'Custom sources'.tl,
           },
           onChanged: initializeAggregateSearchSources,
-        ).toSliver(),
+        ),
         ListenableBuilder(
           listenable: Listenable.merge([
             appdata.settings,
@@ -58,7 +57,7 @@ class ExploreSettings extends StatelessWidget {
                 target.key: target.name,
             },
           ),
-        ).toSliver(),
+        ),
         SelectSetting(
           title: "Auto Language Filters".tl,
           settingKey: "autoAddLanguageFilter",
@@ -68,17 +67,17 @@ class ExploreSettings extends StatelessWidget {
             'english': 'English'.tl,
             'japanese': 'Japanese'.tl,
           },
-        ).toSliver(),
+        ),
         SettingPartTitle(title: "Blocking".tl, icon: Icons.block),
         PopupWindowSetting(
           title: 'Comic keyword blocking'.tl,
           builder: () => const KeywordBlockingSettings(),
-        ).toSliver(),
+        ),
         PopupWindowSetting(
           title: "Comment keyword blocking".tl,
           builder: () => const KeywordBlockingSettings(comments: true),
-        ).toSliver(),
-      ],
+        ),
+      ]),
     );
   }
 }

@@ -490,6 +490,7 @@ class _SuggestionsState extends State<_Suggestions> {
   }
 
   Widget buildSuggestions(BuildContext context) {
+    final modern = context.modernTheme != null;
     bool showMethod = MediaQuery.of(context).size.width < 600;
     bool showTranslation = App.locale.languageCode == "zh";
 
@@ -523,7 +524,10 @@ class _SuggestionsState extends State<_Suggestions> {
     return Column(
       children: [
         ListTile(
-          leading: const Icon(Icons.hub_outlined),
+          leading: modern ? null : const Icon(Icons.hub_outlined),
+          titleTextStyle: modern
+              ? Theme.of(context).textTheme.titleMedium
+              : null,
           title: Text("Suggestions".tl),
           trailing: Tooltip(
             message: "Clear".tl,

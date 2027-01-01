@@ -224,11 +224,30 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
   @override
   Widget build(BuildContext context) {
     final value = widget.getValue();
+    final modern = context.modernTheme != null;
+    final title = SettingTitle(title: widget.title, help: widget.help);
+    final selection = widget.optionTranslation[value] ?? 'None'.tl;
 
     return ListTile(
-      title: SettingTitle(title: widget.title, help: widget.help),
-      subtitle: Text(widget.optionTranslation[value] ?? 'None'.tl),
-      trailing: const Icon(Icons.arrow_drop_down),
+      // 空间足够时把当前值放在行尾，长文本和大字号自动换到下一行。
+      title: modern
+          ? OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              spacing: 12,
+              children: [
+                title,
+                Text(
+                  selection,
+                  style: Theme.of(context).listTileTheme.subtitleTextStyle,
+                ),
+              ],
+            )
+          : title,
+      subtitle: modern ? null : Text(selection),
+      horizontalTitleGap: modern ? 8 : null,
+      trailing: modern
+          ? const Icon(Icons.keyboard_arrow_down, size: 20)
+          : const Icon(Icons.arrow_drop_down),
       onTap: widget.optionTranslation.isEmpty
           ? null
           : () => _selectOption(value),
@@ -781,7 +800,7 @@ class CallbackSetting extends StatelessWidget {
       title: Text(title),
       subtitle: subtitle == null ? null : Text(subtitle!),
       trailing: FilledButton.tonal(
-        style: actionButtonStyle,
+        style: context.modernTheme == null ? actionButtonStyle : null,
         onPressed: isLoading ? null : callback,
         child: ButtonLoadingContent(
           isLoading: isLoading,
@@ -791,6 +810,59 @@ class CallbackSetting extends StatelessWidget {
       onTap: isLoading ? null : callback,
     );
   }
+}
+
+/// 首项为页面顶栏，后续按 SettingPartTitle 分组。阅读和存储页直接传入
+/// sliver，保留动态行的动画和布局，不为收起的行单独插入分隔线。
+List<Widget> settingsSlivers(
+  BuildContext context,
+  List<Widget> items, {
+  bool sliverRows = false,
+}) {
+  final modern = context.modernTheme;
+  if (modern == null && sliverRows) return items;
+
+  final result = <Widget>[items.first];
+  var rows = <Widget>[];
+  void finishGroup() {
+    if (rows.isEmpty) return;
+    if (modern == null) {
+      result.addAll(rows.map((row) => row.toSliver()));
+    } else if (sliverRows) {
+      result.add(
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          sliver: DecoratedSliver(
+            decoration: BoxDecoration(
+              color: context.colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(modern.panelRadius),
+            ),
+            sliver: SliverMainAxisGroup(slivers: rows),
+          ),
+        ),
+      );
+    } else {
+      result.add(SettingsPanel(children: rows).toSliver());
+    }
+    rows = <Widget>[];
+  }
+
+  for (final item in items.skip(1)) {
+    if (item is SettingPartTitle) {
+      finishGroup();
+      result.add(item);
+    } else {
+      if (modern != null && result.length == 1 && rows.isEmpty) {
+        result.add(const SliverToBoxAdapter(child: SizedBox(height: 16)));
+      }
+      rows.add(item);
+    }
+  }
+  finishGroup();
+  if (modern != null) {
+    result.add(const SliverToBoxAdapter(child: SizedBox(height: 20)));
+  }
+  return result;
 }
 
 class SettingsPanel extends StatelessWidget {

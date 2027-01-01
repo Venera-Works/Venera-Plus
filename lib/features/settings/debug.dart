@@ -38,7 +38,7 @@ class _AdvancedSettingsState extends State<AdvancedSettings> {
   @override
   Widget build(BuildContext context) {
     return SmoothCustomScrollView(
-      slivers: [
+      slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('Advanced'.tl)),
         SettingPartTitle(
           title: 'Diagnostics'.tl,
@@ -48,20 +48,20 @@ class _AdvancedSettingsState extends State<AdvancedSettings> {
           title: Text('Logs'.tl),
           trailing: const Icon(Icons.arrow_right),
           onTap: () => context.to(() => const LogsPage()),
-        ).toSliver(),
+        ),
         CallbackSetting(
           title: 'Reload Comic Sources'.tl,
           actionTitle: 'Reload'.tl,
           isLoading: _isReloading,
           callback: _reloadSources,
-        ).toSliver(),
+        ),
         SettingPartTitle(title: 'Developer'.tl, icon: Icons.code),
         ListTile(
           title: Text('JS Evaluator'.tl),
           trailing: const Icon(Icons.arrow_right),
           onTap: () => context.to(() => const _JsEvaluatorPage()),
-        ).toSliver(),
-      ],
+        ),
+      ]),
     );
   }
 }

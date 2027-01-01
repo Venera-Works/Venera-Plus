@@ -90,6 +90,7 @@ ThemeData eInkTheme(ThemeData theme) {
     ),
     textTheme: _grayTextTheme(theme.textTheme),
     primaryTextTheme: _grayTextTheme(theme.primaryTextTheme),
+    chipTheme: modern?.chipTheme(colors),
     inputDecorationTheme: modern == null
         ? null
         : theme.inputDecorationTheme.copyWith(

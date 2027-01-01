@@ -8,7 +8,6 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/navigation_settings.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 
 import 'setting_components.dart';
 import 'window_hotkey_setting.dart';
@@ -27,7 +26,7 @@ class _GeneralSettingsState extends State<GeneralSettings> {
         ? WindowHotkeyScope.maybeOf(context)
         : null;
     return SmoothCustomScrollView(
-      slivers: [
+      slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('General'.tl)),
         SettingPartTitle(title: 'Basics'.tl, icon: Icons.tune),
         SelectSetting(
@@ -40,7 +39,7 @@ class _GeneralSettingsState extends State<GeneralSettings> {
             'en-US': 'English',
           },
           onChanged: App.forceRebuild,
-        ).toSliver(),
+        ),
         SelectSetting(
           title: 'Startup Page'.tl,
           settingKey: 'initialPage',
@@ -51,7 +50,7 @@ class _GeneralSettingsState extends State<GeneralSettings> {
             StartupPage.browse.id: 'Explore / Browse'.tl,
             StartupPage.categories.id: 'Explore / Categories'.tl,
           },
-        ).toSliver(),
+        ),
         if (!App.isLinux) ...[
           SettingPartTitle(title: 'Security'.tl, icon: Icons.lock_outline),
           SwitchSetting(
@@ -71,13 +70,13 @@ class _GeneralSettingsState extends State<GeneralSettings> {
                 setState(() {});
               }
             },
-          ).toSliver(),
+          ),
         ],
         if (windowHotkey != null) ...[
           SettingPartTitle(title: 'Window'.tl, icon: Icons.window),
-          WindowHotkeySetting(controller: windowHotkey).toSliver(),
+          WindowHotkeySetting(controller: windowHotkey),
         ],
-      ],
+      ]),
     );
   }
 }

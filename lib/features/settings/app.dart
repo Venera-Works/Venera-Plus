@@ -18,7 +18,6 @@ import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 import 'content_sources_page.dart';
@@ -146,7 +145,7 @@ class _SyncSettingsState extends State<SyncSettings> {
             ? '${'Last synced'.tl}: ${status.formattedLastSyncTime}'
             : 'Not synced yet'.tl;
         return SmoothCustomScrollView(
-          slivers: [
+          slivers: settingsSlivers(context, [
             SliverAppbar(title: Text('Sync'.tl)),
             SettingPartTitle(
               title: 'Cloud Accounts'.tl,
@@ -163,7 +162,7 @@ class _SyncSettingsState extends State<SyncSettings> {
               ),
               trailing: const Icon(Icons.arrow_right),
               onTap: _manageAccounts,
-            ).toSliver(),
+            ),
             SettingPartTitle(
               title: 'Cloud Services'.tl,
               icon: Icons.cloud_sync_outlined,
@@ -177,7 +176,7 @@ class _SyncSettingsState extends State<SyncSettings> {
               ),
               trailing: const Icon(Icons.arrow_right),
               onTap: () => showDataSyncSettings(context),
-            ).toSliver(),
+            ),
             ListTile(
               key: const Key('comic-backup-entry'),
               title: Text('Comic Archive Backup'.tl),
@@ -189,7 +188,7 @@ class _SyncSettingsState extends State<SyncSettings> {
                   await showPopUpWidget(context, const _BackupWebdavSetting());
                 }
               },
-            ).toSliver(),
+            ),
             SettingPartTitle(
               title: 'Progress Tracking'.tl,
               icon: Icons.track_changes_outlined,
@@ -203,7 +202,7 @@ class _SyncSettingsState extends State<SyncSettings> {
               callback: () =>
                   showPopUpWidget(context, const BangumiSettingsPage()),
               actionTitle: 'Set'.tl,
-            ).toSliver(),
+            ),
             SettingPartTitle(
               title: 'Local Backup'.tl,
               icon: Icons.save_alt_outlined,
@@ -220,13 +219,13 @@ class _SyncSettingsState extends State<SyncSettings> {
                 controller.close();
               },
               actionTitle: 'Export'.tl,
-            ).toSliver(),
+            ),
             CallbackSetting(
               title: 'Import App Data'.tl,
               callback: _importData,
               actionTitle: 'Import'.tl,
-            ).toSliver(),
-          ],
+            ),
+          ]),
         );
       },
     );

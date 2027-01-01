@@ -346,7 +346,7 @@ class _StorageSettingsState extends State<StorageSettings> {
   Widget build(BuildContext context) {
     final manager = LocalManager();
     return SmoothCustomScrollView(
-      slivers: [
+      slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('Storage'.tl)),
         SettingPartTitle(title: 'Local Comics'.tl, icon: Icons.folder_outlined),
         ListenableBuilder(
@@ -487,7 +487,7 @@ class _StorageSettingsState extends State<StorageSettings> {
           },
           actionTitle: 'Set'.tl,
         ).toSliver(),
-      ],
+      ], sliverRows: true),
     );
   }
 }

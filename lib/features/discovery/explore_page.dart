@@ -631,10 +631,14 @@ class _ExplorePageState extends State<ExplorePage>
   void _showSourceSelector(BuildContext context) {
     showModalBottomSheet(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
+      shape: context.modernTheme == null
+          ? const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+            )
+          : null,
       builder: (sheetContext) {
+        final modern = sheetContext.modernTheme != null;
+        final text = Theme.of(sheetContext).textTheme;
         return SafeArea(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -646,7 +650,7 @@ class _ExplorePageState extends State<ExplorePage>
                     Expanded(
                       child: Text(
                         "Comic Source".tl,
-                        style: ts.s18.bold,
+                        style: modern ? text.titleMedium : ts.s18.bold,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -669,7 +673,7 @@ class _ExplorePageState extends State<ExplorePage>
                         title: Text(source.name),
                         subtitle: Text(
                           _getSourceCapabilitiesDesc(source),
-                          style: ts.s12,
+                          style: modern ? null : ts.s12,
                         ),
                         trailing: source.key == currentSourceKey
                             ? Icon(
@@ -862,14 +866,19 @@ class _ExplorePageState extends State<ExplorePage>
             borderRadius: radius,
             onTap: () => _showSourceSelector(context),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: modern == null ? 6 : 11,
+              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Flexible(
                     child: Text(
                       source.name,
-                      style: ts.s16.bold,
+                      style: modern == null
+                          ? ts.s16.bold
+                          : Theme.of(context).textTheme.titleMedium,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -889,11 +898,15 @@ class _ExplorePageState extends State<ExplorePage>
         final sectionSelector = (hasBrowse && hasCategories)
             ? SegmentedButton<DiscoverySection>(
                 showSelectedIcon: false,
-                style: const ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  padding: WidgetStatePropertyAll(
-                    EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                style: ButtonStyle(
+                  visualDensity: modern == null
+                      ? VisualDensity.compact
+                      : VisualDensity.standard,
+                  tapTargetSize: modern == null
+                      ? MaterialTapTargetSize.shrinkWrap
+                      : MaterialTapTargetSize.padded,
+                  padding: const WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 10),
                   ),
                 ),
                 segments: [
@@ -1781,35 +1794,40 @@ Iterable<Widget> _buildExplorePagePart(
   ExplorePagePart part,
   String sourceKey,
 ) sync* {
-  Widget buildTitle(ExplorePagePart part) {
-    return SliverToBoxAdapter(
-      child: SizedBox(
-        height: 60,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 5, 10),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  part.title,
-                  style: const TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w500,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+  Widget buildTitle(BuildContext context) {
+    final modern = context.modernTheme != null;
+    return ConstrainedBox(
+      constraints: modern
+          ? const BoxConstraints(minHeight: 56)
+          : const BoxConstraints.tightFor(height: 60),
+      child: Padding(
+        padding: modern
+            ? const EdgeInsets.fromLTRB(16, 4, 8, 4)
+            : const EdgeInsets.fromLTRB(16, 10, 5, 10),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                part.title,
+                style: modern
+                    ? Theme.of(context).textTheme.titleMedium
+                    : const TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w500,
+                      ),
+                maxLines: modern ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              if (part.viewMore != null)
-                TextButton(
-                  onPressed: () {
-                    var context = App.mainNavigatorKey!.currentContext!;
-                    part.viewMore!.jump(context);
-                  },
-                  child: Text("View more".tl),
-                ),
-            ],
-          ),
+            ),
+            if (part.viewMore != null)
+              TextButton(
+                onPressed: () {
+                  var context = App.mainNavigatorKey!.currentContext!;
+                  part.viewMore!.jump(context);
+                },
+                child: Text("View more".tl),
+              ),
+          ],
         ),
       ),
     );
@@ -1819,7 +1837,7 @@ Iterable<Widget> _buildExplorePagePart(
     return SliverGridComics(comics: part.comics);
   }
 
-  yield buildTitle(part);
+  yield SliverToBoxAdapter(child: Builder(builder: buildTitle));
   yield buildComics(part);
 }
 

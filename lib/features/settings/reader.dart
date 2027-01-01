@@ -70,14 +70,20 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         effectiveReaderMode == 'waterfallTopToBottom' ||
         effectiveReaderMode == 'continuousTopToBottom';
 
+    // 现代风格将作用域标题与其他分组放在同一层。
+    List<Widget> scope({required List<Widget> slivers}) =>
+        context.modernTheme == null
+        ? [SliverMainAxisGroup(slivers: slivers)]
+        : slivers;
+
     return SmoothCustomScrollView(
-      slivers: [
+      slivers: settingsSlivers(context, [
         SliverAppbar(
           title: Text('Reader'.tl),
           style: App.isAndroid ? AppbarStyle.shadow : AppbarStyle.blur,
         ),
         if (comicId != null && sourceKey != null)
-          SliverMainAxisGroup(
+          ...scope(
             slivers: [
               SettingPartTitle(title: 'Scope'.tl, icon: Icons.devices_outlined),
               SwitchListTile(
@@ -123,7 +129,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             ],
           ),
         if (comicId == null)
-          SliverMainAxisGroup(
+          ...scope(
             slivers: [
               SettingPartTitle(title: 'Scope'.tl, icon: Icons.devices_outlined),
               SwitchListTile(
@@ -648,7 +654,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           callback: () => context.to(() => _CustomImageProcessing()),
           actionTitle: "Edit".tl,
         ).toSliver(),
-      ],
+      ], sliverRows: true),
     );
   }
 }
