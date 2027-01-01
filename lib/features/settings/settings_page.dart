@@ -14,6 +14,7 @@ import 'package:venera_plus/features/settings/general.dart';
 import 'package:venera_plus/features/settings/library.dart';
 import 'package:venera_plus/features/settings/network.dart';
 import 'package:venera_plus/features/settings/reader.dart';
+import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/settings/storage.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -207,7 +208,9 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   Widget buildLeft() {
+    final modern = context.modernTheme != null;
     return Material(
+      color: modern && enableTwoViews ? colors.surfaceContainerLow : null,
       child: Column(
         children: [
           if (!widget.isRoot) ...[
@@ -222,7 +225,12 @@ class _SettingsPageState extends State<SettingsPage> {
                     const SizedBox(width: 24),
                   ] else
                     const SizedBox(width: 16),
-                  Text("Settings".tl, style: ts.s20),
+                  Text(
+                    "Settings".tl,
+                    style: modern
+                        ? Theme.of(context).textTheme.titleLarge
+                        : ts.s20,
+                  ),
                 ],
               ),
             ),
@@ -235,6 +243,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget buildCategories() {
+    final modern = context.modernTheme;
     final groups = [
       _SettingsGroup(
         title: 'Preferences'.tl,
@@ -321,6 +330,44 @@ class _SettingsPageState extends State<SettingsPage> {
     Widget buildItem(_SettingsItem item) {
       final bool selected = item.destination == currentPage;
 
+      if (modern != null) {
+        final sidebar = enableTwoViews;
+        final tile = ListTile(
+          key: ValueKey(item.destination),
+          selected: selected,
+          selectedColor: colors.onPrimaryContainer,
+          selectedTileColor: colors.primaryContainer,
+          iconColor: colors.onSurfaceVariant,
+          shape: sidebar
+              ? RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(modern.controlRadius),
+                )
+              : null,
+          minTileHeight: sidebar ? 44 : 52,
+          minLeadingWidth: 20,
+          horizontalTitleGap: 12,
+          contentPadding: EdgeInsets.symmetric(horizontal: sidebar ? 12 : 16),
+          leading: Icon(item.icon, size: 20),
+          title: Text(
+            item.title,
+            style: selected
+                ? const TextStyle(fontWeight: FontWeight.w600)
+                : null,
+          ),
+          trailing: sidebar ? null : const Icon(Icons.arrow_right),
+          onTap: () => _selectDestination(item.destination),
+        );
+        return sidebar
+            ? Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 2,
+                ),
+                child: tile,
+              )
+            : tile;
+      }
+
       Widget content = AnimatedContainer(
         key: ValueKey(item.destination),
         duration: const Duration(milliseconds: 200),
@@ -367,6 +414,40 @@ class _SettingsPageState extends State<SettingsPage> {
             child: content,
           ),
         ).paddingVertical(2),
+      );
+    }
+
+    if (modern != null) {
+      return MouseDragScrollRegion(
+        child: ListView(
+          padding: const EdgeInsets.only(bottom: 20),
+          children: [
+            for (final group in groups) ...[
+              Padding(
+                padding: enableTwoViews
+                    ? const EdgeInsets.fromLTRB(24, 18, 16, 8)
+                    : const EdgeInsets.fromLTRB(16, 20, 16, 10),
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    group.title,
+                    style: enableTwoViews
+                        ? Theme.of(context).textTheme.labelLarge?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          )
+                        : Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ),
+              if (enableTwoViews)
+                ...group.destinations.map(buildItem)
+              else
+                SettingsPanel(
+                  children: group.destinations.map(buildItem).toList(),
+                ),
+            ],
+          ],
+        ),
       );
     }
 

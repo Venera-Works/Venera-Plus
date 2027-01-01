@@ -19,6 +19,7 @@ import 'package:venera_plus/features/comic_details/cover_viewer.dart';
 import 'package:venera_plus/features/comic_details/last_reading.dart';
 import 'package:venera_plus/features/comic_details/thumbnails.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
+import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -590,10 +591,16 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   Iterable<Widget> buildTitle() sync* {
     final coverImage = _coverImage;
+    final modern = context.modernTheme;
     yield SliverAppbar(
       title: AnimatedOpacity(
         opacity: showAppbarTitle ? 1.0 : 0.0,
-        duration: const Duration(milliseconds: 200),
+        duration: modern == null
+            ? const Duration(milliseconds: 200)
+            : AnimationPolicy.durationOf(
+                context,
+                const Duration(milliseconds: 200),
+              ),
         child: Text(comic.title),
       ),
       actions: [
@@ -619,17 +626,19 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
             child: Hero(
               tag: "cover${widget.heroID}",
               child: Container(
-                decoration: BoxDecoration(
-                  color: context.colorScheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(8),
-                  boxShadow: [
-                    BoxShadow(
-                      color: context.colorScheme.outlineVariant,
-                      blurRadius: 1,
-                      offset: const Offset(0, 1),
-                    ),
-                  ],
-                ),
+                decoration: modern != null
+                    ? modernComicCoverDecoration(context)
+                    : BoxDecoration(
+                        color: context.colorScheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(8),
+                        boxShadow: [
+                          BoxShadow(
+                            color: context.colorScheme.outlineVariant,
+                            blurRadius: 1,
+                            offset: const Offset(0, 1),
+                          ),
+                        ],
+                      ),
                 height: 144,
                 width: 144 * 0.72,
                 clipBehavior: Clip.antiAlias,
@@ -652,25 +661,57 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SelectableText(comic.title, style: ts.s18),
+                SelectableText(comic.title, style: _comicTitleStyle(context)),
                 if (comic.subTitle case final subtitle?
                     when subtitle.isNotEmpty)
-                  SelectableText(subtitle, style: ts.s14).paddingVertical(4),
+                  SelectableText(
+                    subtitle,
+                    style: modern == null
+                        ? ts.s14
+                        : ts.s14.copyWith(
+                            color: context.colorScheme.onSurfaceVariant,
+                          ),
+                  ).paddingVertical(modern == null ? 4 : 6),
                 Text(
                   localComic?.comicType == ComicType.local
                       ? 'Local Comics'.tl
                       : (ComicSource.find(comic.sourceKey)?.name ?? ''),
-                  style: ts.s12,
+                  style: modern == null
+                      ? ts.s12
+                      : ts.s12.copyWith(
+                          color: context.colorScheme.onSurfaceVariant,
+                        ),
                 ),
               ],
             ),
           ),
+          if (modern != null) const SizedBox(width: 16),
         ],
       ),
     );
   }
 
   Widget buildActions() {
+    final modern = context.modernTheme;
+    final primaryStyle = modern == null
+        ? null
+        : FilledButton.styleFrom(
+            minimumSize: const Size(0, 46),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(modern.controlRadius),
+            ),
+            textStyle: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+            ),
+          );
+    final secondaryStyle = primaryStyle?.copyWith(
+      backgroundColor: WidgetStatePropertyAll(
+        context.colorScheme.surfaceContainer,
+      ),
+      foregroundColor: WidgetStatePropertyAll(context.colorScheme.onSurface),
+    );
     final local = localComic;
     final source = comicSource;
     bool hasHistory = history?.hasReadingProgress ?? false;
@@ -750,6 +791,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                   if (source != null) ...[
                     Expanded(
                       child: FilledButton.tonal(
+                        style: secondaryStyle,
                         onPressed: download,
                         child: buildMainButtonChild(
                           Icons.download,
@@ -757,21 +799,23 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                         ),
                       ),
                     ),
-                    const SizedBox(width: 16),
+                    SizedBox(width: modern == null ? 16 : 12),
                   ] else if (_sourceLoadError != null &&
                       ComicSource.find(widget.sourceKey)?.loadComicInfo !=
                           null) ...[
                     Expanded(
                       child: FilledButton.tonal(
+                        style: secondaryStyle,
                         onPressed: retry,
                         child: buildMainButtonChild(Icons.refresh, 'Retry'.tl),
                       ),
                     ),
-                    const SizedBox(width: 16),
+                    SizedBox(width: modern == null ? 16 : 12),
                   ],
                   Expanded(
                     child: hasHistory
                         ? FilledButton(
+                            style: primaryStyle,
                             onPressed: continueRead,
                             child: buildMainButtonChild(
                               Icons.menu_book,
@@ -779,6 +823,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                             ),
                           )
                         : FilledButton(
+                            style: primaryStyle,
                             onPressed: read,
                             child: buildMainButtonChild(
                               Icons.play_circle_outline,
@@ -802,13 +847,17 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
           if (hasUpdate)
             _StatusPill(
               icon: Icons.update,
-              iconColor: context.useTextColor(Colors.deepOrange),
+              iconColor: modern == null
+                  ? context.useTextColor(Colors.deepOrange)
+                  : context.colorScheme.error,
               text: "Updated since last reading".tl,
             ).toAlign(Alignment.centerLeft),
           if (history != null)
             _StatusPill(
               icon: Icons.history,
-              iconColor: context.useTextColor(Colors.teal),
+              iconColor: modern == null
+                  ? context.useTextColor(Colors.teal)
+                  : context.colorScheme.onSurfaceVariant,
               text: lastReadingText(history!, comic.chapters),
             ).toAlign(Alignment.centerLeft),
           const Divider(),
@@ -858,7 +907,9 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       bool isTitle = false,
     }) {
       Color color;
-      if (isTitle) {
+      if (isTitle && context.modernTheme != null) {
+        color = context.colorScheme.primaryContainer;
+      } else if (isTitle) {
         const colors = [
           Colors.blue,
           Colors.cyan,
@@ -876,15 +927,32 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         color = context.colorScheme.surfaceContainerLow;
       }
 
-      final borderRadius = BorderRadius.circular(12);
+      final modern = context.modernTheme != null;
+      final borderRadius = BorderRadius.circular(modern ? 8 : 12);
 
-      const padding = EdgeInsets.symmetric(horizontal: 16, vertical: 6);
+      final padding = EdgeInsets.symmetric(
+        horizontal: modern ? 12 : 16,
+        vertical: 6,
+      );
       final label = namespace != null && enableTranslation
           ? TagsTranslation.translationTagWithNamespace(
               text,
               namespace.toLowerCase(),
             )
           : text;
+
+      final tag = Text(
+        label,
+        style: modern
+            ? TextStyle(
+                color: isTitle
+                    ? context.colorScheme.onPrimaryContainer
+                    : context.colorScheme.onSurfaceVariant,
+                fontWeight: isTitle ? FontWeight.w600 : FontWeight.w400,
+                fontSize: 13,
+              )
+            : null,
+      ).padding(padding);
 
       if (namespace != null && !_isReadOnlyComicInfoNamespace(namespace)) {
         return Builder(
@@ -902,7 +970,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                   tagContext,
                   location: details.globalPosition,
                 ),
-                child: Text(label).padding(padding),
+                child: tag,
               ),
             );
           },
@@ -910,7 +978,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       } else {
         return Container(
           decoration: BoxDecoration(color: color, borderRadius: borderRadius),
-          child: Text(label).padding(padding),
+          child: tag,
         );
       }
     }
@@ -1245,6 +1313,14 @@ class _HistoryProgress {
       history.readEpisode.containsAll(readEpisode);
 }
 
+TextStyle _comicTitleStyle(BuildContext context) => context.modernTheme == null
+    ? ts.s18
+    : ts.s18.copyWith(
+        fontSize: context.width < changePoint ? 20 : 24,
+        fontWeight: FontWeight.w600,
+        height: 1.3,
+      );
+
 class _StatusPill extends StatelessWidget {
   const _StatusPill({
     required this.icon,
@@ -1265,12 +1341,18 @@ class _StatusPill extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
         color: context.colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(
+          context.modernTheme?.controlRadius ?? 24,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, color: iconColor),
+          Icon(
+            icon,
+            color: iconColor,
+            size: context.modernTheme == null ? null : 18,
+          ),
           const SizedBox(width: 8),
           Flexible(
             child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -1291,12 +1373,15 @@ class _ComicPageLoadingPlaceHolder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final modern = context.modernTheme;
     Widget buildContainer(double? width, double height, {double radius = 4}) {
       return Container(
         height: height,
         width: width,
         decoration: BoxDecoration(
-          color: context.colorScheme.surfaceContainerLow,
+          color: modern == null
+              ? context.colorScheme.surfaceContainerLow
+              : context.colorScheme.surfaceContainer,
           borderRadius: BorderRadius.circular(radius),
         ),
       );
@@ -1328,7 +1413,7 @@ class _ComicPageLoadingPlaceHolder extends StatelessWidget {
                               text,
                               maxLines: 3,
                               overflow: TextOverflow.ellipsis,
-                              style: ts.s18,
+                              style: _comicTitleStyle(context),
                             )
                           else
                             buildContainer(200, 25),
@@ -1337,16 +1422,50 @@ class _ComicPageLoadingPlaceHolder extends StatelessWidget {
                         ],
                       ),
                     ),
+                    if (modern != null) const SizedBox(width: 16),
                   ],
                 ),
                 const SizedBox(height: 8),
-                if (context.width < changePoint)
+                if (modern != null)
                   Row(
                     children: [
-                      Expanded(child: buildContainer(null, 36, radius: 18)),
-                      const SizedBox(width: 16),
-                      Expanded(child: buildContainer(null, 36, radius: 18)),
+                      for (var index = 0; index < 3; index++)
+                        Flexible(
+                          child: buildContainer(
+                            86,
+                            36,
+                            radius: modern.controlRadius,
+                          ).paddingHorizontal(4),
+                        ),
                     ],
+                  ).paddingHorizontal(8).paddingTop(14).paddingBottom(14),
+                if (modern != null || context.width < changePoint)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: modern == null ? double.infinity : 520,
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: buildContainer(
+                              null,
+                              modern == null ? 36 : 46,
+                              radius: modern?.controlRadius ?? 18,
+                            ),
+                          ),
+                          SizedBox(width: modern == null ? 16 : 12),
+                          Expanded(
+                            child: buildContainer(
+                              null,
+                              modern == null ? 36 : 46,
+                              radius: modern?.controlRadius ?? 18,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ).paddingHorizontal(16),
                 const Divider(),
                 const SizedBox(height: 8),
@@ -1382,17 +1501,19 @@ class _ComicPageLoadingPlaceHolder extends StatelessWidget {
     return Hero(
       tag: "cover$heroID",
       child: Container(
-        decoration: BoxDecoration(
-          color: context.colorScheme.primaryContainer,
-          borderRadius: BorderRadius.circular(8),
-          boxShadow: [
-            BoxShadow(
-              color: context.colorScheme.outlineVariant,
-              blurRadius: 1,
-              offset: const Offset(0, 1),
-            ),
-          ],
-        ),
+        decoration: context.modernTheme != null
+            ? modernComicCoverDecoration(context)
+            : BoxDecoration(
+                color: context.colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(8),
+                boxShadow: [
+                  BoxShadow(
+                    color: context.colorScheme.outlineVariant,
+                    blurRadius: 1,
+                    offset: const Offset(0, 1),
+                  ),
+                ],
+              ),
         height: 144,
         width: 144 * 0.72,
         clipBehavior: Clip.antiAlias,

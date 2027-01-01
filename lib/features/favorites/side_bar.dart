@@ -191,9 +191,14 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         children: [
-          Icon(Icons.local_activity, color: context.colorScheme.secondary),
+          Icon(
+            Icons.local_activity,
+            color: context.modernTheme == null
+                ? context.colorScheme.secondary
+                : context.colorScheme.onSurfaceVariant,
+          ),
           const SizedBox(width: 12),
-          Text("Local".tl),
+          Text("Local".tl, style: _sectionStyle),
           const Spacer(),
           IconButton(
             tooltip: 'Search folders'.tl,
@@ -236,9 +241,14 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
       ),
       child: Row(
         children: [
-          Icon(Icons.cloud, color: context.colorScheme.secondary),
+          Icon(
+            Icons.cloud,
+            color: context.modernTheme == null
+                ? context.colorScheme.secondary
+                : context.colorScheme.onSurfaceVariant,
+          ),
           const SizedBox(width: 12),
-          Text("Network".tl),
+          Text("Network".tl, style: _sectionStyle),
           const Spacer(),
           IconButton(
             tooltip: 'Settings'.tl,
@@ -249,6 +259,34 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
           ),
         ],
       ).paddingHorizontal(16),
+    );
+  }
+
+  TextStyle? get _sectionStyle => context.modernTheme == null
+      ? null
+      : TextStyle(
+          color: context.colorScheme.onSurfaceVariant,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+        );
+
+  BoxDecoration _folderDecoration(bool isSelected) {
+    final colors = context.colorScheme;
+    final modern = context.modernTheme;
+    if (modern != null) {
+      return BoxDecoration(
+        color: isSelected ? colors.primaryContainer : null,
+        borderRadius: BorderRadius.circular(modern.controlRadius),
+      );
+    }
+    return BoxDecoration(
+      color: isSelected ? colors.primaryContainer.toOpacity(0.36) : null,
+      border: Border(
+        left: BorderSide(
+          color: isSelected ? colors.primary : Colors.transparent,
+          width: 2,
+        ),
+      ),
     );
   }
 
@@ -271,6 +309,7 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
     var folderName = name == localAllFolderLabel
         ? "All".tl
         : displayName ?? name;
+    final modern = context.modernTheme;
     final fontSize = DefaultTextStyle.of(context).style.fontSize ?? 14;
     final rowHeight = FavoriteFolderTitle.rowHeight(
       context,
@@ -286,28 +325,29 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
         widget.onSelected?.call();
       },
       child: Container(
-        height: rowHeight,
+        height: modern == null ? rowHeight : rowHeight - 4,
+        margin: modern == null
+            ? null
+            : const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         alignment: Alignment.centerLeft,
-        decoration: BoxDecoration(
-          color: isSelected
-              ? context.colorScheme.primaryContainer.toOpacity(0.36)
-              : null,
-          border: Border(
-            left: BorderSide(
-              color: isSelected
-                  ? context.colorScheme.primary
-                  : Colors.transparent,
-              width: 2,
-            ),
-          ),
+        decoration: _folderDecoration(isSelected),
+        padding: EdgeInsets.only(
+          left: (modern == null ? 16.0 : 10.0) + (isChild ? 16 : 0),
         ),
-        padding: EdgeInsets.only(left: isChild ? 32 : 16),
         child: Row(
           children: [
             Expanded(
               child: Tooltip(
                 message: folderName,
-                child: FavoriteFolderTitle(folderName, fontSize: fontSize),
+                child: DefaultTextStyle.merge(
+                  style: modern != null && isSelected
+                      ? TextStyle(
+                          color: context.colorScheme.primary,
+                          fontWeight: FontWeight.w600,
+                        )
+                      : null,
+                  child: FavoriteFolderTitle(folderName, fontSize: fontSize),
+                ),
               ),
             ),
             if (expandableId != null)
@@ -332,13 +372,26 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
                 }),
               ),
             Container(
-              margin: EdgeInsets.only(right: 8),
+              margin: EdgeInsets.only(right: modern == null ? 8 : 2),
               padding: EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
-                color: context.colorScheme.surfaceContainer,
+                color: modern == null
+                    ? context.colorScheme.surfaceContainer
+                    : null,
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: Text(count.toString()),
+              child: Text(
+                count.toString(),
+                style: modern == null
+                    ? null
+                    : TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: isSelected
+                            ? context.colorScheme.primary
+                            : context.colorScheme.onSurfaceVariant,
+                      ),
+              ),
             ),
           ],
         ),
@@ -351,7 +404,8 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
     if (data == null) {
       return const SizedBox();
     }
-    bool isSelected = key == widget.selectedFolder && widget.isNetworkSelected;
+    final modern = context.modernTheme;
+    final isSelected = key == widget.selectedFolder && widget.isNetworkSelected;
     return ClickInkWell(
       onTap: () {
         if (isSelected) {
@@ -361,23 +415,22 @@ class _FavoritesFolderSidebarState extends State<FavoritesFolderSidebar>
         widget.onSelected?.call();
       },
       child: Container(
-        height: 42,
+        height: modern == null ? 42 : 38,
+        margin: modern == null
+            ? null
+            : const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
         alignment: Alignment.centerLeft,
-        decoration: BoxDecoration(
-          color: isSelected
-              ? context.colorScheme.primaryContainer.toOpacity(0.36)
+        decoration: _folderDecoration(isSelected),
+        padding: EdgeInsets.only(left: modern == null ? 16 : 10),
+        child: Text(
+          data.title,
+          style: modern != null && isSelected
+              ? TextStyle(
+                  color: context.colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                )
               : null,
-          border: Border(
-            left: BorderSide(
-              color: isSelected
-                  ? context.colorScheme.primary
-                  : Colors.transparent,
-              width: 2,
-            ),
-          ),
         ),
-        padding: const EdgeInsets.only(left: 16),
-        child: Text(data.title),
       ),
     );
   }

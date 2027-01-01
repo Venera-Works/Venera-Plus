@@ -250,8 +250,10 @@ class _DoubleLineSelectSettingsState extends State<_DoubleLineSelectSettings> {
           ? AnimationStyle.noAnimation
           : null,
       elevation: AnimationPolicy.disabledOf(context) ? 0 : 3,
-      color: colors.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      color: context.modernTheme == null ? colors.surfaceContainerHigh : null,
+      shape: context.modernTheme == null
+          ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))
+          : null,
       clipBehavior: Clip.antiAlias,
       constraints: BoxConstraints(
         minWidth: math.min(136.0, maxWidth),
@@ -791,6 +793,36 @@ class CallbackSetting extends StatelessWidget {
   }
 }
 
+class SettingsPanel extends StatelessWidget {
+  const SettingsPanel({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      semanticContainer: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                thickness: 1,
+                indent: 16,
+                endIndent: 16,
+                color: context.colorScheme.outlineVariant,
+              ),
+            children[i],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class SettingPartTitle extends StatelessWidget {
   const SettingPartTitle({super.key, required this.title, required this.icon});
 
@@ -800,6 +832,28 @@ class SettingPartTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (context.modernTheme != null) {
+      return SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
+          child: Row(
+            children: [
+              Icon(icon, size: 20, color: context.colorScheme.primary),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return SliverToBoxAdapter(
       child: Container(
         padding: const EdgeInsets.only(left: 16, top: 16, bottom: 8),

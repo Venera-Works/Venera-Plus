@@ -116,7 +116,8 @@ class _MenuRoute<T> extends PopupRoute<T> {
     final anchorLeft = centerHorizontally
         ? location.dx - menuWidth / 2
         : location.dx;
-    const borderRadius = BorderRadius.all(Radius.circular(12));
+    final modern = context.modernTheme;
+    final borderRadius = BorderRadius.circular(modern?.controlRadius ?? 12);
 
     return Stack(
       children: [
@@ -157,11 +158,13 @@ class _MenuRoute<T> extends PopupRoute<T> {
               ),
               child: BlurEffect(
                 borderRadius: borderRadius,
-                blur: 10,
+                blur: modern == null ? 10 : 0,
                 child: Material(
                   color: AnimationPolicy.disabledOf(context)
                       ? colors.surface
-                      : colors.surfaceContainerHigh.withValues(alpha: 0.96),
+                      : modern == null
+                      ? colors.surfaceContainerHigh.withValues(alpha: 0.96)
+                      : colors.surfaceContainerLow,
                   shape: RoundedRectangleBorder(
                     borderRadius: borderRadius,
                     side: BorderSide(color: colors.outlineVariant),
@@ -215,7 +218,10 @@ class _MenuRoute<T> extends PopupRoute<T> {
                   size: 18,
                   color: AnimationPolicy.disabledOf(context)
                       ? context.colorScheme.onSurface
-                      : entry.color,
+                      : entry.color ??
+                            (context.modernTheme == null
+                                ? null
+                                : context.colorScheme.primary),
                 ),
                 const SizedBox(width: 10),
               ] else if (hasAnyIcon)

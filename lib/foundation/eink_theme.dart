@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'modern_theme.dart';
+
 final _themes = Expando<ThemeData>('eInkThemes');
 
 /// Applies a neutral UI palette without changing image pixels or saved colors.
@@ -59,6 +61,7 @@ ThemeData eInkTheme(ThemeData theme) {
   );
   final dialogShape = theme.dialogTheme.shape;
   final dialogBorder = BorderSide(color: colors.outlineVariant);
+  final modern = theme.extension<ModernTheme>();
   final result = theme.copyWith(
     colorScheme: colors,
     canvasColor: _gray(theme.canvasColor),
@@ -87,6 +90,32 @@ ThemeData eInkTheme(ThemeData theme) {
     ),
     textTheme: _grayTextTheme(theme.textTheme),
     primaryTextTheme: _grayTextTheme(theme.primaryTextTheme),
+    inputDecorationTheme: modern == null
+        ? null
+        : theme.inputDecorationTheme.copyWith(
+            fillColor: colors.surfaceContainer,
+            border: appInputBorder(colors, radius: modern.controlRadius),
+          ),
+    listTileTheme: modern == null
+        ? null
+        : theme.listTileTheme.copyWith(
+            titleTextStyle: _grayTextStyle(theme.listTileTheme.titleTextStyle),
+            subtitleTextStyle: _grayTextStyle(
+              theme.listTileTheme.subtitleTextStyle,
+            ),
+          ),
+    cardTheme: modern == null
+        ? null
+        : theme.cardTheme.copyWith(color: colors.surfaceContainerLow),
+    menuTheme: modern == null
+        ? null
+        : MenuThemeData(
+            style: theme.menuTheme.style?.copyWith(
+              backgroundColor: WidgetStatePropertyAll(colors.surface),
+              elevation: const WidgetStatePropertyAll(0),
+            ),
+            submenuIcon: theme.menuTheme.submenuIcon,
+          ),
     buttonTheme: theme.buttonTheme.copyWith(colorScheme: colors),
     segmentedButtonTheme: theme.segmentedButtonTheme.copyWith(
       style: (theme.segmentedButtonTheme.style ?? const ButtonStyle()).copyWith(
@@ -108,6 +137,12 @@ ThemeData eInkTheme(ThemeData theme) {
                 ),
     ),
     popupMenuTheme: theme.popupMenuTheme.copyWith(
+      shape: modern == null
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(modern.controlRadius),
+              side: dialogBorder,
+            ),
       color: colors.surface.withValues(alpha: 1),
       elevation: 0,
       shadowColor: Colors.transparent,

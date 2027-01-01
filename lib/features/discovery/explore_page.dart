@@ -850,12 +850,16 @@ class _ExplorePageState extends State<ExplorePage>
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        final modern = context.modernTheme;
+        final radius = BorderRadius.circular(modern?.controlRadius ?? 8);
         final sourceSelector = Material(
           key: const ValueKey('discovery_source_selector'),
-          borderRadius: BorderRadius.circular(8),
-          color: context.colorScheme.surfaceContainerHighest.toOpacity(0.6),
+          borderRadius: radius,
+          color: modern == null
+              ? context.colorScheme.surfaceContainerHighest.toOpacity(0.6)
+              : context.colorScheme.surfaceContainer,
           child: InkWell(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: radius,
             onTap: () => _showSourceSelector(context),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),

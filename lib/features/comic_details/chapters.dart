@@ -105,6 +105,40 @@ class ComicChaptersView extends StatelessWidget {
   }
 }
 
+Widget _chapterHeading(BuildContext context, int count) {
+  final modern = context.modernTheme != null;
+  return SliverToBoxAdapter(
+    child: ListTile(
+      title: modern
+          ? Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    'Chapters'.tl,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: context.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            )
+          : Text('Chapters'.tl),
+      trailing: const ChapterOrderButton(),
+    ),
+  );
+}
+
 class _NormalComicChapters extends StatefulWidget {
   const _NormalComicChapters({
     required this.chapters,
@@ -156,12 +190,7 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
 
         return SliverMainAxisGroup(
           slivers: [
-            SliverToBoxAdapter(
-              child: ListTile(
-                title: Text("Chapters".tl),
-                trailing: const ChapterOrderButton(),
-              ),
-            ),
+            _chapterHeading(context, chapters.length),
             SliverGrid(
               delegate: SliverChildBuilderDelegate((context, i) {
                 final (index, entry) = entries[i];
@@ -171,10 +200,17 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
                 final visited =
                     widget.history?.readEpisode.contains(chapter.toString()) ??
                     false;
+                final current =
+                    context.modernTheme != null &&
+                    readable &&
+                    widget.history?.group == null &&
+                    widget.history?.ep == chapter;
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
                   child: Material(
-                    color: context.colorScheme.surfaceContainerLow,
+                    color: current
+                        ? context.colorScheme.primaryContainer
+                        : context.colorScheme.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(12),
                     child: ClickInkWell(
                       onTap: widget.readChapter == null || !readable
@@ -188,6 +224,7 @@ class _NormalComicChaptersState extends State<_NormalComicChapters> {
                             title: entry.value,
                             pageCount: widget.pageCounts[entry.key],
                             visited: visited,
+                            current: current,
                             downloaded: widget.downloadedChapters.contains(
                               entry.key,
                             ),
@@ -344,12 +381,7 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
 
         return SliverMainAxisGroup(
           slivers: [
-            SliverToBoxAdapter(
-              child: ListTile(
-                title: Text("Chapters".tl),
-                trailing: const ChapterOrderButton(),
-              ),
-            ),
+            _chapterHeading(context, chapters.length),
             SliverToBoxAdapter(
               child: AppTabBar(
                 key: ValueKey(chapters.groupCount),
@@ -365,10 +397,12 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
                 final readable =
                     widget.readableChapters?.contains(entry.key) ?? true;
                 bool visited = false;
+                bool current = false;
                 if (history != null) {
                   if (widget.chapterIndices != null) {
-                    final rawIndex = widget.chapterIndices![entry.key]
-                        ?.toString();
+                    final chapter = widget.chapterIndices![entry.key];
+                    final rawIndex = chapter?.toString();
+                    current = history!.group == null && history!.ep == chapter;
                     visited =
                         rawIndex != null &&
                         history!.readEpisode.contains(rawIndex);
@@ -381,6 +415,9 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
                       }
                       chapterIndex += chapters.getGroupByIndex(j).length;
                     }
+                    current = history!.group == null
+                        ? history!.ep == chapterIndex + 1
+                        : history!.group == index + 1 && history!.ep == i + 1;
                     String rawIndex = (chapterIndex + 1).toString();
                     String groupedIndex = "${index + 1}-${i + 1}";
                     visited =
@@ -388,10 +425,13 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
                         history!.readEpisode.contains(rawIndex);
                   }
                 }
+                current = current && readable && context.modernTheme != null;
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
                   child: Material(
-                    color: context.colorScheme.surfaceContainerLow,
+                    color: current
+                        ? context.colorScheme.primaryContainer
+                        : context.colorScheme.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(12),
                     child: ClickInkWell(
                       onTap: widget.readChapter == null || !readable
@@ -405,6 +445,7 @@ class _GroupedComicChaptersState extends State<_GroupedComicChapters>
                             title: entry.value,
                             pageCount: widget.pageCounts[entry.key],
                             visited: visited,
+                            current: current,
                             downloaded: widget.downloadedChapters.contains(
                               entry.key,
                             ),
@@ -463,6 +504,7 @@ class _ChapterLabel extends StatelessWidget {
     required this.title,
     this.pageCount,
     required this.visited,
+    required this.current,
     required this.downloaded,
     required this.readable,
   });
@@ -470,6 +512,7 @@ class _ChapterLabel extends StatelessWidget {
   final String title;
   final int? pageCount;
   final bool visited;
+  final bool current;
   final bool downloaded;
   final bool readable;
 
@@ -484,25 +527,42 @@ class _ChapterLabel extends StatelessWidget {
       textAlign: TextAlign.center,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        color: dimmed ? context.colorScheme.outline : null,
+        color: current
+            ? context.colorScheme.onPrimaryContainer
+            : dimmed
+            ? context.colorScheme.outline
+            : null,
+        fontWeight: current ? FontWeight.w600 : null,
         fontSize: hasCount ? 14 : null,
         height: hasCount ? 1.3 : null,
       ),
     );
-    if (downloaded) {
+    if (downloaded || current) {
       titleText = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Flexible(child: titleText),
-          const SizedBox(width: 4),
-          Tooltip(
-            message: 'Downloaded'.tl,
-            child: Icon(
-              Icons.download_done_rounded,
-              size: 16,
-              color: context.colorScheme.secondary,
+          if (current) ...[
+            Icon(
+              Icons.menu_book_rounded,
+              size: 15,
+              color: context.colorScheme.onPrimaryContainer,
             ),
-          ),
+            const SizedBox(width: 4),
+          ],
+          Flexible(child: titleText),
+          if (downloaded) ...[
+            const SizedBox(width: 4),
+            Tooltip(
+              message: 'Downloaded'.tl,
+              child: Icon(
+                Icons.download_done_rounded,
+                size: 16,
+                color: current
+                    ? context.colorScheme.onPrimaryContainer
+                    : context.colorScheme.secondary,
+              ),
+            ),
+          ],
         ],
       );
     }
@@ -519,7 +579,9 @@ class _ChapterLabel extends StatelessWidget {
           style: TextStyle(
             fontSize: 11,
             height: 1.3,
-            color: dimmed
+            color: current
+                ? context.colorScheme.onPrimaryContainer
+                : dimmed
                 ? context.colorScheme.outline
                 : context.colorScheme.onSurfaceVariant,
           ),

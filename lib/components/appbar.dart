@@ -123,7 +123,9 @@ class _AppbarState extends State<Appbar> {
           const SizedBox(width: 16),
           Expanded(
             child: DefaultTextStyle(
-              style: DefaultTextStyle.of(context).style.copyWith(fontSize: 20),
+              style: context.modernTheme == null
+                  ? DefaultTextStyle.of(context).style.copyWith(fontSize: 20)
+                  : Theme.of(context).textTheme.titleLarge!,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               child: widget.title,
@@ -166,7 +168,7 @@ class _AppbarSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tint = blurColor;
+    final tint = context.modernTheme == null ? blurColor : null;
     return Material(
       color: tint == null ? color : Colors.transparent,
       elevation: elevation,
@@ -283,7 +285,9 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
         const SizedBox(width: 16),
         Expanded(
           child: DefaultTextStyle(
-            style: DefaultTextStyle.of(context).style.copyWith(fontSize: 20),
+            style: context.modernTheme == null
+                ? DefaultTextStyle.of(context).style.copyWith(fontSize: 20)
+                : Theme.of(context).textTheme.titleLarge!,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             child: title,
@@ -566,19 +570,24 @@ class _AppTabBarState extends State<AppTabBar> {
   }
 
   Widget buildTab(int i) {
+    final modern = context.modernTheme;
+    final selected = i == _controller.animation?.value.round();
+    final inactiveColor = modern == null
+        ? context.colorScheme.onSurface
+        : context.colorScheme.onSurfaceVariant;
     return ClickInkWell(
       onTap: () => onTabClicked(i),
-      borderRadius: BorderRadius.circular(tabRadius),
+      borderRadius: BorderRadius.circular(modern?.controlRadius ?? tabRadius),
       child: KeyedSubtree(
         key: keys[i],
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: DefaultTextStyle(
             style: DefaultTextStyle.of(context).style.copyWith(
-              color: i == _controller.animation?.value.round()
-                  ? context.colorScheme.primary
-                  : context.colorScheme.onSurface,
-              fontWeight: FontWeight.w500,
+              color: selected ? context.colorScheme.primary : inactiveColor,
+              fontWeight: modern != null && selected
+                  ? FontWeight.w600
+                  : FontWeight.w500,
             ),
             child: widget.tabs[i],
           ),
@@ -903,7 +912,10 @@ class _SliverSearchBarDelegate extends SliverPersistentHeaderDelegate {
                 controller: editingController,
                 decoration: InputDecoration(
                   hintText: "Search".tl,
-                  border: InputBorder.none,
+                  border: context.modernTheme == null ? InputBorder.none : null,
+                  contentPadding: context.modernTheme == null
+                      ? null
+                      : const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 ),
                 onSubmitted: (text) {
                   controller.onSearch?.call(text);
@@ -1027,7 +1039,10 @@ class _SearchBarState extends State<AppSearchBar> with _SearchBarMixin {
                 controller: _editingController,
                 decoration: InputDecoration(
                   hintText: widget.hintText ?? "Search".tl,
-                  border: InputBorder.none,
+                  border: context.modernTheme == null ? InputBorder.none : null,
+                  contentPadding: context.modernTheme == null
+                      ? null
+                      : const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 ),
                 onChanged: widget.onChanged,
                 textInputAction: TextInputAction.search,
@@ -1081,7 +1096,9 @@ class TabActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return ClickInkWell(
       onTap: onPressed,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(
+        context.modernTheme?.controlRadius ?? 8,
+      ),
       child: Container(
         height: _kTabHeight,
         padding: const EdgeInsets.symmetric(horizontal: 12),

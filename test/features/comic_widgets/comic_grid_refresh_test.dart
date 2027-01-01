@@ -8,6 +8,7 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 
 void main() {
   late Map<String, dynamic> previousSettings;
@@ -293,6 +294,52 @@ void main() {
     await tester.pump();
     expect(_tiles(tester).map((tile) => tile.comic.id), ['two', 'one']);
     expect(_heroIDs(tester), isNot(originalHeroes));
+  });
+
+  testWidgets('现代卡片在窄屏画廊和小尺寸列表中保留更新与阅读进度', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    appdata.settings['favoritesDisplayMode'] = 'gallery';
+    appdata.settings['favoritesGalleryColumns'] = 6;
+    appdata.settings['comicTileScale'] = 0.5;
+    tileState = const ComicTileState(
+      isFavorite: true,
+      hasNewUpdate: true,
+      historyPage: 8,
+      historyMaxPage: 20,
+      historyDescription: 'Ch. 12\nP. 8',
+      historyTooltip: 'Chapter 12 / 36 - Page 8 / 20',
+    );
+    const modern = ModernTheme();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: modern.apply(
+          ThemeData(
+            colorScheme: modern.colorScheme(
+              ColorScheme.fromSeed(seedColor: Colors.blue),
+            ),
+          ),
+        ),
+        home: Scaffold(
+          body: _grid([
+            _comic('one', 'A long title on a narrow screen'),
+          ], favoriteDisplay: true),
+        ),
+      ),
+    );
+    for (final mode in ['gallery', 'list']) {
+      appdata.settings['favoritesDisplayMode'] = mode;
+      await tester.pumpAndSettle();
+      final tile = find.byType(ComicTile);
+      expect(
+        tester.getSize(tile).width,
+        mode == 'gallery' ? lessThan(60) : 320,
+      );
+      expect(find.byIcon(Icons.update), findsOneWidget);
+      expect(find.text(tileState.historyDescription!), findsOneWidget);
+      expect(find.byTooltip(tileState.historyTooltip!), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
   });
 
   for (final favoriteDisplay in [false, true]) {

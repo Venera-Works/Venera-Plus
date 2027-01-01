@@ -316,6 +316,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   Widget buildTop() {
+    final modern = context.modernTheme != null;
     final epName = context.reader.chapterTitle;
     final liked = isLiked();
     final padding = MediaQuery.paddingOf(context);
@@ -355,9 +356,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
       ),
     ];
     return BlurEffect(
+      blur: modern ? 0 : 15,
       child: Container(
         padding: EdgeInsets.only(top: padding.top),
-        color: context.colorScheme.surface.withValues(alpha: 0.92),
+        color: modern
+            ? context.colorScheme.surfaceContainerLow
+            : context.colorScheme.surface.withValues(alpha: 0.92),
         child: Padding(
           padding: EdgeInsets.only(left: padding.left, right: padding.right),
           child: LayoutBuilder(
@@ -379,7 +383,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                     child: epName == null
                         ? Text(
                             context.reader.widget.name,
-                            style: ts.s18,
+                            style: modern ? ts.s18.bold : ts.s18,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           )
@@ -389,13 +393,21 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                             children: [
                               Text(
                                 context.reader.widget.name,
-                                style: ts.s16,
+                                style: modern
+                                    ? ts.s16.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      )
+                                    : ts.s16,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
                               Text(
                                 epName,
-                                style: ts.s12,
+                                style: modern
+                                    ? ts.s12.withColor(
+                                        context.colorScheme.onSurfaceVariant,
+                                      )
+                                    : ts.s12,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -653,6 +665,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   }
 
   Widget buildBottom() {
+    final modern = context.modernTheme != null;
     final padding = MediaQuery.paddingOf(context);
     final buttons = [
       if (App.isDesktop)
@@ -759,9 +772,12 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     );
 
     return BlurEffect(
+      blur: modern ? 0 : 15,
       child: Container(
         decoration: BoxDecoration(
-          color: context.colorScheme.surface.withValues(alpha: 0.92),
+          color: modern
+              ? context.colorScheme.surfaceContainerLow
+              : context.colorScheme.surface.withValues(alpha: 0.92),
           border: isOpen
               ? Border(
                   top: BorderSide(
