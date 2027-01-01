@@ -22,6 +22,7 @@ import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/global_state.dart';
 import 'package:venera_plus/foundation/navigation_settings.dart';
+import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
@@ -325,15 +326,19 @@ class _ExplorePageState extends State<ExplorePage>
 
   void _loadSettingsData() {
     _enabledExplorePages =
-        (appdata.settings["explore_pages"] as List?)
-            ?.whereType<String>()
-            .toList() ??
-        const [];
+        isNavigationEntryVisible(NavigationEntry.exploreBrowse)
+        ? (appdata.settings["explore_pages"] as List?)
+                  ?.whereType<String>()
+                  .toList() ??
+              const []
+        : const [];
     _enabledCategories =
-        (appdata.settings["categories"] as List?)
-            ?.whereType<String>()
-            .toList() ??
-        const [];
+        isNavigationEntryVisible(NavigationEntry.exploreCategories)
+        ? (appdata.settings["categories"] as List?)
+                  ?.whereType<String>()
+                  .toList() ??
+              const []
+        : const [];
     _enabledExplorePagesSet = _enabledExplorePages.toSet();
     _enabledCategoriesSet = _enabledCategories.toSet();
   }
@@ -502,6 +507,11 @@ class _ExplorePageState extends State<ExplorePage>
     if (currentSection == section) return;
     final source = currentSource;
     if (source == null) return;
+    if ((section == DiscoverySection.browse && !_sourceHasBrowse(source)) ||
+        (section == DiscoverySection.categories &&
+            !_sourceHasCategories(source))) {
+      return;
+    }
 
     setState(() {
       currentSection = section;
@@ -700,9 +710,10 @@ class _ExplorePageState extends State<ExplorePage>
       return "${"Browse".tl} / ${"Categories".tl}";
     } else if (hasBrowse) {
       return "Browse".tl;
-    } else {
+    } else if (hasCategories) {
       return "Categories".tl;
     }
+    return '';
   }
 
   void _showManageChoices(BuildContext context) {
@@ -1155,6 +1166,21 @@ class _ExplorePageState extends State<ExplorePage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+
+    if (!isNavigationEntryVisible(NavigationEntry.exploreBrowse) &&
+        !isNavigationEntryVisible(NavigationEntry.exploreCategories)) {
+      return Material(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              'All navigation entries in this section are hidden'.tl,
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      );
+    }
 
     if (ComicSource.isEmpty) {
       return Material(child: buildEmptyNoSources());

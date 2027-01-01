@@ -1038,6 +1038,9 @@ class Settings with ChangeNotifier {
     'favoritesDisplayMode': 'list', // list, gallery
     'favoritesGalleryColumns': 0, // 0 means automatic, 2-6 are fixed
     'color': 'system', // red, pink, purple, green, orange, blue
+    'navigationVisibility': <String, bool>{},
+    'settingsNavigationPosition': 'normal',
+    'showHistoryNavigationEntry': false,
     'theme_mode': 'system', // light, dark, system
     'newFavoriteAddTo': 'start', // start, end
     'moveFavoriteAfterRead': 'none', // none, end, start

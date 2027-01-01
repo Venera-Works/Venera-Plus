@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/context.dart';
+import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
+import 'navigation_visibility_settings.dart';
 
 class AppearanceSettings extends StatelessWidget {
   const AppearanceSettings({super.key});
@@ -43,6 +48,37 @@ class AppearanceSettings extends StatelessWidget {
             await App.init();
             App.forceRebuild();
           },
+        ).toSliver(),
+        ListTile(
+          key: const Key('navigation-visibility-settings'),
+          title: Text('Navigation entry management'.tl),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => context.to(() => const NavigationVisibilitySettings()),
+        ).toSliver(),
+        SelectSetting(
+          key: const Key('settings-navigation-position'),
+          title: 'Settings position'.tl,
+          settingKey: 'settingsNavigationPosition',
+          optionTranslation: {
+            SettingsNavigationPosition.normal.name: 'Normal position'.tl,
+            SettingsNavigationPosition.bottomLeft.name: 'Bottom left'.tl,
+          },
+        ).toSliver(),
+        ListenableBuilder(
+          listenable: appdata.settings,
+          builder: (context, _) => ListTile(
+            key: const Key('show-history-navigation-entry'),
+            title: Text('Show history entry'.tl),
+            trailing: Select(
+              current: (showHistoryNavigationEntry ? 'Show' : 'Hide').tl,
+              values: ['Hide'.tl, 'Show'.tl],
+              minWidth: 64,
+              onTap: (index) {
+                appdata.settings['showHistoryNavigationEntry'] = index == 1;
+                appdata.saveData();
+              },
+            ),
+          ),
         ).toSliver(),
         SettingPartTitle(
           title: 'Comic Cards'.tl,
