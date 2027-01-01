@@ -6,6 +6,7 @@ import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/image_enhancement/backend.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 enum SettingsDestination {
@@ -289,6 +290,43 @@ enum SettingEntry {
     'Show Comments at Chapter End',
     'Chapters',
   ),
+  srEnabled(
+    SettingsDestination.reader,
+    'Automatic AI 2×',
+    'Compare page enhancements',
+    '超分 超解析度 waifu2x Real-CUGAN upscale',
+  ),
+  manualPageEnhancement(
+    SettingsDestination.reader,
+    'Enable manual page enhancement',
+    'Compare page enhancements',
+    '清晰增强 Crisp',
+  ),
+  srOnDemand(
+    SettingsDestination.reader,
+    'Upscale high-resolution pages on demand',
+    'Compare page enhancements',
+  ),
+  srQuality(
+    SettingsDestination.reader,
+    'Upscaling quality',
+    'Compare page enhancements',
+  ),
+  srPreset(
+    SettingsDestination.reader,
+    'Denoising preset',
+    'Compare page enhancements',
+  ),
+  srModelFamily(
+    SettingsDestination.reader,
+    'Real-CUGAN model family',
+    'Compare page enhancements',
+  ),
+  srSharpness(
+    SettingsDestination.reader,
+    'Detail sharpening',
+    'Compare page enhancements',
+  ),
   preloadImageCount(
     SettingsDestination.reader,
     'Number of images preloaded',
@@ -552,6 +590,9 @@ enum SettingEntry {
     final settings = appdata.settings;
     dynamic reader(String key) => settings.getDeviceReaderSetting(key);
     late final mode = reader('readerMode') as String;
+    late final aiEnabled =
+        ExternalCliImageEnhancer.supported && reader('srEnabled') == true;
+    late final quality = reader('srQuality');
     return switch (this) {
       authorizationRequired => !App.isLinux,
       windowHotkey =>
@@ -578,6 +619,13 @@ enum SettingEntry {
       showChapterCommentsAtEnd =>
         (mode == 'galleryLeftToRight' || mode == 'galleryRightToLeft') &&
             reader('showChapterComments') == true,
+      srEnabled => ExternalCliImageEnhancer.supported,
+      manualPageEnhancement => !ExternalCliImageEnhancer.supported,
+      srOnDemand || srQuality => aiEnabled,
+      srPreset => aiEnabled && (quality == 'balanced' || quality == 'custom'),
+      srModelFamily =>
+        aiEnabled && quality == 'custom' && settings['srRealcuganModels'] == '',
+      srSharpness => aiEnabled && quality == 'custom',
       changeStoragePath => LocalManager().storageCleanup == null,
       _ => true,
     };

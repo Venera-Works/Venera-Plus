@@ -84,6 +84,9 @@ class _ReaderSettingsState extends State<ReaderSettings> {
 
     final quality = SrQuality.fromSettings(settingValue);
     final aiEnabled = settingValue('srEnabled') == true;
+    final enhancementEntry = ExternalCliImageEnhancer.supported
+        ? SettingEntry.srEnabled
+        : SettingEntry.manualPageEnhancement;
     final tools = EnhancementToolSettings(
       changed: enhancementChanged,
       preset: quality.preset,
@@ -690,11 +693,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           icon: Icons.auto_fix_high_outlined,
         ),
         SwitchListTile(
-          title: Text(
-            ExternalCliImageEnhancer.supported
-                ? 'Automatic AI 2×'.tl
-                : 'Enable manual page enhancement'.tl,
-          ),
+          title: Text(enhancementEntry.title),
           subtitle: Text(
             ExternalCliImageEnhancer.supported
                 ? 'Automatically upscale visible pages. Use the reader toolbar to compare or turn it off.'
@@ -712,7 +711,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             appdata.saveData();
             enhancementChanged('srEnabled');
           },
-        ).toSliver(),
+        ).markSetting(context, enhancementEntry).toSliver(),
         if (ExternalCliImageEnhancer.supported && !aiEnabled)
           ExpansionTile(
             title: Text('Manage AI engines'.tl),
@@ -721,7 +720,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
         if (ExternalCliImageEnhancer.supported && aiEnabled) ...[
           tools.toSliver(),
           SwitchSetting(
-            title: 'Upscale high-resolution pages on demand'.tl,
+            entry: SettingEntry.srOnDemand,
             help:
                 'Keep the original when it already fits the screen. Zoom in or select AI 2× to upscale it. Smaller pages are still processed automatically.'
                     .tl,
@@ -732,7 +731,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             onChangedImmediately: () => enhancementChanged('srOnDemand'),
           ).toSliver(),
           SelectSetting(
-            title: 'Upscaling quality'.tl,
+            entry: SettingEntry.srQuality,
             settingKey: 'srQuality',
             help:
                 'Original detail preserves screen tones. Balanced adds mild sharpening. Enhanced clarity emphasizes text and lines. Scan restoration reduces noise. Custom lets you adjust each option.'
@@ -747,7 +746,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           ).toSliver(),
           if (quality.name == 'balanced' || quality.name == 'custom')
             SelectSetting(
-              title: 'Denoising preset'.tl,
+              entry: SettingEntry.srPreset,
               settingKey: 'srPreset',
               optionTranslation: {
                 'mangaLine': 'Line art and screen tones'.tl,
@@ -762,7 +761,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           if (quality.name == 'custom') ...[
             if (appdata.settings['srRealcuganModels'] == '')
               SelectSetting(
-                title: 'Real-CUGAN model family'.tl,
+                entry: SettingEntry.srModelFamily,
                 settingKey: 'srModelFamily',
                 help:
                     'SE supports all presets. Pro supports line art and color. Nose supports line art only. Applies to this device.'
@@ -782,7 +781,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                 onChanged: () => enhancementChanged('srModelFamily'),
               ).toSliver(),
             SliderSetting(
-              title: 'Detail sharpening'.tl,
+              entry: SettingEntry.srSharpness,
               settingsIndex: 'srSharpness',
               min: 0,
               max: 100,
