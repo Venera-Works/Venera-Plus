@@ -78,6 +78,7 @@ The pinned OpenList **beta.15** core supports creating metadata, renaming files 
 
 - **Duplicate names** can make a path ambiguous. Resolve them on the drive and scan again. Google Drive allows duplicate names. Shortcuts reserve their names, but the organizer leaves them in place and does not follow them.
 - **During organization**, avoid changing files on other devices. Baidu can only recheck the source version before submitting a request. On 115, 123 Cloud and Quark Drive, moving and renaming a file may take two steps. New metadata may also start as a temporary file. If the operation stops, check the original path, any intermediate path shown in **Organization history** and the destination before scanning again.
+  - Quark Drive may take a moment to list a new file. The app rechecks the current upload and reads back its contents if needed. It renames the temporary file only after verifying it and checking that the destination name is available. If confirmation fails, look for the failed step and intermediate path in **Organization history**. Retrying leaves temporary files from earlier attempts untouched.
 
 ## Refresh, caches, and rate limits
 

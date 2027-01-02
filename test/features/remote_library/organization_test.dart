@@ -42,6 +42,7 @@ class _Store implements OrganizationRemoteFileStore {
   final writes = <String>[];
   final listed = <String>[];
   String? failMove;
+  RemoteStorageException? createFailure;
   String? intermediate;
   bool failReadBack = false;
   void add(String path, {String tag = '"1"', int size = 900}) {
@@ -109,6 +110,7 @@ class _Store implements OrganizationRemoteFileStore {
 
   @override
   Future<void> createOrganizationText(String path, String content) async {
+    if (createFailure case final failure?) throw failure;
     if (files.containsKey(path)) throw StateError('同名文件');
     writes.add(path);
     texts[path] = content;
@@ -905,6 +907,47 @@ void main() {
     }
     expect(store.writes, isEmpty);
   });
+
+  test('元数据校验失败时提示阶段，整理记录保留中间路径且不记为完成', () async {
+    const temporary = '/library/作品/venera-organize-example.tmp.json';
+    store
+      ..add('/library/作品/')
+      ..add('/library/作品/001.jpg')
+      ..createFailure = const RemoteStorageException(
+        'operation failed',
+        code: 'organization_unconfirmed',
+        organizationPath: temporary,
+        metadataStage: MetadataWriteStage.readBack,
+      );
+    final analyzer = OrganizationAnalyzer(
+      await scan(),
+      _library.directories,
+      _library.directories,
+    );
+    final changes = [
+      analyzer.compile(OrganizationMode.metadata).single.originalMetadata!,
+    ];
+    await session.preview(changes);
+    await expectLater(
+      session.execute(changes, onProgress: (_) {}),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          allOf(
+            contains(temporary),
+            contains(MetadataWriteStage.readBack.message),
+          ),
+        ),
+      ),
+    );
+    final log = (await OrganizationLog(_library).files()).single;
+    final record = await OrganizationRecord.read(log.path);
+    expect(record.intermediate, temporary);
+    expect(record.metadataStage, MetadataWriteStage.readBack);
+    expect(record.done, isEmpty);
+    expect(record.verified, isFalse);
+  }, skip: !isSqliteAvailable());
 
   test('两步移动中断后记录中间路径，不将其标为完成或继续执行原计划', () async {
     const intermediate = '/library/dest/A.cbz';

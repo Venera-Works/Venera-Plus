@@ -31,6 +31,7 @@ import 'package:venera_plus/foundation/throttled_task_runner.dart';
 import 'package:venera_plus/network/webdav.dart';
 import 'package:venera_plus/network/app_dio.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
+import 'package:venera_plus/network/request_scope.dart';
 import 'remote_archive_comic.dart';
 import 'remote_comic_work.dart';
 import 'package:webdav_client/webdav_client.dart' hide File;
@@ -51,7 +52,7 @@ const _maxDiscoveryDepth = 8;
 const _maxDiscoveryDirectories = 2000;
 const _maxMetadataMergeAttempts = 3;
 const _maxMetadataRetryAttempts = 4;
-const defaultMetadataScraperVersion = '6';
+const defaultMetadataScraperVersion = '7';
 const _metadataPendingKey = 'webdavMetadataPending';
 const rootChapterId = '__root__';
 const rootChapterTitle = 'Images';
@@ -588,26 +589,30 @@ class RemoteLibraryEngine {
   Future<List<RemoteLibraryEntry>> _readSnapshotDirectory(
     RemoteLibraryConfig config,
     String path,
-    _RemoteLibrarySyncRun? run,
-  ) => _readDirectory(
+    _RemoteLibrarySyncRun? run, {
+    CancelToken? cancelToken,
+  }) => _readDirectory(
     config,
     path,
+    cancelToken: cancelToken,
     refresh: run?.refresh ?? false,
     useStaleCache: run?.canReuseDirectory(config, path) ?? false,
   );
 
   Future<RemoteLibraryTextFile> _readText(
     RemoteLibraryConfig config,
-    String path,
-  ) => _archiveAccount(config).scheduler.run(
+    String path, {
+    CancelToken? cancelToken,
+  }) => _archiveAccount(config).scheduler.run(
     () {
       _ensureActive();
       return _activeOps.readText(config, path);
     },
     cancelToken:
-        RemoteReadContext.current.priority == RemoteReadPriority.background
-        ? _state.scanToken
-        : _state.lifetimeToken,
+        cancelToken ??
+        (RemoteReadContext.current.priority == RemoteReadPriority.background
+            ? _state.scanToken
+            : _state.lifetimeToken),
   );
 
   Future<RemoteLibraryWriteResult> _writeText(
@@ -618,10 +623,13 @@ class RemoteLibraryEngine {
     String? ifMatch,
     int? ifUnmodifiedSince,
     int? expectedGeneration,
+    RequestScope? scrapeScope,
   }) async {
     final result = await _archiveAccount(config).scheduler.run(
       () {
         _ensureActive();
+        // 排队期间仍可取消，已交给网盘的写入则等待其正常结束。
+        scrapeScope?.check();
         if (_state.organizing) {
           throw StateError('Library organization in progress.'.tl);
         }
@@ -1963,7 +1971,7 @@ class RemoteLibraryEngine {
     bool forceRefresh = false,
     bool summaryOnly = false,
     bool background = false,
-    bool forceMetadataScrape = false,
+    RequestScope? manualScrape,
     RemoteLibraryRemoteDirectory? remoteDirectory,
     RemoteLibraryEntry? archiveFile,
     RemoteComicWork? work,
@@ -1980,7 +1988,7 @@ class RemoteLibraryEngine {
       forceRefresh: forceRefresh,
       summaryOnly: summaryOnly,
       background: background,
-      forceMetadataScrape: forceMetadataScrape,
+      manualScrape: manualScrape,
       remoteDirectory: remoteDirectory,
       archiveFile: archiveFile,
       work: work,
@@ -2004,7 +2012,7 @@ class RemoteLibraryEngine {
     bool forceRefresh = false,
     bool summaryOnly = false,
     bool background = false,
-    bool forceMetadataScrape = false,
+    RequestScope? manualScrape,
     RemoteLibraryRemoteDirectory? remoteDirectory,
     RemoteLibraryEntry? archiveFile,
     RemoteComicWork? work,
@@ -2014,6 +2022,7 @@ class RemoteLibraryEngine {
     Map<String, List<RemoteLibraryEntry>>? childEntries,
     _RemoteLibrarySyncRun? syncRun,
   }) async {
+    manualScrape?.check();
     if (syncRun != null) {
       _throwIfSynchronizationObsolete(syncRun, comicId: id);
     }
@@ -2030,7 +2039,7 @@ class RemoteLibraryEngine {
     }
 
     _RemoteComicSnapshot enqueueScrapeAndReturn(_RemoteComicSnapshot snapshot) {
-      if (!background && !forceMetadataScrape) {
+      if (!background && manualScrape == null) {
         _metadata.enqueueScrape(config, id, snapshot: snapshot, run: syncRun);
       }
       return snapshot;
@@ -2078,14 +2087,14 @@ class RemoteLibraryEngine {
         snapshot = await inFlight;
         _ensureActive();
       } catch (error) {
-        final retryArchive =
+        final retrySnapshot =
             !_state.disposed &&
             cancelToken?.isCancelled != true &&
             (error is _RemoteSynchronizationObsoleteException ||
-                _isArchiveId(id) &&
-                    (forceRefresh ||
-                        error is DioException && CancelToken.isCancel(error)));
-        if (!retryArchive) rethrow;
+                error is RequestCancelled ||
+                error is DioException && CancelToken.isCancel(error) ||
+                _isArchiveId(id) && forceRefresh);
+        if (!retrySnapshot) rethrow;
       }
       if (!forceRefresh &&
           snapshot != null &&
@@ -2108,7 +2117,7 @@ class RemoteLibraryEngine {
         remoteDirectory: remoteDirectory,
         rootEntries: rootEntries,
         childEntries: childEntries,
-        forceMetadataScrape: forceMetadataScrape,
+        manualScrape: manualScrape,
         archiveFile: archiveFile,
         work: work,
         preferredCover: preferredCover,
@@ -2122,6 +2131,7 @@ class RemoteLibraryEngine {
     final future = context.run(() async {
       final existing = await _cache.find(config.cacheKey, id);
       _ensureActive();
+      manualScrape?.check();
       checkCoverRequest();
       if (restoringCover && existing == null) {
         throw const _RemoteSynchronizationObsoleteException();
@@ -2162,6 +2172,7 @@ class RemoteLibraryEngine {
           id,
           rootEntries: restoringCover ? rootEntries : null,
           refresh: forceRefresh,
+          cancelToken: manualScrape?.cancelToken,
           readDirectory: restoringCover
               ? (path) => _metadata.readCoverDirectory(config, path)
               : null,
@@ -2174,7 +2185,7 @@ class RemoteLibraryEngine {
               config,
               aggregate,
               previousSnapshot: previousSnapshot,
-              forceMetadataScrape: forceMetadataScrape,
+              manualScrape: manualScrape,
               rootEntries: workEntries,
               preferredCover: preferredCover,
               syncRun: syncRun,
@@ -2184,7 +2195,7 @@ class RemoteLibraryEngine {
               config,
               id,
               summaryOnly: summaryOnly,
-              forceMetadataScrape: forceMetadataScrape,
+              manualScrape: manualScrape,
               previousSnapshot: previousSnapshot,
               file: archiveFile,
               listVersionChanged:
@@ -2210,7 +2221,7 @@ class RemoteLibraryEngine {
               childEntries: childEntries,
               previousSnapshot: previousSnapshot,
               summaryOnly: summaryOnly,
-              forceMetadataScrape: forceMetadataScrape,
+              manualScrape: manualScrape,
               preferredCover: preferredCover,
               syncRun: syncRun,
             );
@@ -2220,6 +2231,7 @@ class RemoteLibraryEngine {
       if (!background) await _metadata.flushSnapshots();
       return _withSnapshotLock(id, () async {
         _ensureActive();
+        manualScrape?.check();
         checkCoverRequest();
         if (syncRun != null) {
           _throwIfSynchronizationObsolete(syncRun, comicId: id);
@@ -2420,13 +2432,19 @@ class RemoteLibraryEngine {
     String id, {
     List<RemoteLibraryEntry>? rootEntries,
     bool refresh = false,
+    CancelToken? cancelToken,
     Future<List<RemoteLibraryEntry>> Function(String path)? readDirectory,
   }) async {
     final location = RemoteComicWork.location(id);
     final directory = config.childDirectoryPath(location.directory);
     final entries =
         rootEntries ??
-        await _readDirectory(config, directory, refresh: refresh);
+        await _readDirectory(
+          config,
+          directory,
+          refresh: refresh,
+          cancelToken: cancelToken,
+        );
     final family = location.family;
     final familyKey = family == null ? null : remoteComicSeriesKey(family);
     final children = family == null
@@ -2468,7 +2486,12 @@ class RemoteLibraryEngine {
       );
       final childEntries =
           await (readDirectory?.call(childDirectory) ??
-              _readDirectory(config, childDirectory, refresh: refresh));
+              _readDirectory(
+                config,
+                childDirectory,
+                refresh: refresh,
+                cancelToken: cancelToken,
+              ));
       for (final file in _archiveFiles(childEntries)) {
         volumes.add(
           _archiveVolume(config, file, childDirectory, edition: child.name),
@@ -2493,7 +2516,7 @@ class RemoteLibraryEngine {
     RemoteLibraryConfig config,
     RemoteComicWork work, {
     _RemoteComicSnapshot? previousSnapshot,
-    bool forceMetadataScrape = false,
+    RequestScope? manualScrape,
     List<RemoteLibraryEntry>? rootEntries,
     String? preferredCover,
     _RemoteLibrarySyncRun? syncRun,
@@ -2501,7 +2524,12 @@ class RemoteLibraryEngine {
     work.retainIndexes(previousSnapshot?.work);
     final entries =
         rootEntries ??
-        await _readSnapshotDirectory(config, work.directory, syncRun);
+        await _readSnapshotDirectory(
+          config,
+          work.directory,
+          syncRun,
+          cancelToken: manualScrape?.cancelToken,
+        );
     if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
     final inherited = work.volumes
         .map((volume) => volume.archive.metadata)
@@ -2512,6 +2540,7 @@ class RemoteLibraryEngine {
       work.directory,
       entries,
       fileName: work.metadataFileName,
+      cancelToken: manualScrape?.cancelToken,
       fallback: ComicMetaData(
         title: work.title,
         author: inherited?.author ?? '',
@@ -2533,15 +2562,7 @@ class RemoteLibraryEngine {
     var attemptedAt = previousSnapshot?.metadataScrapeAttemptedAt;
     var retryAt = previousSnapshot?.metadataScrapeRetryAt;
     var error = previousSnapshot?.metadataScrapeError;
-    if (forceMetadataScrape &&
-        _metadata._shouldAttemptMetadataScrape(
-          previousSnapshot: previousSnapshot,
-          metadataFilePresent: metadataPresent,
-          scraperVersion: RemoteLibrarySource._metadataScraperVersion,
-          now: RemoteLibrarySource.metadataNowProvider(),
-          automaticScrapingEnabled: RemoteLibrarySource._canScrapeMetadata,
-          forceMetadataScrape: forceMetadataScrape,
-        )) {
+    if (manualScrape != null && !metadataPresent) {
       final workDirectoryName = _directoryName(work.directory);
       final fileNames = <String>{
         for (final volume in work.volumes)
@@ -2562,12 +2583,13 @@ class RemoteLibraryEngine {
         fileName: work.metadataFileName,
         input: RemoteLibraryMetadataInput(
           title: work.title,
+          manual: true,
           directoryTitle: workDirectoryName.isEmpty ? null : workDirectoryName,
           fileNames: fileNames,
           authors: authors,
         ),
         syncRun: syncRun,
-        forceMetadataScrape: forceMetadataScrape,
+        scope: manualScrape,
       );
       metadata = scraped.metadata ?? metadata;
       metadataPresent = scraped.filePresent;
@@ -2713,7 +2735,7 @@ class RemoteLibraryEngine {
     String id, {
     required bool summaryOnly,
     bool scrapeMetadata = true,
-    bool forceMetadataScrape = false,
+    RequestScope? manualScrape,
     _RemoteComicSnapshot? previousSnapshot,
     RemoteLibraryEntry? file,
     bool listVersionChanged = false,
@@ -2749,6 +2771,7 @@ class RemoteLibraryEngine {
             config,
             target.directory,
             syncRun,
+            cancelToken: manualScrape?.cancelToken,
           );
           listed = siblings.firstWhereOrNull(
             (item) => !item.isDirectory && item.name == _directoryName(path),
@@ -2777,6 +2800,7 @@ class RemoteLibraryEngine {
           config,
           target.directory,
           syncRun,
+          cancelToken: manualScrape?.cancelToken,
         );
         file = siblings.firstWhere(
           (entry) => !entry.isDirectory && entry.name == _directoryName(path),
@@ -2851,6 +2875,7 @@ class RemoteLibraryEngine {
       config,
       target.directory,
       syncRun,
+      cancelToken: manualScrape?.cancelToken,
     );
     if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
     final sidecarPresent = _hasMetadataFile(
@@ -2871,6 +2896,7 @@ class RemoteLibraryEngine {
       siblings,
       fileName: target.fileName,
       pageCount: archive.pageCount,
+      cancelToken: manualScrape?.cancelToken,
       pendingEpub: archive.epubCursor != null,
       fallback:
           archive.embeddedMetadata ??
@@ -2894,20 +2920,10 @@ class RemoteLibraryEngine {
     int? retryAt = previousSnapshot?.metadataScrapeRetryAt;
     String? error = previousSnapshot?.metadataScrapeError;
     if (scrapeMetadata &&
-        forceMetadataScrape &&
+        manualScrape != null &&
         !summaryOnly &&
         !archive.requiresFullDownload &&
-        _metadata._shouldAttemptMetadataScrape(
-          previousSnapshot:
-              previousSnapshot?.metadataFilePresent == true && !metadataPresent
-              ? null
-              : previousSnapshot,
-          metadataFilePresent: metadataPresent,
-          scraperVersion: RemoteLibrarySource._metadataScraperVersion,
-          now: RemoteLibrarySource.metadataNowProvider(),
-          automaticScrapingEnabled: RemoteLibrarySource._canScrapeMetadata,
-          forceMetadataScrape: forceMetadataScrape,
-        )) {
+        !metadataPresent) {
       final archiveDirectoryName = _directoryName(target.directory);
       final authors = _metadata._metadataAuthors([
         archive.embeddedMetadata?.author,
@@ -2921,6 +2937,7 @@ class RemoteLibraryEngine {
         fileName: target.fileName,
         input: RemoteLibraryMetadataInput(
           title: fallbackTitle,
+          manual: true,
           directoryTitle: archiveDirectoryName.isEmpty
               ? null
               : archiveDirectoryName,
@@ -2928,7 +2945,7 @@ class RemoteLibraryEngine {
           authors: authors,
         ),
         syncRun: syncRun,
-        forceMetadataScrape: forceMetadataScrape,
+        scope: manualScrape,
       );
       if (scraped.metadata != null) {
         archive = archive.withMetadata(scraped.metadata);
@@ -3099,13 +3116,19 @@ class RemoteLibraryEngine {
     Map<String, List<RemoteLibraryEntry>>? childEntries,
     _RemoteComicSnapshot? previousSnapshot,
     bool summaryOnly = false,
-    bool forceMetadataScrape = false,
+    RequestScope? manualScrape,
     String? preferredCover,
     _RemoteLibrarySyncRun? syncRun,
   }) async {
     final comicPath = config.childDirectoryPath(id);
     final entries = List<RemoteLibraryEntry>.from(
-      rootEntries ?? await _readSnapshotDirectory(config, comicPath, syncRun),
+      rootEntries ??
+          await _readSnapshotDirectory(
+            config,
+            comicPath,
+            syncRun,
+            cancelToken: manualScrape?.cancelToken,
+          ),
     );
     if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
     final rootImages = _imageEntries(
@@ -3133,6 +3156,7 @@ class RemoteLibraryEngine {
       comicPath,
       entries,
       pageCount: directories.isEmpty ? rootImages.length : null,
+      cancelToken: manualScrape?.cancelToken,
     );
     if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
 
@@ -3168,13 +3192,19 @@ class RemoteLibraryEngine {
             chapterEntries = List<RemoteLibraryEntry>.from(
               summaryOnly && syncRun == null
                   ? await _metadata.readCoverDirectory(config, chapterPath)
-                  : await _readSnapshotDirectory(config, chapterPath, syncRun),
+                  : await _readSnapshotDirectory(
+                      config,
+                      chapterPath,
+                      syncRun,
+                      cancelToken: manualScrape?.cancelToken,
+                    ),
             );
             if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
             inspectedChapterEntries[directory.name] = chapterEntries;
           } on _RemoteSynchronizationObsoleteException {
             rethrow;
           } catch (e) {
+            manualScrape?.check();
             if (syncRun != null) rethrow;
             Log.warning(
               'Remote Library',
@@ -3207,18 +3237,7 @@ class RemoteLibraryEngine {
       }
     }
 
-    final shouldScrape =
-        forceMetadataScrape &&
-        chaptersInspected &&
-        _metadata._shouldAttemptMetadataScrape(
-          previousSnapshot: previousSnapshot,
-          metadataFilePresent: metadataFilePresent,
-          scraperVersion: RemoteLibrarySource._metadataScraperVersion,
-          now: RemoteLibrarySource.metadataNowProvider(),
-          automaticScrapingEnabled: RemoteLibrarySource._canScrapeMetadata,
-          forceMetadataScrape: forceMetadataScrape,
-        );
-    if (shouldScrape) {
+    if (manualScrape != null && chaptersInspected && !metadataFilePresent) {
       if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
       final dirName = _directoryName(id);
       final fileNames = <String>{
@@ -3240,12 +3259,13 @@ class RemoteLibraryEngine {
         pageCount: directories.isEmpty ? rootImages.length : null,
         input: RemoteLibraryMetadataInput(
           title: dirName,
+          manual: true,
           directoryTitle: dirName.isEmpty ? null : dirName,
           fileNames: fileNames,
           authors: authors,
         ),
         syncRun: syncRun,
-        forceMetadataScrape: forceMetadataScrape,
+        scope: manualScrape,
       );
       if (syncRun != null) _throwIfSynchronizationObsolete(syncRun);
       metadata = scraped.metadata ?? metadata;

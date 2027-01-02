@@ -8,6 +8,7 @@ import 'package:venera_plus/features/bangumi/bangumi_server.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/opencc.dart';
+import 'package:venera_plus/network/request_scope.dart';
 
 typedef BangumiGatewayFactory = BangumiGateway Function(String token);
 typedef BangumiSettingsSaver = Future<void> Function();
@@ -254,26 +255,13 @@ class BangumiService {
       _runConnection(() => _gateway().getSubjectPersons(subjectId));
   Future<BangumiSubject?> matchSubjectForMetadata(
     String title, {
+    bool interactive = false,
     String? directoryTitle,
     Iterable<String> fileNames = const [],
     Iterable<String> authors = const [],
     bool Function()? isCurrent,
   }) async {
     final connectionIsCurrent = captureConnection();
-    Future<T> request<T>(Future<T> Function(BangumiGateway gateway) action) =>
-        _runConnection(() async {
-          void ensureCurrent() {
-            if (!connectionIsCurrent() || isCurrent?.call() == false) {
-              throw const _BangumiStaleOperationException();
-            }
-          }
-
-          ensureCurrent();
-          final result = await action(_gateway());
-          ensureCurrent();
-          return result;
-        }, priority: _BangumiRequestPriority.metadata);
-
     await OpenCC.init();
     final hints = BangumiMetadataHints.parse(
       title,
@@ -282,6 +270,46 @@ class BangumiService {
       authors: authors,
     );
     if (hints.keywords.isEmpty) return null;
+    // 手动匹配的排队、关键词、条目和作者查询共用时限。批量后台任务只限制单次请求。
+    final scope = RequestScope(
+      parent: RequestScope.current,
+      timeout: interactive ? const Duration(seconds: 30) : null,
+    );
+    try {
+      return await scope.run(
+        () => _matchSubjectForMetadata(
+          hints,
+          scope,
+          interactive
+              ? _BangumiRequestPriority.interactive
+              : _BangumiRequestPriority.metadata,
+          () => connectionIsCurrent() && isCurrent?.call() != false,
+        ),
+      );
+    } on TimeoutException {
+      throw BangumiApiException.timeout;
+    } finally {
+      scope.dispose();
+    }
+  }
+
+  Future<BangumiSubject?> _matchSubjectForMetadata(
+    BangumiMetadataHints hints,
+    RequestScope scope,
+    _BangumiRequestPriority priority,
+    bool Function() isCurrent,
+  ) async {
+    Future<T> request<T>(Future<T> Function(BangumiGateway gateway) action) =>
+        _runConnection(
+          () => scope.run(() async {
+            if (!isCurrent()) throw const _BangumiStaleOperationException();
+            final result = await action(_gateway());
+            if (!isCurrent()) throw const _BangumiStaleOperationException();
+            return result;
+          }),
+          priority: priority,
+        );
+
     final results = <int, BangumiSubject>{};
     for (final keyword in hints.keywords) {
       final searched = await request(
@@ -1343,13 +1371,14 @@ class BangumiService {
     _connectionQueue.add(
       _BangumiScheduledOperation(
         priority: priority,
-        run: () async {
+        // 出队时可能处在上一项的取消作用域中，保留各自入队时的上下文。
+        run: Zone.current.bindCallback(() async {
           try {
             result.complete(await action());
           } catch (error, stackTrace) {
             result.completeError(error, stackTrace);
           }
-        },
+        }),
       ),
     );
     _drainConnectionQueue();

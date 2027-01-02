@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -98,6 +99,11 @@ RemoteStorageException openListRpcError(
     },
     structured: structured,
     code: code,
+    // 仅旧协议省略该字段，不能把新内核返回的未知阶段当成旧协议继续写入。
+    metadataStage: error.containsKey('organizationStage')
+        ? MetadataWriteStage.parse(error['organizationStage']) ??
+              MetadataWriteStage.unknown
+        : null,
     organizationPath: switch (error['organizationPath']) {
       final String path when validOrganizationPath(path) => path,
       _ => null,
@@ -250,6 +256,7 @@ class OpenListFileStore
   final _nativeCancels = <String, Future<void>>{};
   final _initializationWaits = <String, Completer<void>>{};
   final _transferCancels = <String, Completer<void>>{};
+  int _cancelGeneration = 0;
 
   @override
   Future<void> test() async => _operation('test', const {}, readOnly: true);
@@ -394,12 +401,14 @@ class OpenListFileStore
     RemoteEntry source,
     String destination,
   ) async {
+    final generation = _cancelGeneration;
     if (!canMoveForOrganization(source) ||
         !validOrganizationPath(destination) ||
         source.path == destination ||
         !(await organizationCapabilities()).move) {
       throw organizationUnsupported;
     }
+    if (generation != _cancelGeneration) throw _cancelledError;
     final result = await _operation('moveForOrganization', {
       'organization_protocol': 1,
       'path': source.path,
@@ -411,16 +420,120 @@ class OpenListFileStore
 
   @override
   Future<void> createOrganizationText(String path, String content) async {
-    if (!validOrganizationPath(path) ||
-        !(await organizationCapabilities()).create) {
+    final generation = _cancelGeneration;
+    final capabilities = await organizationCapabilities();
+    if (!validOrganizationPath(path) || !capabilities.create) {
       throw organizationUnsupported;
     }
-    final result = await _operation('createOrganizationText', {
-      'organization_protocol': 1,
-      'path': path,
-      'content': content,
-    });
-    if (result['created'] != true) throw organizationUnsupported;
+    if (generation != _cancelGeneration) throw _cancelledError;
+    try {
+      final result = await _operation('createOrganizationText', {
+        'organization_protocol': 1,
+        'path': path,
+        'content': content,
+      });
+      if (result['created'] != true) throw organizationUnsupported;
+    } on RemoteStorageException catch (error) {
+      // beta.15 不区分确认失败的阶段。只接续本次回执给出的同目录临时文件，
+      // 不扫描历史遗留文件，也不重放带有明确失败阶段的新内核操作。
+      final temporary = error.organizationPath;
+      final directory = path.substring(0, path.lastIndexOf('/') + 1);
+      if (account.driver != 'Quark' ||
+          !capabilities.move ||
+          error.code != 'organization_unconfirmed' ||
+          error.metadataStage != null ||
+          temporary == null ||
+          !temporary.startsWith(directory) ||
+          !RegExp(
+            r'^venera-organize-[A-Z2-7]{26}\.tmp\.json$',
+          ).hasMatch(temporary.substring(directory.length)) ||
+          !(path == '${directory}metadata.json' ||
+              path.endsWith('.metadata.json'))) {
+        rethrow;
+      }
+      await _finishQuarkMetadata(
+        directory,
+        temporary,
+        path,
+        content,
+        generation,
+      );
+    }
+  }
+
+  Future<void> _finishQuarkMetadata(
+    String directory,
+    String temporary,
+    String path,
+    String content,
+    int generation,
+  ) async {
+    var stage = MetadataWriteStage.verifyUpload;
+    void checkActive() {
+      if (generation != _cancelGeneration || tasks?.closed == true) {
+        throw _cancelledError;
+      }
+      checkBinding?.call();
+    }
+
+    const unconfirmed = RemoteStorageException(
+      'The cloud service did not confirm the file change.',
+      code: 'organization_unconfirmed',
+    );
+    try {
+      final size = utf8.encode(content).length;
+      if (size == 0 || size > 1 << 20) throw unconfirmed;
+      final targetName = path.substring(directory.length).toLowerCase();
+      final temporaryName = temporary.substring(directory.length).toLowerCase();
+      for (final delay in const [250, 500, 1000]) {
+        checkActive();
+        await Future<void>.delayed(Duration(milliseconds: delay));
+        checkActive();
+        final entries = await listForOrganization(directory);
+        checkActive();
+        final matches = entries.where(
+          (entry) => entry.name.toLowerCase() == temporaryName,
+        );
+        if (entries.any((entry) => entry.name.toLowerCase() == targetName) ||
+            matches.length > 1) {
+          throw const RemoteStorageException(
+            'More than one item matches this path or the destination already exists.',
+            code: 'conflict',
+          );
+        }
+        final source = matches.firstOrNull;
+        if (source == null) continue;
+        if (source.path != temporary ||
+            source.size != size ||
+            !canMoveForOrganization(source)) {
+          throw unconfirmed;
+        }
+        stage = MetadataWriteStage.readBack;
+        final actual = await readText(temporary);
+        checkActive();
+        if (actual.content != content) throw unconfirmed;
+        // 内核在改名前重新列目录，并核对源版本和目标是否被占用。
+        stage = MetadataWriteStage.rename;
+        await moveForOrganization(source, path);
+        return;
+      }
+      throw unconfirmed;
+    } on RemoteStorageException catch (error) {
+      throw RemoteStorageException(
+        error.message.tl,
+        code: error.code,
+        cause: error,
+        structured: error.structured,
+        retryAfter: error.retryAfter,
+        retryAt: error.retryAt,
+        organizationPath: temporary,
+        metadataStage:
+            stage == MetadataWriteStage.rename &&
+                error.code == 'organization_unconfirmed'
+            ? MetadataWriteStage.verifyRename
+            : stage,
+      );
+    }
   }
 
   @override
@@ -432,6 +545,7 @@ class OpenListFileStore
 
   @override
   Future<void> cancelAll() async {
+    _cancelGeneration++;
     await Future.wait(_activeTasks.toList().map(_requestCancel));
   }
 

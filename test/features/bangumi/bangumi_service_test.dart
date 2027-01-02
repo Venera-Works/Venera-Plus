@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/bangumi/bangumi.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/opencc.dart';
+import 'package:venera_plus/network/request_scope.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -243,6 +244,57 @@ void main() {
       ]);
     },
   );
+
+  test('取消排队中的刮削后跳过请求，不影响占用队列的查询', () async {
+    connectSettings();
+    final blocker = Completer<void>();
+    gateway.searchBlockers['active'] = blocker;
+    final active = service.searchSubjects('active');
+    final scope = RequestScope();
+    addTearDown(scope.dispose);
+    final cancelled = expectLater(
+      scope.run(
+        () => service.matchSubjectForMetadata('queued', interactive: true),
+      ),
+      throwsA(isA<RequestCancelled>()),
+    );
+    await pumpEventQueue();
+    expect(gateway.searchKeywords, ['active']);
+    scope.cancel();
+    await cancelled;
+    blocker.complete();
+    await active;
+    await pumpEventQueue();
+    expect(gateway.searchKeywords, ['active']);
+  });
+
+  test('取消执行中的刮削释放队列，迟到的搜索结果不会引发后续查询', () async {
+    connectSettings();
+    const title = '女儿的朋友';
+    final blocker = Completer<void>();
+    gateway.searchBlockers[title] = blocker;
+    gateway.searchResults = [subject(title: title)];
+    final scope = RequestScope();
+    addTearDown(scope.dispose);
+    final cancelled = expectLater(
+      scope.run(
+        () => service.matchSubjectForMetadata(title, interactive: true),
+      ),
+      throwsA(isA<RequestCancelled>()),
+    );
+    await pumpEventQueue();
+    expect(gateway.searchKeywords, [title]);
+    final next = service.searchSubjects('next');
+    scope.cancel();
+    await cancelled;
+    await pumpEventQueue();
+    expect(gateway.searchKeywords, [title, 'next']);
+    blocker.complete();
+    await next;
+    await pumpEventQueue();
+    expect(gateway.searchKeywords, [title, 'next']);
+    expect(gateway.subjectCalls, isEmpty);
+  });
 
   test(
     'metadata matching strips author suffix and requires an exact title',
@@ -979,6 +1031,48 @@ void main() {
       expect(gateway.subjectCalls, isEmpty);
     },
   );
+
+  test('另一格式的同卷全名可印证拼音缩写，冲突与歧义仍不匹配', () async {
+    connectSettings();
+    const title = '女儿的朋友';
+    const files = ['Nedpy 第01卷.pdf', '女兒的朋友 第01卷.kepub.epub'];
+    final book = subject(title: title, nameCn: title, authors: ['作者甲']);
+    gateway.searchResults = [book];
+    gateway.subjects[42] = book;
+    expect(
+      (await service.matchSubjectForMetadata(title, fileNames: files))?.id,
+      42,
+    );
+    expect(gateway.searchKeywords, isNot(contains('Nedpy')));
+    for (final conflicting in [
+      [files.first],
+      [files.first, '女兒的朋友 第02卷.epub'],
+      [files.first, '女兒的朋友 第01卷.pdf'],
+      ['Other 第01卷.pdf', files.last],
+      [...files, '另一部漫画 第02卷.cbz'],
+    ]) {
+      expect(
+        await service.matchSubjectForMetadata(title, fileNames: conflicting),
+        isNull,
+        reason: '$conflicting',
+      );
+    }
+    expect(
+      await service.matchSubjectForMetadata(
+        title,
+        fileNames: files,
+        authors: ['作者乙'],
+      ),
+      isNull,
+    );
+    final other = subject(id: 43, title: title, nameCn: title);
+    gateway.searchResults = [book, other];
+    gateway.subjects[43] = other;
+    expect(
+      await service.matchSubjectForMetadata(title, fileNames: files),
+      isNull,
+    );
+  });
 
   test('a bare serial stem cannot invent or override a work title', () async {
     connectSettings();

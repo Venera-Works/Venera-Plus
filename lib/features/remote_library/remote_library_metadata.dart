@@ -13,7 +13,7 @@ class _RemoteLibraryMetadataPipeline {
   final _startedCompletions = <String>{};
   final _coverDirectoryReads = <String, Future<List<RemoteLibraryEntry>>>{};
   final _scrapes = <String, Future<void> Function()>{};
-  final _scrapeKeys = <String>{};
+  final _scrapeScopes = <String, RequestScope>{};
   final _discoveryPauses = <_RemoteLibrarySyncRun>{};
   final _active = <Future<void>>{};
   final _operations = <Future<void>>{};
@@ -32,7 +32,6 @@ class _RemoteLibraryMetadataPipeline {
   Completer<void>? _completionsDrained;
   int _scrapeWorkers = 0;
   int? _snapshotGeneration;
-  final _cancelled = Completer<void>();
 
   int get pendingCompletionCount =>
       _completions.length + _completionWorkers.length;
@@ -54,11 +53,12 @@ class _RemoteLibraryMetadataPipeline {
     _discoveryPauses.removeWhere((run) => run.generation != generation);
     _releaseCompletionWaiters();
     final prefix = '$generation:';
-    _scrapes.removeWhere((key, _) {
-      if (key.startsWith(prefix)) return false;
-      _scrapeKeys.remove(key);
-      return true;
-    });
+    _scrapes.removeWhere((key, _) => !key.startsWith(prefix));
+    for (final entry in _scrapeScopes.entries) {
+      if (!entry.key.startsWith(prefix)) {
+        entry.value.cancel(const _RemoteSynchronizationObsoleteException());
+      }
+    }
   }
 
   void pauseDuringDiscovery(_RemoteLibrarySyncRun run) {
@@ -247,15 +247,21 @@ class _RemoteLibraryMetadataPipeline {
     _RemoteLibrarySyncRun? run,
   }) {
     final generation = run?.generation ?? _engine._state.syncGeneration;
-    final isCurrent = _engine._captureMetadataContext(config, generation);
-    if (!isCurrent() ||
+    final contextIsCurrent = _engine._captureMetadataContext(
+      config,
+      generation,
+    );
+    if (!contextIsCurrent() ||
         !RemoteLibrarySource._canScrapeMetadata ||
         (snapshot != null && !_canScrapeSnapshot(snapshot))) {
       return;
     }
     final key = '$generation:$id';
-    if (!_scrapeKeys.add(key)) return;
+    if (_scrapes.containsKey(key) || _scrapeScopes.containsKey(key)) return;
     _scrapes[key] = () async {
+      final scope = RequestScope();
+      _scrapeScopes[key] = scope;
+      bool isCurrent() => !scope.isCancelled && contextIsCurrent();
       try {
         if (!isCurrent() || !RemoteLibrarySource._canScrapeMetadata) return;
         if (run != null) _engine._throwIfSynchronizationObsolete(run);
@@ -288,6 +294,7 @@ class _RemoteLibraryMetadataPipeline {
           config,
           id,
           target.directory,
+          scope: scope,
           fileName: target.fileName,
           pageCount: snapshot.pageCount,
           input: RemoteLibraryMetadataInput(
@@ -391,8 +398,11 @@ class _RemoteLibraryMetadataPipeline {
           _engine._notifyMetadataSubject(config, id, updated.bangumiSubjectId);
           _engine._notifyContent();
         });
+      } on RequestCancelled {
+        // 手动刮削已接管同一作品。
       } finally {
-        _scrapeKeys.remove(key);
+        if (identical(_scrapeScopes[key], scope)) _scrapeScopes.remove(key);
+        scope.dispose();
       }
     };
     _pump();
@@ -607,7 +617,9 @@ class _RemoteLibraryMetadataPipeline {
     _releaseCompletionWaiters();
     _scrapes.clear();
     _pendingSnapshots.clear();
-    if (!_cancelled.isCompleted) _cancelled.complete();
+    for (final scope in _scrapeScopes.values) {
+      scope.cancel(const RemoteLibraryMetadataWriteRejectedException());
+    }
     await waitForIdle();
   }
 
@@ -633,13 +645,21 @@ class _RemoteLibraryMetadataPipeline {
     if (RemoteLibrarySource._metadataScraper == null) {
       return const Res.error('Metadata scraping is unavailable');
     }
+    // 手动重试接管同一本书的后台查询，避免排队两次或取消后仍被旧结果写回。
+    final key = '${_engine._state.syncGeneration}:$id';
+    _scrapes.remove(key);
+    _scrapeScopes[key]?.cancel();
+    final scope = RequestScope(parent: RequestScope.current);
+    _scrapeScopes[key] = scope;
     try {
       final snapshot = await _engine._loadSnapshot(
         config,
         id,
         forceRefresh: true,
-        forceMetadataScrape: true,
+        manualScrape: scope,
+        cancelToken: scope.cancelToken,
       );
+      scope.check();
       _engine._notifyMetadataSubject(config, id, snapshot.bangumiSubjectId);
       _engine._notifyContent();
       return switch (snapshot.metadataScrapeStatus) {
@@ -652,6 +672,9 @@ class _RemoteLibraryMetadataPipeline {
       };
     } catch (error) {
       return Res.error(error.toString());
+    } finally {
+      if (identical(_scrapeScopes[key], scope)) _scrapeScopes.remove(key);
+      scope.dispose();
     }
   }
 
@@ -946,14 +969,15 @@ class _RemoteLibraryMetadataPipeline {
     required int? pageCount,
     String fileName = _metadataFileName,
     required RemoteLibraryMetadataInput input,
+    required RequestScope scope,
     _RemoteLibrarySyncRun? syncRun,
-    bool forceMetadataScrape = false,
     int? expectedGeneration,
   }) async {
     final generation = expectedGeneration ?? _engine._state.syncGeneration;
     final scanToken = _engine._state.scanToken;
     final isCurrent = _engine._captureMetadataContext(config, generation);
     void ensureCurrent() {
+      scope.check();
       _ensureMetadataContextActive();
       if (!isCurrent()) {
         throw const _RemoteSynchronizationObsoleteException();
@@ -963,7 +987,7 @@ class _RemoteLibraryMetadataPipeline {
 
     final scraper = RemoteLibrarySource._metadataScraper;
     if (scraper == null ||
-        (!forceMetadataScrape && !RemoteLibrarySource._canScrapeMetadata)) {
+        (!input.manual && !RemoteLibrarySource._canScrapeMetadata)) {
       return (
         metadata: null,
         filePresent: false,
@@ -974,14 +998,13 @@ class _RemoteLibraryMetadataPipeline {
       );
     }
     final attemptedAt = RemoteLibrarySource.metadataNowProvider();
+    var writing = false;
     try {
+      ensureCurrent();
       final scraped = await Future.any([
-        scraper(input),
+        scope.run(() => scraper(input)),
         scanToken.whenCancel.then<ComicMetaData?>(
           (_) => throw const _RemoteSynchronizationObsoleteException(),
-        ),
-        _cancelled.future.then<ComicMetaData?>(
-          (_) => throw const RemoteLibraryMetadataWriteRejectedException(),
         ),
       ]);
       ensureCurrent();
@@ -997,8 +1020,14 @@ class _RemoteLibraryMetadataPipeline {
       }
       scraped.validateChapterRanges(pageCount: pageCount);
       return await _runMetadataWrite(config, id, () async {
+        ensureCurrent();
         final latestEntries = List<RemoteLibraryEntry>.from(
-          await _engine._readDirectory(config, comicPath, refresh: true),
+          await _engine._readDirectory(
+            config,
+            comicPath,
+            refresh: true,
+            cancelToken: scope.cancelToken,
+          ),
         );
         ensureCurrent();
         if (_hasMetadataFile(latestEntries, fileName: fileName)) {
@@ -1008,6 +1037,7 @@ class _RemoteLibraryMetadataPipeline {
               comicPath,
               latestEntries,
               fileName: fileName,
+              cancelToken: scope.cancelToken,
               pageCount:
                   _engine._isArchiveId(id) ||
                       id.startsWith(remoteComicWorkPrefix)
@@ -1023,12 +1053,14 @@ class _RemoteLibraryMetadataPipeline {
         }
         try {
           ensureCurrent();
+          writing = true;
           await _engine._writeText(
             config,
             config.childFilePath(comicPath, fileName),
             _encodeMetadata(scraped),
             createOnly: true,
             expectedGeneration: generation,
+            scrapeScope: scope,
           );
           ensureCurrent();
           return (
@@ -1040,8 +1072,14 @@ class _RemoteLibraryMetadataPipeline {
             error: null,
           );
         } on RemoteLibraryPreconditionFailedException {
+          writing = false;
           final refreshedEntries = List<RemoteLibraryEntry>.from(
-            await _engine._readDirectory(config, comicPath, refresh: true),
+            await _engine._readDirectory(
+              config,
+              comicPath,
+              refresh: true,
+              cancelToken: scope.cancelToken,
+            ),
           );
           ensureCurrent();
           if (!_hasMetadataFile(refreshedEntries, fileName: fileName)) rethrow;
@@ -1051,6 +1089,7 @@ class _RemoteLibraryMetadataPipeline {
               comicPath,
               refreshedEntries,
               fileName: fileName,
+              cancelToken: scope.cancelToken,
               pageCount:
                   _engine._isArchiveId(id) ||
                       id.startsWith(remoteComicWorkPrefix)
@@ -1065,22 +1104,37 @@ class _RemoteLibraryMetadataPipeline {
           );
         }
       });
+    } on RequestCancelled {
+      rethrow;
     } on _RemoteSynchronizationObsoleteException {
       rethrow;
     } on RemoteLibraryMetadataWriteRejectedException {
       rethrow;
     } catch (error) {
+      scope.check();
+      // 网盘返回中间文件路径时，先让用户核对结果，避免自动重试反复上传临时文件。
+      final unconfirmed =
+          error is RemoteLibraryException &&
+          error.kind == RemoteLibraryFailureKind.unconfirmed;
+      final message =
+          error is RemoteStorageException && error.message == 'operation failed'
+          ? writing
+                ? 'Bangumi matched, but saving metadata failed. Check the cloud folder and write permissions.'
+                : 'Bangumi matched, but the cloud folder could not be checked for existing metadata.'
+          : error.toString();
       Log.warning(
         'Remote Library',
-        'Failed to scrape metadata for $id: $error',
+        'Failed to scrape metadata for $id: $message',
       );
       return (
         metadata: null,
         filePresent: false,
-        status: 'failed',
+        status: unconfirmed ? 'unconfirmed' : 'failed',
         attemptedAt: attemptedAt,
-        retryAt: attemptedAt + const Duration(minutes: 15).inMilliseconds,
-        error: error.toString(),
+        retryAt: unconfirmed
+            ? null
+            : attemptedAt + const Duration(minutes: 15).inMilliseconds,
+        error: message,
       );
     }
   }
@@ -1149,6 +1203,7 @@ class _RemoteLibraryMetadataPipeline {
     String fileName = _metadataFileName,
     bool pendingEpub = false,
     ComicMetaData? fallback,
+    CancelToken? cancelToken,
   }) async {
     final metadataEntry = entries.firstWhereOrNull(
       (entry) =>
@@ -1159,7 +1214,11 @@ class _RemoteLibraryMetadataPipeline {
 
     final metadataPath = config.childFilePath(comicPath, metadataEntry.name);
     try {
-      final file = await _engine._readText(config, metadataPath);
+      final file = await _engine._readText(
+        config,
+        metadataPath,
+        cancelToken: cancelToken,
+      );
       final fields = _decodeMetadataDocument(file.content);
       final metadata = ComicMetaData.fromJson({
         ...?fallback?.toJson(),
@@ -1173,6 +1232,7 @@ class _RemoteLibraryMetadataPipeline {
       metadata.validateChapterRanges(pageCount: pageCount);
       return metadata;
     } catch (error) {
+      if (cancelToken?.isCancelled == true) rethrow;
       Log.warning(
         'Remote Library',
         'Ignoring invalid metadata at $metadataPath: $error',
@@ -1322,6 +1382,10 @@ class _RemoteLibraryMetadataPipeline {
   }
 
   RemoteLibraryMetadataPendingFailure _metadataPendingFailure(Object error) {
+    if (error is RemoteLibraryException &&
+        error.kind == RemoteLibraryFailureKind.unconfirmed) {
+      return RemoteLibraryMetadataPendingFailure.unconfirmed;
+    }
     if (error is RemoteLibraryAuthenticationException) {
       return RemoteLibraryMetadataPendingFailure.authentication;
     }
@@ -1384,12 +1448,10 @@ class _RemoteLibraryMetadataPipeline {
     required String scraperVersion,
     required int now,
     required bool automaticScrapingEnabled,
-    bool forceMetadataScrape = false,
   }) {
-    if (metadataFilePresent) return false;
-    if (!automaticScrapingEnabled && !forceMetadataScrape) return false;
-    if (forceMetadataScrape) return true;
+    if (metadataFilePresent || !automaticScrapingEnabled) return false;
     if (previousSnapshot == null) return true;
+    if (previousSnapshot.metadataScrapeStatus == 'unconfirmed') return false;
     if (previousSnapshot.metadataScraperVersion != scraperVersion) return true;
 
     switch (previousSnapshot.metadataScrapeStatus) {

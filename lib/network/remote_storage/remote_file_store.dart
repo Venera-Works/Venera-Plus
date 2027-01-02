@@ -180,6 +180,28 @@ abstract class RemoteFileStore {
   Future<void> cancelAll();
 }
 
+enum MetadataWriteStage {
+  unknown('unknown', 'The cloud service did not confirm the file change.'),
+  upload('upload', 'Metadata upload failed.'),
+  verifyUpload('verify_upload', 'Could not verify the uploaded metadata file.'),
+  readBack(
+    'read_back',
+    'Could not confirm the contents of the uploaded metadata file.',
+  ),
+  rename('rename', 'Could not rename the temporary metadata file.'),
+  verifyRename(
+    'verify_rename',
+    'Could not confirm the final metadata file after renaming.',
+  );
+
+  const MetadataWriteStage(this.code, this.message);
+  final String code;
+  final String message;
+
+  static MetadataWriteStage? parse(Object? code) =>
+      values.where((stage) => stage.code == code).firstOrNull;
+}
+
 class RemoteStorageException implements Exception {
   const RemoteStorageException(
     this.message, {
@@ -189,6 +211,7 @@ class RemoteStorageException implements Exception {
     this.retryAt,
     this.structured = false,
     this.organizationPath,
+    this.metadataStage,
   });
   final String message;
   final String? code;
@@ -197,6 +220,7 @@ class RemoteStorageException implements Exception {
   final DateTime? retryAt;
   final bool structured;
   final String? organizationPath;
+  final MetadataWriteStage? metadataStage;
   bool get isNotFound =>
       code == 'not_found' ||
       code == '404' ||

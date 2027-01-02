@@ -61,6 +61,7 @@ class RemoteLibraryCachedComic {
     required int now,
   }) {
     if (!isReady || snapshot?['metadataFilePresent'] == true) return false;
+    if (snapshot?['metadataScrapeStatus'] == 'unconfirmed') return false;
     if (snapshot?['metadataScraperVersion'] != scraperVersion) return true;
     final retryAt = snapshot?['metadataScrapeRetryAt'];
     return switch (snapshot?['metadataScrapeStatus']) {

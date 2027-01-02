@@ -3,12 +3,14 @@ part of 'remote_library_engine.dart';
 class RemoteLibraryMetadataInput {
   const RemoteLibraryMetadataInput({
     required this.title,
+    this.manual = false,
     this.directoryTitle,
     this.fileNames = const [],
     this.authors = const [],
   });
 
   final String title;
+  final bool manual;
   final String? directoryTitle;
   final Iterable<String> fileNames;
   final Iterable<String> authors;
@@ -213,6 +215,7 @@ class RemoteComicLibraryRegistry {
 
 enum RemoteLibraryFailureKind {
   preconditionFailed,
+  unconfirmed,
   authentication,
   transient,
   unsupported,
@@ -249,6 +252,16 @@ class RemoteLibraryPreconditionFailedException extends RemoteLibraryException {
         kind: RemoteLibraryFailureKind.preconditionFailed,
         statusCode: 412,
         path: path,
+      );
+
+  RemoteLibraryPreconditionFailedException.conflict(
+    String path,
+    RemoteStorageException error,
+  ) : super(
+        error.message,
+        kind: RemoteLibraryFailureKind.preconditionFailed,
+        path: path,
+        cause: error,
       );
 }
 
@@ -832,8 +845,34 @@ class _RemoteFileStoreLibraryOps
     String? ifMatch,
     int? ifUnmodifiedSince,
   }) async {
-    final isWebDav = _store(config).account.backend == StorageBackend.webdav;
-    final result = await _store(config).writeText(
+    final store = _store(config);
+    final isWebDav = store.account.backend == StorageBackend.webdav;
+    if (createOnly && !isWebDav && store.account.driver == 'Quark') {
+      // 夸克普通上传不支持排他新建。专用接口按目录 ID 校验重名、上传并核对结果。
+      try {
+        await store.createOrganizationText(remotePath, content);
+        return const RemoteLibraryWriteResult();
+      } on RemoteStorageException catch (error) {
+        final temporary = error.organizationPath;
+        if (temporary != null) {
+          throw RemoteLibraryException(
+            '${(error.metadataStage?.message ?? 'The cloud service did not confirm the file change.').tl}\n'
+            '${'Check this intermediate path: @path'.tlParams({'path': temporary})}',
+            kind: RemoteLibraryFailureKind.unconfirmed,
+            path: remotePath,
+            cause: error,
+          );
+        }
+        if (error.code == 'conflict') {
+          throw RemoteLibraryPreconditionFailedException.conflict(
+            remotePath,
+            error,
+          );
+        }
+        rethrow;
+      }
+    }
+    final result = await store.writeText(
       remotePath,
       content,
       createOnly: isWebDav && createOnly,
@@ -862,6 +901,7 @@ enum RemoteLibraryMetadataScrapeResult { matched, noMatch, notNeeded }
 
 enum RemoteLibraryMetadataPendingFailure {
   none,
+  unconfirmed,
   authentication,
   transient,
   unsupported,

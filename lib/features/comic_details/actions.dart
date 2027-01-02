@@ -37,6 +37,7 @@ import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/network/cache.dart';
+import 'package:venera_plus/network/request_scope.dart';
 import 'package:venera_plus/routing/comic_navigation.dart';
 import 'package:venera_plus/routing/page_jump_target.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
@@ -426,24 +427,25 @@ abstract mixin class ComicPageActions {
       return;
     }
     _isRetryingMetadataScrape = true;
+    final scope = RequestScope();
     final loadingController = showLoadingDialog(
       App.rootContext,
       barrierDismissible: false,
-      allowCancel: false,
+      onCancel: scope.cancel,
       message: 'Rescraping metadata...'.tl,
     );
     try {
       final local = localComic;
-      final Res<RemoteLibraryMetadataScrapeResult> res;
-      if (local != null) {
-        res = Res(await LocalComicMetadata.rescrape(local));
-      } else {
+      final res = await scope.run(() async {
+        if (local != null) {
+          return Res(await LocalComicMetadata.rescrape(local));
+        }
         final engine = RemoteLibraryEngines.find(comic.sourceKey);
-        res =
-            await (engine?.retryMetadataScrape(comic.id) ??
-                RemoteLibrarySource.retryMetadataScrape(comic.id));
-      }
-      if (!pageContext.mounted) return;
+        return engine?.retryMetadataScrape(comic.id) ??
+            RemoteLibrarySource.retryMetadataScrape(comic.id);
+      });
+      loadingController.close();
+      if (!pageContext.mounted || scope.isCancelled) return;
       if (res.error) {
         App.rootContext.showMessage(message: (res.errorMessage ?? 'Error').tl);
       } else {
@@ -467,12 +469,15 @@ abstract mixin class ComicPageActions {
             break;
         }
       }
+    } on RequestCancelled {
+      return;
     } catch (error, stackTrace) {
       Log.error('Comic metadata', error, stackTrace);
       if (pageContext.mounted) {
         App.rootContext.showMessage(message: error.toString().tl);
       }
     } finally {
+      scope.dispose();
       loadingController.close();
       _isRetryingMetadataScrape = false;
       refreshCachedRemoteDetails();

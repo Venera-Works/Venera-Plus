@@ -1,3 +1,4 @@
+import 'package:enough_convert/enough_convert.dart' show GbkCodec;
 import 'package:venera_plus/features/bangumi/bangumi_models.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart'
@@ -179,8 +180,11 @@ class BangumiMetadataHints {
         ),
       );
     }
+    final abbreviations = _abbreviatedEditionFiles(title, fileNames);
     for (final fileName in fileNames) {
-      if (isComicCoverFileName(fileName)) continue;
+      if (isComicCoverFileName(fileName) || abbreviations.contains(fileName)) {
+        continue;
+      }
       final parsed = _parseName(fileName, isFile: true);
       if (parsed.isEmpty) continue;
       final key = parsed
@@ -266,6 +270,85 @@ class BangumiMetadataHints {
       isMagazine:
           _magazine.hasMatch(title) || names.any((name) => name.issue != null),
     );
+  }
+
+  static final _hanTitle = RegExp(r'^[\u4e00-\u9fff]{3,}$');
+  static final _abbreviatedVolume = RegExp(
+    r'^[a-zA-Z]+[ _-]*第\d+(?:[-~～–—]\d+)?[卷巻册冊话話章回](?:\.kepub)?$',
+  );
+
+  // 只在另一种格式有同卷全名、且缩写逐字对应作品名时，排除该版本的缩写。
+  // 缩写本身不用于认定书名，其他作品名、作者和标签仍需按原规则验证。
+  static Set<String> _abbreviatedEditionFiles(
+    String title,
+    Iterable<String> fileNames,
+  ) {
+    final key = chineseKey(title);
+    if (!_hanTitle.hasMatch(key)) return const {};
+    final full = <String, Set<String>>{};
+    final short = <String, List<({String file, String number})>>{};
+    late final initials = _pinyinInitials(key);
+    for (final file in fileNames) {
+      if (!isComicVolumeFileName(file)) continue;
+      final volume = ComicVolumeName.parse(file);
+      if (!volume.numbered || volume.unit.isEmpty) continue;
+      final format = comicFileExtension(file);
+      if (chineseKey(volume.series) == key) {
+        (full[volume.identity] ??= {}).add(format);
+      } else if (volume.series.length == key.length &&
+          _abbreviatedVolume.hasMatch(comicFileStem(file)) &&
+          volume.series.toLowerCase() == initials) {
+        (short[format] ??= []).add((file: file, number: volume.identity));
+      }
+    }
+    return {
+      for (final entry in short.entries)
+        if (entry.value.any(
+          (item) =>
+              full[item.number]?.any((format) => format != entry.key) == true,
+        ))
+          for (final item in entry.value) item.file,
+    };
+  }
+
+  static String? _pinyinInitials(String title) {
+    // GB 2312 一级汉字按拼音排列。只认该区的首字母分界，扩展字不猜读音。
+    const initials = 'abcdefghjklmnopqrstwxyz';
+    const starts = [
+      1601,
+      1637,
+      1833,
+      2078,
+      2274,
+      2302,
+      2433,
+      2594,
+      2787,
+      3106,
+      3212,
+      3472,
+      3635,
+      3722,
+      3730,
+      3858,
+      4027,
+      4086,
+      4390,
+      4558,
+      4684,
+      4925,
+      5249,
+    ];
+    final bytes = const GbkCodec().encode(title);
+    final result = StringBuffer();
+    for (var i = 0; i < bytes.length; i += 2) {
+      final row = bytes[i] - 160;
+      final column = bytes[i + 1] - 160;
+      final code = row * 100 + column;
+      if (column < 1 || column > 94 || code < 1601 || code > 5589) return null;
+      result.write(initials[starts.lastIndexWhere((start) => start <= code)]);
+    }
+    return result.toString();
   }
 
   bool matches(BangumiMetadataName name, BangumiSubject subject) {

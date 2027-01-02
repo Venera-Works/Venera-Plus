@@ -2570,7 +2570,7 @@ void main() {
   );
 
   testWidgets(
-    'rescrape metadata action handles not connected, no-match, and matched refresh',
+    'rescrape metadata action handles not connected, no-match, cancellation and matched retry',
     (tester) async {
       registerShowMessageHandler((context, message) {
         showToast(context: context, message: message);
@@ -2648,9 +2648,30 @@ void main() {
       expect(attempts, 1);
       expect(ops.metadata, isNull);
 
-      // 3. Matched -> details refresh
+      // 取消后即使刮削器还没返回，也可以重新发起匹配。
+      final started = Completer<void>();
+      final pending = Completer<ComicMetaData?>();
+      RemoteLibrarySource.configureMetadataScraper((_) {
+        attempts++;
+        started.complete();
+        return pending.future;
+      }, isEnabled: () => false);
+      await tester.tap(find.byIcon(Icons.more_horiz));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rescrape metadata'));
+      await _waitForText(tester, 'Rescraping metadata...');
+      await _pumpAsyncWork(tester, started.future);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Rescraping metadata...'), findsNothing);
+      expect(ops.metadata, isNull);
+
+      final retryStarted = Completer<void>();
+      final retry = Completer<void>();
       RemoteLibrarySource.configureMetadataScraper((_) async {
         attempts++;
+        retryStarted.complete();
+        await retry.future;
         return const ComicMetaData(
           title: 'Scraped WebDAV Title',
           author: 'Scraped Author',
@@ -2663,6 +2684,15 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Rescrape metadata'));
+      await _waitForText(tester, 'Rescraping metadata...');
+      await _pumpAsyncWork(tester, retryStarted.future);
+      pending.complete(
+        const ComicMetaData(title: 'Late', author: '', tags: []),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      expect(ops.metadata, isNull);
+      expect(find.text('Rescraping metadata...'), findsOneWidget);
+      retry.complete();
       await _waitForText(tester, 'Scraped Bangumi description');
 
       expect(
@@ -2670,7 +2700,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Scraped Bangumi description'), findsOneWidget);
-      expect(attempts, 2);
+      expect(attempts, 3);
       expect(jsonDecode(ops.metadata!)['title'], 'Scraped WebDAV Title');
       await _pumpAsyncWork(tester, RemoteLibrarySource.resetCacheForTesting());
     },

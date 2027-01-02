@@ -13,6 +13,7 @@ import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
+import 'package:venera_plus/network/request_scope.dart';
 
 import 'local.dart';
 import 'local_comic_document.dart';
@@ -353,6 +354,7 @@ class LocalComicMetadata {
         // 手动重试可以跳过失败后的等待时间。
       }
     }
+    RequestScope.current?.check();
     return _startScrape(work, automatic: false);
   }
 
@@ -510,7 +512,10 @@ class LocalComicMetadata {
   }) async {
     const notNeeded = RemoteLibraryMetadataScrapeResult.notNeeded;
     if (automatic && (!_automaticEnabled || !_retryDue(work))) return notNeeded;
+    final scope = automatic ? null : RequestScope.current;
+    scope?.check();
     final current = await _serialize(work, work.inspect);
+    scope?.check();
     if (current.hasMetadata) {
       final updated = await refresh(current.comic, automatic: false);
       _queueBinding(work, updated.bangumiSubjectId);
@@ -522,6 +527,7 @@ class LocalComicMetadata {
     }
     final connectionIsCurrent = _bangumi.captureConnection();
     bool isCurrent() =>
+        scope?.isCancelled != true &&
         connectionIsCurrent() &&
         work.current != null &&
         (!automatic || _automaticEnabled);
@@ -556,6 +562,7 @@ class LocalComicMetadata {
     try {
       final subject = await _bangumi.matchSubjectForMetadata(
         indexed.title,
+        interactive: !automatic,
         directoryTitle: original == null ? Directory(work.root).name : null,
         fileNames: fileNames,
         authors: [indexed.subtitle],

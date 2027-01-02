@@ -1,13 +1,71 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/bangumi/bangumi.dart';
 
 void main() {
   group('BangumiApi', () {
+    test('镜像用 HTTP 200 返回 504 网页时报告可重试的网关超时', () async {
+      final adapter = _RawAdapter();
+      adapter.response.complete(
+        ResponseBody.fromString(
+          '<!doctype html>\n<html><head><title>504 Gateway Timeout · mirrox</title></head></html>',
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+          },
+        ),
+      );
+      final api = BangumiApi(token: 'token', dio: dioWith(adapter));
+
+      await expectLater(
+        api.searchSubjects('女儿的朋友'),
+        throwsA(
+          isA<BangumiApiException>()
+              .having((error) => error.statusCode, 'statusCode', 504)
+              .having((error) => error.isRetryable, 'isRetryable', isTrue)
+              .having((error) => error.message, 'message', contains('504')),
+        ),
+      );
+    });
+
+    test(
+      '条目请求迟迟没有响应头时超时并取消底层请求',
+      () => fakeAsync((clock) {
+        final adapter = _RawAdapter();
+        final api = BangumiApi(token: 'token', dio: dioWith(adapter));
+        Object? failure;
+        api
+            .getSubject(283966)
+            .then<void>(
+              (_) => fail('悬挂的请求不应成功'),
+              onError: (Object error) => failure = error,
+            );
+        clock.elapse(const Duration(seconds: 14));
+        expect(adapter.started, isTrue);
+        expect(failure, isNull);
+        clock.elapse(const Duration(seconds: 1));
+        expect(adapter.cancelled, isTrue);
+        expect(
+          failure,
+          isA<BangumiApiException>()
+              .having((error) => error.isRetryable, 'isRetryable', isTrue)
+              .having(
+                (error) => error.message,
+                'message',
+                contains('timed out'),
+              ),
+        );
+        adapter.response.complete(ResponseBody.fromString('{}', 200));
+        clock.elapse(Duration.zero);
+      }),
+    );
+
     test(
       'uses independent mirror API addresses and proxy path prefixes',
       () async {
@@ -388,6 +446,26 @@ class QueueAdapter implements HttpClientAdapter {
         Headers.contentTypeHeader: ['application/json'],
       },
     );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _RawAdapter implements HttpClientAdapter {
+  final response = Completer<ResponseBody>();
+  bool started = false;
+  bool cancelled = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) {
+    started = true;
+    cancelFuture?.then((_) => cancelled = true);
+    return response.future;
   }
 
   @override

@@ -476,7 +476,10 @@ class OrganizationSession {
           final location = hint != null && _roots.any(hint.startsWith)
               ? hint
               : null;
-          await log.interrupted(verified, location);
+          final stage = error is RemoteStorageException
+              ? error.metadataStage
+              : null;
+          await log.interrupted(verified, location, stage);
           // 部分回读也可能因同一次断网而失败，先记录原始异常中的中间路径。
           var incomplete = false;
           if (completed > 0 && completed < plan.changes.length) {
@@ -494,12 +497,12 @@ class OrganizationSession {
           throw StateError(
             [
               reason,
+              if (stage != null) stage.message.tl,
               if (error is RemoteStorageException &&
-                  const {
-                    'source_changed',
-                    'conflict',
-                    'organization_unconfirmed',
-                  }.contains(error.code))
+                  (error.code == 'source_changed' ||
+                      error.code == 'conflict' ||
+                      stage == null &&
+                          error.code == 'organization_unconfirmed'))
                 error.message,
               if (location != null)
                 'Check this intermediate path: @path'.tlParams({

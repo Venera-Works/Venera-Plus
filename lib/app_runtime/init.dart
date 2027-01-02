@@ -201,6 +201,7 @@ Future<ComicMetaData?> scrapeBangumiMetadataForRemoteLibrary(
   }
   final subject = await bangumi.matchSubjectForMetadata(
     input.title,
+    interactive: input.manual,
     directoryTitle: input.directoryTitle,
     fileNames: input.fileNames,
     authors: input.authors,

@@ -117,9 +117,14 @@ class OrganizationLog {
 
   Future<void> createdDirectory(String path) => _append({'created': path});
   Future<void> completed(String path) => _append({'completed': path});
-  Future<void> interrupted(bool verified, String? intermediate) => _append({
+  Future<void> interrupted(
+    bool verified,
+    String? intermediate,
+    MetadataWriteStage? stage,
+  ) => _append({
     'state': verified ? 'local' : 'stopped',
     'intermediate': ?intermediate,
+    'metadataStage': ?stage?.code,
   });
   Future<void> finish(Iterable<RemoteEntry> files) => _append({
     'state': 'done',
@@ -172,6 +177,7 @@ class OrganizationRecord {
   Map<String, String?> versions = {};
   String? state;
   String? intermediate;
+  MetadataWriteStage? metadataStage;
   String? undoState;
   bool incomplete = false;
 
@@ -255,6 +261,7 @@ class OrganizationRecord {
     }
     if (data['state'] == 'local' || data['state'] == 'stopped') {
       if (data['intermediate'] case final String path) intermediate = path;
+      metadataStage = MetadataWriteStage.parse(data['metadataStage']);
       state = data['state'] as String;
       return true;
     }

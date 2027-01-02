@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:venera_plus/features/bangumi/bangumi_models.dart';
 import 'package:venera_plus/features/bangumi/bangumi_server.dart';
 import 'package:venera_plus/network/app_dio.dart';
+import 'package:venera_plus/network/request_scope.dart';
 
 abstract interface class BangumiGateway {
   Future<BangumiUser> currentUser();
@@ -17,6 +20,11 @@ abstract interface class BangumiGateway {
 
 class BangumiApiException implements Exception {
   const BangumiApiException(this.statusCode, this.message);
+
+  static const timeout = BangumiApiException(
+    null,
+    'Bangumi request timed out. Retry or switch servers in Settings → Bangumi → Website list.',
+  );
 
   final int? statusCode;
   final String message;
@@ -175,29 +183,58 @@ class BangumiApi implements BangumiGateway {
     bool allowNotFound = false,
   }) async {
     final Response<dynamic> response;
+    // 接收超时只约束响应流，首个响应头迟迟未到时也要中断底层请求。
+    final scope = RequestScope(
+      parent: RequestScope.current,
+      timeout: const Duration(seconds: 15),
+    );
     try {
-      response = await _dio.request<dynamic>(
-        path,
-        data: data,
-        queryParameters: queryParameters,
-        options: Options(
-          method: method,
-          headers: {
-            'Authorization': 'Bearer $_token',
-            'Accept': 'application/json',
-          },
-          validateStatus: (_) => true,
-          extra: {
-            'maskHeadersInLog': ['Authorization'],
-          },
+      response = await scope.run(
+        () => _dio.request<dynamic>(
+          path,
+          cancelToken: scope.cancelToken,
+          data: data,
+          queryParameters: queryParameters,
+          options: Options(
+            method: method,
+            headers: {
+              'Authorization': 'Bearer $_token',
+              'Accept': 'application/json',
+            },
+            validateStatus: (_) => true,
+            extra: {
+              'maskHeadersInLog': ['Authorization'],
+            },
+          ),
         ),
       );
+    } on TimeoutException {
+      throw BangumiApiException.timeout;
     } on DioException catch (error) {
+      if (error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.sendTimeout ||
+          error.type == DioExceptionType.receiveTimeout) {
+        throw BangumiApiException.timeout;
+      }
       throw BangumiApiException(null, _transportMessage(error));
+    } finally {
+      scope.dispose();
     }
 
     final statusCode = response.statusCode;
+    final body = response.data;
+    final isWebPage = body is String && body.trimLeft().startsWith('<');
+    // 部分镜像用 HTTP 200 返回网关错误页，不能当作有效的 API 响应。
+    if (statusCode == 504 ||
+        isWebPage &&
+            RegExp(r'<title>\s*504\b', caseSensitive: false).hasMatch(body)) {
+      throw const BangumiApiException(
+        504,
+        'Bangumi gateway timed out (504). Retry or switch servers in Settings → Bangumi → Website list.',
+      );
+    }
     if (statusCode != null && statusCode >= 200 && statusCode < 300) {
+      if (isWebPage) throw _invalidResponse(response);
       return response;
     }
     if (allowNotFound && statusCode == 404) {

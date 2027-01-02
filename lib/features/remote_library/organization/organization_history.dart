@@ -591,6 +591,11 @@ class _RecordPageState extends State<_RecordPage> {
           Text(
             '${record.status} · ${record.done.length}/${record.changes.length}',
           ),
+          if (record.metadataStage case final stage?)
+            Text(
+              stage.message.tl,
+              style: TextStyle(color: context.colorScheme.error),
+            ),
           if (record.intermediate case final location?)
             SelectableText(
               'Check this intermediate path: @path'.tlParams({

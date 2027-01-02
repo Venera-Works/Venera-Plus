@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -101,6 +103,84 @@ class _Rpc implements OpenListRpcClient {
   }
 }
 
+class _QuarkRpc implements OpenListRpcClient {
+  static const destination = '/作品/metadata.json';
+  static const temporary =
+      '/作品/venera-organize-ABCDEFGHIJKLMNOPQRSTUVWXYZ.tmp.json';
+  static const content = '{"title":"作品"}';
+  String returnedPath = temporary;
+  String? stage;
+  String readback = content;
+  bool occupied = false;
+  bool renamed = false;
+  int missing = 0;
+  int uploads = 0;
+  int reads = 0;
+  int moves = 0;
+  final submitted = Completer<void>();
+
+  @override
+  Future<Map<String, dynamic>> invoke(
+    String method,
+    Map<String, dynamic> request,
+  ) async {
+    switch (method) {
+      case 'createOrganizationText':
+        uploads++;
+        if (uploads == 1) submitted.complete();
+        return {
+          'error': {
+            'code': 'organization_unconfirmed',
+            'organizationPath': returnedPath,
+            if (stage != null) 'organizationStage': stage,
+          },
+        };
+      case 'listForOrganization':
+        expect(request['path'], '/作品/');
+        return {
+          'data': {
+            'entries': [
+              if (missing-- <= 0 && !renamed)
+                {
+                  'path': temporary,
+                  'name': temporary.split('/').last,
+                  'size': utf8.encode(content).length,
+                  'isDirectory': false,
+                  'organizationVersion': 'verified-source',
+                },
+              if (occupied || renamed)
+                {
+                  'path': destination,
+                  'name': 'metadata.json',
+                  'isDirectory': false,
+                },
+            ],
+          },
+        };
+      case 'readText':
+        reads++;
+        expect(request['path'], temporary);
+        return {
+          'data': {'content': readback},
+        };
+      case 'moveForOrganization':
+        moves++;
+        expect(request['path'], temporary);
+        expect(request['sourceVersion'], 'verified-source');
+        expect(request['destination'], destination);
+        renamed = true;
+        return {
+          'data': {'moved': true},
+        };
+      case 'releaseTask':
+      case 'cancel':
+        return {'data': {}};
+      default:
+        fail('意外调用 $method');
+    }
+  }
+}
+
 class _Dav implements HttpClientAdapter {
   bool occupied = false;
   final writes = <RequestOptions>[];
@@ -136,6 +216,117 @@ class _Dav implements HttpClientAdapter {
 }
 
 void main() {
+  group('夸克元数据上传确认', () {
+    late _QuarkRpc rpc;
+    late OpenListFileStore store;
+    Future<void> create() =>
+        store.createOrganizationText(_QuarkRpc.destination, _QuarkRpc.content);
+
+    setUp(() {
+      rpc = _QuarkRpc();
+      store = OpenListFileStore(
+        const StorageAccount(
+          id: 'quark',
+          backend: StorageBackend.openlist,
+          driver: 'Quark',
+          name: '夸克',
+          authorization: {},
+        ),
+        rpc,
+        organizationSupport: () async => (create: true, move: true),
+      );
+    });
+
+    test('旧内核目录晚到时只复查本次临时文件，核对内容并按版本完成一次改名', () async {
+      rpc.missing = 1;
+      await create();
+      expect(rpc.uploads, 1);
+      expect(rpc.reads, 1);
+      expect(rpc.moves, 1);
+      expect(rpc.renamed, isTrue);
+    });
+    test('文件内容不同不会改名，保留失败阶段和临时路径', () async {
+      rpc.readback = '{"title":"别书"}';
+      await expectLater(
+        create(),
+        throwsA(
+          isA<RemoteStorageException>()
+              .having(
+                (error) => error.metadataStage,
+                'stage',
+                MetadataWriteStage.readBack,
+              )
+              .having(
+                (error) => error.organizationPath,
+                'path',
+                _QuarkRpc.temporary,
+              ),
+        ),
+      );
+      expect(rpc.uploads, 1);
+      expect(rpc.moves, 0);
+    });
+    test('同名目标出现时停止，不覆盖目标', () async {
+      rpc.occupied = true;
+      await expectLater(
+        create(),
+        throwsA(
+          isA<RemoteStorageException>().having(
+            (e) => e.code,
+            'code',
+            'conflict',
+          ),
+        ),
+      );
+      expect(rpc.moves, 0);
+      expect(rpc.reads, 0);
+    });
+    test('不接续来自其他目录的同名临时文件', () async {
+      rpc.returnedPath = _QuarkRpc.temporary.replaceFirst('/作品/', '/其他/');
+      await expectLater(create(), throwsA(isA<RemoteStorageException>()));
+      expect(rpc.reads, 0);
+      expect(rpc.moves, 0);
+    });
+    test('内核返回失败阶段时不再发起写入，无法识别的阶段也不按旧协议接续', () async {
+      for (final (code, stage) in [
+        ('verify_rename', MetadataWriteStage.verifyRename),
+        ('new_stage', MetadataWriteStage.unknown),
+      ]) {
+        rpc.stage = code;
+        await expectLater(
+          create(),
+          throwsA(
+            isA<RemoteStorageException>().having(
+              (error) => error.metadataStage,
+              'stage',
+              stage,
+            ),
+          ),
+        );
+      }
+      expect(rpc.uploads, 2);
+      expect(rpc.moves, 0);
+      expect(rpc.reads, 0);
+    });
+    test('取消后不继续核对或改名', () async {
+      final done = expectLater(
+        create(),
+        throwsA(
+          isA<RemoteStorageException>().having(
+            (e) => e.code,
+            'code',
+            'cancelled',
+          ),
+        ),
+      );
+      await rpc.submitted.future;
+      await store.cancelAll();
+      await done;
+      expect(rpc.reads, 0);
+      expect(rpc.moves, 0);
+    });
+  });
+
   test('WebDAV 只允许有源版本的移动，拒绝已有目标并排他新建', () async {
     const account = StorageAccount(
       id: 'dav',

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -19,6 +20,7 @@ import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/network/images.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
+import 'package:venera_plus/network/request_scope.dart';
 
 const _pdfSize = 6 * 1024 * 1024;
 const _pageOffsets = [512 * 1024, 5 * 512 * 1024, 9 * 512 * 1024];
@@ -1189,6 +1191,157 @@ void main() {
     expect(written['extension'], {'preserve': true});
   });
 
+  group('夸克分卷作品刮削', () {
+    const root = '/library/女儿的朋友/';
+    const path = '${root}metadata.json';
+    final id = RemoteComicWork(directory: root, title: '女儿的朋友', volumes: []).id;
+    const matched = ComicMetaData(
+      title: '女儿的朋友',
+      author: '作者',
+      tags: ['漫画'],
+      bangumiSubjectId: 283966,
+    );
+    late _QuarkMetadataStore quark;
+    late RemoteLibraryEngine library;
+
+    setUp(() {
+      quark = _QuarkMetadataStore(store.remoteLink);
+      final bytes = _createZip(1);
+      quark.addFile('${root}Vol. 01.cbz', bytes);
+      quark.addFile('${root}Vol. 02.cbz', bytes);
+      library = RemoteLibraryEngine(library: engine.library, store: quark);
+      addTearDown(library.cancel);
+      RemoteLibrarySource.configureMetadataScraper((_) async => matched);
+    });
+
+    test('仅在作品目录新建一份元数据，保留匹配条目和分卷', () async {
+      final result = await library.retryMetadataScrape(id);
+      expect(result.success, isTrue, reason: result.errorMessage);
+      expect(result.data, RemoteLibraryMetadataScrapeResult.matched);
+      expect(quark.textWrites, isEmpty);
+      expect(quark.texts.keys, [path]);
+      final document = jsonDecode(quark.texts[path]!.content);
+      expect(document['title'], matched.title);
+      expect(document['author'], matched.author);
+      expect(document['bangumiSubjectId'], matched.bangumiSubjectId);
+      final details = await library.loadComicInfo(id);
+      expect(details.data.chapters!.allChapters, hasLength(2));
+    });
+
+    test('整理后的 PDF 缩写和繁体 EPUB 共同匹配作品，保留两版共十五个分卷', () async {
+      final previousToken = appdata.settings['bangumiAccessToken'];
+      final previousUsername = appdata.settings['bangumiUsername'];
+      appdata.settings['bangumiAccessToken'] = 'test-token';
+      appdata.settings['bangumiUsername'] = 'test-user';
+      addTearDown(() {
+        appdata.settings['bangumiAccessToken'] = previousToken;
+        appdata.settings['bangumiUsername'] = previousUsername;
+      });
+      final gateway = _MetadataGateway();
+      gateway.subjects[283966] = const BangumiSubject(
+        id: 283966,
+        title: '女儿的朋友',
+        nameCn: '女儿的朋友',
+        originalTitle: '娘の友達',
+        coverUrl: '',
+        totalEpisodes: 62,
+        totalVolumes: 7,
+      );
+      final bangumi = BangumiService.forTesting(gatewayFactory: (_) => gateway);
+      RemoteLibrarySource.configureMetadataScraper(
+        (input) =>
+            scrapeBangumiMetadataForRemoteLibrary(input, service: bangumi),
+      );
+      quark.files.clear();
+      final bytes = Uint8List(1);
+      for (final part in [
+        '01卷',
+        '02卷',
+        '03卷',
+        '04卷',
+        '05卷',
+        '45-53话',
+        '54-62话',
+      ]) {
+        quark.addFile('${root}01 Nedpy_PDF单页高清-62话-台版/Nedpy 第$part.pdf', bytes);
+      }
+      for (final part in [
+        '01卷',
+        '02卷',
+        '03卷',
+        '04卷',
+        '05卷',
+        '06卷',
+        '51-55话',
+        '56-62话',
+      ]) {
+        quark.addFile('$root【漫画】Epub格式/女兒的朋友 第$part.kepub.epub', bytes);
+      }
+      final result = await library.retryMetadataScrape(id);
+      expect(result.success, isTrue, reason: result.errorMessage);
+      expect(result.data, RemoteLibraryMetadataScrapeResult.matched);
+      expect(quark.texts.keys, [path]);
+      expect(
+        jsonDecode(quark.texts[path]!.content)['bangumiSubjectId'],
+        283966,
+      );
+      final details = (await library.loadComicInfo(id)).data;
+      expect(details.chapters!.allChapters, hasLength(15));
+      expect(details.chapters!.isGrouped, isTrue);
+      expect(ranges, isEmpty);
+    });
+
+    test('新建时发生同名冲突，读取并保留其他设备的文件', () async {
+      const existing = RemoteTextFile(
+        content: '{"title":"已有书名","author":"原作者","tags":[],"custom":1}',
+      );
+      quark.beforeWrite = (name, _) => quark.texts[name] = existing;
+      final result = await library.retryMetadataScrape(id);
+      expect(result.success, isTrue, reason: result.errorMessage);
+      expect(result.data, RemoteLibraryMetadataScrapeResult.notNeeded);
+      expect(quark.texts[path], same(existing));
+      expect(quark.textWrites, isEmpty);
+      expect((await library.loadComicInfo(id)).data.title, '已有书名');
+    });
+
+    test('手动接管后台刮削再取消，两个迟到结果都不能写入或记录失败', () async {
+      final backgroundStarted = Completer<void>();
+      final background = Completer<ComicMetaData?>();
+      final manualStarted = Completer<void>();
+      final manual = Completer<ComicMetaData?>();
+      RemoteLibrarySource.configureMetadataScraper((input) {
+        if (!input.manual) {
+          backgroundStarted.complete();
+          return background.future;
+        }
+        manualStarted.complete();
+        return manual.future;
+      });
+      expect((await library.loadComicInfo(id)).success, isTrue);
+      await backgroundStarted.future;
+      final scope = RequestScope();
+      addTearDown(scope.dispose);
+      final cancelled = expectLater(
+        scope.run(() => library.retryMetadataScrape(id)),
+        throwsA(isA<RequestCancelled>()),
+      );
+      await manualStarted.future;
+      scope.cancel();
+      await cancelled;
+      background.complete(matched);
+      manual.complete(matched);
+      await library.waitForBackgroundTasks();
+      expect(quark.texts, isEmpty);
+      expect(quark.textWrites, isEmpty);
+      final cached = await RemoteLibraryRepository.instance.find(
+        'remote-library:${library.library.id}',
+        id,
+      );
+      expect(cached!.snapshot!['metadataScrapeStatus'], 'pending');
+      expect(cached.snapshot!['metadataScrapeError'], isNull);
+    });
+  });
+
   for (final duringCreate in [false, true]) {
     test(
       'work scraping reads concurrent metadata ${duringCreate ? 'on create conflict' : 'after scraping'}',
@@ -1789,6 +1942,29 @@ class _FileFixture {
 
   String get name => path.split('/').where((part) => part.isNotEmpty).last;
   int get size => bytes.length;
+}
+
+class _QuarkMetadataStore extends _MultiFileStore
+    implements OrganizationRemoteFileStore {
+  _QuarkMetadataStore(super.remoteLink);
+
+  @override
+  StorageAccount get account => const StorageAccount(
+    id: 'work-account',
+    backend: StorageBackend.openlist,
+    driver: 'Quark',
+    name: '夸克测试',
+    authorization: {},
+  );
+
+  @override
+  Future<void> createOrganizationText(String path, String content) async {
+    beforeWrite?.call(path, 1);
+    if (texts.containsKey(path)) {
+      throw const RemoteStorageException('文件已存在', code: 'conflict');
+    }
+    texts[path] = RemoteTextFile(content: content);
+  }
 }
 
 class _MultiFileStore implements RemoteFileStore {
