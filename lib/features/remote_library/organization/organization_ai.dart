@@ -2,13 +2,6 @@ part of 'organization_analyzer.dart';
 
 const organizationBatchSize = 20;
 
-typedef _Suggestion = ({
-  String title,
-  String author,
-  bool review,
-  String serial,
-});
-
 /// 仅生成书目信息，文件操作始终由本地计划编译。
 extension OrganizationSuggestions on OrganizationAnalyzer {
   /// 仅选取局部名称，发送前的复核和实际请求共用这份清单。
@@ -50,6 +43,7 @@ extension OrganizationSuggestions on OrganizationAnalyzer {
     void Function(int completed, int total) onProgress, {
     OrganizationAiScope scope = OrganizationAiScope.all,
     Set<String>? selectedIds,
+    bool renameFiles = true,
     Future<OrganizationBatchAction> Function(
       int batch,
       int total,
@@ -57,7 +51,7 @@ extension OrganizationSuggestions on OrganizationAnalyzer {
     )?
     onBatchError,
   }) async {
-    final suggestions = <String, _Suggestion>{};
+    final suggestions = <String, OrganizationSuggestion>{};
     final names = aiNames(scope, selectedIds: selectedIds);
     final items = works.where((work) => names.containsKey(work.id)).toList();
     final total = (items.length / organizationBatchSize).ceil();
@@ -90,11 +84,7 @@ extension OrganizationSuggestions on OrganizationAnalyzer {
     for (final work in works) {
       final suggestion = suggestions[work.id];
       if (suggestion == null) continue;
-      work.suggested = true;
-      work.review |=
-          suggestion.review ||
-          suggestion.title != work.title ||
-          suggestion.author.isNotEmpty;
+      work.recordSuggestion(suggestion);
       if (suggestion.title.isNotEmpty) {
         work.title = _retainEdition(work, suggestion.title);
       }
@@ -111,7 +101,8 @@ extension OrganizationSuggestions on OrganizationAnalyzer {
       if (!stem.contains(suggestion.title) || _special.hasMatch(stem)) {
         continue;
       }
-      if (!volume.number.numbered &&
+      if (renameFiles &&
+          !volume.number.numbered &&
           suggestion.serial.isNotEmpty &&
           !volume.number.special) {
         // 规范文件名同样需要卷号，只有跨文件归组受分目录模式限制。
@@ -124,7 +115,6 @@ extension OrganizationSuggestions on OrganizationAnalyzer {
           first: serial,
           last: serial,
         );
-        work.review = true;
       }
       if (mode != OrganizationMode.full ||
           !volume.number.numbered ||
@@ -165,7 +155,7 @@ extension OrganizationSuggestions on OrganizationAnalyzer {
     return !number.numbered || number.first == value;
   }
 
-  Future<Map<String, _Suggestion>> _suggestBatch(
+  Future<Map<String, OrganizationSuggestion>> _suggestBatch(
     AiProfile profile,
     CancelToken token,
     List<OrganizationWork> batch,
@@ -209,7 +199,7 @@ extension OrganizationSuggestions on OrganizationAnalyzer {
       // 禁止把含原始回复的解析异常传入界面或日志。
       throw const FormatException();
     }
-    final suggestions = <String, _Suggestion>{};
+    final suggestions = <String, OrganizationSuggestion>{};
     if (data is! List || data.length != names.length) {
       throw const FormatException();
     }

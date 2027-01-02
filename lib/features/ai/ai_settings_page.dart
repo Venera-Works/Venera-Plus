@@ -83,7 +83,8 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     ).context.to<bool>(() => const OrganizationHistoryPage());
   }
 
-  Widget _organizer(AiProfile? active) {
+  Widget _organizer(AiConfiguration? settings) {
+    final active = settings?.active;
     final theme = Theme.of(context).textTheme;
     final colors = context.colorScheme;
     final classic = context.modernTheme == null;
@@ -92,12 +93,6 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'Choose a cloud folder or library. Review titles, file names and metadata before applying any changes.'
-                .tl,
-            style: theme.bodyMedium,
-          ),
-          const SizedBox(height: 12),
           Row(
             children: [
               Icon(
@@ -117,12 +112,27 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                           'model': active.model,
                         }),
                   style: theme.labelLarge?.copyWith(color: colors.primary),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          Text(
+            'Choose what to organize, review the plan, then confirm changes.'
+                .tl,
+            style: theme.bodyMedium,
+          ),
+          if (settings?.profiles.isNotEmpty == true) ...[
+            const SizedBox(height: 4),
+            Text(
+              active == null
+                  ? 'To use AI, select a default service below or turn on AI identification for a single scan.'
+                        .tl
+                  : 'You can turn off AI identification for any scan. Names are sent only after you confirm.'
+                        .tl,
+              style: theme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ],
           const SizedBox(height: 14),
           Wrap(
             spacing: 12,
@@ -134,11 +144,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                 style: classic ? actionButtonStyle : null,
                 onPressed: _busy ? null : _organize,
                 icon: const Icon(Icons.drive_file_move_outline),
-                label: Text(
-                  active == null
-                      ? 'Start organizing'.tl
-                      : 'Start AI organization'.tl,
-                ),
+                label: Text('Start organizing'.tl),
               ),
               TextButton.icon(
                 style: classic ? actionButtonStyle : null,
@@ -353,7 +359,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
             title: SettingEntry.aiOrganization.title,
             icon: Icons.folder_open_outlined,
           ),
-          _organizer(settings?.active),
+          _organizer(settings),
         ],
         SettingPartTitle(
           title: SettingEntry.aiProviders.title,
@@ -366,7 +372,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
             hasProfiles
                 ? 'Use an OpenAI-compatible endpoint and a model of your choice.'
                       .tl
-                : 'To identify titles with AI, add an OpenAI-compatible service, choose a model and test the connection.'
+                : 'Use an OpenAI-compatible service to identify comic titles and volume numbers.'
                       .tl,
           ),
           trailing: const Icon(Icons.arrow_right),

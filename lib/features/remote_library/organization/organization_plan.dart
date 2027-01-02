@@ -47,6 +47,33 @@ enum OrganizationAiScope { all, uncertain }
 
 enum OrganizationBatchAction { retry, skip, local, stop }
 
+typedef OrganizationSuggestion = ({
+  String title,
+  String author,
+  bool review,
+  String serial,
+});
+
+/// 仅保存已通过本地校验的建议。后续的人工编辑和归组不改写原始对照。
+class OrganizationRecognition {
+  OrganizationRecognition(OrganizationWork work, this.ai)
+    : id = work.id,
+      localTitle = work.title,
+      localSerial = work.volumes.length == 1 ? work.volumes.single.serial : '',
+      fileName = work.volumes.length == 1 ? work.volumes.single.file.name : '';
+
+  final String id;
+  final String localTitle;
+  final String localSerial;
+  final String fileName;
+  final OrganizationSuggestion ai;
+
+  bool get changed =>
+      ai.title.isNotEmpty && ai.title != localTitle ||
+      ai.author.isNotEmpty ||
+      ai.serial.isNotEmpty && int.parse(ai.serial) != int.tryParse(localSerial);
+}
+
 /// 仅允许两类文件操作。目录由执行器按需创建，已有文件禁止覆盖。
 class OrganizationChange {
   const OrganizationChange({
@@ -67,12 +94,22 @@ class OrganizationVolume {
   OrganizationVolume(this.file, this.edition, this.companions, this.number);
 
   final RemoteEntry file;
-  final String edition;
+  String edition;
   final List<RemoteEntry> companions;
   ComicVolumeName number;
   String? correctedSerial;
+  OrganizationRecognition? _recognition;
 
-  String get serial => correctedSerial ?? number.first?.toString() ?? '';
+  String get serial {
+    final first = number.first;
+    if (first == null) return '';
+    if (number.fraction.isNotEmpty) return '$first.${number.fraction}';
+    if (number.last != null && number.last != first) {
+      return '$first–${number.last}';
+    }
+    return correctedSerial ?? first.toString();
+  }
+
   bool get canEditSerial =>
       !number.special &&
       number.fraction.isEmpty &&
@@ -111,6 +148,30 @@ class OrganizationWork {
   bool regrouped = false;
   bool move = false;
   bool create = false;
+  OrganizationRecognition? _imageRecognition;
+
+  // 同一原作品的各卷共享一份依据。拆分、合并时只展示随卷带来的建议。
+  void recordSuggestion(OrganizationSuggestion suggestion) {
+    final recognition = OrganizationRecognition(this, suggestion);
+    if (volumes.isEmpty) _imageRecognition = recognition;
+    for (final volume in volumes) {
+      volume._recognition = recognition;
+    }
+    suggested = true;
+    review |= suggestion.review || recognition.changed;
+  }
+
+  bool get analyzedByAi =>
+      _imageRecognition != null ||
+      volumes.any((volume) => volume._recognition != null);
+
+  Iterable<OrganizationRecognition> get recognitions {
+    if (!analyzedByAi) return const [];
+    return {
+      ?_imageRecognition,
+      for (final volume in volumes) ?volume._recognition,
+    };
+  }
 
   bool get canRegroup =>
       volumes.isNotEmpty &&

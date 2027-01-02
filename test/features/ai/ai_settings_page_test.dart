@@ -140,8 +140,9 @@ void main() {
     await tester.ensureVisible(find.text('Save'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Save'));
-    await _waitFor(tester, find.text('Start AI organization'));
-    expect(find.textContaining('New AI · model-one'), findsOneWidget);
+    await _waitFor(tester, find.textContaining('New AI · model-one'));
+    expect(find.text('Start organizing'), findsOneWidget);
+    expect(find.text('Local rules · No AI requests'), findsNothing);
     final active = await tester.runAsync(
       () => AiService.instance.activeProfile(),
     );
@@ -160,11 +161,17 @@ void main() {
     );
     await tester.runAsync(() => AiService.instance.save(profile));
     await _show(tester, modern: true);
+    expect(find.text('Local rules · No AI requests'), findsOneWidget);
+    expect(find.text('Start organizing'), findsOneWidget);
     final row = find.byKey(ValueKey(profile.id));
     await tester.ensureVisible(row);
     await tester.pumpAndSettle();
     await tester.tap(row);
-    await _waitFor(tester, find.text('Start AI organization'));
+    await _waitFor(
+      tester,
+      find.textContaining('${profile.name} · ${profile.model}'),
+    );
+    expect(find.text('Start organizing'), findsOneWidget);
     expect(
       (await tester.runAsync(() => AiService.instance.activeProfile()))?.id,
       profile.id,
@@ -173,7 +180,8 @@ void main() {
     await tester.ensureVisible(local);
     await tester.pumpAndSettle();
     await tester.tap(local);
-    await _waitFor(tester, find.text('Start organizing'));
+    await _waitFor(tester, find.text('Local rules · No AI requests'));
+    expect(find.text('Start organizing'), findsOneWidget);
     expect(
       (await tester.runAsync(() => AiService.instance.settings()))!.active,
       isNull,

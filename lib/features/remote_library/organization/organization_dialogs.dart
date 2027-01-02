@@ -5,11 +5,13 @@ class _WorkEditorDialog extends StatefulWidget {
   const _WorkEditorDialog({
     required this.work,
     required this.proposals,
+    required this.canEditAuthor,
     this.volume,
   });
 
   final OrganizationWork work;
   final List<OrganizationProposal> proposals;
+  final bool canEditAuthor;
   final OrganizationVolume? volume;
 
   @override
@@ -49,6 +51,7 @@ class _WorkEditorDialogState extends State<_WorkEditorDialog> {
   @override
   Widget build(BuildContext context) {
     final volume = widget.volume;
+    final editAuthor = volume == null && widget.canEditAuthor;
     final name = _title.text.trim();
     final valid = validOrganizationTitle(name);
     final unavailable = _candidates[name] == false;
@@ -124,13 +127,16 @@ class _WorkEditorDialogState extends State<_WorkEditorDialog> {
                 ],
               ),
             ],
-            if (volume == null) ...[
+            if (editAuthor) ...[
               const SizedBox(height: 12),
               TextFormField(
                 initialValue: _author,
                 maxLength: 80,
                 decoration: InputDecoration(
                   labelText: 'Author'.tl,
+                  helperText:
+                      'The author is saved only in newly created metadata.'.tl,
+                  helperMaxLines: 3,
                   border: context.modernTheme == null
                       ? const OutlineInputBorder()
                       : null,
@@ -148,7 +154,10 @@ class _WorkEditorDialogState extends State<_WorkEditorDialog> {
               valid &&
                   !unavailable &&
                   (volume == null || name != widget.work.title)
-              ? () => context.pop((title: name, author: _author.trim()))
+              ? () => context.pop((
+                  title: name,
+                  author: editAuthor ? _author.trim() : widget.work.author,
+                ))
               : null,
           child: Text('Save'.tl),
         ),
@@ -213,12 +222,14 @@ class _VolumeNumberDialogState extends State<_VolumeNumberDialog> {
 class _OrganizationFilesDialog extends StatelessWidget {
   const _OrganizationFilesDialog({
     required this.files,
-    required this.mode,
+    required this.groupByTitle,
+    required this.renameFiles,
     this.plan,
   });
 
   final List<RemoteEntry> files;
-  final OrganizationMode mode;
+  final bool groupByTitle;
+  final bool renameFiles;
   final OrganizationProposal? plan;
 
   @override
@@ -255,15 +266,14 @@ class _OrganizationFilesDialog extends StatelessWidget {
                     if (volume != null)
                       Wrap(
                         children: [
-                          if (mode == OrganizationMode.full && work!.canRegroup)
+                          if (groupByTitle && work!.canRegroup)
                             TextButton.icon(
                               onPressed: () =>
                                   context.pop((volume: volume, serial: false)),
                               icon: const Icon(Icons.drive_file_move_outline),
                               label: Text('Assign to work'.tl),
                             ),
-                          if (mode != OrganizationMode.metadata &&
-                              volume.canEditSerial)
+                          if (renameFiles && volume.canEditSerial)
                             TextButton.icon(
                               onPressed: () =>
                                   context.pop((volume: volume, serial: true)),
@@ -284,6 +294,95 @@ class _OrganizationFilesDialog extends StatelessWidget {
           },
         ),
       ),
+    );
+  }
+}
+
+/// 仅对照识别时的原始信息，编辑或归组后的方案由作品行单独展示。
+class _RecognitionDetails extends StatelessWidget {
+  const _RecognitionDetails({required this.work});
+
+  final OrganizationWork work;
+
+  Widget _comparison(BuildContext context, OrganizationRecognition record) {
+    final ai = record.ai;
+    final local = [
+      record.localTitle,
+      if (record.localSerial.isNotEmpty)
+        '${'Volume number'.tl} ${record.localSerial}',
+    ].join(' · ');
+    final suggestion = [
+      if (ai.title.isEmpty)
+        'No title identified'.tl
+      else if (ai.title == record.localTitle)
+        'Same title as local result'.tl
+      else
+        ai.title,
+      if (ai.serial.isNotEmpty) '${'Volume number'.tl} ${ai.serial}',
+      if (ai.author.isNotEmpty) '${'Author'.tl} ${ai.author}',
+      if (ai.review) 'Needs review'.tl,
+    ].join(' · ');
+    final label = Theme.of(context).textTheme.labelMedium?.copyWith(
+      color: context.colorScheme.onSurfaceVariant,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: SelectableText.rich(
+        TextSpan(
+          children: [
+            if (record.fileName.isNotEmpty) ...[
+              TextSpan(text: '${'Original file'.tl} · ', style: label),
+              TextSpan(text: '${record.fileName}\n'),
+            ],
+            TextSpan(text: '${'Local result'.tl} · ', style: label),
+            TextSpan(text: '$local\n'),
+            TextSpan(text: '${'AI suggestion'.tl} · ', style: label),
+            TextSpan(
+              text: suggestion,
+              style: record.changed
+                  ? TextStyle(color: context.colorScheme.primary)
+                  : null,
+            ),
+          ],
+        ),
+        key: PageStorageKey(record.id),
+        style: Theme.of(context).textTheme.bodyMedium,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final records = work.recognitions.toList(growable: false);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final record in records.take(2)) _comparison(context, record),
+        if (records.length > 2)
+          TextButton(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (context) => ContentDialog(
+                title: 'Recognition details'.tl,
+                content: SizedBox(
+                  height: context.height * .62,
+                  width: 480,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    itemCount: records.length,
+                    itemBuilder: (context, index) =>
+                        _comparison(context, records[index]),
+                    separatorBuilder: (context, index) =>
+                        const Divider(height: 1),
+                  ),
+                ),
+              ),
+            ),
+            child: Text(
+              'View all @count comparisons'.tlParams({'count': records.length}),
+            ),
+          ),
+      ],
     );
   }
 }

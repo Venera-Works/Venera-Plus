@@ -257,11 +257,21 @@ class _AiEditorState extends State<_AiEditor> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: Text('Use by default for cloud file organization'.tl),
+            subtitle: Text(
+              _selected
+                  ? 'AI identification will be on by default. You decide which names to send.'
+                        .tl
+                  : widget.selected
+                  ? 'Saving will switch the default back to local rules.'.tl
+                  : 'Save without changing the default. You can select this service for a single scan.'
+                        .tl,
+            ),
             value: _selected,
             onChanged: _busy
                 ? null
                 : (value) => setState(() => _selected = value),
           ),
+          const SizedBox(height: 8),
           Text(
             'Keys are stored in plain text on this device and excluded from .venera backups and sync. Testing sends a short message and may incur charges.'
                 .tl,

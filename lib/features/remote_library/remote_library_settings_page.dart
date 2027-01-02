@@ -378,8 +378,8 @@ class _RemoteLibrariesSliverState extends State<RemoteLibrariesSliver> {
               final actions = [
                 TextButton.icon(
                   style: modern ? null : actionButtonStyle,
-                  icon: const Icon(Icons.auto_awesome_outlined, size: 18),
-                  label: Text('AI organization'.tl),
+                  icon: const Icon(Icons.drive_file_move_outline, size: 18),
+                  label: Text('Cloud file organization'.tl),
                   onPressed: engine == null
                       ? null
                       : () => Navigator.of(context, rootNavigator: true).context

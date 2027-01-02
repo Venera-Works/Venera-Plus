@@ -287,6 +287,104 @@ void main() {
     });
   }
 
+  test('只归类时保留漫画和同名附件原名，不生成元数据，模拟仍能识别两卷', () async {
+    store
+      ..add('/library/夜航 第1卷.cbz')
+      ..add('/library/夜航 第1卷.cbz.cover.png')
+      ..add('/library/夜航 第2卷.cbz');
+    final analyzer = await analyze();
+    final plan = analyzer
+        .compile(
+          OrganizationMode.full,
+          naming: OrganizationNaming.volume,
+          renameFiles: false,
+          createMetadata: false,
+        )
+        .single;
+    expect(plan.conflicts, isEmpty);
+    expect(plan.moveConflicts, isEmpty);
+    expect(plan.originalMetadata, isNull);
+    expect(plan.metadata, isNull);
+    expect(
+      plan.moves.map((c) => c.destination),
+      unorderedEquals([
+        '/library/夜航/夜航 第1卷.cbz',
+        '/library/夜航/夜航 第1卷.cbz.cover.png',
+        '/library/夜航/夜航 第2卷.cbz',
+      ]),
+    );
+    await session.preview(plan.moves);
+    expect(session.previewBooks.single.volumes, hasLength(2));
+    expect(store.writes, isEmpty);
+  });
+
+  test('平铺分卷的系列前缀写法不同，按书库顺序找到并迁移已有资料', () async {
+    store
+      ..add('/library/A_B 第01卷.cbz')
+      ..add('/library/A B 第02卷.cbz')
+      ..add('/library/A B.metadata.json')
+      ..add('/library/A B.cover.jpg');
+    final analyzer = await analyze();
+    final plan = analyzer
+        .compile(
+          OrganizationMode.full,
+          renameFiles: false,
+          createMetadata: false,
+        )
+        .single;
+    expect(plan.moveConflicts, isEmpty);
+    expect(plan.metadata, isNull);
+    expect(
+      plan.moves.map((c) => c.destination),
+      unorderedEquals([
+        '/library/A B/A_B 第01卷.cbz',
+        '/library/A B/A B 第02卷.cbz',
+        '/library/A B/metadata.json',
+        '/library/A B/cover.jpg',
+      ]),
+    );
+    expect(analyzer.retained, isEmpty);
+  });
+
+  test('仅归类也拦截同名目标和同路径已有元数据，不能把旧资料串到新作品', () async {
+    store
+      ..add('/library/夜航.cbz')
+      ..add('/library/夜航/')
+      ..add('/library/夜航/夜航.cbz.metadata.json');
+    final analyzer = await analyze();
+    final plan = analyzer
+        .compile(
+          OrganizationMode.full,
+          renameFiles: false,
+          createMetadata: false,
+        )
+        .single;
+    expect(plan.moveConflicts, contains('/library/夜航/夜航.cbz.metadata.json'));
+    plan.work.move = true;
+    expect(plan.selected, isEmpty);
+  });
+
+  test('统一命名后的目录名遮蔽原有话号时，标出冲突并禁止执行', () async {
+    store
+      ..add('/library/第1卷/')
+      ..add('/library/第1卷/第01话.cbz')
+      ..add('/library/第1卷/第02话.cbz');
+    final analyzer = await analyze();
+    final plan = analyzer
+        .compile(
+          OrganizationMode.full,
+          naming: OrganizationNaming.volume,
+          createMetadata: false,
+        )
+        .single;
+    expect(
+      plan.moveConflicts,
+      containsAll(['/library/第1卷/第1卷 第01话.cbz', '/library/第1卷/第1卷 第02话.cbz']),
+    );
+    plan.work.move = true;
+    expect(plan.selected, isEmpty);
+  });
+
   test('同目录同作品的明确版本生成待确认子目录，未选择元数据也能识别', () async {
     store
       ..add('/library/夜航 [台版] 01.cbz')
@@ -625,6 +723,26 @@ void main() {
     final result = await session.preview(changes);
     expect(result, contains('2 → 1'));
     expect(store.writes, isEmpty);
+    expect(work.analyzedByAi, isTrue);
+    expect(
+      work.recognitions.map((item) => item.localTitle),
+      unorderedEquals(['[作者]夜航-01[精]', '夜航 02 [扫描]']),
+    );
+    expect(
+      work.recognitions.every((item) => item.changed && item.ai.title == '夜航'),
+      isTrue,
+    );
+    final first = work.volumes.firstWhere((v) => v.file.name.contains('01'));
+    expect(analyzer.setSerial(work, first, '03'), isTrue);
+    analyzer.reassign(work, first, '另册');
+    final separate = analyzer.works.firstWhere((w) => w.title == '另册');
+    expect(separate.volumes.single.serial, '03');
+    expect(separate.suggested, isFalse);
+    expect(separate.analyzedByAi, isTrue);
+    expect(separate.recognitions.single.fileName, '[作者]夜航-01[精].cbz');
+    expect(separate.recognitions.single.ai.serial, '01');
+    expect(work.recognitions.single.ai.serial, '02');
+    expect(work.recognitions.single.fileName, '夜航 02 [扫描].pdf');
   });
 
   test('目标存在、路径越界、预览后版本变化和替换方案均在写入前拒绝', () async {

@@ -1166,9 +1166,9 @@ class _ExplorePageState extends State<ExplorePage>
                 value: 'organize',
                 child: Row(
                   children: [
-                    const Icon(Icons.auto_awesome_outlined, size: 20),
+                    const Icon(Icons.drive_file_move_outline, size: 20),
                     const SizedBox(width: 12),
-                    Text('AI organization'.tl),
+                    Flexible(child: Text('Cloud file organization'.tl)),
                   ],
                 ),
               ),

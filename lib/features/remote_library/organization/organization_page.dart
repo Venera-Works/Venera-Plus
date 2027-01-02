@@ -47,17 +47,85 @@ String _message(Object error) => switch (error) {
   _ => 'Unable to complete the operation. Please try again.'.tl,
 };
 
-enum _Filter { all, selected, review, duplicate, missing, conflict, unchanged }
+enum _Filter {
+  all,
+  selected,
+  ai,
+  review,
+  duplicate,
+  missing,
+  conflict,
+  unchanged,
+}
+
+class _OrganizationSteps extends StatelessWidget {
+  const _OrganizationSteps({required this.step});
+
+  final int step;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colorScheme;
+    final labels = [
+      'Choose actions'.tl,
+      'Review the plan'.tl,
+      'Confirm changes'.tl,
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Row(
+        spacing: 8,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final (index, label) in labels.indexed)
+            Expanded(
+              child: Semantics(
+                selected: step == index + 1,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      height: 3,
+                      decoration: BoxDecoration(
+                        color: index < step
+                            ? colors.primary
+                            : colors.outlineVariant,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '${index + 1}  $label',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: step == index + 1
+                            ? colors.primary
+                            : colors.onSurfaceVariant,
+                        fontWeight: step == index + 1 ? FontWeight.bold : null,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
 
 class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
-  OrganizationMode _mode = OrganizationMode.metadata;
-  OrganizationNaming _naming = OrganizationNaming.original;
+  bool _renameFiles = true;
+  bool _groupByTitle = true;
   bool _groupEditions = true;
+  bool _createMetadata = false;
+  OrganizationNaming _naming = OrganizationNaming.volume;
   OrganizationAiScope _aiScope = OrganizationAiScope.uncertain;
   late String? _directory = widget.initialDirectory;
   List<AiProfile> _profiles = const [];
-  AiProfile? _profile;
-  String? _defaultProfileId;
+  AiProfile? _defaultProfile;
+  AiProfile? _temporaryProfile;
+  bool _localOnly = false;
   bool _loadingProfile = true;
   CancelToken? _token;
   OrganizationSession? _session;
@@ -70,11 +138,22 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
   String? _progress;
   String? _error;
   String? _result;
+  int _fileCount = 0;
   String? _analysis;
   bool _executing = false;
   _Filter _filter = _Filter.all;
   final _search = TextEditingController();
   int _scanGeneration = 0;
+
+  AiProfile? get _profile =>
+      _localOnly ? null : _temporaryProfile ?? _defaultProfile;
+
+  bool get _hasActions => _renameFiles || _groupByTitle || _createMetadata;
+  OrganizationMode get _mode => _groupByTitle
+      ? OrganizationMode.full
+      : _renameFiles
+      ? OrganizationMode.rename
+      : OrganizationMode.metadata;
 
   @override
   void initState() {
@@ -90,22 +169,25 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
     super.dispose();
   }
 
-  Future<void> _loadProfiles() async {
+  Future<void> _loadProfiles({bool enableForScan = false}) async {
     try {
       final config = await AiService.instance.settings();
       if (!mounted) return;
-      // 临时选择（包括仅本地）优先，原本使用默认服务时才跟随设置变化。
-      final selectedId = _profile?.id == _defaultProfileId
-          ? config.activeId
-          : _profile?.id;
-      _defaultProfileId = config.activeId;
       _profiles = config.profiles;
-      _profile = _profiles.where((p) => p.id == selectedId).firstOrNull;
+      _defaultProfile = config.active;
+      // 临时选择与默认服务分开。服务已被删除时，不擅自改用其他模型。
+      if (_temporaryProfile case final chosen?) {
+        _temporaryProfile = _profiles
+            .where((p) => p.id == chosen.id)
+            .firstOrNull;
+        if (_temporaryProfile == null) _localOnly = true;
+      }
+      if (enableForScan) _enableAi();
     } on AiServiceException catch (error) {
       if (!mounted) return;
       _profiles = const [];
-      _defaultProfileId = null;
-      _profile = null;
+      _defaultProfile = null;
+      _temporaryProfile = null;
       _error = error.message;
     } finally {
       if (mounted) setState(() => _loadingProfile = false);
@@ -130,10 +212,16 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
       () => _ScopePage(library: widget.library, current: _directory),
     );
     if (!mounted || choice == null) return;
-    setState(() => _directory = choice.isEmpty ? null : choice);
+    final directory = choice.isEmpty ? null : choice;
+    if (directory == _directory) return;
+    setState(() {
+      _directory = directory;
+      _result = null;
+      _error = null;
+    });
   }
 
-  Future<void> _settings() async {
+  Future<void> _settings({bool enableForScan = false}) async {
     await context.to<void>(
       () => const Material(child: AiSettingsPage(manageOnly: true)),
     );
@@ -142,7 +230,20 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
       _loadingProfile = true;
       _error = null;
     });
-    await _loadProfiles();
+    await _loadProfiles(enableForScan: enableForScan);
+  }
+
+  void _toggleAi(bool enabled) {
+    if (enabled && _profiles.isEmpty) {
+      _settings(enableForScan: true);
+      return;
+    }
+    setState(enabled ? _enableAi : () => _localOnly = true);
+  }
+
+  void _enableAi() {
+    _localOnly = false;
+    if (_defaultProfile == null) _temporaryProfile ??= _profiles.firstOrNull;
   }
 
   Future<void> _history() async {
@@ -225,6 +326,14 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
         OrganizationBatchAction.stop;
   }
 
+  List<OrganizationProposal> _compile(OrganizationAnalyzer analyzer) =>
+      analyzer.compile(
+        _mode,
+        naming: _naming,
+        renameFiles: _renameFiles,
+        createMetadata: _createMetadata,
+      );
+
   Future<void> _scan() async {
     if (_analyzer != null && !await _discard()) return;
     if (!mounted) return;
@@ -306,27 +415,25 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
               ),
               scope: scope,
               selectedIds: ids,
+              renameFiles: _renameFiles,
               onBatchError: _batchError,
             );
             if (!mounted || token.isCancelled) return;
-            final count = analyzer.works.where((work) => work.suggested).length;
-            if (count > 0) {
-              analysis = '@service · AI suggestions for @count works'.tlParams({
-                'service': profile.name,
-                'count': count,
-              });
-            }
+            analysis = analyzer.works.any((work) => work.analyzedByAi)
+                ? '${profile.name} · ${profile.model}'
+                : 'No AI suggestions applied. Used local rules.'.tl;
           }
         }
       }
       if (_mode == OrganizationMode.full && _groupEditions) {
         analyzer.groupEditions();
       }
-      final proposals = analyzer.compile(_mode, naming: _naming);
+      final proposals = _compile(analyzer);
       _clearPlan();
       _session = session;
       _scanGeneration++;
       _analyzer = analyzer;
+      _fileCount = entries.where((entry) => !entry.isDirectory).length;
       _analysis = analysis;
       _canCreate = capabilities.create;
       _canMove = capabilities.move;
@@ -393,6 +500,9 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
       );
       if (mounted) {
         _clearPlan();
+        _temporaryProfile = null;
+        _localOnly = false;
+        _aiScope = OrganizationAiScope.uncertain;
         _result = result;
       }
     } catch (error) {
@@ -445,15 +555,19 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
     plan.work.create = selected && _allowCreate(plan);
   }
 
+  // 已手动取消其中一类操作时，批选不能重新勾上它。
+  bool _canSelectSafely(OrganizationProposal plan) =>
+      !plan.work.move &&
+      !plan.work.create &&
+      !plan.duplicate &&
+      !plan.work.review &&
+      plan.conflicts.isEmpty &&
+      plan.moveConflicts.isEmpty &&
+      plan.missingNumbers.isEmpty &&
+      (_allowMove(plan) || _allowCreate(plan));
+
   void _selectSafe(Iterable<OrganizationProposal> plans) {
-    for (final plan in plans) {
-      if (plan.duplicate ||
-          plan.work.review ||
-          plan.conflicts.isNotEmpty ||
-          plan.moveConflicts.isNotEmpty ||
-          plan.missingNumbers.isNotEmpty) {
-        continue;
-      }
+    for (final plan in plans.where(_canSelectSafely)) {
       _select(plan, true);
     }
   }
@@ -464,7 +578,7 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
       for (final plan in _proposals)
         if (plan.duplicate) plan.work.id,
     };
-    _proposals = _analyzer!.compile(_mode, naming: _naming);
+    _proposals = _compile(_analyzer!);
     _checkMoves();
     if (!_hasWritable) _previewOnly = true;
     for (final plan in _proposals) {
@@ -479,13 +593,18 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
   }
 
   Future<void> _edit(
-    OrganizationWork work, [
+    OrganizationProposal plan, [
     OrganizationVolume? volume,
   ]) async {
+    final work = plan.work;
     final result = await showDialog<({String title, String author})>(
       context: context,
-      builder: (context) =>
-          _WorkEditorDialog(work: work, volume: volume, proposals: _proposals),
+      builder: (context) => _WorkEditorDialog(
+        work: work,
+        volume: volume,
+        proposals: _proposals,
+        canEditAuthor: plan.originalMetadata != null || plan.metadata != null,
+      ),
     );
     if (!mounted || result == null) return;
     if (result.title == work.title && result.author == work.author) return;
@@ -514,11 +633,12 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
     });
   }
 
-  String get _modeName => switch (_mode) {
-    OrganizationMode.metadata => 'Add missing metadata only'.tl,
-    OrganizationMode.rename => 'Standardize file names'.tl,
-    OrganizationMode.full => 'Organize into work folders'.tl,
-  };
+  String get _actionNames => [
+    if (_renameFiles) 'Standardize file names'.tl,
+    if (_groupByTitle) 'Group by title'.tl,
+    if (_groupByTitle && _groupEditions) 'Group editions in one work folder'.tl,
+    if (_createMetadata) 'Add missing metadata'.tl,
+  ].join(' · ');
 
   Widget _option<T extends Object>(
     String label,
@@ -567,15 +687,10 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
     final profile = _profile;
     final modern = context.modernTheme != null;
     final text = Theme.of(context).textTheme;
-    final hintStyle = text.bodySmall?.copyWith(
-      color: modern ? context.colorScheme.onSurfaceVariant : null,
-    );
-    Widget hint(String message) => Padding(
-      padding: modern
-          ? const EdgeInsets.fromLTRB(16, 0, 16, 12)
-          : const EdgeInsets.only(top: 8),
-      child: Text(message, style: hintStyle),
-    );
+    final colors = context.colorScheme;
+    final optionPadding = modern
+        ? EdgeInsets.zero
+        : const EdgeInsets.symmetric(horizontal: 16, vertical: 8);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -589,22 +704,11 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
               onTap: _history,
             ),
           ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-          child: Text(
-            'Scan a folder, review suggestions and simulate the result. Files change only after final confirmation.'
-                .tl,
-            style: text.bodyMedium,
-          ),
-        ),
         ModernPanel(
           child: SettingsRows(
             children: [
               ListTile(
-                leading: Icon(
-                  Icons.folder_open,
-                  color: modern ? context.colorScheme.primary : null,
-                ),
+                leading: Icon(Icons.folder_open, color: colors.primary),
                 title: Text(widget.library.name),
                 subtitle: Text(
                   _directory ??
@@ -617,143 +721,148 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
                 trailing: const Icon(Icons.arrow_right),
                 onTap: _scope,
               ),
-              Padding(
-                padding: modern
-                    ? EdgeInsets.zero
-                    : const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _option(
-                      'Organization mode'.tl,
-                      _mode,
-                      {
-                        OrganizationMode.metadata:
-                            'Add missing metadata only'.tl,
-                        OrganizationMode.rename: 'Standardize file names'.tl,
-                        OrganizationMode.full: 'Organize into work folders'.tl,
-                      },
-                      (value) => setState(() => _mode = value),
-                    ),
-                    hint(switch (_mode) {
-                      OrganizationMode.metadata =>
-                        'Create missing metadata.json files. Keep all existing names and folders.'
-                            .tl,
-                      OrganizationMode.rename =>
-                        'Rename comics and matching attachments in place. Adding missing metadata is optional.'
-                            .tl,
-                      OrganizationMode.full =>
-                        'Group volumes into work folders, for example Night/Night 01.cbz. Matching attachments move with them.'
-                            .tl,
-                    }),
-                    if (_mode != OrganizationMode.metadata) ...[
-                      if (!modern) const SizedBox(height: 16),
-                      _option(
-                        'Volume naming'.tl,
-                        _naming,
-                        {
-                          OrganizationNaming.original:
-                              'Keep volume labels · Night Vol.1.cbz'.tl,
-                          OrganizationNaming.volume:
-                              'Volume label · Night @label.cbz'.tlParams({
-                                'label': '第01卷',
-                              }),
-                          OrganizationNaming.number:
-                              'Number only · Night 01.cbz'.tl,
-                        },
-                        (value) => setState(() => _naming = value),
-                      ),
-                      if (_mode == OrganizationMode.full)
-                        SwitchListTile(
-                          contentPadding: modern ? null : EdgeInsets.zero,
-                          title: Text('Group editions in one work folder'.tl),
-                          subtitle: Text(
-                            'Use explicit edition labels to suggest subfolders. Review each group before selecting it.'
-                                .tl,
-                          ),
-                          value: _groupEditions,
-                          onChanged: (value) =>
-                              setState(() => _groupEditions = value),
-                        ),
-                    ],
-                  ],
+              CheckboxListTile(
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _renameFiles,
+                title: Text('Standardize file names'.tl),
+                onChanged: (value) => setState(() => _renameFiles = value!),
+              ),
+              if (_renameFiles)
+                Padding(
+                  padding: optionPadding,
+                  child: _option(
+                    'Volume naming'.tl,
+                    _naming,
+                    {
+                      OrganizationNaming.original:
+                          'Keep volume labels · Night Vol.1.cbz'.tl,
+                      OrganizationNaming.volume:
+                          'Volume label · Night @label.cbz'.tlParams({
+                            'label': '第01卷',
+                          }),
+                      OrganizationNaming.number:
+                          'Number only · Night 01.cbz'.tl,
+                    },
+                    (value) => setState(() => _naming = value),
+                  ),
                 ),
+              CheckboxListTile(
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _groupByTitle,
+                title: Text('Group by title'.tl),
+                subtitle: Text(
+                  _groupByTitle
+                      ? _renameFiles
+                            ? 'Move volumes, matching covers and metadata into a folder for each title.'
+                                  .tl
+                            : 'Keep comic file names. Matching covers and metadata move with the comics.'
+                                  .tl
+                      : 'Keep files in their current folders.'.tl,
+                ),
+                onChanged: (value) => setState(() => _groupByTitle = value!),
+              ),
+              if (_groupByTitle)
+                CheckboxListTile(
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: _groupEditions,
+                  title: Text('Group editions in one work folder'.tl),
+                  subtitle: Text(
+                    'Use explicit edition labels to suggest subfolders. Review each group before selecting it.'
+                        .tl,
+                  ),
+                  onChanged: (value) => setState(() => _groupEditions = value!),
+                ),
+              CheckboxListTile(
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _createMetadata,
+                title: Text('Add missing metadata'.tl),
+                subtitle: Text(
+                  _createMetadata
+                      ? 'Creating metadata prevents undo for this entire batch, including moves and renames.'
+                            .tl
+                      : 'Create missing metadata files with the title and author. Keep existing files.'
+                            .tl,
+                  style: _createMetadata
+                      ? TextStyle(color: colors.error)
+                      : null,
+                ),
+                onChanged: (value) => setState(() => _createMetadata = value!),
               ),
             ],
           ),
         ),
-        if (!modern) const Divider(height: 28),
+        if (!modern) const Divider(height: 24),
         ModernPanel(
           child: SettingsRows(
             children: [
-              ListTile(
-                leading: Icon(
-                  Icons.auto_awesome_outlined,
-                  color: modern ? context.colorScheme.primary : null,
-                ),
-                title: Text('AI services'.tl),
-                subtitle: Text(
-                  _profiles.isEmpty
-                      ? 'You can preview local rules or configure an AI service.'
-                            .tl
-                      : 'Manage services and the default selection.'.tl,
-                ),
-                trailing: const Icon(Icons.arrow_right),
-                onTap: _loadingProfile ? null : _settings,
-              ),
               if (_loadingProfile)
                 const LinearProgressIndicator()
-              else if (_profiles.isNotEmpty)
-                Padding(
-                  padding: modern
-                      ? EdgeInsets.zero
-                      : const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _option(
-                        'Use for this scan'.tl,
-                        profile?.id ?? '',
-                        {
-                          '': 'Local rules'.tl,
-                          for (final item in _profiles) item.id: item.name,
-                        },
-                        (id) => setState(() {
-                          _profile = _profiles
-                              .where((p) => p.id == id)
-                              .firstOrNull;
-                        }),
-                        key: ValueKey(profile?.id),
-                      ),
-                      if (profile != null) ...[
-                        Padding(
-                          padding: modern
-                              ? const EdgeInsets.symmetric(horizontal: 16)
-                              : const EdgeInsets.only(top: 8),
-                          child: Text(
-                            '${profile.baseUrl.host} · ${profile.model}',
-                            style: modern ? hintStyle : null,
-                          ),
-                        ),
-                        if (!modern) const SizedBox(height: 12),
-                        _option(
-                          'Titles to analyze'.tl,
-                          _aiScope,
-                          {
-                            OrganizationAiScope.uncertain:
-                                'Uncertain titles only'.tl,
-                            OrganizationAiScope.all: 'All eligible titles'.tl,
-                          },
-                          (value) => setState(() => _aiScope = value),
-                        ),
-                        hint(
-                          'Review and select the names to send after scanning. AI requests may incur charges.'
+              else ...[
+                SwitchListTile(
+                  value: profile != null,
+                  title: Text('AI identification'.tl),
+                  subtitle: Text(
+                    _profiles.isEmpty
+                        ? 'Use local rules or turn this on to add an AI service.'
+                              .tl
+                        : profile == null
+                        ? 'Local rules · No AI requests'.tl
+                        : 'Review and select the names to send after scanning. AI requests may incur charges.'
                               .tl,
-                        ),
-                      ],
-                    ],
                   ),
+                  onChanged: _toggleAi,
                 ),
+                if (profile != null) ...[
+                  Padding(
+                    padding: optionPadding,
+                    child: _option(
+                      'Use for this scan'.tl,
+                      profile.id,
+                      {for (final item in _profiles) item.id: item.name},
+                      (id) => setState(() {
+                        _temporaryProfile = _profiles.firstWhere(
+                          (p) => p.id == id,
+                        );
+                      }),
+                      key: ValueKey(profile.id),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 6,
+                    ),
+                    child: Text(
+                      '${profile.baseUrl.host} · ${profile.model}',
+                      style: text.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: optionPadding,
+                    child: _option(
+                      'Titles to analyze'.tl,
+                      _aiScope,
+                      {
+                        OrganizationAiScope.uncertain:
+                            'Uncertain titles only'.tl,
+                        OrganizationAiScope.all: 'All eligible titles'.tl,
+                      },
+                      (value) => setState(() => _aiScope = value),
+                    ),
+                  ),
+                ],
+                ListTile(
+                  leading: Icon(Icons.dns_outlined, color: colors.primary),
+                  title: Text('AI services'.tl),
+                  subtitle: Text(
+                    'Manage services and the default selection.'.tl,
+                  ),
+                  trailing: const Icon(Icons.arrow_right),
+                  onTap: _settings,
+                ),
+              ],
             ],
           ),
         ),
@@ -766,18 +875,21 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
     List<RemoteEntry> files, [
     OrganizationProposal? plan,
   ]) async {
-    final work = plan?.work;
     final selected =
         await showDialog<({OrganizationVolume volume, bool serial})>(
           context: context,
-          builder: (context) =>
-              _OrganizationFilesDialog(files: files, mode: _mode, plan: plan),
+          builder: (context) => _OrganizationFilesDialog(
+            files: files,
+            groupByTitle: _groupByTitle,
+            renameFiles: _renameFiles,
+            plan: plan,
+          ),
         );
-    if (!mounted || selected == null || work == null) return;
+    if (!mounted || selected == null || plan == null) return;
     if (selected.serial) {
-      await _serial(work, selected.volume);
+      await _serial(plan.work, selected.volume);
     } else {
-      await _edit(work, selected.volume);
+      await _edit(plan, selected.volume);
     }
   }
 
@@ -791,8 +903,18 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
     final metadata = plan.selectedMetadata;
     final selected = work.move || work.create;
     final canSelect = _allowMove(plan) || _allowCreate(plan);
+    final partial =
+        selected &&
+        work.move != work.create &&
+        _allowMove(plan) &&
+        _allowCreate(plan);
     final conflicts = {...plan.conflicts, ...plan.moveConflicts};
+    final ai = work.analyzedByAi;
+    final target = _allowMove(plan) && (work.move || !work.create)
+        ? plan.moves.first.destination
+        : metadata?.destination;
     final warnings = [
+      if (ai) 'AI identification'.tl,
       if (work.volumes.length > 1)
         '@count volumes'.tlParams({'count': work.volumes.length}),
       ...editions,
@@ -800,7 +922,7 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
       if (plan.duplicate) 'Possible duplicate'.tl,
       if (plan.missingNumbers.isNotEmpty) 'Missing volumes'.tl,
       if (work.review) 'Needs review'.tl,
-      if (work.suggested) 'AI suggestion'.tl,
+      if (partial) work.create ? 'Create metadata'.tl : 'Move or rename'.tl,
       if (work.author.isNotEmpty) work.author,
       if (_matches(plan, _Filter.unchanged)) 'No changes'.tl,
     ];
@@ -809,8 +931,9 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
       shape: context.modernTheme == null ? null : const Border(),
       leading: canSelect
           ? Checkbox(
-              value: selected,
-              onChanged: (value) => setState(() => _select(plan, value!)),
+              tristate: partial,
+              value: partial ? null : selected,
+              onChanged: (_) => setState(() => _select(plan, !selected)),
             )
           : Icon(
               conflicts.isNotEmpty
@@ -821,19 +944,35 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
               color: conflicts.isNotEmpty ? context.colorScheme.error : null,
             ),
       title: Text(work.title),
-      subtitle: Text(
-        [
-          if (warnings.isNotEmpty) warnings.join(' · '),
-          work.directory,
-        ].join('\n'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (warnings.isNotEmpty)
+            Text(
+              warnings.join(' · '),
+              style: TextStyle(
+                color: conflicts.isNotEmpty
+                    ? context.colorScheme.error
+                    : ai || work.review
+                    ? context.colorScheme.primary
+                    : null,
+              ),
+            ),
+          Text(
+            target == null ? work.directory : '→ $target',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
       ),
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (ai) _RecognitionDetails(work: work),
         Wrap(
           children: [
             TextButton.icon(
-              onPressed: () => _edit(work),
+              onPressed: () => _edit(plan),
               icon: const Icon(Icons.edit_outlined),
               label: Text('Edit comic details'.tl),
             ),
@@ -841,7 +980,8 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
               onPressed: () => _showFiles(work.files.toList(), plan),
               icon: const Icon(Icons.folder_open),
               label: Text(
-                _mode != OrganizationMode.metadata && work.volumes.isNotEmpty
+                work.volumes.isNotEmpty &&
+                        (_renameFiles || _groupByTitle && work.canRegroup)
                     ? 'View files and edit volumes'.tl
                     : 'View all files'.tl,
               ),
@@ -853,12 +993,14 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
             'Duplicate volumes: @numbers'.tlParams({
               'numbers': plan.duplicateNumbers.join(', '),
             }),
+            key: const PageStorageKey('duplicate-volumes'),
           ),
         if (plan.missingNumbers.isNotEmpty)
           SelectableText(
             'Missing volumes: @numbers'.tlParams({
               'numbers': plan.missingNumbers.join(', '),
             }),
+            key: const PageStorageKey('missing-volumes'),
           ),
         if (conflicts.isNotEmpty) ...[
           Text(
@@ -868,7 +1010,15 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
                       .tl,
             style: TextStyle(color: context.colorScheme.error),
           ),
-          SelectableText(conflicts.join('\n')),
+          SelectableText(
+            conflicts.join('\n'),
+            key: const PageStorageKey('path-conflicts'),
+          ),
+          if (!_renameFiles && _groupByTitle && plan.moveConflicts.isNotEmpty)
+            Text(
+              'If the original names prevent grouping, try standardizing file names.'
+                  .tl,
+            ),
         ],
         if (plan.moves.isNotEmpty) ...[
           CheckboxListTile(
@@ -898,6 +1048,7 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: SelectableText(
                 '${change.source!.path}\n→ ${change.destination}',
+                key: PageStorageKey(change.source!.path),
               ),
             ),
           if (plan.moves.length > 3)
@@ -930,6 +1081,7 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
   bool _matches(OrganizationProposal item, _Filter filter) => switch (filter) {
     _Filter.all => true,
     _Filter.selected => item.work.move || item.work.create,
+    _Filter.ai => item.work.analyzedByAi,
     _Filter.review => item.work.review,
     _Filter.duplicate => item.duplicate,
     _Filter.missing => item.missingNumbers.isNotEmpty,
@@ -945,11 +1097,13 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
   Widget _summary(
     List<OrganizationProposal> matches,
     List<OrganizationProposal> visible,
+    int aiCount,
   ) {
     final retained = _analyzer!.retained;
     final labels = {
       _Filter.all: 'All'.tl,
       _Filter.selected: 'Selected'.tl,
+      _Filter.ai: 'AI identification'.tl,
       _Filter.review: 'Needs review'.tl,
       _Filter.duplicate: 'Possible duplicate'.tl,
       _Filter.missing: 'Missing volumes'.tl,
@@ -971,19 +1125,43 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            '@count works'.tlParams({'count': matches.length}),
-            style: Theme.of(context).textTheme.titleLarge,
+          Wrap(
+            spacing: 12,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '@count works'.tlParams({'count': _proposals.length}),
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              Text('@count files'.tlParams({'count': _fileCount})),
+            ],
           ),
           const SizedBox(height: 4),
+          if (aiCount > 0)
+            Text(
+              'Local only @local · AI-assisted @ai'.tlParams({
+                'local': _proposals.length - aiCount,
+                'ai': aiCount,
+              }),
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                color: context.colorScheme.primary,
+              ),
+            ),
           Text(
             [
-              widget.library.name,
-              _directory ?? widget.library.directories.join(', '),
-              _modeName,
+              '${widget.library.name} · ${_directory ?? widget.library.directories.join(', ')}',
+              _actionNames,
               _analysis!,
-            ].join(' · '),
+            ].join('\n'),
+            style: Theme.of(context).textTheme.bodySmall,
           ),
+          if (aiCount > 0)
+            Text(
+              'Expand a work to compare the local result with AI suggestions.'
+                  .tl,
+            ),
+          if (_proposals.any((p) => p.work.review))
+            Text('Review flagged works and check the ones to include.'.tl),
           Wrap(
             children: [
               TextButton.icon(
@@ -1075,13 +1253,14 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
             Wrap(
               children: [
                 TextButton(
-                  onPressed: visible.isEmpty
+                  onPressed: !visible.any(_canSelectSafely)
                       ? null
                       : () => setState(() => _selectSafe(visible)),
                   child: Text('Select safe matches'.tl),
                 ),
                 TextButton(
-                  onPressed: visible.isEmpty
+                  onPressed:
+                      !visible.any((plan) => plan.work.move || plan.work.create)
                       ? null
                       : () => setState(() {
                           for (final item in visible) {
@@ -1107,6 +1286,21 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
         ],
       ),
     );
+  }
+
+  String? _scanHint(bool reviewing, int count) {
+    if (_error != null || _loadingProfile) return null;
+    if (!reviewing) {
+      if (!_hasActions) return 'Choose at least one action to scan.'.tl;
+      return _profile == null
+          ? 'Local rules · Scanning does not change files.'.tl
+          : 'AI enabled · Review names before sending.'.tl;
+    }
+    if (_proposals.isEmpty || count != 0) return null;
+    if (_proposals.any((plan) => _allowMove(plan) || _allowCreate(plan))) {
+      return 'Check a work to preview its changes.'.tl;
+    }
+    return 'No available changes. Check conflicts or change your settings.'.tl;
   }
 
   @override
@@ -1139,7 +1333,9 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
         : matches.where((plan) => _matches(plan, _filter)).toList();
     var count = 0;
     var selected = 0;
+    var aiCount = 0;
     for (final plan in _proposals) {
+      if (plan.work.analyzedByAi) aiCount++;
       if (_matches(plan, _Filter.selected)) selected++;
       if (plan.work.move) count += plan.moves.length;
       if (plan.work.create && plan.selectedMetadata != null) count++;
@@ -1147,6 +1343,7 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
     final hidden = visible.length == _proposals.length
         ? 0
         : selected - visible.where((p) => _matches(p, _Filter.selected)).length;
+    final hint = _scanHint(reviewing, count);
     return PopScope(
       canPop: !_executing && !reviewing && _token == null,
       onPopInvokedWithResult: (didPop, result) async {
@@ -1156,12 +1353,12 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
           return;
         }
         if (reviewing && progress == null && await _discard() && mounted) {
-          context.pop();
+          setState(_clearPlan);
         }
       },
       child: Scaffold(
         appBar: Appbar(
-          title: Text('AI organization'.tl),
+          title: Text('Cloud file organization'.tl),
           actions: selectionBarActions(context, [
             IconButton(
               tooltip: 'Organization history'.tl,
@@ -1207,9 +1404,18 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
                                   : null,
                               slivers: [
                                 SliverToBoxAdapter(
+                                  child: _OrganizationSteps(
+                                    step: reviewing ? 2 : 1,
+                                  ),
+                                ),
+                                SliverToBoxAdapter(
                                   child: reviewing
                                       ? ModernPanel(
-                                          child: _summary(matches, visible),
+                                          child: _summary(
+                                            matches,
+                                            visible,
+                                            aiCount,
+                                          ),
                                         )
                                       : _settingsPanel(),
                                 ),
@@ -1263,6 +1469,19 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
                                         ).textTheme.bodySmall,
                                       ),
                                     ),
+                                  if (hint != null)
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                      ),
+                                      child: Text(
+                                        hint,
+                                        textAlign: TextAlign.center,
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall,
+                                      ),
+                                    ),
                                   if (!reviewing || _proposals.isNotEmpty)
                                     Padding(
                                       padding: const EdgeInsets.all(12),
@@ -1274,7 +1493,7 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
                                             ? count == 0
                                                   ? null
                                                   : _preview
-                                            : _loadingProfile
+                                            : _loadingProfile || !_hasActions
                                             ? null
                                             : _scan,
                                         icon: Icon(
@@ -1287,7 +1506,7 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
                                               ? 'Preview @count changes'
                                                     .tlParams({'count': count})
                                               : _result == null
-                                              ? 'Scan folders'.tl
+                                              ? 'Scan and prepare a plan'.tl
                                               : 'Rescan'.tl,
                                         ),
                                       ),

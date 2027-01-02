@@ -100,15 +100,23 @@ class _AnalysisPageState extends State<_AnalysisPage> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
                                   Text(
-                                    '${profile.name} · ${profile.baseUrl.host} · ${profile.model}',
+                                    '${profile.name} · ${profile.model} · ${profile.baseUrl.host}',
                                     style: Theme.of(
                                       context,
-                                    ).textTheme.titleMedium,
+                                    ).textTheme.titleSmall,
                                   ),
                                   const SizedBox(height: 8),
                                   Text(
-                                    'Only the checked names, temporary IDs and comic types will be sent. No images, account details or download links are shared. Requests may incur charges.'
+                                    'Choose names for AI here. Select file changes in the next step.'
                                         .tl,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Only checked names, temporary IDs and comic types are sent. Full paths, images, account details and download links stay private.'
+                                        .tl,
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
                                   ),
                                   if (widget.noUncertain) ...[
                                     const SizedBox(height: 8),
@@ -215,16 +223,26 @@ class _AnalysisPageState extends State<_AnalysisPage> {
                                     'count': _selected.length,
                                     'batches': batches,
                                   }),
+                              style: Theme.of(context).textTheme.titleSmall,
+                              textAlign: TextAlign.center,
                             ),
+                            if (_selected.isNotEmpty)
+                              Text(
+                                'AI requests may incur charges.'.tl,
+                                style: Theme.of(context).textTheme.bodySmall,
+                                textAlign: TextAlign.center,
+                              ),
                             if (hidden > 0)
                               Text(
                                 '@count selected works are hidden and will also be sent.'
                                     .tlParams({'count': hidden}),
+                                textAlign: TextAlign.center,
                                 style: Theme.of(context).textTheme.bodySmall
                                     ?.copyWith(
-                                      color: context.colorScheme.primary,
+                                      color: context.colorScheme.error,
                                     ),
                               ),
+                            const SizedBox(height: 4),
                             Wrap(
                               spacing: 8,
                               alignment: WrapAlignment.center,
@@ -406,20 +424,113 @@ class _PreviewPage extends StatelessWidget {
     }
     final account = RemoteStorageAccounts.instance.account(library.accountId);
     final scope = directory ?? library.directories.join('\n');
+    final counts =
+        'Move @move files between folders · Rename @rename in place · Create @create metadata files'
+            .tlParams({'move': moves, 'rename': renames, 'create': metadata});
     final details = [
       if (account != null && account.name != library.name) account.name,
       library.name,
       scope,
       summary,
-      'Move @move files between folders · Rename @rename in place · Create @create metadata files'
-          .tlParams({'move': moves, 'rename': renames, 'create': metadata}),
       'Existing files will not be overwritten.'.tl,
     ].join('\n');
+    final irreversible = writable && metadata > 0;
+    final notice = !writable
+        ? 'Preview only. No changes will be written to cloud storage.'.tl
+        : irreversible
+        ? 'Creating metadata prevents undo for this entire batch, including moves and renames.'
+              .tl
+        : 'You can try to undo moves and renames from history if file versions still match and checks pass.'
+              .tl;
+    final noticeColor = irreversible
+        ? context.colorScheme.error
+        : context.colorScheme.primary;
     final tabs = [
       Tab(text: 'Changes'.tl),
       Tab(text: 'Before'.tl),
       Tab(text: 'After'.tl),
     ];
+    final overview = SingleChildScrollView(
+      primary: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _OrganizationSteps(step: 3),
+          ModernPanel(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(counts, style: Theme.of(context).textTheme.titleSmall),
+                  const SizedBox(height: 4),
+                  SelectableText(details),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    final actions = SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+      child: Column(
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                irreversible ? Icons.warning_amber_rounded : Icons.info_outline,
+                color: noticeColor,
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  notice,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(color: noticeColor),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 8,
+            alignment: WrapAlignment.center,
+            children: [
+              TextButton(
+                onPressed: () => context.pop(false),
+                child: Text('Back to plan'.tl),
+              ),
+              if (writable)
+                FilledButton(
+                  onPressed: () => showConfirmDialog(
+                    context: context,
+                    title: 'Apply selected changes?'.tl,
+                    content: [
+                      notice,
+                      'This writes to your cloud storage. Avoid editing these files elsewhere until verification finishes.'
+                          .tl,
+                      counts,
+                      details,
+                    ].join('\n\n'),
+                    btnColor: irreversible ? noticeColor : null,
+                    confirmText: 'Apply changes',
+                    onConfirm: () => context.pop(true),
+                  ),
+                  child: Text('Apply changes'.tl),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+    final modern = context.modernTheme != null;
+    const tabPadding = EdgeInsets.fromLTRB(16, 6, 16, 12);
     return DefaultTabController(
       length: 3,
       child: Scaffold(
@@ -430,63 +541,43 @@ class _PreviewPage extends StatelessWidget {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 900),
-              child: Column(
-                children: [
-                  ModernPanel(
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: context.height * .25,
-                        ),
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                          child: SelectableText(details),
+              child: LayoutBuilder(
+                builder: (context, size) {
+                  // 为标签和清单留出空间，短屏下摘要和操作区分别滚动。
+                  final tabHeight =
+                      kTextTabBarHeight + (modern ? tabPadding.vertical : 0);
+                  final available = (size.maxHeight - tabHeight)
+                      .clamp(0.0, size.maxHeight)
+                      .toDouble();
+                  return Column(
+                    children: [
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: available * .36),
+                        child: overview,
+                      ),
+                      if (modern)
+                        Padding(
+                          padding: tabPadding,
+                          child: AppTabBar(tabs: tabs),
+                        )
+                      else
+                        TabBar(tabs: tabs),
+                      Expanded(
+                        child: TabBarView(
+                          children: [
+                            _operations(),
+                            _books(before),
+                            _books(after),
+                          ],
                         ),
                       ),
-                    ),
-                  ),
-                  if (context.modernTheme == null)
-                    TabBar(tabs: tabs)
-                  else
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-                      child: AppTabBar(tabs: tabs),
-                    ),
-                  Expanded(
-                    child: TabBarView(
-                      children: [_operations(), _books(before), _books(after)],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Wrap(
-                      spacing: 8,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        TextButton(
-                          onPressed: () => context.pop(false),
-                          child: Text('Back to plan'.tl),
-                        ),
-                        if (writable)
-                          FilledButton(
-                            onPressed: () => showConfirmDialog(
-                              context: context,
-                              title: 'Apply selected changes?'.tl,
-                              content: [
-                                details,
-                                'This writes to your cloud storage. Avoid editing these files elsewhere until verification finishes. Only batches with file moves alone can be undone.'
-                                    .tl,
-                              ].join('\n\n'),
-                              confirmText: 'Apply changes',
-                              onConfirm: () => context.pop(true),
-                            ),
-                            child: Text('Apply changes'.tl),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: available * .4),
+                        child: actions,
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),

@@ -337,9 +337,20 @@ class OrganizationAnalyzer {
       final first = volumes.first;
       final number = first.number;
       final inferred = entry.key.startsWith('suggestion:');
-      final family = volumes.length > 1 && !inferred
-          ? (number.series.isEmpty ? folder.name : number.series)
-          : null;
+      String? family;
+      if (volumes.length > 1 && !inferred) {
+        // 同系列可能有不同空格、大小写或分隔符。书库以自然排序首卷的
+        // 系列名匹配共享资料，这里只选取前缀，不改变清单及分卷顺序。
+        var series = number.series;
+        if (volumes.any((volume) => volume.number.series != series)) {
+          final earliest = volumes.reduce(
+            (a, b) =>
+                compareComicFileNames(a.file.name, b.file.name) <= 0 ? a : b,
+          );
+          series = earliest.number.series;
+        }
+        family = series.isEmpty ? folder.name : series;
+      }
       final useDirectory =
           files.length == 1 &&
           leaf &&
@@ -463,15 +474,10 @@ class OrganizationAnalyzer {
       if (ambiguous || editions.length < 2) continue;
 
       final first = originals.first;
-      final grouped = [
-        for (final volume in volumes)
-          OrganizationVolume(
-            volume.file,
-            labels[volume]!,
-            volume.companions,
-            volume.number,
-          )..correctedSerial = volume.correctedSerial,
-      ];
+      final grouped = volumes.toList();
+      for (final volume in grouped) {
+        volume.edition = labels[volume]!;
+      }
       first.volumes
         ..clear()
         ..addAll(grouped);
@@ -580,6 +586,8 @@ class OrganizationAnalyzer {
   List<OrganizationProposal> compile(
     OrganizationMode mode, {
     OrganizationNaming naming = OrganizationNaming.original,
+    bool renameFiles = true,
+    bool createMetadata = true,
   }) {
     final result = <OrganizationProposal>[];
     final targets = <String, Set<String>>{};
@@ -603,7 +611,13 @@ class OrganizationAnalyzer {
     }
 
     for (final work in works) {
-      final plan = _compileWork(work, mode, naming);
+      final plan = _compileWork(
+        work,
+        mode,
+        naming,
+        keepNames: mode == OrganizationMode.full && !renameFiles,
+        createMetadata: createMetadata,
+      );
       result.add(plan);
       final titleKey = '${work.directory}${comicSeriesKey(work.title)}'
           .toLowerCase();
@@ -669,8 +683,10 @@ class OrganizationAnalyzer {
   OrganizationProposal _compileWork(
     OrganizationWork work,
     OrganizationMode mode,
-    OrganizationNaming naming,
-  ) {
+    OrganizationNaming naming, {
+    required bool keepNames,
+    required bool createMetadata,
+  }) {
     final proposal = OrganizationProposal(work);
     if (!validOrganizationTitle(work.title)) {
       proposal.conflicts.add(work.title);
@@ -696,7 +712,7 @@ class OrganizationAnalyzer {
     proposal.duplicateNumbers.addAll(issues.duplicates);
     proposal.duplicate = issues.duplicates.isNotEmpty;
     if (issues.missing.isNotEmpty || proposal.duplicate) work.review = true;
-    final content = jsonEncode(
+    late final content = jsonEncode(
       ComicMetaData(
         title: work.title,
         author: work.author,
@@ -713,7 +729,7 @@ class OrganizationAnalyzer {
     }
 
     void move(RemoteEntry entry, String path) {
-      if (entry.path == path || mode == OrganizationMode.metadata) return;
+      if (entry.path == path) return;
       proposal.moves.add(
         OrganizationChange(groupId: work.id, source: entry, destination: path),
       );
@@ -728,36 +744,49 @@ class OrganizationAnalyzer {
         : work.family == null
         ? null
         : '$folder${work.family}.metadata.json';
-    if (!work.regrouped && !work.uncertainDirectory) {
+    if (createMetadata && !work.regrouped && !work.uncertainDirectory) {
       proposal.originalMetadata = create(sourceMeta);
     }
     if (mode == OrganizationMode.metadata) {
       proposal.metadata = proposal.originalMetadata;
+      return proposal;
+    }
+    if (keepNames && !single && !work.directoryWork) {
+      // 新建元数据可单独取消。原名必须能让书库独立识别每个版本的分卷。
+      final editions = <String, List<RemoteEntry>>{};
+      for (final volume in work.volumes) {
+        (editions[volume.edition] ??= []).add(volume.file);
+      }
+      if (editions.values.any((files) => !_sameSeries(files, work.title))) {
+        proposal.moveConflicts.add(destination);
+      }
     }
     String? targetMeta;
     String? renamedFamily;
     var commonFamily = true;
     for (final volume in work.volumes) {
       final file = volume.file;
-      if (mode == OrganizationMode.metadata) continue;
-      final extension = file.name.substring(_stem(file.name).length);
       final prefix = volume.edition.isEmpty
           ? destination
           : '$destination${volume.edition}/';
-      final stem = _targetStem(work, volume, naming);
-      final path = '$prefix$stem$extension';
+      final name = keepNames
+          ? file.name
+          : '${_targetStem(work, volume, naming)}'
+                '${file.name.substring(_stem(file.name).length)}';
+      final path = '$prefix$name';
       final number = volume.number;
-      late final parsed = ComicVolumeName.parse(
-        '$stem$extension',
-        inferSerial: true,
-      );
-      // 纯“第01卷”没有可提取的系列名。若作为归组目标会让首卷号遮蔽后续
-      // 卷号，要求先更正书名；手改卷号也必须能被书库从新文件名读回。
-      if ((work.regrouped || volume.correctedSerial != null) &&
+      late final parsed = ComicVolumeName.parse(name, inferSerial: true);
+      // “第1卷 第02话”会被书库读作第 1 卷。改名、归组和改号后都要核对
+      // 实际读回的编号和单位，裸数字只允许与卷互换。
+      if ((name != file.name ||
+              work.regrouped ||
+              volume.correctedSerial != null) &&
           number.numbered &&
           (parsed.first != number.first ||
               parsed.last != number.last ||
-              parsed.fraction != number.fraction)) {
+              parsed.fraction != number.fraction ||
+              (parsed.unit.isEmpty ? '卷' : parsed.unit) !=
+                  (number.unit.isEmpty ? '卷' : number.unit))) {
         proposal.moveConflicts.add(path);
       }
       if (mode == OrganizationMode.rename && !single && !work.directoryWork) {
@@ -770,12 +799,16 @@ class OrganizationAnalyzer {
       }
       move(file, path);
       for (final sidecar in volume.companions) {
-        move(sidecar, '$path${sidecar.name.substring(file.name.length)}');
+        move(
+          sidecar,
+          keepNames
+              ? '$prefix${sidecar.name}'
+              : '$path${sidecar.name.substring(file.name.length)}',
+        );
       }
       if (single) targetMeta = '$path.metadata.json';
     }
 
-    if (mode == OrganizationMode.metadata) return proposal;
     if (work.directoryWork) {
       if (!rootWork) targetMeta = '${destination}metadata.json';
       for (final file in work.images.followedBy(work.shared)) {
@@ -800,10 +833,10 @@ class OrganizationAnalyzer {
     // 原有资料随文件移动，永不重建或覆盖。路径差异和附属资料均展示于预览。
     if (work.uncertainDirectory && destination == folder) return proposal;
     if (sourceMeta == null || !_existing.contains(sourceMeta.toLowerCase())) {
-      proposal.metadata = create(targetMeta);
+      if (createMetadata) proposal.metadata = create(targetMeta);
       if (targetMeta != null &&
-          proposal.metadata == null &&
-          targetMeta != sourceMeta) {
+          targetMeta != sourceMeta &&
+          _existing.contains(targetMeta.toLowerCase())) {
         proposal.moveConflicts.add(targetMeta);
       }
     }
