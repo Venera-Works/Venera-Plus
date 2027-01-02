@@ -1,6 +1,13 @@
 name: "代码分析"
 on:
   workflow_call:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: 完整测试的并行分片数
+        type: choice
+        options: ['2', '3']
+        default: '2'
   pull_request:
   push:
     branches:
@@ -11,29 +18,53 @@ on:
       - 'integration/**'
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: quality-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
 
 permissions:
   contents: read
 
+env:
+  SHARD_COUNT: ${{ inputs.shards || '2' }}
+
 jobs:
-  checks:
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
+    outputs:
+      flutter: ${{ steps.plan.outputs.flutter }}
+      coverage: ${{ steps.plan.outputs.coverage }}
+      shards: ${{ steps.plan.outputs.shards }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: 确定检查范围和测试分片
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 .github/scripts/plan_quality.py >> "$GITHUB_OUTPUT"
+      - run: python3 .github/scripts/release_version.py --check
+      - run: python3 .github/scripts/check_structure_imports.py
+      - run: python3 -m unittest discover -s .github/scripts/tests -p "test_*.py"
+      - name: 检查 Dependabot 配置
+        if: hashFiles('.github/dependabot.yml') != ''
+        run: yq -e '.version == 2 and (.updates | length > 0)' .github/dependabot.yml
+
+  checks:
+    needs: plan
+    if: needs.plan.outputs.flutter == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with:
           channel: "stable"
           flutter-version-file: pubspec.yaml
           architecture: x64
           cache: true
-      - run: python3 .github/scripts/release_version.py --check
-      - run: python3 .github/scripts/check_structure_imports.py
-      - run: python3 -m unittest discover -s .github/scripts/tests -p "test_*.py"
       - run: flutter pub get --enforce-lockfile
       - run: dart tool/check_git_dependencies.dart
       - name: 检查 Dart 格式
@@ -42,12 +73,14 @@ jobs:
 
   tests:
     name: test shard ${{ matrix.shard }}
+    needs: plan
+    if: needs.plan.outputs.flutter == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        include: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
@@ -58,23 +91,23 @@ jobs:
           cache: true
       - run: flutter pub get --enforce-lockfile
       - name: 运行测试文件分片
+        shell: python3 {0}
         env:
           SHARD_INDEX: ${{ matrix.shard }}
+          TEST_FILES: ${{ toJSON(matrix.files) }}
+          COVERAGE: ${{ needs.plan.outputs.coverage }}
         run: |
-          mapfile -d '' -t test_files < <(find test -type f -name '*_test.dart' -print0 | LC_ALL=C sort -z)
-          shard_files=()
-          for index in "${!test_files[@]}"; do
-            if (( index % 2 == SHARD_INDEX )); then
-              shard_files+=("${test_files[$index]}")
-            fi
-          done
-          if (( ${#shard_files[@]} == 0 )); then
-            echo "测试分片 $SHARD_INDEX 没有匹配的测试文件"
-            exit 1
-          fi
-          echo "测试分片 $SHARD_INDEX：${#shard_files[@]} 个文件"
-          flutter test --no-pub --coverage "${shard_files[@]}"
+          import json
+          import os
+
+          files = json.loads(os.environ["TEST_FILES"])
+          print(f"测试分片 {os.environ['SHARD_INDEX']}：{len(files)} 个文件", flush=True)
+          args = ["flutter", "test", "--no-pub"]
+          if os.environ["COVERAGE"] == "true":
+              args.append("--coverage")
+          os.execvp("flutter", args + files)
       - name: 上传分片覆盖率报告
+        if: needs.plan.outputs.coverage == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: dart-coverage-${{ matrix.shard }}
@@ -83,33 +116,45 @@ jobs:
           retention-days: 14
 
   analyze:
-    needs: [checks, tests]
+    needs: [plan, checks, tests]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: 校验质量检查结果
         env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          RUN_FLUTTER: ${{ needs.plan.outputs.flutter }}
           CHECKS_RESULT: ${{ needs.checks.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
         run: |
-          if [[ "$CHECKS_RESULT" != "success" || "$TESTS_RESULT" != "success" ]]; then
-            echo "质量检查未通过：checks=$CHECKS_RESULT tests=$TESTS_RESULT"
+          case "$RUN_FLUTTER" in
+            true) expected=success ;;
+            false) expected=skipped ;;
+            *) echo "未取得检查范围"; exit 1 ;;
+          esac
+          if [[ "$PLAN_RESULT" != "success" || "$CHECKS_RESULT" != "$expected" || "$TESTS_RESULT" != "$expected" ]]; then
+            echo "质量检查未通过：plan=$PLAN_RESULT checks=$CHECKS_RESULT tests=$TESTS_RESULT"
             exit 1
           fi
       - uses: actions/checkout@v7
+        if: needs.plan.outputs.coverage == 'true'
       - name: 下载分片覆盖率报告
+        if: needs.plan.outputs.coverage == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: dart-coverage-*
           path: coverage/shards
       - name: 汇总 Dart 覆盖率
-        run: >-
-          python3 .github/scripts/report_dart_coverage.py
-          coverage/shards/dart-coverage-0/lcov.info
-          coverage/shards/dart-coverage-1/lcov.info
-          --output coverage/lcov.info --github-summary
+        if: needs.plan.outputs.coverage == 'true'
+        run: |
+          reports=()
+          for ((index = 0; index < SHARD_COUNT; index++)); do
+            reports+=("coverage/shards/dart-coverage-$index/lcov.info")
+          done
+          python3 .github/scripts/report_dart_coverage.py "${reports[@]}" --output coverage/lcov.info --github-summary
       - name: 上传 Dart 覆盖率报告
+        if: needs.plan.outputs.coverage == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: dart-coverage
