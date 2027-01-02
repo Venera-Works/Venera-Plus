@@ -15,7 +15,6 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:venera_plus/foundation/widget_utils.dart';
 
 enum _TapMode {
   off('Off'),
@@ -95,16 +94,10 @@ class _ReaderSettingsState extends State<ReaderSettings> {
     bool visible(SettingEntry entry) =>
         entry.readerVisible(mode: effectiveReaderMode, value: settingValue);
 
-    // 现代风格将作用域标题与其他分组放在同一层。
-    List<Widget> scope({required List<Widget> slivers}) =>
-        context.modernTheme == null
-        ? [SliverMainAxisGroup(slivers: slivers)]
-        : slivers;
-
     List<Widget> conditionalRow(bool visible, Widget child) =>
         context.modernTheme == null
-        ? [if (visible) child.toSliver()]
-        : [SliverAnimatedVisibility(visible: visible, child: child)];
+        ? [if (visible) child]
+        : [AnimatedVisibility(visible: visible, child: child)];
 
     return SmoothCustomScrollView(
       controller: widget.controller,
@@ -113,104 +106,95 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           title: Text('Reader'.tl),
           style: App.isAndroid ? AppbarStyle.shadow : AppbarStyle.blur,
         ),
-        if (comicId != null && sourceKey != null)
-          ...scope(
-            slivers: [
-              SettingPartTitle(
-                title: 'Settings scope'.tl,
-                icon: Icons.devices_outlined,
-              ),
-              SwitchListTile(
-                title: Text("Enable comic specific settings".tl),
-                subtitle: Text(editingScope),
-                value: isEnabledSpecificSettings,
-                onChanged: (b) async {
-                  setState(() {
-                    appdata.settings.setEnabledComicSpecificSettings(
-                      comicId,
-                      sourceKey,
-                      b,
-                    );
-                  });
-                  final saved = appdata.saveData();
-                  widget.onChanged?.call('comicSpecificSettings');
-                  await saved;
-                },
-              ).toSliver(),
-              if (!isEnabledSpecificSettings && comicModeOverride != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: Text(
-                    'This comic still has its own reading mode. Choose Follow default to clear it.'
-                        .tl,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ).toSliver(),
-              ...conditionalRow(
-                isEnabledSpecificSettings,
-                Center(
-                  child: TextButton(
-                    style: actionButtonStyle,
-                    onPressed: () => showConfirmDialog(
-                      context: context,
-                      title: 'Reset'.tl,
-                      content:
-                          'Clear specific reader settings for this comic'.tl,
-                      confirmText: 'Reset',
-                      onConfirm: () async {
-                        setState(() {
-                          appdata.settings.resetComicReaderSettings(key);
-                        });
-                        final saved = appdata.saveData();
-                        widget.onChanged?.call('comicSpecificSettings');
-                        await saved;
-                      },
-                    ),
-                    child: Text(
-                      "Clear specific reader settings for this comic".tl,
-                    ),
-                  ),
-                ),
-              ),
-            ],
+        if (comicId != null && sourceKey != null) ...[
+          SettingPartTitle(
+            title: 'Settings scope'.tl,
+            icon: Icons.devices_outlined,
           ),
-        if (comicId == null)
-          ...scope(
-            slivers: [
-              SettingPartTitle(
-                title: 'Settings scope'.tl,
-                icon: Icons.devices_outlined,
+          SwitchListTile(
+            title: Text("Enable comic specific settings".tl),
+            subtitle: Text(editingScope),
+            value: isEnabledSpecificSettings,
+            onChanged: (b) async {
+              setState(() {
+                appdata.settings.setEnabledComicSpecificSettings(
+                  comicId,
+                  sourceKey,
+                  b,
+                );
+              });
+              final saved = appdata.saveData();
+              widget.onChanged?.call('comicSpecificSettings');
+              await saved;
+            },
+          ),
+          if (!isEnabledSpecificSettings && comicModeOverride != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Text(
+                'This comic still has its own reading mode. Choose Follow default to clear it.'
+                    .tl,
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-              SwitchListTile(
-                title: Text(SettingEntry.deviceSettings.title),
-                subtitle: Text(editingScope),
-                value: useDeviceSpecificSettings,
-                onChanged: (b) {
+            ),
+          ...conditionalRow(
+            isEnabledSpecificSettings,
+            Center(
+              child: TextButton(
+                style: actionButtonStyle,
+                onPressed: () => showConfirmDialog(
+                  context: context,
+                  title: 'Reset'.tl,
+                  content: 'Clear specific reader settings for this comic'.tl,
+                  confirmText: 'Reset',
+                  onConfirm: () async {
+                    setState(() {
+                      appdata.settings.resetComicReaderSettings(key);
+                    });
+                    final saved = appdata.saveData();
+                    widget.onChanged?.call('comicSpecificSettings');
+                    await saved;
+                  },
+                ),
+                child: Text("Clear specific reader settings for this comic".tl),
+              ),
+            ),
+          ),
+        ],
+        if (comicId == null) ...[
+          SettingPartTitle(
+            title: 'Settings scope'.tl,
+            icon: Icons.devices_outlined,
+          ),
+          SwitchListTile(
+            title: Text(SettingEntry.deviceSettings.title),
+            subtitle: Text(editingScope),
+            value: useDeviceSpecificSettings,
+            onChanged: (b) {
+              setState(() {
+                appdata.settings.setEnabledDeviceSpecificSettings(b);
+              });
+              appdata.saveData();
+            },
+          ).markSetting(context, SettingEntry.deviceSettings),
+          ...conditionalRow(
+            useDeviceSpecificSettings,
+            Center(
+              child: TextButton(
+                style: actionButtonStyle,
+                onPressed: () {
                   setState(() {
-                    appdata.settings.setEnabledDeviceSpecificSettings(b);
+                    appdata.settings.resetDeviceReaderSettings();
                   });
                   appdata.saveData();
                 },
-              ).markSetting(context, SettingEntry.deviceSettings).toSliver(),
-              ...conditionalRow(
-                useDeviceSpecificSettings,
-                Center(
-                  child: TextButton(
-                    style: actionButtonStyle,
-                    onPressed: () {
-                      setState(() {
-                        appdata.settings.resetDeviceReaderSettings();
-                      });
-                      appdata.saveData();
-                    },
-                    child: Text(
-                      "Clear specific reader settings for this device".tl,
-                    ),
-                  ),
+                child: Text(
+                  "Clear specific reader settings for this device".tl,
                 ),
               ),
-            ],
+            ),
           ),
+        ],
         SettingPartTitle(title: 'Layout'.tl, icon: Icons.menu_book_outlined),
         SelectSetting(
           entry: SettingEntry.readerMode,
@@ -232,8 +216,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: useComicReaderMode ? comicId : null,
           comicSource: useComicReaderMode ? sourceKey : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
-        SliverAnimatedVisibility(
+        ),
+        AnimatedVisibility(
           visible: visible(SettingEntry.readerScreenPicNumberForLandscape),
           child: SliderSetting(
             entry: SettingEntry.readerScreenPicNumberForLandscape,
@@ -250,7 +234,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSettings: useDeviceSpecificSettings,
           ),
         ),
-        SliverAnimatedVisibility(
+        AnimatedVisibility(
           visible: visible(SettingEntry.readerScreenPicNumberForPortrait),
           child: SliderSetting(
             entry: SettingEntry.readerScreenPicNumberForPortrait,
@@ -267,7 +251,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSettings: useDeviceSpecificSettings,
           ),
         ),
-        SliverAnimatedVisibility(
+        AnimatedVisibility(
           visible: visible(SettingEntry.showSingleImageOnFirstPage),
           child: SwitchSetting(
             entry: SettingEntry.showSingleImageOnFirstPage,
@@ -280,7 +264,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSettings: useDeviceSpecificSettings,
           ),
         ),
-        SliverAnimatedVisibility(
+        AnimatedVisibility(
           visible: visible(SettingEntry.splitDualPage),
           child: SwitchSetting(
             entry: SettingEntry.splitDualPage,
@@ -295,7 +279,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSettings: useDeviceSpecificSettings,
           ),
         ),
-        SliverAnimatedVisibility(
+        AnimatedVisibility(
           visible: visible(SettingEntry.splitDualPageInvert),
           child: SwitchSetting(
             entry: SettingEntry.splitDualPageInvert,
@@ -311,7 +295,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSettings: useDeviceSpecificSettings,
           ),
         ),
-        SliverAnimatedVisibility(
+        AnimatedVisibility(
           visible: visible(SettingEntry.limitImageWidth),
           child: SwitchSetting(
             entry: SettingEntry.limitImageWidth,
@@ -322,7 +306,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSettings: useDeviceSpecificSettings,
           ),
         ),
-        SliverAnimatedVisibility(
+        AnimatedVisibility(
           visible: visible(SettingEntry.readerSideMargin),
           child: SliderSetting(
             entry: SettingEntry.readerSideMargin,
@@ -385,7 +369,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
               ),
             );
           },
-        ).markSetting(context, SettingEntry.enableTapToTurnPages).toSliver(),
+        ).markSetting(context, SettingEntry.enableTapToTurnPages),
         SwitchSetting(
           entry: SettingEntry.enablePageAnimation,
           settingKey: "enablePageAnimation",
@@ -395,7 +379,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
+        ),
         SwitchSetting(
           entry: SettingEntry.enableDoubleTapToZoom,
           settingKey: 'enableDoubleTapToZoom',
@@ -406,7 +390,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
+        ),
         if (App.isAndroid)
           SwitchSetting(
             entry: SettingEntry.enableTurnPageByVolumeKey,
@@ -417,8 +401,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             comicId: isEnabledSpecificSettings ? widget.comicId : null,
             comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
             useDeviceSettings: useDeviceSpecificSettings,
-          ).toSliver(),
-        SliverAnimatedVisibility(
+          ),
+        AnimatedVisibility(
           visible: visible(SettingEntry.readerScrollSpeed),
           child: SliderSetting(
             entry: SettingEntry.readerScrollSpeed,
@@ -453,7 +437,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
+        ),
         SwitchSetting(
           entry: SettingEntry.autoReadingSkipUnavailableImages,
           settingKey: 'autoReadingSkipUnavailableImages',
@@ -463,7 +447,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
+        ),
         ...conditionalRow(
           visible(SettingEntry.autoReadingImageWaitSeconds),
           SliderSetting(
@@ -489,7 +473,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             comicId: isEnabledSpecificSettings ? widget.comicId : null,
             comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
             useDeviceSettings: useDeviceSpecificSettings,
-          ).toSliver(),
+          ),
         SettingPartTitle(title: 'Display'.tl, icon: Icons.monitor_outlined),
         SwitchSetting(
           entry: SettingEntry.showPageNumberInReader,
@@ -500,7 +484,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
+        ),
         SwitchSetting(
           entry: SettingEntry.enableClockAndBatteryInfoInReader,
           settingKey: "enableClockAndBatteryInfoInReader",
@@ -510,7 +494,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
+        ),
         SwitchSetting(
           entry: SettingEntry.showSystemStatusBar,
           settingKey: "showSystemStatusBar",
@@ -520,7 +504,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
+        ),
         SwitchSetting(
           entry: SettingEntry.showImagePixelDimensions,
           settingKey: 'showImagePixelDimensions',
@@ -528,7 +512,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
+        ),
         ReaderBrightnessControl(
           enabled: settingValue('readerBrightnessEnabled') == true,
           brightness: settingValue('readerBrightness'),
@@ -556,9 +540,9 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           onBrightnessChangeEnd: (_) {
             appdata.saveData();
           },
-        ).markSetting(context, SettingEntry.readerBrightness).toSliver(),
+        ).markSetting(context, SettingEntry.readerBrightness),
         SettingPartTitle(title: 'Chapters'.tl, icon: Icons.comment_outlined),
-        SliverAnimatedVisibility(
+        AnimatedVisibility(
           visible: visible(SettingEntry.showChapterDividers),
           child: SwitchSetting(
             entry: SettingEntry.showChapterDividers,
@@ -595,7 +579,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                 ),
               );
             },
-          ).markSetting(context, SettingEntry.reverseChapterOrder).toSliver(),
+          ).markSetting(context, SettingEntry.reverseChapterOrder),
         SwitchSetting(
           entry: SettingEntry.showChapterComments,
           settingKey: "showChapterComments",
@@ -604,8 +588,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
-        SliverAnimatedVisibility(
+        ),
+        AnimatedVisibility(
           visible: visible(SettingEntry.showChapterCommentsAtEnd),
           child: SwitchSetting(
             entry: SettingEntry.showChapterCommentsAtEnd,
@@ -628,21 +612,19 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
+        ),
         CallbackSetting(
-              title: SettingEntry.customImageProcessing.title,
-              help:
-                  'Image processing applies to all comics, even when using separate reader settings.'
-                      .tl,
-              callback: openImageProcessing,
-              actionTitle: "Edit".tl,
-            )
-            .markSetting(
-              context,
-              SettingEntry.customImageProcessing,
-              open: openImageProcessing,
-            )
-            .toSliver(),
+          title: SettingEntry.customImageProcessing.title,
+          help:
+              'Image processing applies to all comics, even when using separate reader settings.'
+                  .tl,
+          callback: openImageProcessing,
+          actionTitle: "Edit".tl,
+        ).markSetting(
+          context,
+          SettingEntry.customImageProcessing,
+          open: openImageProcessing,
+        ),
         SettingPartTitle(title: 'E-Ink'.tl, icon: Icons.tonality_outlined),
         SwitchSetting(
           entry: SettingEntry.eInkRefreshEnabled,
@@ -655,8 +637,8 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           comicId: isEnabledSpecificSettings ? widget.comicId : null,
           comicSource: isEnabledSpecificSettings ? widget.comicSource : null,
           useDeviceSettings: useDeviceSpecificSettings,
-        ).toSliver(),
-        SliverAnimatedVisibility(
+        ),
+        AnimatedVisibility(
           visible: visible(SettingEntry.eInkRefreshInterval),
           child: SliderSetting(
             entry: SettingEntry.eInkRefreshInterval,
@@ -676,7 +658,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSettings: useDeviceSpecificSettings,
           ),
         ),
-        SliverAnimatedVisibility(
+        AnimatedVisibility(
           visible: visible(SettingEntry.eInkRefreshDuration),
           child: SliderSetting(
             entry: SettingEntry.eInkRefreshDuration,
@@ -693,7 +675,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSettings: useDeviceSpecificSettings,
           ),
         ),
-        SliverAnimatedVisibility(
+        AnimatedVisibility(
           visible: visible(SettingEntry.eInkRefreshStyle),
           child: SelectSetting(
             entry: SettingEntry.eInkRefreshStyle,
@@ -711,7 +693,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSettings: useDeviceSpecificSettings,
           ),
         ),
-      ], sliverRows: true),
+      ]),
     );
   }
 }

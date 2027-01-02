@@ -536,7 +536,6 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
         _searchController.text.trim().isNotEmpty ||
         _selectedTags.isNotEmpty ||
         _favoriteFilter != _FavoriteFilter.all;
-    final modern = context.modernTheme != null;
     final toolbarHeight = selectionBarHeight(context);
     final showBack = !widget.isRoot && context.canPop();
     final title = multiSelectMode
@@ -578,14 +577,13 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
     ];
 
     List<Widget> normalActions(int slots) {
-      final isWide = modern ? slots >= 7 : context.width >= 600;
+      final isWide = slots >= 7;
       final downloadingButton = IconButton(
         tooltip: 'Downloading'.tl,
         icon: const Icon(Icons.download),
         onPressed: openDownloads,
       );
       return [
-        if (!modern) const PdfImportTasksButton(),
         if (slots >= 3)
           Tooltip(
             message: "Search".tl,
@@ -704,8 +702,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
       ),
       actions: [
         // 无导入任务时按钮自行收起，不为其预留空白操作位。
-        if (modern && !multiSelectMode && slots >= 5)
-          const PdfImportTasksButton(),
+        if (!multiSelectMode && slots >= 5) const PdfImportTasksButton(),
         ...selectionBarActions(
           context,
           multiSelectMode ? selectActions(slots) : normalActions(slots),
@@ -722,15 +719,12 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             if (!searchMode || multiSelectMode)
-              if (modern)
-                SliverAppbar.adaptive(
-                  context,
-                  title: title,
-                  hasLeading: multiSelectMode || showBack,
-                  builder: buildHeader,
-                )
-              else
-                buildHeader(7)
+              SliverAppbar.adaptive(
+                context,
+                title: title,
+                hasLeading: multiSelectMode || showBack,
+                builder: buildHeader,
+              )
             else
               SliverAppbar(
                 leading: Tooltip(

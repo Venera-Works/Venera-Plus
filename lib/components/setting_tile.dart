@@ -1,10 +1,48 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/gesture.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
+
+/// 动态行保持原来的位置和展开动画，分隔线只出现在两个可见选项之间。
+class SettingsRows extends StatelessWidget {
+  const SettingsRows({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    if (context.modernTheme == null) {
+      return Column(mainAxisSize: MainAxisSize.min, children: children);
+    }
+    final divider = Divider(
+      height: 1,
+      thickness: 1,
+      indent: 16,
+      endIndent: 16,
+      color: context.colorScheme.outlineVariant.withValues(alpha: .65),
+    );
+    final rows = <Widget>[];
+    var hasVisibleRow = false;
+    for (final row in children) {
+      final visible = row is! AnimatedVisibility || row.visible;
+      if (rows.isNotEmpty) {
+        rows.add(hasVisibleRow && visible ? divider : const SizedBox.shrink());
+      }
+      rows.add(
+        row is ListTile && row.enabled && row.onTap != null
+            ? ModernPress(child: row)
+            : row,
+      );
+      hasVisibleRow |= visible;
+    }
+    return Column(mainAxisSize: MainAxisSize.min, children: rows);
+  }
+}
 
 class SettingTitle extends StatelessWidget {
   const SettingTitle({super.key, required this.title, this.help});
@@ -72,7 +110,7 @@ class SettingSwitchTile extends StatelessWidget {
   const SettingSwitchTile({
     super.key,
     required this.title,
-    required this.help,
+    this.help,
     required this.value,
     required this.onChanged,
     this.contentPadding,
@@ -80,7 +118,7 @@ class SettingSwitchTile extends StatelessWidget {
   });
 
   final String title;
-  final String help;
+  final String? help;
   final bool value;
   final ValueChanged<bool>? onChanged;
   final EdgeInsetsGeometry? contentPadding;
@@ -98,6 +136,7 @@ class SettingSwitchTile extends StatelessWidget {
       title: SettingTitle(title: title, help: help),
       trailing: ExcludeFocus(
         child: buildSwitch(
+          key: AnimationPolicy.disabledOf(context) ? ValueKey(value) : null,
           value: value,
           onChanged: onChanged,
           materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,

@@ -127,10 +127,12 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _saving = false;
   GlobalKey _contentKey = GlobalKey();
   final _search = TextEditingController();
+  final _searchFocus = FocusNode();
   SettingSearchRequest? _request;
 
   @override
   void dispose() {
+    _searchFocus.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -185,7 +187,7 @@ class _SettingsPageState extends State<SettingsPage> {
       context.showMessage(message: 'Saving changes, please wait.'.tl);
       return;
     }
-    FocusScope.of(context).unfocus();
+    _searchFocus.unfocus();
     final request = entry == null ? null : SettingSearchRequest(entry);
     if (!App.isDesktop && !enableTwoViews && currentPage == null) {
       _search.clear();
@@ -382,6 +384,7 @@ class _SettingsPageState extends State<SettingsPage> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: TextField(
               controller: _search,
+              focusNode: _searchFocus,
               textInputAction: TextInputAction.search,
               decoration: InputDecoration(
                 prefixIcon: const Icon(Icons.search),

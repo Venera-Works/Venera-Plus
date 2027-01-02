@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/setting_tile.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 import 'comic_source_manager.dart';
@@ -157,7 +158,7 @@ class SourceRepositoriesPanel extends StatelessWidget {
             style: FilledButton.styleFrom(
               backgroundColor: Theme.of(context).colorScheme.error,
               foregroundColor: Theme.of(context).colorScheme.onError,
-            ),
+            ).copyWith(overlayColor: context.modernTheme?.buttonOverlay),
             onPressed: () => Navigator.pop(context, true),
             child: Text('Remove repository'.tl),
           ),

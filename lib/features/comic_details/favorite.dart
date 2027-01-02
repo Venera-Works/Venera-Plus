@@ -812,7 +812,7 @@ class _HoverButtonState extends State<_HoverButton> {
               ? colors.error
               : colors.onPrimaryContainer,
           minimumSize: const Size(64, 36),
-        ),
+        ).copyWith(overlayColor: context.modernTheme?.buttonOverlay),
         child: Text(widget.isFavorite ? 'Remove'.tl : 'Add'.tl),
       );
     }

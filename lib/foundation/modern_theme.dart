@@ -30,6 +30,12 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
   final double panelRadius = 20;
   final double sheetRadius = 28;
 
+  static const pressedScale = 0.98;
+  // 只清除按压遮罩，其余状态继续使用控件的悬停和键盘焦点颜色。
+  final buttonOverlay = const WidgetStateProperty<Color?>.fromMap({
+    WidgetState.pressed: Colors.transparent,
+  });
+
   static const press = Duration(milliseconds: 90);
   static const feedback = Duration(milliseconds: 160);
   static const switchPage = Duration(milliseconds: 210);
@@ -46,10 +52,39 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
     if (MediaQuery.disableAnimationsOf(context)) return child!;
     final held = states.contains(WidgetState.pressed);
     return AnimatedScale(
-      scale: held ? 0.95 : 1,
+      scale: held ? pressedScale : 1,
       duration: held ? press : feedback,
       curve: ease,
       child: child,
+    );
+  }
+
+  // 滑块负责选中动效。按钮只切换前景色，40 高的可见区域外保留 48 的点击区。
+  ButtonStyle segmentStyle(
+    BuildContext context, {
+    required bool selected,
+    double minWidth = 0,
+    double horizontalPadding = 4,
+  }) {
+    final theme = Theme.of(context);
+    return ButtonStyle(
+      shape: const WidgetStatePropertyAll(StadiumBorder()),
+      minimumSize: WidgetStatePropertyAll(Size(minWidth, 40)),
+      tapTargetSize: MaterialTapTargetSize.padded,
+      visualDensity: VisualDensity.standard,
+      textStyle: WidgetStatePropertyAll(theme.textTheme.labelLarge),
+      padding: WidgetStatePropertyAll(
+        EdgeInsets.symmetric(horizontal: horizontalPadding),
+      ),
+      foregroundBuilder: (_, _, child) => child!,
+      foregroundColor: WidgetStatePropertyAll(
+        selected
+            ? theme.colorScheme.onPrimaryContainer
+            : theme.colorScheme.onSurfaceVariant,
+      ),
+      animationDuration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : feedback,
     );
   }
 
@@ -109,6 +144,7 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
     final button = theme.filledButtonTheme.style ?? const ButtonStyle();
     final style = button.copyWith(
       shape: WidgetStatePropertyAll(control),
+      overlayColor: buttonOverlay,
       foregroundBuilder: _buttonContent,
       animationDuration: feedback,
       textStyle: WidgetStatePropertyAll(
@@ -117,6 +153,9 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
     );
     return theme.copyWith(
       extensions: [...theme.extensions.values, this],
+      splashFactory: NoSplash.splashFactory,
+      splashColor: Colors.transparent,
+      highlightColor: Colors.transparent,
       cardColor: panel,
       dividerColor: colors.outlineVariant,
       chipTheme: chipTheme(colors),
@@ -162,9 +201,21 @@ class ModernTheme extends ThemeExtension<ModernTheme> {
       elevatedButtonTheme: ElevatedButtonThemeData(style: style),
       iconButtonTheme: IconButtonThemeData(
         style: (theme.iconButtonTheme.style ?? const ButtonStyle()).copyWith(
+          shape: const WidgetStatePropertyAll(CircleBorder()),
+          overlayColor: buttonOverlay,
           foregroundBuilder: _buttonContent,
           animationDuration: feedback,
         ),
+      ),
+      switchTheme: theme.switchTheme.copyWith(overlayColor: buttonOverlay),
+      checkboxTheme: theme.checkboxTheme.copyWith(overlayColor: buttonOverlay),
+      radioTheme: theme.radioTheme.copyWith(overlayColor: buttonOverlay),
+      floatingActionButtonTheme: theme.floatingActionButtonTheme.copyWith(
+        highlightElevation: theme.floatingActionButtonTheme.elevation ?? 6,
+        splashColor: Colors.transparent,
+      ),
+      menuButtonTheme: MenuButtonThemeData(
+        style: ButtonStyle(overlayColor: buttonOverlay),
       ),
       dialogTheme: theme.dialogTheme.copyWith(
         backgroundColor: panel,

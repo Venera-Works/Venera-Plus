@@ -839,7 +839,7 @@ class _ExplorePageState extends State<ExplorePage>
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(modern.controlRadius),
                 ),
-              ),
+              ).copyWith(overlayColor: modern.buttonOverlay),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1242,6 +1242,7 @@ class _ExplorePageState extends State<ExplorePage>
                 elevation: elevation,
                 shadowColor: shadow,
                 shape: const StadiumBorder(),
+                clipBehavior: Clip.antiAlias,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1344,6 +1345,7 @@ class _ExplorePageState extends State<ExplorePage>
         .toDouble();
     final icons = longest > (width / 2 - 12) * 1.1 || labelHeight > 44;
     return SizedBox(
+      key: const ValueKey('discovery-section-selector'),
       width: icons ? 104 : width,
       height: 48,
       child: Material(
@@ -1351,6 +1353,7 @@ class _ExplorePageState extends State<ExplorePage>
         elevation: AnimationPolicy.disabledOf(context) ? 0 : 2,
         shadowColor: colors.shadow.withValues(alpha: .20),
         shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
           child: Stack(
@@ -1380,7 +1383,6 @@ class _ExplorePageState extends State<ExplorePage>
                 ),
               ),
               Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   for (final section in DiscoverySection.values)
                     Expanded(
@@ -1388,14 +1390,9 @@ class _ExplorePageState extends State<ExplorePage>
                         selected: currentSection == section,
                         child: TextButton(
                           onPressed: () => setSection(section),
-                          style: TextButton.styleFrom(
-                            shape: const StadiumBorder(),
-                            minimumSize: Size.zero,
-                            textStyle: style,
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            foregroundColor: currentSection == section
-                                ? colors.onPrimaryContainer
-                                : colors.onSurfaceVariant,
+                          style: context.modernTheme!.segmentStyle(
+                            context,
+                            selected: currentSection == section,
                           ),
                           child: icons
                               ? Tooltip(

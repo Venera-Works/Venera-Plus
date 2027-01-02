@@ -84,7 +84,7 @@ class _ModernPressState extends State<ModernPress> {
         duration: held ? ModernTheme.press : ModernTheme.feedback,
         curve: ModernTheme.ease,
         scale: held
-            ? 0.98
+            ? ModernTheme.pressedScale
             : _hover
             ? 1.012
             : 1,

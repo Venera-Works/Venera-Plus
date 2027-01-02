@@ -297,6 +297,8 @@ Future<void> showConfirmDialog({
                       foregroundColor: btnColor == context.colorScheme.error
                           ? context.colorScheme.onError
                           : null,
+                    ).copyWith(
+                      overlayColor: context.modernTheme?.buttonOverlay,
                     ),
                   ),
           child: Text(confirmText.tl),

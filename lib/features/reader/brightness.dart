@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/effects.dart';
-import 'package:venera_plus/foundation/animation_policy.dart';
+import 'package:venera_plus/components/layout.dart';
+import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 const int readerBrightnessMin = 20;
@@ -70,8 +71,7 @@ class ReaderBrightnessControl extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final normalizedBrightness = normalizeReaderBrightness(brightness);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
+    return SettingsRows(
       children: [
         SwitchListTile(
           contentPadding: compact ? EdgeInsets.zero : null,
@@ -79,38 +79,33 @@ class ReaderBrightnessControl extends StatelessWidget {
           value: enabled,
           onChanged: onEnabledChanged,
         ),
-        AnimationPolicy.animatedSize(
-          context,
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
-          child: enabled
-              ? ListTile(
-                  contentPadding: compact ? EdgeInsets.zero : null,
-                  title: Text('Reader brightness'.tl),
-                  subtitle: Row(
-                    children: [
-                      const Icon(Icons.brightness_low, size: 20),
-                      Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            showValueIndicator: ShowValueIndicator.onDrag,
-                          ),
-                          child: Slider(
-                            min: readerBrightnessMin.toDouble(),
-                            max: readerBrightnessMax.toDouble(),
-                            value: normalizedBrightness,
-                            label:
-                                '${normalizedBrightness.toStringAsFixed(1)}%',
-                            onChanged: onBrightnessChanged,
-                            onChangeEnd: onBrightnessChangeEnd,
-                          ),
-                        ),
-                      ),
-                      const Icon(Icons.brightness_high, size: 20),
-                    ],
+        AnimatedVisibility(
+          visible: enabled,
+          child: ListTile(
+            contentPadding: compact ? EdgeInsets.zero : null,
+            title: Text('Reader brightness'.tl),
+            subtitle: Row(
+              children: [
+                const Icon(Icons.brightness_low, size: 20),
+                Expanded(
+                  child: SliderTheme(
+                    data: SliderTheme.of(
+                      context,
+                    ).copyWith(showValueIndicator: ShowValueIndicator.onDrag),
+                    child: Slider(
+                      min: readerBrightnessMin.toDouble(),
+                      max: readerBrightnessMax.toDouble(),
+                      value: normalizedBrightness,
+                      label: '${normalizedBrightness.toStringAsFixed(1)}%',
+                      onChanged: onBrightnessChanged,
+                      onChangeEnd: onBrightnessChangeEnd,
+                    ),
                   ),
-                )
-              : const SizedBox.shrink(),
+                ),
+                const Icon(Icons.brightness_high, size: 20),
+              ],
+            ),
+          ),
         ),
       ],
     );

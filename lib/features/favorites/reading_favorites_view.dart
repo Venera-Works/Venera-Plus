@@ -638,11 +638,16 @@ class _ReadingShelfHeaderState extends State<_ReadingShelfHeader> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        style: TextButton.styleFrom(
-                          textStyle: theme.titleMedium,
-                          foregroundColor: colors.onSurface,
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                        ),
+                        style:
+                            TextButton.styleFrom(
+                              textStyle: theme.titleMedium,
+                              foregroundColor: colors.onSurface,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                            ).copyWith(
+                              overlayColor: context.modernTheme?.buttonOverlay,
+                            ),
                       ),
                     ),
                   ),

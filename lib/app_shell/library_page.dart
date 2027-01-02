@@ -60,20 +60,19 @@ class _KeepAliveViewState extends State<KeepAliveView>
     return FocusScope(
       node: _focusScopeNode,
       canRequestFocus: widget.isActive,
-      child: ExcludeFocus(
+      // 复用焦点域时同时恢复后代权限，避免沿用隐藏时的不可聚焦状态。
+      descendantsAreFocusable: widget.isActive,
+      child: ExcludeSemantics(
         excluding: !widget.isActive,
-        child: ExcludeSemantics(
-          excluding: !widget.isActive,
-          child: HeroMode(
+        child: HeroMode(
+          enabled: widget.isActive,
+          child: TickerMode(
             enabled: widget.isActive,
-            child: TickerMode(
-              enabled: widget.isActive,
-              child: IgnorePointer(
-                ignoring: !widget.isActive,
-                child: Offstage(
-                  offstage: !(widget.isVisible ?? widget.isActive),
-                  child: widget.child,
-                ),
+            child: IgnorePointer(
+              ignoring: !widget.isActive,
+              child: Offstage(
+                offstage: !(widget.isVisible ?? widget.isActive),
+                child: widget.child,
               ),
             ),
           ),

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/app_shell/library_page.dart';
 import 'package:venera_plus/app_shell/main_page.dart';
 import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/navigation_bar.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/side_bar.dart';
@@ -32,6 +33,132 @@ void main() {
       ),
     ),
   );
+
+  testWidgets('现代按钮按住时仅缩放内容，保留点击区、圆角和键盘焦点提示', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: Center(
+            child: FilledButton(
+              style: actionButtonStyle,
+              onPressed: () {},
+              child: const Text('确定'),
+            ),
+          ),
+        ),
+      ),
+    );
+    final button = find.byType(FilledButton);
+    final bounds = tester.getRect(button);
+    final ink = tester.widget<InkWell>(
+      find.descendant(of: button, matching: find.byType(InkWell)),
+    );
+    expect(ink.splashFactory, NoSplash.splashFactory);
+    expect(
+      ink.overlayColor!.resolve({WidgetState.pressed}),
+      Colors.transparent,
+    );
+    expect(ink.overlayColor!.resolve({WidgetState.focused})!.a, greaterThan(0));
+    final surface = tester.widget<Material>(
+      find.descendant(of: button, matching: find.byType(Material)),
+    );
+    expect(surface.shape, ink.customBorder);
+    expect(
+      (surface.shape! as RoundedRectangleBorder).borderRadius,
+      BorderRadius.circular(modern.controlRadius),
+    );
+    final scale = find.descendant(
+      of: button,
+      matching: find.byType(AnimatedScale),
+    );
+    final gesture = await tester.startGesture(bounds.center);
+    await tester.pump(kPressTimeout);
+    await tester.pump(ModernTheme.press);
+    expect(tester.widget<AnimatedScale>(scale).scale, 0.98);
+    expect(tester.getRect(button), bounds);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.widget<AnimatedScale>(scale).scale, 1);
+  });
+
+  testWidgets('现代书库四栏按宽度均分，窗口变窄和字号放大后选中项完整可见', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final controller = TabController(length: 4, vsync: tester);
+    addTearDown(controller.dispose);
+    const labels = ['漫画收藏', '本地漫画', '单页收藏', '阅读记录'];
+    Future<void> mount(double width, double scale) async {
+      tester.view.physicalSize = Size(width, 640);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(scale)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: AppTabBar(
+                controller: controller,
+                tabs: [for (final label in labels) Tab(text: label)],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+
+    final bar = find.byType(AppTabBar);
+    final viewport = find.descendant(
+      of: bar,
+      matching: find.byType(Scrollable),
+    );
+    void checkVisible(String label) {
+      final inside = tester.getRect(bar).deflate(4);
+      final text = tester.getRect(find.text(label));
+      expect(text.left, greaterThanOrEqualTo(inside.left));
+      expect(text.right, lessThanOrEqualTo(inside.right));
+      expect(find.text(label).hitTestable(), findsOneWidget);
+    }
+
+    for (final width in [390.0, 360.0, 320.0]) {
+      await mount(width, 1);
+      final slot = (tester.getSize(bar).width - 8) / labels.length;
+      for (final (i, label) in labels.indexed) {
+        checkVisible(label);
+        expect(
+          tester.getCenter(find.text(label)).dx,
+          closeTo(tester.getTopLeft(bar).dx + 4 + slot * (i + .5), 1),
+        );
+      }
+    }
+    await tester.tap(find.text(labels.last));
+    await tester.pumpAndSettle();
+    expect(controller.index, 3);
+    for (final scale in [1.0, 1.6]) {
+      await mount(280, scale);
+      checkVisible(labels.last);
+    }
+    final scroll = tester.state<ScrollableState>(viewport).position;
+    expect(scroll.pixels, greaterThan(0));
+    expect(scroll.pixels, closeTo(scroll.maxScrollExtent, 1));
+    final surface = tester.widget<Material>(
+      find.descendant(of: bar, matching: find.byType(Material)).first,
+    );
+    expect(surface.shape, isA<StadiumBorder>());
+    expect(surface.clipBehavior, Clip.antiAlias);
+    controller.animateTo(0);
+    await tester.pumpAndSettle();
+    checkVisible(labels.first);
+    expect(scroll.pixels, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('现代导航覆盖完整视口，漫画可从栏后滚过且首尾与滑块始终能操作', (tester) async {
     tester.view.devicePixelRatio = 1;

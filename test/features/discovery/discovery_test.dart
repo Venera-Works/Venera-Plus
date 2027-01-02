@@ -306,7 +306,7 @@ void main() {
       final source = find.byKey(const ValueKey('discovery_source_selector'));
       final manage = find.byType(PopupMenuButton<String>);
       final segments = find.descendant(
-        of: find.byType(ExplorePage),
+        of: find.byKey(const ValueKey('discovery-section-selector')),
         matching: find.byType(TextButton),
       );
       final row = tester.getRect(source);
@@ -321,7 +321,24 @@ void main() {
         tester.getTopLeft(find.text('First Browse')).dy,
         greaterThanOrEqualTo(row.bottom),
       );
-      await tester.tap(segments.last);
+      final press = await tester.startGesture(tester.getCenter(segments.last));
+      await tester.pump(const Duration(milliseconds: 150));
+      final ink = tester.widget<InkWell>(
+        find.descendant(of: segments.last, matching: find.byType(InkWell)),
+      );
+      expect(ink.splashFactory, NoSplash.splashFactory);
+      expect(
+        ink.overlayColor!.resolve({WidgetState.pressed}),
+        Colors.transparent,
+      );
+      expect(
+        find.descendant(
+          of: segments.last,
+          matching: find.byType(AnimatedScale),
+        ),
+        findsNothing,
+      );
+      await press.up();
       await tester.pumpAndSettle();
       expect(appdata.implicitData['discovery_section_$first'], 'categories');
       final categoryTitle = find.text(

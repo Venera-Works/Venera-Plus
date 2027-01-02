@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/local_comics/local_storage_guard.dart';
 import 'package:venera_plus/features/local_comics/local_storage_migration.dart';
@@ -355,8 +356,8 @@ class _StorageSettingsState extends State<StorageSettings> {
           builder: (_, _) {
             final cleanup = manager.storageCleanup;
             final busy = _changingStoragePath || manager.storageOperation;
-            return SliverMainAxisGroup(
-              slivers: [
+            return SettingsRows(
+              children: [
                 ListTile(
                   title: Text(SettingEntry.storagePath.title),
                   subtitle: Text(manager.path, softWrap: cleanup != null),
@@ -370,7 +371,7 @@ class _StorageSettingsState extends State<StorageSettings> {
                       );
                     },
                   ),
-                ).markSetting(context, SettingEntry.storagePath).toSliver(),
+                ).markSetting(context, SettingEntry.storagePath),
                 if (manager.storageNotWritable)
                   ListTile(
                     leading: const Icon(Icons.warning_amber_rounded),
@@ -378,21 +379,19 @@ class _StorageSettingsState extends State<StorageSettings> {
                       'Cannot write to the configured storage folder. Check its permissions.'
                           .tl,
                     ),
-                  ).toSliver(),
+                  ),
                 if (cleanup == null)
                   CallbackSetting(
-                        title: SettingEntry.changeStoragePath.title,
-                        actionTitle: 'Set'.tl,
-                        isLoading: busy,
-                        callback: _changeStoragePath,
-                      )
-                      .markSetting(context, SettingEntry.changeStoragePath)
-                      .toSliver()
+                    title: SettingEntry.changeStoragePath.title,
+                    actionTitle: 'Set'.tl,
+                    isLoading: busy,
+                    callback: _changeStoragePath,
+                  ).markSetting(context, SettingEntry.changeStoragePath)
                 else ...[
                   ListTile(
                     title: Text(_cleanupTitle(cleanup)),
                     subtitle: Text(_cleanupDetails(cleanup)),
-                  ).toSliver(),
+                  ),
                   CallbackSetting(
                     title: cleanup.pendingPublish
                         ? 'Retry storage switch'.tl
@@ -400,7 +399,7 @@ class _StorageSettingsState extends State<StorageSettings> {
                     actionTitle: 'Retry'.tl,
                     isLoading: busy,
                     callback: () => _resolveCleanup(ignore: false),
-                  ).toSliver(),
+                  ),
                   if (cleanup.canRollback)
                     CallbackSetting(
                       title: 'Restore the old storage folder'.tl,
@@ -408,7 +407,7 @@ class _StorageSettingsState extends State<StorageSettings> {
                       isLoading: busy,
                       callback: () =>
                           _resolveCleanup(ignore: false, rollback: true),
-                    ).toSliver()
+                    )
                   else if (!cleanup.pendingPublish)
                     CallbackSetting(
                       title: cleanup.damaged
@@ -417,7 +416,7 @@ class _StorageSettingsState extends State<StorageSettings> {
                       actionTitle: 'Ignore'.tl,
                       isLoading: busy,
                       callback: () => _resolveCleanup(ignore: true),
-                    ).toSliver(),
+                    ),
                 ],
               ],
             );
@@ -430,12 +429,12 @@ class _StorageSettingsState extends State<StorageSettings> {
           interval: 1,
           min: 1,
           max: 16,
-        ).toSliver(),
+        ),
         SwitchSetting(
           help: 'This default applies only to new image downloads.'.tl,
           entry: SettingEntry.skipUnavailableDownloadImages,
           settingKey: 'skipUnavailableDownloadImages',
-        ).toSliver(),
+        ),
         SettingPartTitle(
           title: 'Cache'.tl,
           icon: Icons.cleaning_services_outlined,
@@ -443,7 +442,7 @@ class _StorageSettingsState extends State<StorageSettings> {
         ListTile(
           title: Text(SettingEntry.cacheUsage.title),
           subtitle: Text(bytesToReadableString(CacheManager().currentSize)),
-        ).markSetting(context, SettingEntry.cacheUsage).toSliver(),
+        ).markSetting(context, SettingEntry.cacheUsage),
         CallbackSetting(
           title: SettingEntry.cacheLimit.title,
           subtitle: "${appdata.settings['cacheSize']} MB",
@@ -464,7 +463,7 @@ class _StorageSettingsState extends State<StorageSettings> {
             );
           },
           actionTitle: 'Set'.tl,
-        ).markSetting(context, SettingEntry.cacheLimit).toSliver(),
+        ).markSetting(context, SettingEntry.cacheLimit),
         CallbackSetting(
           title: SettingEntry.clearCache.title,
           actionTitle: 'Clear'.tl,
@@ -490,8 +489,8 @@ class _StorageSettingsState extends State<StorageSettings> {
             );
             setState(() {});
           },
-        ).markSetting(context, SettingEntry.clearCache).toSliver(),
-      ], sliverRows: true),
+        ).markSetting(context, SettingEntry.clearCache),
+      ]),
     );
   }
 }

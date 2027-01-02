@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
 
 double selectionBarHeight(BuildContext context) {
-  if (context.modernTheme == null) return 52;
-  final style = Theme.of(context).textTheme.titleLarge!;
+  final style = appbarTitleStyle(context);
   final height =
       MediaQuery.textScalerOf(context).scale(style.fontSize!) *
       (style.height ?? 1.3);
@@ -62,6 +62,7 @@ List<Widget> selectionBarActions(
       Material(
         color: selecting ? colors.primaryContainer : colors.surfaceContainer,
         shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [

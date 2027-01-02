@@ -257,14 +257,13 @@ class _HistoryPageState extends State<HistoryPage> {
   @override
   Widget build(BuildContext context) {
     final galleryColumns = _galleryColumns;
-    final modern = context.modernTheme != null;
     final title = multiSelectMode
         ? selectedComics.length.toString()
         : 'Reading Records'.tl;
     final showBack = !widget.isRoot && context.canPop();
     final toolbarHeight = selectionBarHeight(context);
 
-    SliverAppbar buildHeader(int slots, {bool belowTitle = false}) {
+    SliverAppbar buildHeader(int slots) {
       final actions = <Widget>[];
       final overflow = <MenuEntry>[];
       void addAction(
@@ -424,7 +423,6 @@ class _HistoryPageState extends State<HistoryPage> {
       }
       return SliverAppbar(
         toolbarHeight: toolbarHeight,
-        actionsBelowTitle: belowTitle,
         leading: multiSelectMode
             ? Tooltip(
                 message: "Cancel".tl,
@@ -484,22 +482,12 @@ class _HistoryPageState extends State<HistoryPage> {
             ),
             child: SmoothCustomScrollView(
               slivers: [
-                if (modern)
-                  SliverAppbar.adaptive(
-                    context,
-                    title: title,
-                    hasLeading: multiSelectMode || showBack,
-                    builder: buildHeader,
-                  )
-                else
-                  SliverLayoutBuilder(
-                    builder: (context, constraints) => buildHeader(
-                      5,
-                      belowTitle:
-                          constraints.crossAxisExtent <
-                          320 + MediaQuery.textScalerOf(context).scale(160),
-                    ),
-                  ),
+                SliverAppbar.adaptive(
+                  context,
+                  title: title,
+                  hasLeading: multiSelectMode || showBack,
+                  builder: buildHeader,
+                ),
                 if (comics.length > visibleComics.length)
                   SliverToBoxAdapter(
                     child: KeywordHiddenNotice(

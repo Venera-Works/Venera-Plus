@@ -312,13 +312,14 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     return const MainPage();
   }
 
-  void forceRebuild() {
+  void forceRebuild({bool themeOnly = false}) {
     void rebuild(Element el) {
       el.markNeedsBuild();
       el.visitChildren(rebuild);
     }
 
-    (context as Element).visitChildren(rebuild);
+    // 主题由 MaterialApp 向下更新，保留菜单退场期间的路由和输入状态。
+    if (!themeOnly) (context as Element).visitChildren(rebuild);
     setState(() {});
   }
 
@@ -370,11 +371,15 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       mouseCursor: WidgetStateMouseCursor.clickable,
     );
     final buttonStyle = actionButtonStyle.copyWith(
+      shape: const WidgetStatePropertyAll(StadiumBorder()),
       mouseCursor: WidgetStateMouseCursor.clickable,
       textStyle: WidgetStatePropertyAll(
-        actionButtonStyle.textStyle
-            ?.resolve({})
-            ?.copyWith(fontFamily: font, fontFamilyFallback: fallback),
+        TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w500,
+          fontFamily: font,
+          fontFamilyFallback: fallback,
+        ),
       ),
     );
     final theme = ThemeData(

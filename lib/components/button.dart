@@ -14,10 +14,6 @@ const actionButtonStyle = ButtonStyle(
   padding: WidgetStatePropertyAll(
     EdgeInsets.symmetric(horizontal: 16, vertical: 8),
   ),
-  textStyle: WidgetStatePropertyAll(
-    TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-  ),
-  shape: WidgetStatePropertyAll(StadiumBorder()),
   visualDensity: VisualDensity.standard,
   tapTargetSize: MaterialTapTargetSize.padded,
 );

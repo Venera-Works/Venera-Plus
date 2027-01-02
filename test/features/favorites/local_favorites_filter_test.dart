@@ -145,6 +145,29 @@ void main() {
     });
   }
 
+  testWidgets('经典窄屏收藏夹标题和操作同排，可从更多切换显示模式', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 740);
+    addTearDown(tester.view.reset);
+    const name = 'My favorite comics';
+    favorites.folderItems[name] = [_favorite('first')];
+    await mount(tester, name);
+    final title = tester.getRect(find.text(name));
+    for (final tip in ['Filter', 'Search', 'more']) {
+      final action = tester.getRect(find.byTooltip(tip));
+      expect(action.center.dy, closeTo(title.center.dy, 1));
+      expect(action.left, greaterThanOrEqualTo(title.right));
+      expect(action.right, lessThanOrEqualTo(320));
+    }
+    await tester.tap(find.byTooltip('more'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Favorite display mode'));
+    await tester.pumpAndSettle();
+    expect(find.text('List').hitTestable(), findsOneWidget);
+    expect(find.text('Gallery').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   List<FavoriteItem> largeList(String prefix) => [
     for (var i = 0; i < 1200; i++) _favorite('$prefix$i'),
   ];

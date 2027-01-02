@@ -10,6 +10,7 @@ import 'package:venera_plus/features/bangumi/bangumi_server.dart';
 import 'package:venera_plus/features/bangumi/bangumi_service.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/history/history.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 class BangumiProgressPanel extends StatefulWidget {
@@ -292,7 +293,9 @@ class _BangumiProgressPanelState extends State<BangumiProgressPanel> {
         const SizedBox(height: 8),
         OutlinedButton(
           style: actionButtonStyle.merge(
-            OutlinedButton.styleFrom(foregroundColor: colors.error),
+            OutlinedButton.styleFrom(
+              foregroundColor: colors.error,
+            ).copyWith(overlayColor: context.modernTheme?.buttonOverlay),
           ),
           key: const Key('bangumi-unbind'),
           onPressed: _loading ? null : () => _confirmUnbind(binding),

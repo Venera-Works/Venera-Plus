@@ -40,6 +40,8 @@ With **Modern** enabled, tap the navigation icons in the Appearance preview to t
 
 In **Modern**, content on Home and Explore scrolls behind the floating navigation controls. Drag the slim scrollbar on the right of Home or local favorites to move through a long list. In Explore, **Browse** and **Categories** share a row with the comic source selector and switch to icons when space is tight. On desktop, the source list opens next to the selector.
 
+In **Modern**, Library tabs adjust their spacing to fit the available width. Swipe horizontally if the labels need more room. In both styles, Reading Records, local favorites, and Local Comics keep the title and actions on one row. Open **More** to find actions that don't fit.
+
 On new installations, **Home folder** defaults to **All**, which includes every local favorites folder. Comics with the same source and ID appear only once. Choose **Home → More → Folders** or **Settings → Appearance → Home folder** to select a specific folder. You can also unlink Home from your favorites.
 
 **Show continue reading** is on by default for new installations and saved on this device only. In Modern, with favorites linked to Home and Reading Records accessible, you can change it under **Settings → Appearance → Home** or in the top-right menu on Home. The card shows the most recent comic among the last 20 records that appears in your Home collection, has reading progress, and passes your keyword filters. Tap to resume reading. If none qualify, the card stays hidden.

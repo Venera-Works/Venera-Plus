@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/app_shell/main_page.dart';
 import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/settings/about.dart';
 import 'package:venera_plus/features/settings/appearance.dart';
 import 'package:venera_plus/features/settings/content_sources_page.dart';
@@ -12,9 +13,11 @@ import 'package:venera_plus/features/settings/general.dart';
 import 'package:venera_plus/features/settings/reader.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/settings/settings_page.dart';
+import 'package:venera_plus/features/settings/storage.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/eink_theme.dart';
 
@@ -153,7 +156,7 @@ void main() {
     App.dataPath = App.cachePath = directory.path;
     final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
     addTearDown(() async {
-      App.registerForceRebuild(() {});
+      App.registerForceRebuild(({bool themeOnly = false}) {});
       await runWidgetIo(tester, appdata.writeImplicitData);
       appdata.settings.replaceAll(previous);
       directory.deleteSync(recursive: true);
@@ -173,7 +176,9 @@ void main() {
     await tester.pumpWidget(
       StatefulBuilder(
         builder: (context, setState) {
-          App.registerForceRebuild(() => setState(() {}));
+          App.registerForceRebuild(
+            ({bool themeOnly = false}) => setState(() {}),
+          );
           final modern = ModernTheme.forStyle(
             appdata.settings['interfaceStyle'],
           );
@@ -229,6 +234,103 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final width in [390.0, 1240.0]) {
+    testWidgets('设置中双向切换风格后可直接点击搜索并输入，宽度 $width', (tester) async {
+      final directory = Directory.systemTemp.createTempSync(
+        'venera-style-search-',
+      );
+      final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
+      final implicit = Map<String, dynamic>.from(appdata.implicitData);
+      final previousHandler = DataSync.debugDisableWindowCloseHandler;
+      DataSync.resetForTesting();
+      DataSync.debugDisableWindowCloseHandler = true;
+      App.dataPath = App.cachePath = directory.path;
+      appdata.settings.replaceAll({
+        'language': 'en-US',
+        'interfaceStyle': 'classic',
+        'navigationVisibility': {
+          'home': false,
+          'library': false,
+          'explore': false,
+        },
+      });
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 920);
+      addTearDown(tester.view.reset);
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        App.registerForceRebuild(({bool themeOnly = false}) {});
+        await runWidgetIo(tester, appdata.writeImplicitData);
+        DataSync.resetForTesting();
+        DataSync.debugDisableWindowCloseHandler = previousHandler;
+        appdata.settings.replaceAll(previous);
+        appdata.implicitData = implicit;
+        directory.deleteSync(recursive: true);
+      });
+      final base = ThemeData();
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) {
+            App.registerForceRebuild(
+              ({bool themeOnly = false}) => setState(() {}),
+            );
+            final modern = ModernTheme.forStyle(
+              appdata.settings['interfaceStyle'],
+            );
+            return MaterialApp(
+              navigatorKey: App.rootNavigatorKey,
+              theme: modern?.apply(base) ?? base,
+              home: const MainPage(),
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final search = find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.hintText == 'Search settings',
+      );
+      for (final (from, to) in [('Classic', 'Modern'), ('Modern', 'Classic')]) {
+        if (find.byType(AppearanceSettings).evaluate().isEmpty) {
+          await tester.tap(
+            find.byKey(const ValueKey(SettingsDestination.appearance)),
+          );
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.text(from).hitTestable());
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(to).hitTestable());
+        await tester.pumpAndSettle();
+        expect(appdata.settings['interfaceStyle'], to.toLowerCase());
+        if (width < 720) {
+          await tester.tap(find.byIcon(Icons.arrow_back).hitTestable());
+          await tester.pumpAndSettle();
+        }
+        expect(tester.element(search).modernTheme != null, to == 'Modern');
+        // tester.enterText 会主动请求焦点，必须先验证真实点击建立的输入连接。
+        await tester.tap(search);
+        await tester.pumpAndSettle();
+        final editable = tester.widget<EditableText>(
+          find.descendant(of: search, matching: find.byType(EditableText)),
+        );
+        expect(editable.focusNode.hasPrimaryFocus, isTrue);
+        expect(tester.testTextInput.hasAnyClients, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+        tester.testTextInput.enterText('cacheLimit');
+        await tester.pumpAndSettle();
+        expect(find.text('Cache Limit').hitTestable(), findsOneWidget);
+        await tester.tap(
+          find.descendant(of: search, matching: find.byIcon(Icons.clear)),
+        );
+        await tester.pumpAndSettle();
+        expect(editable.controller.text, isEmpty);
+        expect(find.text('Cache Limit'), findsNothing);
+        expect(tester.takeException(), isNull);
+      }
+    });
+  }
+
   testWidgets('常规和阅读分组只在现代风格显示，切换阅读模式和窗口宽度保留动态选项', (tester) async {
     final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
     addTearDown(() => appdata.settings.replaceAll(previous));
@@ -237,6 +339,9 @@ void main() {
       'language': 'en-US',
       'autoReaderMode': false,
       'readerMode': 'galleryLeftToRight',
+      'readerScreenPicNumberForLandscape': 2,
+      'readerScreenPicNumberForPortrait': 1,
+      'splitDualPage': false,
     });
     const modern = ModernTheme();
     final colors = ColorScheme.fromSeed(seedColor: Colors.blue);
@@ -271,9 +376,14 @@ void main() {
 
     await mount(ReaderSettings(), styled);
     final mode = find.text('Gallery (Left to Right)');
+    final layout = find.ancestor(
+      of: mode,
+      matching: find.byType(SettingsPanel),
+    );
+    expect(layout, findsOneWidget);
     expect(
-      find.ancestor(of: mode, matching: find.byType(DecoratedSliver)),
-      findsOneWidget,
+      find.descendant(of: layout, matching: find.byType(Divider)),
+      findsNWidgets(4),
     );
     expect(find.text('Landscape images per screen'), findsOneWidget);
     expect(find.text('Side margins (each side)'), findsNothing);
@@ -286,13 +396,64 @@ void main() {
     expect(margins, findsOneWidget);
     await tester.binding.setSurfaceSize(const Size(900, 800));
     await tester.pumpAndSettle();
+    final waterfall = find.ancestor(
+      of: margins,
+      matching: find.byType(SettingsPanel),
+    );
+    expect(waterfall, findsOneWidget);
     expect(
-      find.ancestor(of: margins, matching: find.byType(DecoratedSliver)),
-      findsOneWidget,
+      find.descendant(of: waterfall, matching: find.byType(Divider)),
+      findsNWidgets(3),
     );
     await mount(const ReaderSettings(), classic);
-    expect(find.byType(DecoratedSliver), findsNothing);
+    expect(find.byType(SettingsPanel), findsNothing);
     expect(margins, findsOneWidget);
+  });
+
+  testWidgets('现代存储的路径、下载、缓存分组按可见行分隔并裁剪圆角', (tester) async {
+    final directory = Directory.systemTemp.createTempSync(
+      'venera-storage-rows-',
+    );
+    final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
+    App.dataPath = App.cachePath = directory.path;
+    appdata.settings.replaceAll({'language': 'en-US'});
+    LocalManager().path = directory.path;
+    CacheManager.debugDisableInitialScan = true;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(CacheManager.resetForTesting);
+      LocalManager.resetForTesting();
+      appdata.settings.replaceAll(previous);
+      directory.deleteSync(recursive: true);
+    });
+    await tester.runAsync(() => CacheManager().debugInitialScanTask);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: const ModernTheme().apply(ThemeData()),
+        home: const Scaffold(body: StorageSettings()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final (label, count) in [
+      ('Storage Path', 1),
+      ('Concurrent image downloads', 1),
+      ('Cache Limit', 2),
+    ]) {
+      final panel = find.ancestor(
+        of: find.text(label),
+        matching: find.byType(SettingsPanel),
+      );
+      expect(panel, findsOneWidget);
+      expect(
+        find.descendant(of: panel, matching: find.byType(Divider)),
+        findsNWidgets(count),
+      );
+      final card = tester.widget<Card>(
+        find.descendant(of: panel, matching: find.byType(Card)),
+      );
+      expect(card.clipBehavior, Clip.antiAlias);
+    }
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('宽屏现代设置的两栏标题顶对齐，子页面板切回经典时恢复原布局', (tester) async {

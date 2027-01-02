@@ -10,6 +10,10 @@ import 'effects.dart';
 import 'gesture.dart';
 import 'scroll.dart';
 
+TextStyle appbarTitleStyle(BuildContext context) => context.modernTheme == null
+    ? DefaultTextStyle.of(context).style.copyWith(fontSize: 20)
+    : Theme.of(context).textTheme.titleLarge!;
+
 class AppbarLeadingScope extends InheritedWidget {
   const AppbarLeadingScope({
     super.key,
@@ -123,9 +127,7 @@ class _AppbarState extends State<Appbar> {
           const SizedBox(width: 16),
           Expanded(
             child: DefaultTextStyle(
-              style: context.modernTheme == null
-                  ? DefaultTextStyle.of(context).style.copyWith(fontSize: 20)
-                  : Theme.of(context).textTheme.titleLarge!,
+              style: appbarTitleStyle(context),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               child: widget.title,
@@ -200,7 +202,6 @@ class SliverAppbar extends StatelessWidget {
     this.leading,
     this.actions,
     this.toolbarHeight = _kAppBarHeight,
-    this.actionsBelowTitle = false,
     this.radius = 0,
     this.style = AppbarStyle.blur,
   });
@@ -211,7 +212,6 @@ class SliverAppbar extends StatelessWidget {
 
   final List<Widget>? actions;
   final double toolbarHeight;
-  final bool actionsBelowTitle;
 
   final double radius;
 
@@ -225,10 +225,7 @@ class SliverAppbar extends StatelessWidget {
     required SliverAppbar Function(int slots) builder,
   }) {
     final painter = TextPainter(
-      text: TextSpan(
-        text: title,
-        style: Theme.of(context).textTheme.titleLarge,
-      ),
+      text: TextSpan(text: title, style: appbarTitleStyle(context)),
       textDirection: Directionality.of(context),
       textScaler: MediaQuery.textScalerOf(context),
       maxLines: 1,
@@ -268,7 +265,6 @@ class SliverAppbar extends StatelessWidget {
         title: title,
         actions: actions,
         toolbarHeight: toolbarHeight,
-        actionsBelowTitle: actionsBelowTitle,
         topPadding: MediaQuery.of(context).padding.top,
         radius: radius,
         style: style,
@@ -288,7 +284,6 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
 
   final double topPadding;
   final double toolbarHeight;
-  final bool actionsBelowTitle;
 
   final double radius;
 
@@ -300,7 +295,6 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
     this.actions,
     required this.topPadding,
     required this.toolbarHeight,
-    required this.actionsBelowTitle,
     this.radius = 0,
     this.style = AppbarStyle.blur,
   });
@@ -311,7 +305,7 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
     double shrinkOffset,
     bool overlapsContent,
   ) {
-    final titleRow = Row(
+    final body = Row(
       children: [
         const SizedBox(width: 8),
         leading ??
@@ -327,34 +321,16 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
         const SizedBox(width: 16),
         Expanded(
           child: DefaultTextStyle(
-            style: context.modernTheme == null
-                ? DefaultTextStyle.of(context).style.copyWith(fontSize: 20)
-                : Theme.of(context).textTheme.titleLarge!,
+            style: appbarTitleStyle(context),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             child: title,
           ),
         ),
-        if (!actionsBelowTitle) ...?actions,
+        ...?actions,
         const SizedBox(width: 8),
       ],
-    );
-    final body =
-        (actionsBelowTitle
-                ? Column(
-                    children: [
-                      Expanded(child: titleRow),
-                      SizedBox(
-                        height: kMinInteractiveDimension,
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [...?actions, const SizedBox(width: 8)],
-                        ),
-                      ),
-                    ],
-                  )
-                : titleRow)
-            .paddingTop(topPadding);
+    ).paddingTop(topPadding);
 
     final useBlur =
         style == AppbarStyle.blur && (shrinkOffset > 0 || overlapsContent);
@@ -398,10 +374,7 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
   }
 
   @override
-  double get maxExtent =>
-      toolbarHeight +
-      topPadding +
-      (actionsBelowTitle ? kMinInteractiveDimension : 0);
+  double get maxExtent => toolbarHeight + topPadding;
 
   @override
   double get minExtent => maxExtent;
@@ -413,7 +386,6 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
         title != oldDelegate.title ||
         actions != oldDelegate.actions ||
         toolbarHeight != oldDelegate.toolbarHeight ||
-        actionsBelowTitle != oldDelegate.actionsBelowTitle ||
         topPadding != oldDelegate.topPadding ||
         radius != oldDelegate.radius ||
         style != oldDelegate.style;
@@ -458,8 +430,6 @@ class _AppTabBarState extends State<AppTabBar> {
   _IndicatorPainter? painter;
 
   final scrollController = ScrollController();
-
-  var tabBarKey = GlobalKey();
 
   var offsets = <double>[];
 
@@ -546,9 +516,53 @@ class _AppTabBarState extends State<AppTabBar> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller.animation ?? _controller,
-      builder: buildTabBar,
+    final modern = context.modernTheme != null;
+    final content = widget.tabs.isEmpty
+        ? const SizedBox.shrink()
+        : LayoutBuilder(
+            builder: (context, constraints) {
+              // 保留添加按钮所在行的自然宽度。普通分栏只设最小宽度，
+              // 字号放大或译文过长时由内容撑开，仍可横向滚动。
+              final share = modern && widget.actionButton == null
+                  ? (constraints.maxWidth / widget.tabs.length)
+                        .clamp(kMinInteractiveDimension, double.infinity)
+                        .toDouble()
+                  : 0.0;
+              return buildTabBar(share);
+            },
+          );
+    return SizedBox(
+      height: _kTabHeight,
+      width: double.infinity,
+      child: modern
+          ? Material(
+              color: context.colorScheme.surfaceContainerLow,
+              shape: const StadiumBorder(),
+              clipBehavior: Clip.antiAlias,
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: (notice) {
+                  if (notice.depth == 0 &&
+                      notice.metrics.axis == Axis.horizontal) {
+                    updateScrollOffset(_controller.index, animate: false);
+                  }
+                  return false;
+                },
+                child: content.paddingHorizontal(4),
+              ),
+            )
+          : Container(
+              decoration: widget.withUnderLine
+                  ? BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: context.colorScheme.outlineVariant,
+                          width: 0.6,
+                        ),
+                      ),
+                    )
+                  : null,
+              child: content,
+            ),
     );
   }
 
@@ -557,50 +571,36 @@ class _AppTabBarState extends State<AppTabBar> {
     this.offsets = offsets;
   }
 
-  Widget buildTabBar(BuildContext context, Widget? _) {
+  Widget buildTabBar(double share) {
     final modern = context.modernTheme != null;
-    var child = SmoothScrollProvider(
+    return SmoothScrollProvider(
       controller: scrollController,
       builder: (context, controller, physics) {
         return SingleChildScrollView(
           key: const PageStorageKey('scroll'),
           scrollDirection: Axis.horizontal,
-          padding: EdgeInsets.zero,
+          padding: modern
+              ? EdgeInsets.zero
+              : const EdgeInsets.symmetric(horizontal: 4),
           controller: controller,
           physics: physics is BouncingScrollPhysics
               ? const ClampingScrollPhysics()
               : physics,
           child: CustomPaint(
             painter: painter,
-            child: _TabRow(
-              callback: _tabLayoutCallback,
-              children: List.generate(widget.tabs.length, buildTab)
-                ..addIfNotNull(widget.actionButton?.padding(tabPadding)),
+            child: AnimatedBuilder(
+              animation: _controller.animation ?? _controller,
+              builder: (context, _) => _TabRow(
+                callback: _tabLayoutCallback,
+                children: List.generate(
+                  widget.tabs.length,
+                  (i) => buildTab(i, share),
+                )..addIfNotNull(widget.actionButton?.padding(tabPadding)),
+              ),
             ),
-          ).paddingHorizontal(4),
+          ),
         );
       },
-    );
-    return Container(
-      key: tabBarKey,
-      height: _kTabHeight,
-      width: double.infinity,
-      decoration: modern
-          ? BoxDecoration(
-              color: context.colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(24),
-            )
-          : widget.withUnderLine
-          ? BoxDecoration(
-              border: Border(
-                bottom: BorderSide(
-                  color: context.colorScheme.outlineVariant,
-                  width: 0.6,
-                ),
-              ),
-            )
-          : null,
-      child: widget.tabs.isEmpty ? const SizedBox() : child,
     );
   }
 
@@ -616,29 +616,20 @@ class _AppTabBarState extends State<AppTabBar> {
     bucket.writeState(context, i);
   }
 
-  void updateScrollOffset(int i) {
+  void updateScrollOffset(int i, {bool animate = true}) {
     if (!scrollController.hasClients ||
         !scrollController.position.hasContentDimensions ||
         i + 1 >= offsets.length) {
       return;
     }
-    // try to scroll to center the tab
-    final RenderBox tabBarBox =
-        tabBarKey.currentContext!.findRenderObject() as RenderBox;
-    final double tabLeft = offsets[i];
-    final double tabRight = offsets[i + 1];
-    final double tabWidth = tabRight - tabLeft;
-    final double tabCenter = tabLeft + tabWidth / 2;
-    final double tabBarWidth = tabBarBox.size.width;
-    double scrollOffset = tabCenter - tabBarWidth / 2;
-    if (scrollOffset == scrollController.offset) {
-      return;
-    }
-    scrollOffset = scrollOffset.clamp(
-      0.0,
-      scrollController.position.maxScrollExtent,
-    );
-    if (AnimationPolicy.reduceMotionOf(context)) {
+    final position = scrollController.position;
+    final padding = context.modernTheme == null ? 4.0 : 0.0;
+    final tabCenter = (offsets[i] + offsets[i + 1]) / 2 + padding;
+    final scrollOffset = (tabCenter - position.viewportDimension / 2)
+        .clamp(0.0, position.maxScrollExtent)
+        .toDouble();
+    if (scrollOffset == position.pixels) return;
+    if (!animate || AnimationPolicy.reduceMotionOf(context)) {
       scrollController.jumpTo(scrollOffset);
       return;
     }
@@ -662,39 +653,40 @@ class _AppTabBarState extends State<AppTabBar> {
     );
   }
 
-  Widget buildTab(int i) {
+  Widget buildTab(int i, double share) {
     final modern = context.modernTheme;
-    final selected = i == _controller.animation?.value.round();
-    final inactiveColor = modern == null
-        ? context.colorScheme.onSurface
-        : context.colorScheme.onSurfaceVariant;
+    final selected = i == _controller.animation!.value.round();
+    final label = KeyedSubtree(key: keys[i], child: widget.tabs[i]);
+    if (modern != null) {
+      return Semantics(
+        selected: selected,
+        child: TextButton(
+          onPressed: () => onTabClicked(i),
+          style: modern.segmentStyle(
+            context,
+            selected: selected,
+            minWidth: share,
+            horizontalPadding: share > 0 ? 6 : 15,
+          ),
+          child: SizedBox(height: 40, child: label),
+        ),
+      );
+    }
+    final colors = context.colorScheme;
     return ClickInkWell(
       onTap: () => onTabClicked(i),
-      borderRadius: BorderRadius.circular(modern == null ? tabRadius : 20),
-      child: KeyedSubtree(
-        key: keys[i],
-        child: Padding(
-          padding: EdgeInsets.symmetric(horizontal: modern == null ? 16 : 13),
-          child: DefaultTextStyle(
-            style: DefaultTextStyle.of(context).style.copyWith(
-              color: !selected
-                  ? inactiveColor
-                  : modern == null
-                  ? context.colorScheme.primary
-                  : context.colorScheme.onPrimaryContainer,
-              fontWeight: modern != null && selected
-                  ? FontWeight.w600
-                  : FontWeight.w500,
-            ),
-            child: widget.tabs[i],
+      borderRadius: BorderRadius.circular(tabRadius),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: DefaultTextStyle(
+          style: DefaultTextStyle.of(context).style.copyWith(
+            color: selected ? colors.primary : colors.onSurface,
+            fontWeight: FontWeight.w500,
           ),
+          child: label,
         ),
       ),
-    ).padding(
-      modern == null
-          ? tabPadding
-          : const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
-    );
+    ).padding(tabPadding);
   }
 }
 
@@ -789,7 +781,7 @@ class _IndicatorPainter extends CustomPainter {
     assert(tabIndex <= maxTabIndex);
     var (tabLeft, tabRight) = (offsets![tabIndex], offsets![tabIndex + 1]);
     if (segmented) {
-      return Rect.fromLTRB(tabLeft + 2, 4, tabRight - 2, tabBarSize.height - 4);
+      return Rect.fromLTRB(tabLeft, 4, tabRight, tabBarSize.height - 4);
     }
 
     const horizontalPadding = 12.0;

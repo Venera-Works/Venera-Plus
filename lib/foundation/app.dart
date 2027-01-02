@@ -106,14 +106,14 @@ class _App {
     ]);
   }
 
-  Function? _forceRebuildHandler;
+  void Function({bool themeOnly})? _forceRebuildHandler;
 
-  void registerForceRebuild(Function handler) {
+  void registerForceRebuild(void Function({bool themeOnly}) handler) {
     _forceRebuildHandler = handler;
   }
 
-  void forceRebuild() {
-    _forceRebuildHandler?.call();
+  void forceRebuild({bool themeOnly = false}) {
+    _forceRebuildHandler?.call(themeOnly: themeOnly);
   }
 }
 

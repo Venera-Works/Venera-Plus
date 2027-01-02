@@ -1160,7 +1160,6 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
       ];
       return SliverAppbar(
         toolbarHeight: toolbarHeight,
-        actionsBelowTitle: !modern && context.width <= 360,
         style: !modern && context.width < changePoint
             ? AppbarStyle.shadow
             : AppbarStyle.blur,
@@ -1207,15 +1206,12 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
       physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         if (!searchMode && !multiSelectMode)
-          if (modern)
-            SliverAppbar.adaptive(
-              context,
-              title: title,
-              hasLeading: narrow,
-              builder: buildHeader,
-            )
-          else
-            buildHeader(5)
+          SliverAppbar.adaptive(
+            context,
+            title: title,
+            hasLeading: narrow,
+            builder: buildHeader,
+          )
         else if (multiSelectMode)
           SliverAppbar(
             toolbarHeight: modern ? toolbarHeight : 52,

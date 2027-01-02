@@ -898,44 +898,40 @@ class ModernNavigationBar extends StatelessWidget {
       excludeSemantics: true,
       child: Tooltip(
         message: item.label,
-        child: ModernPress(
-          child: ClickInkWell(
-            customBorder: const StadiumBorder(),
-            onTap: () => onSelected(index),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                AnimatedScale(
-                  scale: selected ? 1.06 : 1,
-                  curve: ModernTheme.ease,
-                  duration: AnimationPolicy.durationOf(
-                    context,
-                    ModernTheme.feedback,
-                  ),
-                  child: Icon(
-                    selected ? item.activeIcon : item.icon,
-                    color: color,
-                    size: 23,
-                  ),
+        child: ClickInkWell(
+          customBorder: const StadiumBorder(),
+          onTap: () => onSelected(index),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              AnimatedScale(
+                scale: selected ? 1.06 : 1,
+                curve: ModernTheme.ease,
+                duration: AnimationPolicy.durationOf(
+                  context,
+                  ModernTheme.feedback,
                 ),
-                if (labels)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(4, 2, 4, 0),
-                    child: Text(
-                      item.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: color,
-                        height: 1.15,
-                        fontWeight: selected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                      ),
+                child: Icon(
+                  selected ? item.activeIcon : item.icon,
+                  color: color,
+                  size: 23,
+                ),
+              ),
+              if (labels)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 2, 4, 0),
+                  child: Text(
+                    item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: color,
+                      height: 1.15,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                     ),
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       ),

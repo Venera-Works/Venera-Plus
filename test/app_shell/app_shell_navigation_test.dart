@@ -4,57 +4,62 @@ import 'package:venera_plus/app_shell/app_shell.dart';
 
 void main() {
   group('KeepAliveView behavioral isolation', () {
-    testWidgets(
-      'Active text field loses focus on deactivation and cannot request focus while hidden',
-      (tester) async {
-        final focusNode = FocusNode();
-        bool active = true;
-        late StateSetter toggleSetter;
+    testWidgets('保留页隐藏时禁止聚焦，重新显示后可点击输入', (tester) async {
+      final focusNode = FocusNode();
+      bool active = true;
+      late StateSetter toggleSetter;
 
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: StatefulBuilder(
-                builder: (context, setState) {
-                  toggleSetter = setState;
-                  return KeepAliveView(
-                    isActive: active,
-                    child: TextField(
-                      focusNode: focusNode,
-                      decoration: const InputDecoration(
-                        hintText: 'Search input',
-                      ),
-                    ),
-                  );
-                },
-              ),
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                toggleSetter = setState;
+                return KeepAliveView(
+                  isActive: active,
+                  child: TextField(
+                    focusNode: focusNode,
+                    decoration: const InputDecoration(hintText: 'Search input'),
+                  ),
+                );
+              },
             ),
           ),
-        );
+        ),
+      );
 
-        // Focus the text field while active
-        focusNode.requestFocus();
-        await tester.pump();
-        expect(focusNode.hasFocus, isTrue);
+      // Focus the text field while active
+      focusNode.requestFocus();
+      await tester.pump();
+      expect(focusNode.hasFocus, isTrue);
 
-        // Deactivate directly via captured StateSetter (no button tap)
-        toggleSetter(() {
-          active = false;
-        });
-        await tester.pump();
+      // Deactivate directly via captured StateSetter (no button tap)
+      toggleSetter(() {
+        active = false;
+      });
+      await tester.pump();
 
-        // Focus must be cleared from the hidden descendant
-        expect(focusNode.hasFocus, isFalse);
+      // Focus must be cleared from the hidden descendant
+      expect(focusNode.hasFocus, isFalse);
 
-        // Attempting to request focus while inactive must fail
-        focusNode.requestFocus();
-        await tester.pump();
-        expect(focusNode.hasFocus, isFalse);
-        // Unmount before disposing focus node
-        await tester.pumpWidget(const SizedBox.shrink());
-        focusNode.dispose();
-      },
-    );
+      // Attempting to request focus while inactive must fail
+      focusNode.requestFocus();
+      await tester.pump();
+      expect(focusNode.hasFocus, isFalse);
+      toggleSetter(() => active = true);
+      await tester.pumpAndSettle();
+      expect(focusNode.hasFocus, isFalse);
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      expect(focusNode.hasPrimaryFocus, isTrue);
+      expect(tester.testTextInput.hasAnyClients, isTrue);
+      tester.testTextInput.enterText('library');
+      await tester.pump();
+      expect(find.text('library'), findsOneWidget);
+      // Unmount before disposing focus node
+      await tester.pumpWidget(const SizedBox.shrink());
+      focusNode.dispose();
+    });
 
     testWidgets(
       'Navigation with duplicate hero tags across active and inactive views succeeds, transitions and returns',

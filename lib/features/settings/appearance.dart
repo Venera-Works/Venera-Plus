@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/select.dart';
+import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/features/favorites/favorite_folder_title.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
@@ -42,7 +43,7 @@ class AppearanceSettings extends StatelessWidget {
           entry: SettingEntry.interfaceStyle,
           settingKey: 'interfaceStyle',
           optionTranslation: {'classic': 'Classic'.tl, 'modern': 'Modern'.tl},
-          onChanged: App.forceRebuild,
+          onChanged: () => App.forceRebuild(themeOnly: true),
         ),
         SelectSetting(
           entry: SettingEntry.themeMode,
@@ -52,9 +53,7 @@ class AppearanceSettings extends StatelessWidget {
             "light": "Light".tl,
             "dark": "Dark".tl,
           },
-          onChanged: () async {
-            App.forceRebuild();
-          },
+          onChanged: () => App.forceRebuild(themeOnly: true),
         ),
         SelectSetting(
           entry: SettingEntry.themeColor,
@@ -70,7 +69,7 @@ class AppearanceSettings extends StatelessWidget {
           },
           onChanged: () async {
             await App.init();
-            App.forceRebuild();
+            App.forceRebuild(themeOnly: true);
           },
         ),
         SettingPartTitle(
@@ -120,7 +119,7 @@ class AppearanceSettings extends StatelessWidget {
           listenable: Listenable.merge([favorites, appdata.settings]),
           builder: (context, _) {
             final folder = favorites.readingFolder;
-            return Column(
+            return SettingsRows(
               children: [
                 ListTile(
                   title: Text(SettingEntry.homeFolder.title),

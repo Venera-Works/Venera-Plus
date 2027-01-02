@@ -439,6 +439,8 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
                   ? null
                   : OutlinedButton.styleFrom(
                       foregroundColor: context.colorScheme.error,
+                    ).copyWith(
+                      overlayColor: context.modernTheme?.buttonOverlay,
                     ),
               onPressed: isWorking ? null : deleteSelected,
               icon: const Icon(Icons.delete_outline),
@@ -510,7 +512,7 @@ class _ComicArchivePageState extends State<ComicArchivePage> {
             style: FilledButton.styleFrom(
               backgroundColor: context.colorScheme.error,
               foregroundColor: context.colorScheme.onError,
-            ),
+            ).copyWith(overlayColor: context.modernTheme?.buttonOverlay),
             onPressed: () => Navigator.of(context).pop(true),
             child: Text("Confirm".tl),
           ),

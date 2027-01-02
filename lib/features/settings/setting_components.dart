@@ -69,6 +69,14 @@ class _SwitchSettingState extends State<SwitchSetting> {
 
     assert(value is bool);
 
+    if (context.modernTheme != null) {
+      return SettingSwitchTile(
+        title: widget.title,
+        help: widget.help,
+        value: value,
+        onChanged: widget.enabled ? _changeValue : null,
+      ).markSetting(context, widget.entry);
+    }
     final control = Switch(
       key: AnimationPolicy.disabledOf(context) ? ValueKey(value) : null,
       value: value,
@@ -77,9 +85,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
     return ListTile(
       enabled: widget.enabled,
       title: SettingTitle(title: widget.title, help: widget.help),
-      trailing: context.modernTheme != null && widget.enabled
-          ? ModernPress(child: control)
-          : control,
+      trailing: control,
     ).markSetting(context, widget.entry);
   }
 
@@ -667,15 +673,9 @@ class CallbackSetting extends StatelessWidget {
   }
 }
 
-/// 首项为页面顶栏，后续按 SettingPartTitle 分组。阅读和存储页直接传入
-/// sliver，保留动态行的动画和布局，不为收起的行单独插入分隔线。
-List<Widget> settingsSlivers(
-  BuildContext context,
-  List<Widget> items, {
-  bool sliverRows = false,
-}) {
+/// 首项为页面顶栏，后续按 SettingPartTitle 分组。现代风格每组共用一张卡片。
+List<Widget> settingsSlivers(BuildContext context, List<Widget> items) {
   final modern = context.modernTheme;
-  if (modern == null && sliverRows) return items;
 
   final result = <Widget>[items.first];
   var rows = <Widget>[];
@@ -683,22 +683,6 @@ List<Widget> settingsSlivers(
     if (rows.isEmpty) return;
     if (modern == null) {
       result.addAll(rows.map((row) => row.toSliver()));
-    } else if (sliverRows) {
-      result.add(
-        SliverPadding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          sliver: DecoratedSliver(
-            decoration: BoxDecoration(
-              color: context.colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(modern.panelRadius),
-              border: Border.all(
-                color: context.colorScheme.outlineVariant.withValues(alpha: .6),
-              ),
-            ),
-            sliver: SliverMainAxisGroup(slivers: rows),
-          ),
-        ),
-      );
     } else {
       result.add(SettingsPanel(children: rows).toSliver());
     }
@@ -742,24 +726,7 @@ class SettingsPanel extends StatelessWidget {
               borderRadius: BorderRadius.circular(modern.panelRadius),
               side: BorderSide(color: outline.withValues(alpha: .6)),
             ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < children.length; i++) ...[
-            if (i > 0)
-              Divider(
-                height: 1,
-                thickness: 1,
-                indent: 16,
-                endIndent: 16,
-                color: modern == null
-                    ? outline
-                    : outline.withValues(alpha: .65),
-              ),
-            children[i],
-          ],
-        ],
-      ),
+      child: SettingsRows(children: children),
     );
   }
 }

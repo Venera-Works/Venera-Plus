@@ -112,7 +112,7 @@ class ComicDetailActionButton extends StatelessWidget {
                 fontSize: 13,
                 fontWeight: active ? FontWeight.w600 : FontWeight.w500,
               ),
-            ),
+            ).copyWith(overlayColor: modern.buttonOverlay),
             child: content,
           ),
         ),

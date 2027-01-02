@@ -202,8 +202,8 @@ class SliverLazyToBoxAdapter extends StatelessWidget {
   }
 }
 
-class SliverAnimatedVisibility extends StatelessWidget {
-  const SliverAnimatedVisibility({
+class AnimatedVisibility extends StatelessWidget {
+  const AnimatedVisibility({
     super.key,
     required this.visible,
     required this.child,
@@ -215,42 +215,35 @@ class SliverAnimatedVisibility extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    var child = visible ? this.child : const SizedBox.shrink();
-
-    if (context.modernTheme != null) {
-      if (AnimationPolicy.reduceMotionOf(context)) {
-        return SliverToBoxAdapter(child: child);
-      }
-      return SliverToBoxAdapter(
-        child: AnimatedSwitcher(
-          duration: ModernTheme.switchPage,
-          reverseDuration: ModernTheme.feedback,
-          switchInCurve: ModernTheme.ease,
-          switchOutCurve: Curves.easeInCubic,
-          transitionBuilder: _reveal,
-          // 收起时只保留绘制效果，避免旧控件仍能接收操作。
-          layoutBuilder: (active, previous) => Stack(
-            alignment: Alignment.topCenter,
-            children: [
-              for (final row in previous)
-                ExcludeFocus(
-                  child: IgnorePointer(child: ExcludeSemantics(child: row)),
-                ),
-              active ?? const SizedBox.shrink(),
-            ],
-          ),
-          child: visible ? this.child : null,
-        ),
-      );
-    }
-    return SliverToBoxAdapter(
-      child: AnimationPolicy.animatedSize(
+    final content = visible ? child : const SizedBox.shrink();
+    if (context.modernTheme == null) {
+      return AnimationPolicy.animatedSize(
         context,
         duration: const Duration(milliseconds: 200),
         curve: Curves.easeInOut,
         alignment: Alignment.topCenter,
-        child: child,
+        child: content,
+      );
+    }
+    if (AnimationPolicy.reduceMotionOf(context)) return content;
+    return AnimatedSwitcher(
+      duration: ModernTheme.switchPage,
+      reverseDuration: ModernTheme.feedback,
+      switchInCurve: ModernTheme.ease,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: _reveal,
+      // 收起时只保留绘制效果，避免旧控件仍能接收操作。
+      layoutBuilder: (active, previous) => Stack(
+        alignment: Alignment.topCenter,
+        children: [
+          for (final row in previous)
+            ExcludeFocus(
+              child: IgnorePointer(child: ExcludeSemantics(child: row)),
+            ),
+          active ?? const SizedBox.shrink(),
+        ],
       ),
+      child: visible ? child : null,
     );
   }
 
