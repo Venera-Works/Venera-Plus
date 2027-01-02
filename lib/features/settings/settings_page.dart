@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/message.dart';
+import 'package:venera_plus/components/navigation_bar.dart' show NaviObserver;
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/ai/ai.dart';
 import 'package:venera_plus/features/history/history.dart';
@@ -120,6 +121,7 @@ class _SettingsItem {
 class _SettingsPageState extends State<SettingsPage> {
   SettingsDestination? currentPage;
   GlobalKey<NavigatorState> _detailNavKey = GlobalKey<NavigatorState>();
+  NaviObserver _detailObserver = NaviObserver();
   List<Page<void>> _detailPages = const [];
   bool _innerCanPop = false;
   bool _confirmingDestination = false;
@@ -161,11 +163,7 @@ class _SettingsPageState extends State<SettingsPage> {
       await showConfirmDialog(
         context: context,
         title: 'Discard unsaved changes?'.tl,
-        content:
-            (_hasDraft
-                    ? 'Leaving this page will discard your unsaved changes.'
-                    : 'Changing settings categories will close the current page.')
-                .tl,
+        content: 'Leaving this page will discard your unsaved changes.'.tl,
         confirmText: 'Discard changes',
         onConfirm: () => confirmed = true,
       );
@@ -196,11 +194,16 @@ class _SettingsPageState extends State<SettingsPage> {
       );
       return;
     }
-    if (_hasDraft ||
-        _innerCanPop ||
-        _detailNavKey.currentState?.canPop() == true) {
-      if (!await _confirmDiscard()) return;
+    // 脚本编辑器等子页面自行处理退出拦截，普通子页面可直接切换分类。
+    if (_detailObserver.routes.any(
+      (route) =>
+          route.isCurrent &&
+          route.popDisposition == RoutePopDisposition.doNotPop,
+    )) {
+      await _detailNavKey.currentState?.maybePop();
+      return;
     }
+    if (_hasDraft && !await _confirmDiscard()) return;
     _search.clear();
     setState(() {
       _hasDraft = false;
@@ -208,6 +211,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _detailPages = const [];
       _contentKey = GlobalKey();
       _detailNavKey = GlobalKey<NavigatorState>();
+      _detailObserver = NaviObserver();
       currentPage = destination;
       _innerCanPop = false;
     });
@@ -876,6 +880,7 @@ class _SettingsPageState extends State<SettingsPage> {
         leading: compact && !_hasDraft && !_saving ? null : _buildBackButton(),
         child: Navigator(
           key: _detailNavKey,
+          observers: [_detailObserver],
           pages: _detailPages,
           onDidRemovePage: (page) {
             if (page.key == pageKey && currentPage == destination) {
