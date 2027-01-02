@@ -69,8 +69,6 @@ class ReaderScaffoldState extends State<ReaderScaffold>
   static const kBottomBarHeight = 105.0;
 
   static const _panelMargin = 12.0;
-  static const _badgeSpace = 80.0;
-  static const _badgeHeight = 30.0;
 
   static const _chapterButtonSize = 56.0;
 
@@ -228,12 +226,6 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     _isOnChapterCommentsPage = context.reader.isOnChapterCommentsPage;
     final brightnessBarVisible = _isOpen && !_isOnChapterCommentsPage;
     final padding = MediaQuery.paddingOf(context);
-    final modern = context.modernTheme != null;
-    final compactMobilePanel =
-        modern &&
-        App.isMobile &&
-        context.width - padding.horizontal - 2 * _panelMargin <
-            (App.isAndroid ? 4 : 3) * kMinInteractiveDimension + _badgeSpace;
     return Stack(
       children: [
         Positioned.fill(
@@ -266,11 +258,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
         if (App.isMobile)
           Positioned(
             top: kTopBarHeight + padding.top + 12,
-            bottom:
-                kBottomBarHeight +
-                padding.bottom +
-                12 +
-                (compactMobilePanel ? _badgeHeight : 0),
+            bottom: kBottomBarHeight + padding.bottom + 12,
             // The 32px surface starts 4px from the safe edge inside its 48px touch area.
             left: padding.left - 4,
             child: ExcludeFocus(
@@ -854,43 +842,43 @@ class ReaderScaffoldState extends State<ReaderScaffold>
     );
     if (modern) {
       final colors = context.colorScheme;
-      final reader = context.reader;
-      final total = reader.hasMoreImages ? '…' : reader.maxPage;
-      final pageLabel = _isOnChapterCommentsPage
-          ? 'Chapter Comments'.tl
-          : '${reader.page} / $total';
-      final badge = DecoratedBox(
-        decoration: ShapeDecoration(
-          color: colors.primaryContainer,
-          shape: const StadiumBorder(),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              pageLabel,
-              style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                color: colors.onPrimaryContainer,
-                fontFeatures: const [FontFeature.tabularFigures()],
+      const badgeHeight = 30.0;
+      final badge = _isOnChapterCommentsPage
+          ? DecoratedBox(
+              decoration: ShapeDecoration(
+                color: colors.primaryContainer,
+                shape: const StadiumBorder(),
               ),
-            ),
-          ),
-        ),
-      );
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    'Chapter Comments'.tl,
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: colors.onPrimaryContainer,
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : null;
       final panel = LayoutBuilder(
         builder: (context, constraints) {
-          // 极窄窗口将页码单独成行，给每个操作保留完整的触控宽度。
+          // 仅章末评论页保留提示。普通阅读时操作按钮均分整行。
           final room =
               constraints.maxWidth - buttons.length * kMinInteractiveDimension;
-          final compact = room < _badgeSpace;
+          final compact = room < 80;
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (compact)
-                SizedBox(height: _badgeHeight, width: 94, child: badge),
+              if (badge != null && compact)
+                SizedBox(height: badgeHeight, width: 94, child: badge),
               progress,
-              if (compact)
+              if (badge == null || compact)
                 actions
               else
                 Row(
@@ -898,7 +886,7 @@ class ReaderScaffoldState extends State<ReaderScaffold>
                     const SizedBox(width: 14),
                     SizedBox(
                       width: (room - 20).clamp(60.0, 94.0),
-                      height: _badgeHeight,
+                      height: badgeHeight,
                       child: badge,
                     ),
                     Expanded(child: actions),
