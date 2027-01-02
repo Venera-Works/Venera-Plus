@@ -204,9 +204,14 @@ class StorageAccountsPage extends StatefulWidget {
     super.key,
     RemoteStorageAccounts? accounts,
     this.selectPurposeOnAdd = false,
+    this.onPurposeSelected,
+    this.title,
   }) : accounts = accounts ?? RemoteStorageAccounts.instance;
   final RemoteStorageAccounts accounts;
   final bool selectPurposeOnAdd;
+  final Future<void> Function(StorageAccount, StorageAccountPurpose)?
+  onPurposeSelected;
+  final Widget? title;
   @override
   State<StorageAccountsPage> createState() => _StorageAccountsPageState();
 }
@@ -334,7 +339,7 @@ class _StorageAccountsPageState extends State<StorageAccountsPage> {
         initial != null ||
         saved == null ||
         saved.status != StorageAuthorizationStatus.valid ||
-        !widget.selectPurposeOnAdd) {
+        (!widget.selectPurposeOnAdd && widget.onPurposeSelected == null)) {
       return;
     }
     final purpose = await showDialog<StorageAccountPurpose>(
@@ -345,7 +350,7 @@ class _StorageAccountsPageState extends State<StorageAccountsPage> {
           for (final (value, label, icon, detail) in [
             (
               StorageAccountPurpose.library,
-              'Online Comic Libraries',
+              'Cloud Comic Libraries',
               Icons.collections_bookmark_outlined,
               'Read comic images directly from cloud folders.',
             ),
@@ -378,7 +383,14 @@ class _StorageAccountsPageState extends State<StorageAccountsPage> {
         ],
       ),
     );
-    if (mounted && purpose != null) Navigator.pop(context, (saved, purpose));
+    if (!mounted || purpose == null) return;
+    final onSelected = widget.onPurposeSelected;
+    if (onSelected == null) {
+      Navigator.pop(context, (saved, purpose));
+    } else {
+      await onSelected(saved, purpose);
+      if (mounted) setState(() {});
+    }
   }
 
   Widget _accountCard(StorageAccount account) {
@@ -551,7 +563,7 @@ class _StorageAccountsPageState extends State<StorageAccountsPage> {
     final colors = theme.colorScheme;
     final modern = context.modernTheme != null;
     return Scaffold(
-      appBar: Appbar(title: Text('Cloud Storage Accounts'.tl)),
+      appBar: Appbar(title: widget.title ?? Text('Cloud Storage Accounts'.tl)),
       floatingActionButton: modern
           ? null
           : FloatingActionButton(

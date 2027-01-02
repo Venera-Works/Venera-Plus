@@ -619,6 +619,9 @@ class Appdata with Init {
       'searchHistoryDisplayMode',
       'aggregateSearchMode',
       'aggregateSources',
+      'directOpenComic',
+      'onClickFavorite',
+      'favoriteOpenDetails',
     ]) {
       if (incoming.containsKey(key) && isSettingSyncAllowed(key)) {
         validateSyncSetting(key, incoming[key]);
@@ -637,15 +640,17 @@ class Appdata with Init {
     if (data['settings'] is Map) {
       var settings = data['settings'] as Map<String, dynamic>;
       validateSnapshotSettings(settings);
-      for (final (wordsKey, rulesKey) in const [
+      // 旧快照只有主字段，不能沿用本机与之关联的新选项。
+      for (final (baseKey, companionKey) in const [
         ('blockedWords', 'blockedWordRules'),
         ('blockedCommentWords', 'blockedCommentWordRules'),
+        ('onClickFavorite', 'favoriteOpenDetails'),
       ]) {
-        if (settings.containsKey(wordsKey) &&
-            isSettingSyncAllowed(wordsKey) &&
-            !settings.containsKey(rulesKey) &&
-            isSettingSyncAllowed(rulesKey)) {
-          this.settings.remove(rulesKey);
+        if (settings.containsKey(baseKey) &&
+            isSettingSyncAllowed(baseKey) &&
+            !settings.containsKey(companionKey) &&
+            isSettingSyncAllowed(companionKey)) {
+          this.settings.remove(companionKey);
         }
       }
 
@@ -668,7 +673,9 @@ class Appdata with Init {
         if ((key == 'blockedWordRules' &&
                 !settings.containsKey('blockedWords')) ||
             (key == 'blockedCommentWordRules' &&
-                !settings.containsKey('blockedCommentWords'))) {
+                !settings.containsKey('blockedCommentWords')) ||
+            (key == 'favoriteOpenDetails' &&
+                !settings.containsKey('onClickFavorite'))) {
           continue;
         }
         if (key == 'backupRemoteLocation') {
@@ -1119,6 +1126,7 @@ class Settings with ChangeNotifier {
     'quickCollectImage': 'No', // No, DoubleTap, Swipe
     'authorizationRequired': false,
     'onClickFavorite': 'viewDetail', // viewDetail, read
+    'favoriteOpenDetails': false,
     'enableDnsOverrides': false,
     'dnsOverrides': {},
     'enableCustomImageProcessing': false,

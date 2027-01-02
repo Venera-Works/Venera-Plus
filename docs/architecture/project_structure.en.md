@@ -58,7 +58,7 @@ test/features/<domain>/
 | `reader/` | Reader page, layout views, gestures, chapter-completion events, clipboard image export, and volume-key listener | `features/reader/reader.dart` |
 | `remote_library/` | Cloud/WebDAV directory discovery, multi-volume grouping, organization preview and execution, metadata scraping, streaming reader, and worker-isolate SQLite index | `features/remote_library/remote_library.dart` |
 | `search/` | Search home, per-source results, aggregated search, and shared local/cloud multi-tag query filters | `features/search/search.dart` |
-| `settings/` | Settings navigation (13 pages under Preferences / Content / Data / System, see [Settings Pages](../README.en.md#settings-pages)) and shared controls | `features/settings/settings.dart` |
+| `settings/` | Settings navigation (18 pages under Preferences / Content / Data / Services / System, see [Settings Pages](../README.en.md#settings-pages)) and shared controls | `features/settings/settings.dart` |
 | `storage/` | Unified cloud/WebDAV account editor, web sign-in, token import, and remote directory picker UI | `features/storage/storage.dart` |
 | `sync/` | `.venera` app-data sync, top-bar `SyncActionButton`, manual backup/restore, and comic archive cloud backup | `features/sync/sync.dart` |
 

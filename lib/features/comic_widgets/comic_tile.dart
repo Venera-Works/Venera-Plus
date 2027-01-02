@@ -11,6 +11,7 @@ import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/comic_open_settings.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/image_provider/cover_image_cache.dart';
@@ -70,6 +71,7 @@ class ComicFavoriteDisplayState {
 ComicPageBuilder? _comicPageBuilder;
 ComicDetailsHandler? _comicDetailsHandler;
 ComicDetailsHandler? _comicEntryHandler;
+ComicDetailsHandler? _comicReadHandler;
 ComicTileIdentityResolver? _comicTileIdentityResolver;
 
 Object comicWidgetIdentity(Comic comic) =>
@@ -87,6 +89,7 @@ void configureComicWidgets({
   ComicPageBuilder? comicPageBuilder,
   ComicDetailsHandler? openDetails,
   ComicDetailsHandler? openEntry,
+  ComicDetailsHandler? openRead,
   ComicTileIdentityResolver? identityResolver,
   AddComicFavoriteHandler? addFavorite,
   ComicTileStateResolver? tileStateResolver,
@@ -99,6 +102,7 @@ void configureComicWidgets({
   _comicPageBuilder = comicPageBuilder;
   _comicDetailsHandler = openDetails;
   _comicEntryHandler = openEntry;
+  _comicReadHandler = openRead;
   _comicTileIdentityResolver = identityResolver;
   _addComicFavoriteHandler = addFavorite;
   _comicTileStateResolver = tileStateResolver;
@@ -330,12 +334,19 @@ class ComicTile extends StatelessWidget {
     BuildContext context, {
     bool centerHorizontally = false,
   }) {
+    final read = _comicReadHandler;
     final entries = [
       MenuEntry(
         icon: Icons.chrome_reader_mode_outlined,
         text: 'Details'.tl,
         onClick: () => _openDetails(context),
       ),
+      if (onTap == null && !readComicOnTap && read != null)
+        MenuEntry(
+          icon: Icons.menu_book_outlined,
+          text: 'Read'.tl,
+          onClick: () => read(context, comic, heroID),
+        ),
       MenuEntry(
         icon: Icons.copy,
         text: 'Copy Title'.tl,
@@ -1498,7 +1509,7 @@ class SimpleComicTile extends StatelessWidget {
             ),
           );
 
-    if (appdata.settings['directOpenComic'] == true && onTap == null) {
+    if (onTap == null) {
       final menu = ComicTile(comic: comic, heroID: heroID);
       child = GestureDetector(
         onLongPress: () => menu.onLongPress(context),

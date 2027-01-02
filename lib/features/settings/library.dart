@@ -13,6 +13,7 @@ import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
+import 'explore_settings.dart';
 import 'setting_components.dart';
 
 class LibrarySettings extends StatelessWidget {
@@ -31,7 +32,7 @@ class LibrarySettings extends StatelessWidget {
     }
     await showConfirmDialog(
       context: context,
-      title: 'Clean unavailable local favorites'.tl,
+      title: SettingEntry.cleanUnavailableLocalFavorites.title,
       content:
           'Delete @count unavailable favorite items? Source availability is based on the comic sources currently loaded.'
               .tlParams({'count': candidates.length}),
@@ -65,7 +66,10 @@ class LibrarySettings extends StatelessWidget {
     return SmoothCustomScrollView(
       slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('Library'.tl)),
-        SettingPartTitle(title: 'Favorites'.tl, icon: Icons.favorite_border),
+        SettingPartTitle(
+          title: 'Favorites panel'.tl,
+          icon: Icons.favorite_border,
+        ),
         SwitchSetting(
           entry: SettingEntry.localFavoritesFirst,
           settingKey: 'localFavoritesFirst',
@@ -74,19 +78,9 @@ class LibrarySettings extends StatelessWidget {
           entry: SettingEntry.autoCloseFavoritePanel,
           settingKey: 'autoCloseFavoritePanel',
         ),
-        SelectSetting(
-          entry: SettingEntry.newFavoriteAddTo,
-          settingKey: 'newFavoriteAddTo',
-          optionTranslation: {'start': 'Start'.tl, 'end': 'End'.tl},
-        ),
-        SelectSetting(
-          entry: SettingEntry.moveFavoriteAfterRead,
-          settingKey: 'moveFavoriteAfterRead',
-          optionTranslation: {
-            'none': 'None'.tl,
-            'end': 'End'.tl,
-            'start': 'Start'.tl,
-          },
+        SettingPartTitle(
+          title: 'Manage favorites'.tl,
+          icon: Icons.folder_outlined,
         ),
         SelectSetting(
           entry: SettingEntry.quickFavorite,
@@ -100,12 +94,25 @@ class LibrarySettings extends StatelessWidget {
           },
         ),
         SelectSetting(
-          entry: SettingEntry.onClickFavorite,
-          settingKey: 'onClickFavorite',
+          entry: SettingEntry.newFavoriteAddTo,
+          settingKey: 'newFavoriteAddTo',
           optionTranslation: {
-            'viewDetail': 'View Detail'.tl,
-            'read': 'Read'.tl,
+            'start': 'Top of list'.tl,
+            'end': 'Bottom of list'.tl,
           },
+        ),
+        SelectSetting(
+          entry: SettingEntry.moveFavoriteAfterRead,
+          settingKey: 'moveFavoriteAfterRead',
+          optionTranslation: {
+            'none': 'Keep position'.tl,
+            'start': 'Move to top'.tl,
+            'end': 'Move to bottom'.tl,
+          },
+        ),
+        PopupWindowSetting(
+          entry: SettingEntry.networkFavoritePages,
+          builder: setFavoritesPagesWidget,
         ),
         ListTile(
           title: Text(SettingEntry.cleanUnavailableLocalFavorites.title),
@@ -115,7 +122,7 @@ class LibrarySettings extends StatelessWidget {
             child: Text('Delete'.tl),
           ),
         ).markSetting(context, SettingEntry.cleanUnavailableLocalFavorites),
-        SettingPartTitle(title: 'History'.tl, icon: Icons.history),
+        SettingPartTitle(title: 'Reading Records'.tl, icon: Icons.history),
         SliderSetting(
           entry: SettingEntry.historyRetentionDays,
           settingsIndex: 'historyRetentionDays',
@@ -123,7 +130,7 @@ class LibrarySettings extends StatelessWidget {
           min: 0,
           max: 182,
           valueFormatter: (value) => value.round() == 0
-              ? 'Off'.tl
+              ? 'Keep forever'.tl
               : '@days days'.tlParams({'days': value.round()}),
           onCommit: (value) async {
             final retentionDays = value.round();

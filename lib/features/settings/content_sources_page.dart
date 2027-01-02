@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
@@ -29,6 +30,22 @@ class ContentSourcesPage extends StatefulWidget {
 class _ContentSourcesPageState extends State<ContentSourcesPage>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
+  bool _isReloading = false;
+
+  Future<void> _reloadSources() async {
+    if (!mounted || _isReloading) return;
+    setState(() => _isReloading = true);
+    String message;
+    try {
+      await ComicSourceManager().reload();
+      message = 'Source reloaded'.tl;
+    } catch (error) {
+      message = '${'Error'.tl}: ${error.toString().tl}';
+    }
+    if (!mounted) return;
+    setState(() => _isReloading = false);
+    context.showMessage(message: message);
+  }
 
   @override
   void initState() {
@@ -62,6 +79,8 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
   Widget build(BuildContext context) {
     final storage = RemoteStorageAccounts.instance;
     final modern = context.modernTheme != null;
+    final showUpdatesHint =
+        SettingSearchScope.of(context)?.target == SettingEntry.libraryUpdates;
     return ListenableBuilder(
       listenable: _tabController,
       builder: (context, body) {
@@ -88,6 +107,24 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
                       : null,
                 ),
               ),
+              if (_isReloading)
+                const Padding(
+                  padding: EdgeInsets.all(14),
+                  child: SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              else
+                MenuButton(
+                  entries: [
+                    MenuEntry(
+                      text: SettingEntry.reloadComicSources.title,
+                      icon: Icons.refresh,
+                      onClick: _reloadSources,
+                    ),
+                  ],
+                ).markSetting(context, SettingEntry.reloadComicSources),
             ],
           ),
           floatingActionButton: showingCloudLibraries && !modern
@@ -153,6 +190,17 @@ class _ContentSourcesPageState extends State<ContentSourcesPage>
                 SmoothCustomScrollView(
                   key: const PageStorageKey('content_sources_remote_libraries'),
                   slivers: [
+                    if (showUpdatesHint)
+                      SliverToBoxAdapter(
+                        child: ListTile(
+                          leading: const Icon(Icons.info_outline),
+                          title: Text(SettingEntry.libraryUpdates.title),
+                          subtitle: Text(
+                            'Select a cloud comic library to configure automatic updates.'
+                                .tl,
+                          ),
+                        ).markSetting(context, SettingEntry.libraryUpdates),
+                      ),
                     const RemoteLibrariesSliver(),
                     SliverPadding(
                       padding: EdgeInsets.only(bottom: modern ? 16 : 96),

@@ -13,7 +13,7 @@ import 'package:venera_plus/features/image_favorites/image_favorites_gallery_pag
 import 'package:venera_plus/features/image_favorites/image_favorites_photo_view.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/foundation/app.dart';
-import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/comic_open_settings.dart';
 import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -75,6 +75,16 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
     );
   }
 
+  void readComic() {
+    unawaited(
+      openComicFromEntry(
+        App.mainNavigatorKey?.currentContext ?? context,
+        _comic(widget.imageFavoritesComic),
+        read: true,
+      ),
+    );
+  }
+
   void goPhotoView(ImageFavorite imageFavorite) {
     Navigator.of(App.rootContext).push(
       MaterialPageRoute(
@@ -109,7 +119,7 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
     bool centerHorizontally = false,
   }) {
     final entries = [
-      if (widget.imageFavoritesComic.sourceKey != 'local')
+      if (widget.imageFavoritesComic.sourceKey != 'local') ...[
         MenuEntry(
           icon: Icons.chrome_reader_mode_outlined,
           text: 'Details'.tl,
@@ -117,6 +127,13 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
             goComicInfo(widget.imageFavoritesComic);
           },
         ),
+        if (!widget.multiSelectMode && !readComicOnTap)
+          MenuEntry(
+            icon: Icons.menu_book_outlined,
+            text: 'Read'.tl,
+            onClick: readComic,
+          ),
+      ],
       MenuEntry(
         icon: Icons.copy,
         text: 'Copy Title'.tl,
@@ -178,16 +195,10 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
             }
           } else {
             final comic = widget.imageFavoritesComic;
-            if (comic.sourceKey == 'local' ||
-                appdata.settings['directOpenComic'] != true) {
+            if (comic.sourceKey == 'local' || !readComicOnTap) {
               goComicInfo(comic);
             } else {
-              unawaited(
-                openComicFromEntry(
-                  App.mainNavigatorKey?.currentContext ?? context,
-                  _comic(comic),
-                ),
-              );
+              readComic();
             }
           }
         },

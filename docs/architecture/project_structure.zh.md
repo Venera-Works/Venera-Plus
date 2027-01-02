@@ -58,7 +58,7 @@ test/features/<domain>/
 | `reader/` | 阅读器主页面、排版视图、手势、章节完成通知、剪贴板写图与音量键监听 | `features/reader/reader.dart` |
 | `remote_library/` | 网盘与 WebDAV 在线漫画库的目录扫描、分卷聚合、整理预览与执行、元数据刮削、按需阅读与后台 Isolate 索引 | `features/remote_library/remote_library.dart` |
 | `search/` | 搜索首页、单源结果页、跨库聚合搜索及本地/云端共用的查询与多标签过滤规则 | `features/search/search.dart` |
-| `settings/` | 设置主导航（偏好/内容/数据/系统四组十三项，见[设置入口](../README.md#设置入口)）及通用设置控件 | `features/settings/settings.dart` |
+| `settings/` | 设置主导航（偏好/内容/数据/服务/系统五组十八项，见[设置入口](../README.md#设置入口)）及通用设置控件 | `features/settings/settings.dart` |
 | `storage/` | 统一网盘与 WebDAV 账号管理、网页登录授权、令牌导入及远端目录选择器 UI | `features/storage/storage.dart` |
 | `sync/` | `.venera` 应用数据同步、顶栏 `SyncActionButton`、手动数据迁移与本地漫画归档云备份 | `features/sync/sync.dart` |
 

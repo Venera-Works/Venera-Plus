@@ -30,16 +30,16 @@ Switching from the reader resumes reading when a position is available. If you s
 
 ## Bangumi synchronization
 
-Open **Settings → Sync** and tap **Bangumi** under **Progress Tracking** to connect your account:
+Open **Settings → Bangumi** to connect your account and configure progress tracking.
 
-1. **Connect account**: Tap **Request Access Token**, paste your token, and tap **Connect** (use **Verify connection** anytime to check account status; detailed error messages are shown if network or token checks fail).
+1. **Connect account**: Tap **Apply for Access Token**, paste your token, and tap **Connect** (use **Verify connection** anytime to check account status; detailed error messages are shown if network or token checks fail).
 2. **Toggle sync & scraping**:
-   - **Auto update progress** (on by default): Uploads episode/volume progress whenever you finish reading a bound chapter.
-   - **Auto metadata scrape** (off by default): Matches local and cloud comics lacking metadata against Bangumi to fill in title, author, summary, and tags.
+   - **Automatically sync after completing a chapter** (on by default): Uploads episode/volume progress whenever you finish reading a bound chapter.
+   - **Automatic metadata scraping** (off by default): Matches local and cloud comics lacking metadata against Bangumi to fill in title, author, summary, and tags.
 
 ### Mirrors and custom API servers
 
-Tap **Server list** on the Bangumi settings page to switch endpoints (opening the list measures anonymous public-API latency without sending your token to unselected servers):
+Tap **Website list** on the Bangumi settings page to switch endpoints (opening the list measures anonymous public-API latency without sending your token to unselected servers):
 
 - **Built-in endpoints**: The official `bgm.tv` server is the default. You can also choose `agm.lat` or `chii.sarl`. Older selections of `bangumi.lat` or its successor now use `agm.lat`, while `anibt.net` falls back to `bgm.tv`. A custom endpoint matching the saved API URL takes priority.
 - **Custom endpoints**: Add a custom API URL (`https://` optional) along with an optional display name, image proxy URL, and token-application URL. Deleting the currently active custom entry reverts to official `bgm.tv`.

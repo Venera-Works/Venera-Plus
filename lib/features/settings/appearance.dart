@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/select.dart';
+import 'package:venera_plus/features/favorites/favorite_folder_title.dart';
+import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -10,6 +12,7 @@ import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'appearance_preview.dart';
+import 'explore_settings.dart';
 import 'navigation_visibility_settings.dart';
 
 class AppearanceSettings extends StatelessWidget {
@@ -18,6 +21,17 @@ class AppearanceSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final modern = context.modernTheme != null;
+    final favorites = LocalFavoritesManager();
+
+    void openNavigationSettings() {
+      final request = SettingSearchScope.of(context);
+      context.to(
+        () => SettingSearchScope(
+          request: request,
+          child: const NavigationVisibilitySettings(),
+        ),
+      );
+    }
 
     return SmoothCustomScrollView(
       slivers: settingsSlivers(context, [
@@ -59,12 +73,20 @@ class AppearanceSettings extends StatelessWidget {
             App.forceRebuild();
           },
         ),
+        SettingPartTitle(
+          title: 'Navigation'.tl,
+          icon: Icons.navigation_outlined,
+        ),
         ListTile(
           key: const Key('navigation-visibility-settings'),
           title: Text(SettingEntry.navigationEntryManagement.title),
-          trailing: Icon(modern ? Icons.arrow_right : Icons.chevron_right),
-          onTap: () => context.to(() => const NavigationVisibilitySettings()),
-        ).markSetting(context, SettingEntry.navigationEntryManagement),
+          trailing: const Icon(Icons.arrow_right),
+          onTap: openNavigationSettings,
+        ).markSetting(
+          context,
+          SettingEntry.navigationEntryManagement,
+          open: openNavigationSettings,
+        ),
         SelectSetting(
           key: const Key('settings-navigation-position'),
           entry: SettingEntry.settingsNavigationPosition,
@@ -83,51 +105,61 @@ class AppearanceSettings extends StatelessWidget {
             values: ['Hide'.tl, 'Show'.tl],
             minWidth: 64,
             onTap: (index) {
+              final hidingStartup =
+                  index == 0 &&
+                  showHistoryNavigationEntry &&
+                  effectiveStartupPage == null;
               appdata.settings['showHistoryNavigationEntry'] = index == 1;
               appdata.saveData();
+              if (hidingStartup) showStartupPageChange(context);
             },
           ),
         ).markSetting(context, SettingEntry.showHistoryEntry),
-        SettingPartTitle(
-          title: 'Comic Cards'.tl,
-          icon: Icons.grid_view_outlined,
-        ),
-        SelectSetting(
-          entry: SettingEntry.comicDisplayMode,
-          settingKey: "comicDisplayMode",
-          optionTranslation: {"detailed": "Detailed".tl, "brief": "Brief".tl},
-        ),
-        SliderSetting(
-          entry: SettingEntry.comicTileScale,
-          settingsIndex: "comicTileScale",
-          interval: 0.05,
-          min: 0.5,
-          max: 1.5,
-        ),
-        SelectSetting(
-          entry: SettingEntry.comicListDisplayMode,
-          settingKey: "comicListDisplayMode",
-          optionTranslation: {
-            "paging": "Paging".tl,
-            "Continuous": "Continuous".tl,
+        SettingPartTitle(title: 'Home'.tl, icon: Icons.home_outlined),
+        ListenableBuilder(
+          listenable: Listenable.merge([favorites, appdata.settings]),
+          builder: (context, _) {
+            final folder = favorites.readingFolder;
+            return Column(
+              children: [
+                ListTile(
+                  title: Text(SettingEntry.homeFolder.title),
+                  subtitle: FavoriteFolderTitle(folder ?? 'None selected'.tl),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (folder != null)
+                        IconButton(
+                          tooltip: 'Remove from Home Page'.tl,
+                          icon: const Icon(Icons.link_off),
+                          onPressed: () => favorites.setReadingFolder(null),
+                        ),
+                      const Icon(Icons.arrow_right),
+                    ],
+                  ),
+                  onTap: () => showReadingFolderSelector(context),
+                ).markSetting(context, SettingEntry.homeFolder),
+                if (SettingEntry.homeResume.visible(context))
+                  SwitchListTile(
+                    title: Text(SettingEntry.homeResume.title),
+                    value: appdata.settings['modernHomeResume'] == true,
+                    onChanged: (value) {
+                      appdata.settings['modernHomeResume'] = value;
+                      appdata.saveData(false);
+                    },
+                  ).markSetting(context, SettingEntry.homeResume),
+              ],
+            );
           },
         ),
-        SettingPartTitle(title: "Status Badges".tl, icon: Icons.badge_outlined),
-        SwitchSetting(
-          entry: SettingEntry.showFavoriteStatusOnTile,
-          settingKey: "showFavoriteStatusOnTile",
+        SettingPartTitle(title: 'Explore'.tl, icon: Icons.explore_outlined),
+        PopupWindowSetting(
+          entry: SettingEntry.explorePages,
+          builder: setExplorePagesWidget,
         ),
-        SwitchSetting(
-          entry: SettingEntry.showHistoryStatusOnTile,
-          settingKey: "showHistoryStatusOnTile",
-        ),
-        SwitchSetting(
-          entry: SettingEntry.showDetailedReadingProgress,
-          settingKey: 'showDetailedReadingProgress',
-        ),
-        SwitchSetting(
-          entry: SettingEntry.showUpdateStatusOnTile,
-          settingKey: "showUpdateStatusOnTile",
+        PopupWindowSetting(
+          entry: SettingEntry.categoryPages,
+          builder: setCategoryPagesWidget,
         ),
       ]),
     );

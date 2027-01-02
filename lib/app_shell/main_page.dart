@@ -105,9 +105,11 @@ class _MainPageState extends State<MainPage> {
     setAppLinkNavigationReady(false);
     App.mainNavigatorKey = _navigatorKey;
 
-    final startup = StartupPage.fromId(appdata.settings['initialPage']);
-
-    switch (startup) {
+    switch (effectiveStartupPage) {
+      case null:
+        index = showHistoryNavigationEntry ? 4 : 3;
+        _initialLibrarySection = null;
+        _initialDiscoverySection = DiscoverySection.browse;
       case StartupPage.home:
         index = 0;
         _initialLibrarySection = null;
@@ -158,10 +160,7 @@ class _MainPageState extends State<MainPage> {
   @override
   Widget build(BuildContext context) {
     final visiblePages = _visiblePageIds;
-    final historyVisible =
-        showHistoryNavigationEntry ||
-        (visiblePages.contains(1) &&
-            isNavigationEntryVisible(NavigationEntry.libraryHistory));
+    final historyVisible = historyEntryAvailable;
     final settingsHeader =
         index == 3 &&
         context.modernTheme != null &&

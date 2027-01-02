@@ -18,7 +18,7 @@ import 'package:venera_plus/features/follow_updates/follow_updates.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
-import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/comic_open_settings.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/image_provider/cover_image_cache.dart';
 import 'package:venera_plus/foundation/log.dart';
@@ -32,7 +32,7 @@ Future<void> _createReadingFolder(LocalFavoritesManager manager) async {
   await manager.setReadingFolder(folder);
 }
 
-void _showReadingFolderSelector(BuildContext context) {
+void showReadingFolderSelector(BuildContext context) {
   final manager = LocalFavoritesManager();
   final folders = manager.folders;
   final selected = manager.readingFolder;
@@ -150,7 +150,7 @@ class _ReadingFavoritesMenuButtonState
       MenuEntry(
         icon: Icons.folder_open,
         text: "Folders".tl,
-        onClick: () => _showReadingFolderSelector(context),
+        onClick: () => showReadingFolderSelector(context),
       ),
       MenuEntry(
         icon: Icons.grid_view,
@@ -346,31 +346,25 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
     openComicFromEntry(
       App.mainNavigatorKey?.currentContext ?? context,
       item,
-      read: _readOnTap(item),
+      read: FavoriteOpenAction.current.shouldRead(item.type),
       heroID: heroID,
     );
   }
 
-  bool _readOnTap(FavoriteItem item) =>
-      appdata.settings['directOpenComic'] == true ||
-      (item.type != ComicType.local &&
-          appdata.settings['onClickFavorite'] != 'viewDetail');
-
   List<MenuEntry> _buildMenu(Comic c) {
     final item = c as FavoriteItem;
     final folder = manager.readingFolder;
-    final readOnTap = _readOnTap(item);
     return [
-      MenuEntry(
-        icon: readOnTap ? Icons.info_outline : Icons.menu_book_outlined,
-        text: (readOnTap ? 'View Detail' : 'Read').tl,
-        onClick: () => openComic(
-          App.mainNavigatorKey?.currentContext ?? context,
-          item,
-          read: !readOnTap,
-          heroID: readOnTap ? item.id.hashCode : null,
+      if (!FavoriteOpenAction.current.shouldRead(item.type))
+        MenuEntry(
+          icon: Icons.menu_book_outlined,
+          text: 'Read'.tl,
+          onClick: () => openComicFromEntry(
+            App.mainNavigatorKey?.currentContext ?? context,
+            item,
+            read: true,
+          ),
         ),
-      ),
       if (manager.hasNewUpdate(item.id, item.type))
         MenuEntry(
           icon: Icons.done_all,
@@ -480,7 +474,7 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
               if (isFolderUnbound) ...[
                 const SizedBox(height: 16),
                 Button.outlined(
-                  onPressed: () => _showReadingFolderSelector(context),
+                  onPressed: () => showReadingFolderSelector(context),
                   child: Text("Select a folder".tl),
                 ),
               ],
@@ -617,7 +611,7 @@ class _ReadingShelfHeaderState extends State<_ReadingShelfHeader> {
                     child: Align(
                       alignment: AlignmentDirectional.centerStart,
                       child: TextButton.icon(
-                        onPressed: () => _showReadingFolderSelector(context),
+                        onPressed: () => showReadingFolderSelector(context),
                         icon: const Icon(Icons.folder_open_rounded, size: 20),
                         label: Text(
                           '${widget.folder} · ${widget.comics.length}',

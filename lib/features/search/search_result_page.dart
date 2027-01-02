@@ -16,7 +16,6 @@ import 'package:venera_plus/foundation/extensions.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/foundation/search_history.dart';
-import 'package:venera_plus/routing/comic_navigation.dart';
 
 import 'library_tag_picker.dart';
 import 'search_filter.dart';
@@ -303,12 +302,7 @@ class _SearchResultPageState extends State<SearchResultPage> {
         onAddSelectionToFavorites: canSelect
             ? (resolve) => addFavoriteSelection(resolve, batch: true)
             : null,
-        onTap: onComicTap != null
-            ? (comic, _) => onComicTap(comic)
-            : source.key == localSearchTargetKey
-            ? (comic, heroID) =>
-                  openComicFromEntry(context, comic, heroID: heroID)
-            : null,
+        onTap: onComicTap != null ? (comic, _) => onComicTap(comic) : null,
         key: _listKey,
         initialPage: _initialPage,
         preserveScrollPosition: data.changeListenable != null,

@@ -8,6 +8,7 @@ import 'package:venera_plus/features/bangumi/bangumi.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/discovery/explore_page.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
+import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/features/settings/settings.dart';
 import 'package:venera_plus/features/storage/storage.dart';
 import 'package:venera_plus/features/sync/sync.dart';
@@ -15,6 +16,8 @@ import 'package:venera_plus/features/remote_library/remote_library.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
+import 'package:venera_plus/foundation/context.dart';
+import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 import '../../widget_test_io.dart';
@@ -40,6 +43,7 @@ class _SettingsSource extends Fake implements ComicSource {
 
 class _LibraryPickerRpc implements OpenListRpcClient {
   final mounted = <String, Map<String, dynamic>>{};
+  Completer<void>? pendingList;
 
   @override
   Future<Map<String, dynamic>> invoke(
@@ -56,6 +60,7 @@ class _LibraryPickerRpc implements OpenListRpcClient {
       mounted.remove(request['id']);
     }
     if (method == 'list') {
+      await pendingList?.future;
       final path = request['path'];
       final entries = switch (path) {
         '/Sync/' => const [
@@ -163,8 +168,89 @@ void main() {
     }
   });
 
+  testWidgets('简体中文目录保留五组入口，按原名和意图都可找到同一设置', (tester) async {
+    _setupTestView(tester, const Size(400, 1750));
+    final translations = AppTranslation.translations;
+    addTearDown(() => AppTranslation.translations = translations);
+    await AppTranslation.init();
+    appdata.settings['language'] = 'zh-CN';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: const ModernTheme().apply(ThemeData()),
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final titles = tester
+        .widgetList<Text>(
+          find.descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Text),
+          ),
+        )
+        .map((t) => t.data);
+    expect(titles, [
+      '偏好',
+      '常规',
+      '界面',
+      '漫画卡片',
+      '阅读器',
+      '内容',
+      '书库',
+      '搜索',
+      '屏蔽规则',
+      '漫画源',
+      '数据',
+      '存储',
+      '同步',
+      '备份',
+      '阅读统计',
+      '服务',
+      '网盘账号',
+      'Bangumi',
+      'AI 服务',
+      '系统',
+      '网络',
+      '调试',
+      '关于',
+    ]);
+    final search = find.byType(TextField);
+    for (final (term, title) in [
+      ('查看详情', '默认打开方式'),
+      ('点击封面', '默认打开方式'),
+      ('点击漫画直接阅读', '默认打开方式'),
+      ('点击收藏项行为', '本地收藏'),
+      ('收藏直接阅读', '本地收藏'),
+      ('长按收藏', '快速收藏夹'),
+      ('反转默认章节顺序', '章节排序'),
+      ('单手模式', '点击翻页方式'),
+      ('夜间模式', '主题模式'),
+      ('网盘整理', '网盘整理'),
+      ('清空统计', '清空阅读统计'),
+      ('显示历史记录', '独立显示阅读记录'),
+      ('DNS', 'DNS 覆写'),
+    ]) {
+      await tester.enterText(search, term);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: find.byType(ListView), matching: find.text(title)),
+        findsOneWidget,
+        reason: term,
+      );
+    }
+    await tester.enterText(search, '点击收藏项行为');
+    await tester.pumpAndSettle();
+    expect(find.text('偏好 › 漫画卡片 › 点击卡片时'), findsOneWidget);
+    await tester.tap(find.text('本地收藏'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ComicCardSettings), findsOneWidget);
+    expect(find.text('跟随默认（查看详情）'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final width in [420.0, 1000.0]) {
-    testWidgets('设置搜索按别名定位屏幕外选项并短暂高亮，不改变开关（宽度 $width）', (tester) async {
+    testWidgets('设置搜索按原名定位漫画卡片并短暂高亮，不改变偏好（宽度 $width）', (tester) async {
       _setupTestView(tester, Size(width, 490));
       appdata.settings['directOpenComic'] = false;
       await tester.pumpWidget(
@@ -177,9 +263,9 @@ void main() {
       await tester.enterText(search, 'missing-setting-123456');
       await tester.pump();
       expect(find.text('No matching settings'), findsOneWidget);
-      await tester.enterText(search, '直接阅读');
+      await tester.enterText(search, '点击漫画直接阅读');
       await tester.pump();
-      final target = find.text('Tap comics to read directly');
+      final target = find.text('Default opening action');
       await tester.tap(target);
       await tester.pumpAndSettle();
       expect(target.hitTestable(), findsOneWidget);
@@ -201,7 +287,298 @@ void main() {
     });
   }
 
-  testWidgets('搜索自动同步只打开一次同步设置，返回后保持手动模式', (tester) async {
+  testWidgets('搜索隐藏的阅读设置时定位到前置项，宽屏更改后实时转到目标', (tester) async {
+    _setupTestView(tester, const Size(1080, 760));
+    appdata.settings['readerMode'] = 'waterfallTopToBottom';
+    appdata.settings['splitDualPage'] = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(
+          initialDestination: SettingsDestination.reader,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final search = find.byType(TextField).first;
+    await tester.enterText(search, '左右交换');
+    await tester.pump();
+    expect(
+      find.textContaining('Enable split dual pages first'),
+      findsOneWidget,
+    );
+    final split = find.widgetWithText(ListTile, 'Split dual pages');
+    await tester.ensureVisible(split);
+    await tester.tap(find.descendant(of: split, matching: find.byType(Switch)));
+    // 在真实异步区把写入队列交还给后续用例的迁移步骤。
+    await runWidgetIo(tester, () => appdata.saveData(false));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Enable split dual pages first'), findsNothing);
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.text('Swap split dual page order'),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Swap split dual page order').hitTestable(),
+      findsOneWidget,
+    );
+    expect(appdata.settings['splitDualPageInvert'], isFalse);
+    await tester.enterText(search, 'Landscape images');
+    await tester.pump();
+    expect(find.textContaining('Available in Gallery'), findsOneWidget);
+    await tester.tap(find.text('Landscape images per screen'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reading mode').hitTestable(), findsOneWidget);
+    expect(appdata.settings['readerMode'], 'waterfallTopToBottom');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('未设置归档位置时，搜索已备份漫画会提示并定位归档设置', (tester) async {
+    _setupTestView(tester, const Size(1000, 600));
+    appdata.settings['backupRemoteLocation'] = null;
+    appdata.settings['backupWebdav'] = const [];
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), '浏览已备份漫画');
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Set an archive location first'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Browse Backed-up Comics'));
+    await tester.pumpAndSettle();
+    final target = find.byKey(const Key('comic-backup-entry'));
+    expect(target.hitTestable(), findsOneWidget);
+    expect(
+      SettingSearchScope.of(tester.element(target))?.target,
+      SettingEntry.comicArchiveBackup,
+    );
+    expect(
+      tester
+          .widget<ListTile>(
+            find.widgetWithText(ListTile, 'Browse Backed-up Comics'),
+          )
+          .enabled,
+      isFalse,
+    );
+    expect(appdata.settings['backupRemoteLocation'], isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('嵌套搜索打开导航页并定位，切换入口不会执行清理或重载', (tester) async {
+    _setupTestView(tester, const Size(1040, 630));
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(),
+      ),
+    );
+    final search = find.byType(TextField).first;
+    await tester.enterText(search, '书库阅读记录');
+    await tester.pump();
+    await tester.tap(find.text(SettingEntry.navigationLibraryHistory.title));
+    await tester.pumpAndSettle();
+    final entry = find.byKey(const ValueKey('navigation-entry-libraryHistory'));
+    expect(entry.hitTestable(), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(entry).value, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.enterText(search, '重载漫画源');
+    await tester.pump();
+    await tester.tap(find.text('Reload Comic Sources'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ContentSourcesPage), findsOneWidget);
+    expect(find.text('Reload Comic Sources'), findsNothing);
+    expect(find.text('Source reloaded'), findsNothing);
+    await tester.enterText(search, '自动扫描');
+    await tester.pump();
+    await tester.tap(find.text('Automatic library updates'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TabBarView>(find.byType(TabBarView)).controller!.index,
+      1,
+    );
+    expect(
+      find.text('Select a cloud comic library to configure automatic updates.'),
+      findsOneWidget,
+    );
+    expect(find.text('Add Comic Library'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('编辑同步表单时先返回目录选择，切换分类需确认放弃草稿', (tester) async {
+    _setupTestView(tester, const Size(1080, 850));
+    final storage = RemoteStorageAccounts.instance;
+    storage.configureOpenList(_LibraryPickerRpc());
+    appdata.implicitData['webdavSyncMode'] = 'manual';
+    appdata.settings[remoteStorageAccountsSetting] = [
+      const StorageAccount(
+        id: 'dirty-drive',
+        backend: StorageBackend.openlist,
+        driver: 'GoogleDrive',
+        name: 'Test Drive',
+        authorization: {},
+      ).toJson(),
+    ];
+    appdata.settings['syncRemoteLocation'] = const RemoteLocation(
+      accountId: 'dirty-drive',
+      directory: '/Sync/',
+    ).toJson();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(initialDestination: SettingsDestination.sync),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Advanced field exclusions'));
+    await tester.pumpAndSettle();
+    final excluded = find.byType(TextField).last;
+    await tester.enterText(excluded, 'language');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remote Directory'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RemoteDirectoryPicker), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(RemoteDirectoryPicker), findsNothing);
+    expect(find.text('Discard unsaved changes?'), findsNothing);
+    expect(find.text('language'), findsOneWidget);
+    await tester.tap(find.text('General'));
+    await tester.pumpAndSettle();
+    expect(find.text('Discard unsaved changes?'), findsOneWidget);
+    await tester.tap(find.text('Cancel').last);
+    await tester.pumpAndSettle();
+    expect(find.text('language'), findsOneWidget);
+    await tester.tap(find.text('General'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard changes'));
+    await tester.pumpAndSettle();
+    expect(find.byType(GeneralSettings), findsOneWidget);
+    expect(appdata.settings['disableSyncFields'], '');
+    expect(DataSync.mode, DataSyncMode.manual);
+    // 目录选择会刷新账号状态，确保这次写入结束后再切换测试数据目录。
+    await runWidgetIo(tester, () => appdata.saveData(false));
+    final saved = jsonDecode(
+      File('${App.dataPath}/appdata.json').readAsStringSync(),
+    );
+    expect(saved['settings']['disableSyncFields'], isNot('language'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Bangumi 令牌草稿跨宽窄屏保留，取消退出不会提交或丢失', (tester) async {
+    _setupTestView(tester, const Size(1150, 900));
+    appdata.settings['bangumiAccessToken'] = '';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: const ModernTheme().apply(ThemeData()),
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), '访问令牌');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bangumi Access Token'));
+    await tester.pumpAndSettle();
+    final token = find.byKey(const Key('bangumi-token-field'));
+    expect(token.hitTestable(), findsOneWidget);
+    await tester.enterText(token, 'test-draft');
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(410, 760);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(token).controller!.text, 'test-draft');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Discard unsaved changes?'), findsOneWidget);
+    await tester.tap(find.text('Cancel').last);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(token).controller!.text, 'test-draft');
+    await tester.tap(find.byKey(const Key('settings-back-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard changes'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BangumiSettingsPage), findsNothing);
+    expect(appdata.settings['bangumiAccessToken'], isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('同步保存后保留内嵌页面，顶栏配置只关闭弹窗', (tester) async {
+    _setupTestView(tester, const Size(1100, 970));
+    appdata.settings.remove('syncRemoteLocation');
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), '排除字段');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Advanced field exclusions'));
+    await tester.pumpAndSettle();
+
+    Future<void> saveDraft(String field) async {
+      final edit = find.widgetWithText(
+        TextField,
+        'Skip Setting Fields (Optional)',
+      );
+      await tester.ensureVisible(edit);
+      await tester.enterText(edit, field);
+      await tester.pump();
+      final save = find.byKey(const Key('data-sync-save'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pump();
+      for (
+        var i = 0;
+        i < 300 &&
+            save.evaluate().isNotEmpty &&
+            tester.widget<FilledButton>(save).onPressed == null;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await tester.pumpAndSettle();
+      final data = jsonDecode(
+        File('${App.dataPath}/appdata.json').readAsStringSync(),
+      );
+      expect(data['settings']['disableSyncFields'], field);
+    }
+
+    await saveDraft('language');
+    expect(find.byType(SyncSettings), findsOneWidget);
+    await tester.tap(find.text('General'));
+    await tester.pumpAndSettle();
+    expect(find.byType(GeneralSettings), findsOneWidget);
+    expect(find.text('Discard unsaved changes?'), findsNothing);
+    final popup = showDataSyncSettings(
+      tester.element(find.byType(GeneralSettings)),
+    );
+    await tester.pumpAndSettle();
+    final exclusions = find.text('Advanced field exclusions');
+    await tester.ensureVisible(exclusions);
+    await tester.tap(exclusions);
+    await tester.pumpAndSettle();
+    await saveDraft('cacheSize');
+    expect(find.byType(SyncSettings), findsNothing);
+    await popup;
+    expect(find.byType(GeneralSettings), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await runWidgetIo(tester, appdata.writeImplicitData);
+  });
+
+  testWidgets('搜索自动同步直接定位到同步表单，返回后保持手动模式', (tester) async {
     _setupTestView(tester, const Size(990, 700));
     appdata.implicitData['webdavSyncMode'] = 'manual';
     await tester.pumpWidget(
@@ -222,14 +599,19 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 2));
     expect(find.byType(DropdownButton<DataSyncMode>), findsNothing);
-    expect(find.byKey(const Key('data-sync-entry')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey(SettingsDestination.sync)),
+      findsOneWidget,
+    );
     expect(DataSync.mode, DataSyncMode.manual);
   });
 
-  testWidgets('首次开启自动同步时展示目标和方向，取消后保持手动模式', (tester) async {
-    _setupTestView(tester, const Size(700, 1200));
+  testWidgets('保存中拦截切页，首次同步确认可取消并保留手动模式', (tester) async {
+    _setupTestView(tester, const Size(1050, 1200));
     final storage = RemoteStorageAccounts.instance;
-    storage.configureOpenList(_LibraryPickerRpc());
+    final pendingList = Completer<void>();
+    final rpc = _LibraryPickerRpc()..pendingList = pendingList;
+    storage.configureOpenList(rpc);
     appdata.implicitData['webdavSyncMode'] = 'manual';
     appdata.settings[remoteStorageAccountsSetting] = [
       const StorageAccount(
@@ -252,8 +634,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('data-sync-entry')));
-    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('data-sync-entry')), findsOneWidget);
     await tester.tap(find.byType(DropdownButton<DataSyncMode>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Scheduled').hitTestable().last);
@@ -261,6 +642,14 @@ void main() {
     final save = find.byKey(const Key('data-sync-save'));
     await tester.ensureVisible(save);
     await tester.tap(save);
+    await tester.pump();
+    await tester.tap(find.text('General'));
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.byType(SyncSettings), findsOneWidget);
+    expect(find.text('Discard unsaved changes?'), findsNothing);
+    pendingList.complete();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Cloud snapshot found'), findsOneWidget);
@@ -295,22 +684,19 @@ void main() {
 
       expect(find.byType(SyncSettings), findsOneWidget);
 
-      final bangumiEntry = find.byKey(const Key('bangumi-settings-entry'));
-      expect(bangumiEntry, findsOneWidget);
+      expect(find.byType(BangumiSettingsPage), findsNothing);
       expect(find.byKey(const Key('data-sync-entry')), findsOneWidget);
-      await tester.ensureVisible(bangumiEntry);
-      await tester.tap(
-        find.descendant(of: bangumiEntry, matching: find.text('Set')),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byType(BangumiSettingsPage), findsOneWidget);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-
       await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
-
       expect(find.byType(SyncSettings), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey(SettingsDestination.bangumi)));
+      await tester.pumpAndSettle();
+      expect(find.byType(BangumiSettingsPage), findsOneWidget);
+      expect(find.byKey(const Key('bangumi-token-field')), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(BangumiSettingsPage), findsNothing);
       expect(find.text('Sync'), findsOneWidget);
       expect(find.byType(SettingsPage), findsOneWidget);
     },
@@ -379,7 +765,14 @@ void main() {
 
       expect(find.byType(AdvancedSettings), findsNothing);
 
-      await tester.tap(find.text('Advanced'));
+      final debug = find.text('Debugging');
+      await tester.scrollUntilVisible(
+        debug,
+        360,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(debug);
       await tester.pumpAndSettle();
       expect(find.byType(AdvancedSettings), findsOneWidget);
 
@@ -442,11 +835,18 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Cloud Services'), findsOneWidget);
-      expect(find.byKey(const Key('bangumi-settings-entry')), findsOneWidget);
+      expect(find.byType(RemoteLocationFields), findsOneWidget);
+      expect(find.byType(BangumiSettingsPage), findsNothing);
       expect(find.textContaining('Cloud Comic Libraries'), findsNothing);
-      expect(find.textContaining('Personal Drive · /Sync/'), findsOneWidget);
+      expect(find.text('Personal Drive'), findsOneWidget);
+      expect(find.text('/Sync/'), findsOneWidget);
+      expect(find.textContaining('/Backups/'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Backup'));
+      await tester.pumpAndSettle();
       expect(find.textContaining('Personal Drive · /Backups/'), findsOneWidget);
+      expect(find.byType(SyncSettings), findsNothing);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       await tester.tap(find.text('Sources'));
@@ -467,8 +867,7 @@ void main() {
       expect(find.byType(ContentSourcesPage), findsNothing);
       await tester.tap(find.text('Sync'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('data-sync-entry')));
-      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('data-sync-entry')), findsOneWidget);
       expect(find.byType(RemoteLocationFields), findsOneWidget);
       expect(
         find.descendant(
@@ -497,57 +896,56 @@ void main() {
     },
   );
 
-  testWidgets(
-    'Sync opens shared backup settings and local settings are available directly',
-    (tester) async {
-      _setupTestView(tester, const Size(390, 1200));
-      CacheManager.debugDisableInitialScan = true;
-      // Create the worker future outside the widget test's fake async zone.
-      await tester.runAsync(() => CacheManager().debugInitialScanTask);
-      LocalManager().path = App.dataPath;
-      appdata.implicitData['webdavSyncMode'] = 'manual';
-      appdata.settings[remoteStorageAccountsSetting] = [
-        const StorageAccount(
-          id: 'backup-drive',
-          backend: StorageBackend.openlist,
-          driver: 'GoogleDrive',
-          name: 'Backup Drive',
-          authorization: {},
-        ).toJson(),
-      ];
-      appdata.settings['backupRemoteLocation'] = const RemoteLocation(
-        accountId: 'backup-drive',
-        directory: '/Archive/',
-      ).toJson();
-      await tester.pumpWidget(
-        MaterialApp(
-          navigatorKey: App.rootNavigatorKey,
-          home: const SettingsPage(
-            initialDestination: SettingsDestination.sync,
-          ),
+  testWidgets('备份支持浏览远端归档和本地导入导出，存储入口可独立打开', (tester) async {
+    _setupTestView(tester, const Size(390, 1200));
+    CacheManager.debugDisableInitialScan = true;
+    // Create the worker future outside the widget test's fake async zone.
+    await tester.runAsync(() => CacheManager().debugInitialScanTask);
+    LocalManager().path = App.dataPath;
+    appdata.implicitData['webdavSyncMode'] = 'manual';
+    appdata.settings[remoteStorageAccountsSetting] = [
+      const StorageAccount(
+        id: 'backup-drive',
+        backend: StorageBackend.openlist,
+        driver: 'GoogleDrive',
+        name: 'Backup Drive',
+        authorization: {},
+      ).toJson(),
+    ];
+    appdata.settings['backupRemoteLocation'] = const RemoteLocation(
+      accountId: 'backup-drive',
+      directory: '/Archive/',
+    ).toJson();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        home: const SettingsPage(
+          initialDestination: SettingsDestination.backup,
         ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('comic-backup-entry')));
-      await tester.pumpAndSettle();
-      expect(find.byType(RemoteLocationFields), findsOneWidget);
-      expect(find.text('/Archive/'), findsOneWidget);
-      expect(find.text('Sync archive config'), findsNothing);
-      expect(find.text('URL'), findsNothing);
-      expect(find.text('Browse Backed-up Comics'), findsOneWidget);
-      App.rootPop();
-      await tester.pumpAndSettle();
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Browse Backed-up Comics').hitTestable(), findsOneWidget);
+    await tester.tap(find.byKey(const Key('comic-backup-entry')));
+    await tester.pumpAndSettle();
+    expect(find.byType(RemoteLocationFields), findsOneWidget);
+    expect(find.text('/Archive/'), findsOneWidget);
+    expect(find.text('Sync archive config'), findsNothing);
+    expect(find.text('URL'), findsNothing);
+    // 编辑归档位置时只显示配置，浏览入口始终对应已经保存的目录。
+    expect(find.text('Browse Backed-up Comics').hitTestable(), findsNothing);
+    App.rootPop();
+    await tester.pumpAndSettle();
 
-      expect(find.text('Export App Data'), findsOneWidget);
-      expect(find.text('Import App Data'), findsOneWidget);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Storage'));
-      await tester.pumpAndSettle();
-      expect(find.text('Storage Path'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
+    expect(find.text('Export App Data'), findsOneWidget);
+    expect(find.text('Import App Data'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Storage'));
+    await tester.pumpAndSettle();
+    expect(find.text('Storage Path'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'unified sources distinguish website scripts from virtual libraries and open website import',

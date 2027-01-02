@@ -186,6 +186,46 @@ void main() {
   setUpAll(OpenCC.init);
   final skip = !isSqliteAvailable();
 
+  testWidgets('主页和收藏菜单共用打开方式，直读不抢占长按多选', (tester) async {
+    final fixture = await _FavoritesFixture.create(tester);
+    final online = FavoriteItem(
+      id: 'remote',
+      name: 'Online favorite',
+      coverPath: '',
+      author: '',
+      type: ComicType.fromKey('remote-source'),
+      tags: [],
+    );
+    fixture.manager.addComic('Main', online, 0);
+    appdata.settings['directOpenComic'] = true;
+    appdata.settings['onClickFavorite'] = 'viewDetail';
+    appdata.settings['favoriteOpenDetails'] = true;
+    await fixture.openHome(tester);
+    List<String> actions(String id) {
+      final grid = _grid(tester);
+      return grid.menuBuilder!(grid.comics.singleWhere((c) => c.id == id))
+          .map((entry) => entry.text)
+          .toList();
+    }
+
+    expect(actions('remote'), contains('Read'));
+    expect(actions('primary'), isNot(contains('Read')));
+    await fixture.openLocal(tester);
+    expect(actions('remote'), contains('Read'));
+    expect(actions('primary'), isNot(contains('Read')));
+    appdata.settings['favoriteOpenDetails'] = false;
+    await tester.pumpAndSettle();
+    expect(actions('remote'), isNot(contains('Read')));
+    expect(actions('remote'), isNot(contains('View Detail')));
+    final tile = find.byWidgetPredicate(
+      (w) => w is ComicTile && w.comic.id == 'remote',
+    );
+    await tester.longPress(tile);
+    await tester.pumpAndSettle();
+    expect(_grid(tester).selections!.keys.single.id, 'remote');
+    expect(tester.takeException(), isNull);
+  }, skip: skip);
+
   testWidgets(
     'home and favorites display original sources despite shared bindings',
     (tester) async {
@@ -371,7 +411,7 @@ void main() {
       '''CREATE TRIGGER reject_replacement BEFORE UPDATE ON "Outside"
       WHEN NEW.id = 'replacement' BEGIN SELECT RAISE(ABORT, 'test failure'); END;''',
     );
-    database.dispose();
+    database.close();
     expect(
       () => fixture.manager.replaceComic(
         'primary',

@@ -6,14 +6,12 @@ import "package:venera_plus/components/appbar.dart";
 import "package:venera_plus/components/gesture.dart";
 import "package:venera_plus/components/scroll.dart";
 import "package:venera_plus/features/comic_widgets/comic_widgets.dart";
-import "package:venera_plus/features/local_comics/local_comics.dart";
 import "package:venera_plus/foundation/appdata.dart";
 import "package:venera_plus/foundation/context.dart";
 import "package:venera_plus/features/comic_source/comic_source.dart";
 import "package:venera_plus/foundation/translations.dart";
 import "package:venera_plus/foundation/widget_utils.dart";
 import 'package:venera_plus/foundation/search_history.dart';
-import 'package:venera_plus/routing/comic_navigation.dart';
 
 import 'search_filter.dart';
 import 'search_options.dart';
@@ -277,11 +275,7 @@ class _SliverSearchResultState extends State<_SliverSearchResult>
     final onComicTap = widget.onComicTap;
     return SimpleComicTile(
       comic: c,
-      onTap: onComicTap != null
-          ? () => onComicTap(c)
-          : c is LocalComic
-          ? () => openComicFromEntry(context, c)
-          : null,
+      onTap: onComicTap != null ? () => onComicTap(c) : null,
       withTitle: true,
     ).paddingLeft(_kLeftPadding).paddingBottom(2);
   }

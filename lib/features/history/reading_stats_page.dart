@@ -5,6 +5,7 @@ import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/history/history_manager.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
+import 'package:venera_plus/routing/settings.dart';
 
 class ReadingStatsPage extends StatefulWidget {
   const ReadingStatsPage({super.key});
@@ -113,7 +114,7 @@ class _ReadingStatsPageState extends State<ReadingStatsPage> {
                           await manager.clearReadingStatistics();
                         },
                       ),
-              ),
+              ).markSetting(context, SettingEntry.clearReadingStats),
             ],
           ),
           SliverToBoxAdapter(

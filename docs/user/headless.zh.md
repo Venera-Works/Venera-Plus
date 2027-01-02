@@ -7,7 +7,7 @@ VeneraPlus 提供命令行无头模式（`--headless`），无需打开图形窗
 ## 使用方式
 
 先在图形界面完成对应功能的初始配置：
-- **数据同步目标**：「设置 → 同步 → 应用数据同步」
+- **数据同步目标**：「设置 → 同步」
 - **已安装网站源**：「设置 → 漫画源 → 网站源」
 - **追更绑定收藏夹**：主页右上角「更多 → 文件夹」
 
@@ -41,7 +41,7 @@ venera-plus [--ignore-disheadless-log] --headless <command> [subcommand] [option
 
 ### `webdav`
 
-复用「设置 → 同步 → 应用数据同步」中保存的网盘或 WebDAV 账号与目录传输完整快照（未配置同步目标时直接报错退出；同步范围详见[应用数据同步](data_sync.zh.md)）：
+复用「设置 → 同步」中保存的网盘或 WebDAV 账号与目录传输完整快照（未配置同步目标时直接报错退出；同步范围详见[应用数据同步](data_sync.zh.md)）：
 
 ```bash
 venera-plus --headless webdav up

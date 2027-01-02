@@ -24,7 +24,7 @@ Tap **Import** in the top bar of **Library → Local Comics** to add comics from
 
 - **Custom virtual categories**: In **Library → Local Comics**, tap the current category name to switch categories or choose **New category**. Use **Move to category** in a comic's menu or multi-select bar to organize titles (categories live in the local database without moving files on disk; removing a category assignment or deleting a category returns its comics to **Uncategorized**).
 - **In-shelf filtering**: The search box and tag filter inside Local Comics apply to the active category, matching title, author, and tags; selecting multiple tags requires **all** selected tags to match (AND filter).
-- **Global & cross-library search**: Tap **Search** in the main top bar and use **Search in** to query **Local Comics** (across all categories), any indexed **Cloud Library** (with multi-tag filtering), or **Aggregated Search** across all enabled sources. Use the gear icon next to **Search in** or **Settings → Explore → Search Sources** to enable, disable, and reorder search targets.
+- **Global & cross-library search**: Tap **Search** in the main top bar and use **Search in** to query **Local Comics** (across all categories), any indexed **Cloud Library** (with multi-tag filtering), or **Aggregated Search** across all enabled sources. Use the gear icon next to **Search in** or **Settings → Search → Manage search sources** to enable, disable, and reorder search targets.
 
 ## Local Favorites Folders
 
@@ -33,7 +33,7 @@ Local Favorites support a **two-level folder hierarchy**:
 1. Under **Local** in the folder sidebar of **Library → Favorites**, select **New folder** to create a top-level folder.
 2. Select any top-level folder and choose **New subfolder** from its menu (both parent folders and subfolders can hold comics directly).
 
-- **Quick bindings**: Bind a local favorite folder to your Home screen via **Home → More (⋯) → Folder** for quick access and follow-updates, or set a default **Long-press quick favorite** target under **Settings → Library → Favorites**. Folder hierarchy and order are preserved in [App Data Synchronization](data_sync.en.md#snapshots-and-restore).
+- **Quick bindings**: Choose **Settings → Appearance → Home folder** or **Home → More (⋯) → Folders** to display a local favorites folder on Home and follow updates. Choose **Settings → Library → Quick favorite folder** to set the destination for a long press on the favorite button. Folder hierarchy and order are preserved in [App Data Synchronization](data_sync.en.md#snapshots-and-restore).
 
 ## File-based Comics and Metadata
 
@@ -48,7 +48,7 @@ Comic1/
 
 - **Cover precedence**: Companion cover (`<full_filename>.cover.<ext>`) > embedded archive/OPF cover > first content page (page 1 for PDFs; a content page used as cover still appears normally in the reader).
 - **Metadata precedence**: Valid fields in `<full_filename>.metadata.json` take priority while omitted fields fall back to embedded metadata (such as EPUB OPF fields or internal CBZ metadata); image folders read `metadata.json` inside the folder. The exact same folder layout works directly inside Cloud Comic Libraries (on Android, if single-file picker permissions hide sibling files, import the parent directory instead).
-- **Bangumi scraping & binding**: Connecting Bangumi under **Settings → Sync → Bangumi** and enabling **Auto metadata scrape** automatically matches local titles lacking metadata and writes `.metadata.json`; you can also re-scrape or manually bind a subject from the details menu (linked image folders require write permission). Valid `bangumiSubjectId` values automatically bind progress tracking (see [Automatic Bangumi Scraping](#automatic-bangumi-scraping)).
+- **Bangumi scraping & binding**: Connecting Bangumi under **Settings → Bangumi** and enabling **Automatic metadata scraping** automatically matches local titles lacking metadata and writes `.metadata.json`; you can also re-scrape or manually bind a subject from the details menu (linked image folders require write permission). Valid `bangumiSubjectId` values automatically bind progress tracking (see [Automatic Bangumi Scraping](#automatic-bangumi-scraping)).
 
 ## Import a Multi-volume Comic
 
@@ -75,14 +75,14 @@ Under **Library → Local Comics → Import**, you can import multi-volume serie
 
 If you kept your local download directory across a reinstall or migration but lost `local.db`, rebuild your local library index in place:
 
-1. Verify under **Settings → Storage → Local Comics** that **Storage path** points to the folder containing your comics.
+1. Verify under **Settings → Storage → Local Comics** that **Storage Path** points to the folder containing your comics.
 2. Open **Library → Local Comics → Import → Restore local downloads**.
 3. VeneraPlus scans the directory and registers entries without copying files or modifying favorites (existing titles, folders occupied by active/paused download tasks, and partially cleaned canceled downloads are skipped automatically).
 
 When you download a multi-chapter comic as images, VeneraPlus saves `venera_chapters.json` in the comic's root folder. Copy this file along with the chapter folders to preserve chapter titles, groups and order. If the index is missing or unreadable, VeneraPlus uses folder names. The index only matches chapters present on disk and cannot restore deleted images.
 
 > [!TIP]
-> Changing **Storage path** in **Settings → Storage** pauses active downloads, copies your library to the new location, updates database references, and cleans up the old folder last. If interrupted, the migration resumes on the next launch.
+> Selecting **Change Storage Path** in **Settings → Storage** pauses active downloads, copies your library to the new location, updates database references, and cleans up the old folder last. If interrupted, the migration resumes on the next launch.
 >
 > If Android cannot access the original folder, try reconnecting the storage device or granting access again. If the folder was deleted, select an **empty folder** and confirm that new comics should go there. Existing comics and unfinished downloads stay linked to the original folder. Changing the path leaves the original files untouched and cannot recover missing comics. Cancel to keep the original path.
 
@@ -144,10 +144,10 @@ Use **Export as cbz** to keep all chapters of a comic in one file.
 
 ## Comic Archive and Restore
 
-Configure a cloud or WebDAV destination under **Settings → Sync → Comic Archive Backup** to back up local comics independently of `.venera` app data:
+Choose and save a cloud or WebDAV destination under **Settings → Backup → Comic files → Archive settings** to back up local comics independently of `.venera` app data:
 
 - **Upload backups**: Choose **Archive to cloud storage** from a local comic's menu (metadata and cover upload first, followed by the CBZ body; already-backed-up comics show **Archived**, and failed items can be retried individually or in bulk).
-- **Restore backups**: Tap **Archive** in **Library → Local Comics** (or **Browse archived comics** in settings), select entries, and tap **Download and import** (legacy flat CBZ backups remain viewable, restorable, and deletable).
+- **Restore backups**: Tap **Archive** in **Library → Local Comics** (or **Settings → Backup → Comic files → Browse Backed-up Comics**), select entries, and tap **Download and import** (legacy flat CBZ backups remain viewable, restorable, and deletable).
 - **Per-backup directory layout**: Each new backup lives in its own subfolder containing a body-only `.cbz` alongside `.cbz.metadata.json` and `.cbz.cover.<ext>`—allowing the backup folder itself to be mounted directly as a Cloud Comic Library:
 
   ```text
@@ -161,10 +161,10 @@ Configure a cloud or WebDAV destination under **Settings → Sync → Comic Arch
 
 ## Cloud Comic Libraries
 
-Add remote folders under **Settings → Sources → Cloud Libraries** and select the library in **Explore** to browse and stream comics on demand (see [Multi-cloud storage](multi_cloud.en.md) for account setup, [Downloads and missing-page repair](downloads.en.md) for offline downloads, and [App Data Synchronization](data_sync.en.md#sync-boundaries) for sync rules).
+Add remote folders under **Settings → Sources → Cloud Comic Libraries** and select the library in **Explore** to browse and stream comics on demand (see [Multi-cloud storage](multi_cloud.en.md) for account setup, [Downloads and missing-page repair](downloads.en.md) for offline downloads, and [App Data Synchronization](data_sync.en.md#sync-boundaries) for sync rules).
 
 - **In-library & global search**: Tap the search icon inside a cloud library in **Explore** (or pick that library in global Search) to filter indexed works by title, author, and multi-tag AND combinations—even while offline.
-- **Preloading**: Adjust **Preload image count** under **Settings → Reader → Images** (default: `4`).
+- **Preloading**: Adjust **Number of images preloaded** under **Settings → Reader → Image** (default: `4`).
 
 ### Custom Covers
 
@@ -245,9 +245,9 @@ Extracted CBZ folders exported by VeneraPlus pair flat images with a UTF-8 `meta
 
 ### Automatic Bangumi Scraping
 
-When connected under **Settings → Sync → Bangumi** (with write access on the remote folder):
+When connected under **Settings → Bangumi** (with write access on the remote folder):
 
-- **Title and author matching**. With **Auto metadata scrape** enabled (off by default), the app searches with the cleaned title first and gives full title matches precedence. It recognizes square brackets, enclosing parentheses, circle and author credits, original and translated titles written side by side, and extras separated by plus signs. Removing unknown tags or splitting an unclear extra requires a creator credit. With no unknown tags, an exact original and translated title on the same entry, or a main title followed only by recognizable bonus booklets, can establish a match. Magazine matches require the full title and issue date. Ambiguous or conflicting results stay unmatched to avoid repeating searches on refresh.
+- **Title and author matching**. With **Automatic metadata scraping** enabled (off by default), the app searches with the cleaned title first and gives full title matches precedence. It recognizes square brackets, enclosing parentheses, circle and author credits, original and translated titles written side by side, and extras separated by plus signs. Removing unknown tags or splitting an unclear extra requires a creator credit. With no unknown tags, an exact original and translated title on the same entry, or a main title followed only by recognizable bonus booklets, can establish a match. Magazine matches require the full title and issue date. Ambiguous or conflicting results stay unmatched to avoid repeating searches on refresh.
 - **Background checks for standalone cloud archives**. Eligible archives, image-based EPUBs, and PDFs are checked on demand in the background, including unopened files and files with external covers. The app uses embedded metadata when available and writes successful Bangumi matches to a sibling `<full filename>.metadata.json` sidecar.
 - **Create-only safety**: Automatic scraping writes new `metadata.json` files using create-only requests (merging official `meta_tags` and top 10 user tags without downloading Bangumi covers) and never overwrites existing or malformed JSON files.
 - **Manual re-scrape & binding**:

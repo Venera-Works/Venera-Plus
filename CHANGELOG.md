@@ -9,23 +9,24 @@
 - **AI 服务与网盘整理**支持配置多个 OpenAI 兼容服务，也可仅用本地规则整理。可预览作品归组、修改书名和分卷归属，确认后在百度网盘、115、123 云盘、夸克网盘、OneDrive、Google Drive 和支持条件写入的 WebDAV 上新建元数据、改名或移动文件。整理记录可查看已完成的操作和中断时需要核查的路径。
 - **阅读记录**支持切换画廊、单独设置列数，并将多条记录一次加入本地收藏夹。by [@CyrilPeng](https://github.com/CyrilPeng) in [Venera-Next #329](https://github.com/CyrilPeng/Venera-Next/pull/329)
 - **单源搜索**支持跨页勾选、区间选择和批量收藏，切换搜索源后可逐级返回原结果，保留筛选条件和浏览位置。by [@CyrilPeng](https://github.com/CyrilPeng) in [Venera-Next #291](https://github.com/CyrilPeng/Venera-Next/pull/291)、[Venera-Next #332](https://github.com/CyrilPeng/Venera-Next/pull/332)
-- **设置搜索**支持按名称或常用别名查找，点选结果后自动定位并短暂高亮对应设置。参考 [@JieZhiF 的设置搜索](https://github.com/venera-app/venera-prime/commit/487820b7f003bbf827df40d3a87f2569c92912a8)和[弹窗定位](https://github.com/venera-app/venera-prime/commit/000b9a4cf253752c1a5311104f72354ac21cbc43)。
+- **设置搜索**支持按名称、旧名称、常用说法和选项值查找。点选结果会定位并短暂高亮设置项，选项暂不可用时会说明原因并指向前置设置。参考 [@JieZhiF 的设置搜索](https://github.com/venera-app/venera-prime/commit/487820b7f003bbf827df40d3a87f2569c92912a8)和[弹窗定位](https://github.com/venera-app/venera-prime/commit/000b9a4cf253752c1a5311104f72354ac21cbc43)。
 - **分章图片下载**可在下载过程中追加未排队的章节，保留已有进度和暂停状态。by [@JieZhiF](https://github.com/JieZhiF) in [Venera-Prime #88](https://github.com/venera-app/venera-prime/pull/88)
 - **本地漫画**支持按章节或分卷导出独立的 CBZ，按阅读顺序打包为 ZIP。参考 [Venera-Next #81](https://github.com/CyrilPeng/Venera-Next/issues/81)。
-- **现代主题**可在「设置 → 外观 → 界面风格」中启用并预览。漫画可从悬浮导航下方滚入，主页可选显示继续阅读。发现页将漫画源、浏览和分类放在同一行，桌面端可在按钮旁切源。漫画详情和设置支持宽屏分栏，网盘账号、数据同步及备份按功能分组。漫画卡片、搜索、下载和阅读工具栏采用新的布局与动效，窄屏将放不下的操作收进「更多」。默认保留经典风格，每台设备可独立选择，沿用原有明暗模式和主题颜色。
-- **导航**：可在外观设置中隐藏不常用的导航入口，将设置移至左下角，或在主导航中单独显示阅读记录。by [@sanshanhyo](https://github.com/sanshanhyo) in [#18](https://github.com/Venera-Works/Venera-Plus/pull/18)
-- **点击漫画直接阅读**可在「设置 → 阅读」中开启，点击漫画时直接续读，优先使用已完整下载的本地副本。默认关闭。by [@sanshanhyo](https://github.com/sanshanhyo) in [#19](https://github.com/Venera-Works/Venera-Plus/pull/19)
-- **Android 音量键**：可开启界面滚动和长按音量上键返回，阅读器仍使用独立的翻页设置。by [@sanshanhyo](https://github.com/sanshanhyo) in [#21](https://github.com/Venera-Works/Venera-Plus/pull/21)
+- **现代主题**可在「设置 → 界面 → 界面风格」中启用并预览。漫画可从悬浮导航下方滚入，主页可选显示继续阅读。发现页将漫画源、浏览和分类放在同一行，桌面端可在按钮旁切源。漫画详情和设置支持宽屏分栏，网盘账号、数据同步及备份按功能分组。漫画卡片、搜索、下载和阅读工具栏采用新的布局与动效，窄屏将放不下的操作收进「更多」。默认保留经典风格，每台设备可独立选择，沿用原有明暗模式和主题颜色。
+- **导航**可在「设置 → 界面」中隐藏不常用的入口，将设置移至左下角，或单独显示阅读记录。启动页面只列出可用入口，隐藏当前启动项时会提示新的启动页。by [@sanshanhyo](https://github.com/sanshanhyo) in [#18](https://github.com/Venera-Works/Venera-Plus/pull/18)
+- **漫画卡片**可在「设置 → 漫画卡片」选择查看详情或直接阅读。主页和本地收藏可单独选择打开方式，网络收藏和纯本地漫画沿用默认值。直接阅读优先使用已完整下载的本地副本。by [@sanshanhyo](https://github.com/sanshanhyo) in [#19](https://github.com/Venera-Works/Venera-Plus/pull/19)
+- **Android 音量键**可在「设置 → 常规」开启界面滚动和长按音量上键返回，阅读器仍使用独立的翻页设置。by [@sanshanhyo](https://github.com/sanshanhyo) in [#21](https://github.com/Venera-Works/Venera-Plus/pull/21)
 - **云端漫画库**可查看失败目录并单独重试。已记录失败子目录时优先重扫对应子树，跳过正常和已移除的根目录。by [@sanshanhyo](https://github.com/sanshanhyo) in [#16](https://github.com/Venera-Works/Venera-Plus/pull/16)
 - **漫画换源**可一次性带入续读位置和已读章节，支持纯数字和小数话数。无法自动匹配时可手动选章，两边进度不同时可选择保留哪份进度。
-- **应用更新**可在「设置 → 关于」选择 GitHub 或 Gitee 作为下载渠道。启动检查、手动检查、发布说明和安装包下载均使用所选渠道。Gitee 镜像同步主分支、版本标签和发布产物。
+- **应用更新**可在「设置 → 关于」选择 GitHub 或 Gitee 作为下载来源。启动检查、手动检查、发布说明和安装包下载均使用所选渠道。Gitee 镜像同步主分支、版本标签和发布产物。
 - **本地漫画筛选**支持按已收藏或未收藏状态筛选漫画。
 
 ### 优化
 
-- **设置下拉选项**在手机和宽屏上都可点击整行，菜单从右侧当前选项旁展开。
+- **设置**按偏好、内容、数据、服务、系统分组，搜索、屏蔽规则、同步、备份、网盘账号和 Bangumi 可直接打开。收藏和阅读记录可分别选择布局。下拉选项支持点击整行，菜单从右侧当前选项旁展开。
+- **阅读器**将点击翻页合并为关闭、跟随阅读方向、反转方向和单手模式四种选项。章节排序与详情页保持一致。阅读设置标明当前修改范围，按阅读模式展示适用选项，关闭章节评论时保留章末显示偏好。
 - **启动时检查更新**默认开启，保留用户已保存的开关设置。下载和安装仍需手动确认。
-- **墨水屏显示**：沿用原有墨水屏开关，启用后界面使用灰阶，并减少导航、弹窗和阅读工具栏动画。漫画图像和翻页闪屏设置保持不变。by [@sanshanhyo](https://github.com/sanshanhyo) in [#20](https://github.com/Venera-Works/Venera-Plus/pull/20)
+- **墨水屏模式**启用后界面使用灰阶，并减少导航、弹窗和阅读工具栏动画。漫画图像保留原色，翻页闪屏参数只在画廊模式下显示。by [@sanshanhyo](https://github.com/sanshanhyo) in [#20](https://github.com/Venera-Works/Venera-Plus/pull/20)
 - **应用数据备份**默认包含网盘和 WebDAV 账号、漫画归档位置、同步位置与调度。换机导入可恢复配置，云端下载保留本机同步通道。首次自动同步时，空目录直接上传，已有快照时再选择方向。
 - **实时同步**合并阅读进度和时长，连续阅读每两分钟上传一次，退出阅读器或切到后台时尽快同步。刷新漫画源列表和检查可用更新不再触发上传。
 - **云端漫画阅读**连续翻页时合并同一文件的下载请求，跳页时优先读取目标附近的数据。重开漫画和下载原文件时可复用通过版本校验的阅读缓存。

@@ -6,8 +6,10 @@ import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/select.dart';
+import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
+import 'package:venera_plus/routing/settings.dart';
 
 import 'ai_service.dart';
 
@@ -71,119 +73,87 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     final settings = _settings;
     final profiles = settings?.profiles ?? const <AiProfile>[];
     final selected = profiles.indexWhere((p) => p.id == settings?.activeId);
-    final modern = context.modernTheme;
-    final selector = Select(
-      title: Text('Cloud file organization'.tl),
-      current: selected < 0 ? 'Off'.tl : profiles[selected].name,
-      values: profiles.isEmpty || _busy
-          ? const []
-          : ['Off'.tl, for (final p in profiles) p.name],
-      selectedIndex: selected + 1,
-      minWidth: 64,
-      onTap: _busy
-          ? null
-          : (index) => _refresh(
-              () => _service.select(index == 0 ? null : profiles[index - 1].id),
-            ),
-    );
-    final controls = [
-      if (_busy) const LinearProgressIndicator(),
-      if (_error != null)
-        ListTile(
-          title: Text(
-            _error!,
-            style: TextStyle(color: context.colorScheme.error),
-          ),
-          trailing: TextButton(
-            onPressed: _busy ? null : () => _refresh(),
-            child: Text('Retry'.tl),
-          ),
-        ),
-      selector,
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-        child: Text(
-          'Add an OpenAI-compatible service and select it above. Requests are sent only when you list models, test a connection or start AI organization.'
-              .tl,
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: modern == null ? null : context.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ),
-    ];
-    final rows = [
-      for (final profile in profiles)
-        ListTile(
-          title: Text(
-            profile.name,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Text(
-            '${profile.baseUrl.host} · ${profile.model}',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          onTap: _busy ? null : () => _edit(profile),
-          trailing: IconButton(
-            tooltip: 'Delete'.tl,
-            icon: const Icon(Icons.delete_outline),
-            onPressed: _busy ? null : () => _delete(profile),
-          ),
-        ),
-    ];
     return SmoothCustomScrollView(
-      slivers: [
-        SliverAppbar(
-          title: Text('AI services'.tl),
-          actions: [
-            TextButton.icon(
-              style: modern == null ? actionButtonStyle : null,
-              icon: const Icon(Icons.add),
-              label: Text('Add'.tl),
-              onPressed: _busy || settings == null ? null : () => _edit(),
-            ),
+      slivers: settingsSlivers(context, [
+        SliverAppbar(title: Text('AI services'.tl)),
+        SettingPartTitle(title: 'Features'.tl, icon: Icons.tune),
+        Column(
+          children: [
+            LayoutBuilder(
+              builder: (context, constraints) => Select(
+                title: SettingTitle(
+                  title: SettingEntry.aiOrganization.title,
+                  help:
+                      'Choose an OpenAI-compatible service. Requests are sent only when you list models, test a connection or start AI organization.'
+                          .tl,
+                ),
+                compact: constraints.maxWidth < 450,
+                current: selected < 0 ? 'Off'.tl : profiles[selected].name,
+                values: profiles.isEmpty || _busy
+                    ? const []
+                    : ['Off'.tl, for (final p in profiles) p.name],
+                selectedIndex: selected + 1,
+                minWidth: 64,
+                onTap: _busy
+                    ? null
+                    : (index) => _refresh(
+                        () => _service.select(
+                          index == 0 ? null : profiles[index - 1].id,
+                        ),
+                      ),
+              ),
+            ).markSetting(context, SettingEntry.aiOrganization),
+            if (_busy) const LinearProgressIndicator(),
+            if (_error != null)
+              ListTile(
+                title: Text(
+                  _error!,
+                  style: TextStyle(color: context.colorScheme.error),
+                ),
+                trailing: TextButton(
+                  onPressed: _busy ? null : () => _refresh(),
+                  child: Text('Retry'.tl),
+                ),
+              ),
           ],
         ),
-        if (modern == null)
-          SliverList.list(children: [...controls, ...rows])
-        else ...[
-          SliverToBoxAdapter(
-            child: Card(
-              margin: const EdgeInsets.all(16),
-              clipBehavior: Clip.antiAlias,
-              semanticContainer: false,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: controls,
-              ),
+        SettingPartTitle(title: 'Service list'.tl, icon: Icons.dns_outlined),
+        ListTile(
+          title: SettingTitle(
+            title: SettingEntry.aiModels.title,
+            help:
+                'Add or edit a service to enter a model name or list available models.'
+                    .tl,
+          ),
+          subtitle: settings != null && profiles.isEmpty
+              ? Text('No AI service configured'.tl)
+              : null,
+          trailing: FilledButton.tonal(
+            style: context.modernTheme == null ? actionButtonStyle : null,
+            onPressed: _busy || settings == null ? null : () => _edit(),
+            child: Text('Add'.tl),
+          ),
+        ).markSetting(context, SettingEntry.aiModels),
+        for (final profile in profiles)
+          ListTile(
+            title: Text(
+              profile.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              '${profile.model} · ${profile.baseUrl.host}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onTap: _busy ? null : () => _edit(profile),
+            trailing: IconButton(
+              tooltip: 'Delete'.tl,
+              icon: const Icon(Icons.delete_outline),
+              onPressed: _busy ? null : () => _delete(profile),
             ),
           ),
-          if (rows.isNotEmpty)
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-              sliver: DecoratedSliver(
-                decoration: BoxDecoration(
-                  color: context.colorScheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(modern.panelRadius),
-                ),
-                sliver: SliverList.separated(
-                  itemCount: rows.length,
-                  itemBuilder: (context, index) => Material(
-                    type: MaterialType.transparency,
-                    child: rows[index],
-                  ),
-                  separatorBuilder: (context, index) => Divider(
-                    height: 1,
-                    indent: 16,
-                    endIndent: 16,
-                    color: context.colorScheme.outlineVariant,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ],
+      ]),
     );
   }
 }

@@ -10,6 +10,7 @@ import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/settings/about.dart';
 import 'package:venera_plus/features/settings/app.dart';
 import 'package:venera_plus/features/settings/appearance.dart';
+import 'package:venera_plus/features/settings/comic_cards.dart';
 import 'package:venera_plus/features/settings/content_sources_page.dart';
 import 'package:venera_plus/features/settings/debug.dart';
 import 'package:venera_plus/features/settings/explore_settings.dart';
@@ -22,6 +23,7 @@ import 'package:venera_plus/features/settings/storage.dart';
 import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
+import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
@@ -30,23 +32,41 @@ export 'setting_search.dart' show SettingsDestination;
 
 Widget _buildSettingsContent(
   SettingsDestination destination,
-  SettingSearchRequest? request,
-) {
+  SettingSearchRequest? request, {
+  ValueChanged<bool>? onDirtyChanged,
+  ValueChanged<bool>? onSavingChanged,
+  Key? scopeKey,
+}) {
   final key = ValueKey(destination);
   final content = switch (destination) {
     SettingsDestination.general => GeneralSettings(key: key),
     SettingsDestination.appearance => AppearanceSettings(key: key),
+    SettingsDestination.cards => ComicCardSettings(key: key),
     SettingsDestination.reader => ReaderSettings(key: key),
     SettingsDestination.library => LibrarySettings(key: key),
-    SettingsDestination.explore => ExploreSettings(key: key),
+    SettingsDestination.search => ExploreSettings(key: key),
+    SettingsDestination.blocking => BlockingSettings(key: key),
     SettingsDestination.sources => ContentSourcesPage(
       key: key,
-      initialSection: request?.target == SettingEntry.cloudLibraries
-          ? ContentSourceSection.cloudLibraries
-          : ContentSourceSection.websites,
+      initialSection: switch (request?.target) {
+        SettingEntry.cloudLibraries ||
+        SettingEntry.libraryUpdates => ContentSourceSection.cloudLibraries,
+        _ => ContentSourceSection.websites,
+      },
     ),
     SettingsDestination.storage => StorageSettings(key: key),
-    SettingsDestination.sync => SyncSettings(key: key),
+    SettingsDestination.sync => SyncSettings(
+      key: key,
+      onDirtyChanged: onDirtyChanged,
+      onSavingChanged: onSavingChanged,
+    ),
+    SettingsDestination.backup => BackupSettings(key: key),
+    SettingsDestination.accounts => CloudAccountsSettings(key: key),
+    SettingsDestination.bangumi => BangumiServiceSettings(
+      key: key,
+      onDirtyChanged: onDirtyChanged,
+      onSavingChanged: onSavingChanged,
+    ),
     SettingsDestination.readingStats => ReadingStatsPage(key: key),
     SettingsDestination.network => NetworkSettings(key: key),
     SettingsDestination.ai => AiSettingsPage(key: key),
@@ -54,7 +74,7 @@ Widget _buildSettingsContent(
     SettingsDestination.about => AboutSettings(key: key),
   };
   return MouseDragScrollRegion(
-    child: SettingSearchScope(request: request, child: content),
+    child: SettingSearchScope(key: scopeKey, request: request, child: content),
   );
 }
 
@@ -103,6 +123,9 @@ class _SettingsPageState extends State<SettingsPage> {
   List<Page<void>> _detailPages = const [];
   bool _innerCanPop = false;
   bool _confirmingDestination = false;
+  bool _hasDraft = false;
+  bool _saving = false;
+  GlobalKey _contentKey = GlobalKey();
   final _search = TextEditingController();
   SettingSearchRequest? _request;
 
@@ -128,12 +151,38 @@ class _SettingsPageState extends State<SettingsPage> {
     currentPage = widget.initialDestination;
   }
 
+  Future<bool> _confirmDiscard() async {
+    if (_confirmingDestination) return false;
+    var confirmed = false;
+    _confirmingDestination = true;
+    try {
+      await showConfirmDialog(
+        context: context,
+        title: 'Discard unsaved changes?'.tl,
+        content:
+            (_hasDraft
+                    ? 'Leaving this page will discard your unsaved changes.'
+                    : 'Changing settings categories will close the current page.')
+                .tl,
+        confirmText: 'Discard changes',
+        onConfirm: () => confirmed = true,
+      );
+    } finally {
+      _confirmingDestination = false;
+    }
+    return mounted && confirmed;
+  }
+
   Future<void> _selectDestination(
     SettingsDestination destination, {
     SettingEntry? entry,
   }) async {
     if (_confirmingDestination ||
         (currentPage == destination && _search.text.isEmpty)) {
+      return;
+    }
+    if (_saving) {
+      context.showMessage(message: 'Saving changes, please wait.'.tl);
       return;
     }
     FocusScope.of(context).unfocus();
@@ -145,27 +194,17 @@ class _SettingsPageState extends State<SettingsPage> {
       );
       return;
     }
-    if (_innerCanPop || _detailNavKey.currentState?.canPop() == true) {
-      var confirmed = false;
-      _confirmingDestination = true;
-      try {
-        await showConfirmDialog(
-          context: context,
-          title: 'Discard unsaved changes?'.tl,
-          content:
-              'Changing settings categories will close the current page.'.tl,
-          confirmText: 'Discard changes',
-          onConfirm: () => confirmed = true,
-        );
-      } finally {
-        _confirmingDestination = false;
-      }
-      if (!mounted || !confirmed) return;
+    if (_hasDraft ||
+        _innerCanPop ||
+        _detailNavKey.currentState?.canPop() == true) {
+      if (!await _confirmDiscard()) return;
     }
     _search.clear();
     setState(() {
+      _hasDraft = false;
       _request = request;
       _detailPages = const [];
+      _contentKey = GlobalKey();
       _detailNavKey = GlobalKey<NavigatorState>();
       currentPage = destination;
       _innerCanPop = false;
@@ -175,6 +214,17 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _handleBack() async {
     if (currentPage != null) {
       final innerNav = _detailNavKey.currentState;
+      // 紧凑布局有一层列表占位，canPop 本身无法区分编辑表单和它打开的目录选择页。
+      final form = _contentKey.currentContext;
+      if (form != null && ModalRoute.isCurrentOf(form) == false) {
+        await innerNav?.maybePop();
+        return;
+      }
+      if (_saving) {
+        context.showMessage(message: 'Saving changes, please wait.'.tl);
+        return;
+      }
+      if (_hasDraft && !await _confirmDiscard()) return;
       if (innerNav != null && (_innerCanPop || innerNav.canPop())) {
         final didPop = await innerNav.maybePop();
         if (didPop || !mounted) return;
@@ -182,6 +232,7 @@ class _SettingsPageState extends State<SettingsPage> {
       if (!enableTwoViews || widget.initialDestination == null) {
         setState(() {
           currentPage = null;
+          _hasDraft = false;
           _innerCanPop = false;
         });
         return;
@@ -200,6 +251,8 @@ class _SettingsPageState extends State<SettingsPage> {
           currentPage == null ||
           (enableTwoViews &&
               widget.initialDestination != null &&
+              !_saving &&
+              !_hasDraft &&
               !_innerCanPop &&
               (_detailNavKey.currentState?.canPop() != true) &&
               !_confirmingDestination),
@@ -375,6 +428,11 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icons.palette_outlined,
           ),
           _SettingsItem(
+            destination: SettingsDestination.cards,
+            title: 'Comic Cards',
+            icon: Icons.grid_view_outlined,
+          ),
+          _SettingsItem(
             destination: SettingsDestination.reader,
             title: 'Reader',
             icon: Icons.menu_book_outlined,
@@ -390,9 +448,14 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icons.collections_bookmark_outlined,
           ),
           _SettingsItem(
-            destination: SettingsDestination.explore,
-            title: 'Explore',
-            icon: Icons.explore_outlined,
+            destination: SettingsDestination.search,
+            title: 'Search',
+            icon: Icons.search,
+          ),
+          _SettingsItem(
+            destination: SettingsDestination.blocking,
+            title: 'Blocking rules',
+            icon: Icons.block,
           ),
           _SettingsItem(
             destination: SettingsDestination.sources,
@@ -405,19 +468,44 @@ class _SettingsPageState extends State<SettingsPage> {
         title: 'Data',
         destinations: [
           _SettingsItem(
-            destination: SettingsDestination.sync,
-            title: 'Sync',
-            icon: Icons.cloud_sync_outlined,
-          ),
-          _SettingsItem(
             destination: SettingsDestination.storage,
             title: 'Storage',
             icon: Icons.storage_outlined,
           ),
           _SettingsItem(
+            destination: SettingsDestination.sync,
+            title: 'Sync',
+            icon: Icons.cloud_sync_outlined,
+          ),
+          _SettingsItem(
+            destination: SettingsDestination.backup,
+            title: 'Backup',
+            icon: Icons.backup_outlined,
+          ),
+          _SettingsItem(
             destination: SettingsDestination.readingStats,
             title: 'Reading statistics',
             icon: Icons.query_stats,
+          ),
+        ],
+      ),
+      _SettingsGroup(
+        title: 'Services',
+        destinations: [
+          _SettingsItem(
+            destination: SettingsDestination.accounts,
+            title: 'Cloud Accounts',
+            icon: Icons.cloud_outlined,
+          ),
+          _SettingsItem(
+            destination: SettingsDestination.bangumi,
+            title: 'Bangumi',
+            icon: Icons.track_changes_outlined,
+          ),
+          _SettingsItem(
+            destination: SettingsDestination.ai,
+            title: 'AI services',
+            icon: Icons.auto_awesome_outlined,
           ),
         ],
       ),
@@ -430,14 +518,9 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icons.public,
           ),
           _SettingsItem(
-            destination: SettingsDestination.ai,
-            title: 'AI services',
-            icon: Icons.auto_awesome_outlined,
-          ),
-          _SettingsItem(
             destination: SettingsDestination.advanced,
-            title: 'Advanced',
-            icon: Icons.tune,
+            title: 'Debugging',
+            icon: Icons.bug_report_outlined,
           ),
           _SettingsItem(
             destination: SettingsDestination.about,
@@ -449,7 +532,11 @@ class _SettingsPageState extends State<SettingsPage> {
     ];
 
     if (query.isNotEmpty) {
-      return _searchResults(groups, query);
+      // 宽屏中可以一边保留搜索词，一边在详情页调整选项的生效条件。
+      return ListenableBuilder(
+        listenable: appdata.settings,
+        builder: (context, _) => _searchResults(groups, query),
+      );
     }
 
     Widget buildItem(_SettingsItem item) {
@@ -644,9 +731,17 @@ class _SettingsPageState extends State<SettingsPage> {
         final destination = item.destination;
         final category =
             '${group.title.tl} ${group.title} ${item.title.tl} ${item.title} ${destination.name}';
-        final aliases = destination == SettingsDestination.readingStats
-            ? '阅读时长 阅读排行 阅读时间 reading time duration ranking'
-            : '';
+        final aliases = switch (destination) {
+          SettingsDestination.readingStats =>
+            '阅读时长 阅读排行 阅读时间 reading time duration ranking',
+          SettingsDestination.appearance => '外观 外觀 导航 界面',
+          SettingsDestination.advanced => '高级 高級 advanced',
+          SettingsDestination.blocking => '黑名单 屏蔽规则 关键词过滤',
+          SettingsDestination.storage => '下载 缓存 downloads cache',
+          SettingsDestination.backup => '恢复 还原 导出 导入 archive restore',
+          SettingsDestination.ai => '人工智能 模型 OpenAI',
+          _ => '',
+        };
 
         void match(SettingEntry? entry) {
           final title = entry?.title ?? item.title.tl;
@@ -658,11 +753,19 @@ class _SettingsPageState extends State<SettingsPage> {
           final section = entry?.section ?? '';
           final all = normalize('$keywords $category $section ${section.tl}');
           if (!terms.every(all.contains)) return;
-          if (entry != null && !entry.visible(context)) return;
+          (SettingEntry, String)? requirement;
+          if (entry != null && !entry.visible(context)) {
+            if (!entry.supported) return;
+            requirement = entry.prerequisite(context);
+            if (requirement == null) return;
+          }
           final path = [
             group.title.tl,
             if (entry != null) item.title.tl,
-            if (section.isNotEmpty) section.tl,
+            if (entry?.parent case final parent?
+                when parent.titleKey != section)
+              parent.title,
+            if (section.isNotEmpty && section != item.title) section.tl,
           ];
           final directMatch = terms.every(keywords.contains);
           final list = directMatch ? results : related;
@@ -677,15 +780,24 @@ class _SettingsPageState extends State<SettingsPage> {
                     )
                   : null,
             ),
-            subtitle: Text(path.join(' › ')),
-            onTap: () => _selectDestination(destination, entry: entry),
+            subtitle: Text(
+              [
+                path.join(' › '),
+                if (requirement != null) requirement.$2.tl,
+              ].join('\n'),
+            ),
+            onTap: () => _selectDestination(
+              destination,
+              entry: requirement?.$1 ?? entry,
+            ),
           );
           list.add(
             context.modernTheme == null ? tile : ModernPress(child: tile),
           );
         }
 
-        match(null);
+        // 网盘账号的搜索锚点就在页面标题上，保留一个命中项。
+        if (destination != SettingsDestination.accounts) match(null);
         for (final entry in SettingEntry.values) {
           if (entry.destination == destination) match(entry);
         }
@@ -721,6 +833,7 @@ class _SettingsPageState extends State<SettingsPage> {
     // 只在布局或分类实际变化时更新页面列表，避免返回状态通知反复重建路由。
     if (_detailPages.length != (compact ? 2 : 1) ||
         _detailPages.last.key != pageKey) {
+      final navKey = _detailNavKey;
       _detailPages = [
         if (compact)
           const MaterialPage<void>(
@@ -729,7 +842,21 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         MaterialPage<void>(
           key: pageKey,
-          child: _buildSettingsContent(destination, _request),
+          child: _buildSettingsContent(
+            destination,
+            _request,
+            scopeKey: _contentKey,
+            onSavingChanged: (saving) {
+              if (mounted && navKey == _detailNavKey && _saving != saving) {
+                setState(() => _saving = saving);
+              }
+            },
+            onDirtyChanged: (dirty) {
+              if (mounted && navKey == _detailNavKey && _hasDraft != dirty) {
+                setState(() => _hasDraft = dirty);
+              }
+            },
+          ),
         ),
       ];
     }
@@ -743,7 +870,7 @@ class _SettingsPageState extends State<SettingsPage> {
         return false;
       },
       child: AppbarLeadingScope(
-        leading: compact ? null : _buildBackButton(),
+        leading: compact && !_hasDraft && !_saving ? null : _buildBackButton(),
         child: Navigator(
           key: _detailNavKey,
           pages: _detailPages,
@@ -751,6 +878,7 @@ class _SettingsPageState extends State<SettingsPage> {
             if (page.key == pageKey && currentPage == destination) {
               setState(() {
                 currentPage = null;
+                _hasDraft = false;
                 _innerCanPop = false;
               });
             }

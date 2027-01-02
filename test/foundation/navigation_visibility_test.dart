@@ -7,6 +7,7 @@ import 'package:venera_plus/features/settings/appearance.dart';
 import 'package:venera_plus/features/settings/navigation_visibility_settings.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/navigation_settings.dart';
 import 'package:venera_plus/foundation/navigation_visibility.dart';
 
 import '../widget_test_io.dart';
@@ -104,6 +105,34 @@ void main() {
       });
     },
   );
+
+  test('隐藏主入口或其子页时启动选项和实际落点一致', () async {
+    appdata.settings['initialPage'] = StartupPage.categories.id;
+    await setNavigationEntryVisible(NavigationEntry.exploreCategories, false);
+    expect(availableStartupPages, isNot(contains(StartupPage.categories)));
+    expect(availableStartupPages, contains(StartupPage.browse));
+    expect(effectiveStartupPage, StartupPage.home);
+    expect(appdata.settings['initialPage'], StartupPage.home.id);
+    await setNavigationEntryVisible(NavigationEntry.home, false);
+    expect(effectiveStartupPage, StartupPage.library);
+    await setNavigationEntryVisible(NavigationEntry.libraryFavorites, false);
+    expect(availableStartupPages, isNot(contains(StartupPage.favorites)));
+    await setNavigationEntryVisible(NavigationEntry.libraryLocal, false);
+    await setNavigationEntryVisible(
+      NavigationEntry.libraryImageFavorites,
+      false,
+    );
+    await setNavigationEntryVisible(NavigationEntry.libraryHistory, false);
+    expect(effectiveStartupPage, StartupPage.browse);
+    expect(historyEntryAvailable, isFalse);
+    await setNavigationEntryVisible(NavigationEntry.explore, false);
+    expect(availableStartupPages, isEmpty);
+    expect(effectiveStartupPage, isNull);
+    expect(startupPageTitle(effectiveStartupPage), 'Settings');
+    appdata.settings['showHistoryNavigationEntry'] = true;
+    expect(historyEntryAvailable, isTrue);
+    expect(startupPageTitle(effectiveStartupPage), 'Reading Records');
+  });
 
   testWidgets('appearance can persist the bottom-left Settings position', (
     tester,

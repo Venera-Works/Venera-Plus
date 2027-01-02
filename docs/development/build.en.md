@@ -226,5 +226,5 @@ python .github/scripts/release_version.py --check --tag v3.2.3
 
 ## Logs and Windows Hotkey Diagnostics
 
-- **Runtime logs**: View under **Settings → Advanced → Logs** and export via **More → Export**. Logs append to `logs.txt` in the app data directory (or external storage directory on Android) with credentials/cookies/tokens redacted, rotating to `logs.previous.txt` around `2 MiB`.
-- **Windows global shortcut**: Configured under **Settings → General → Window → Global hide/restore shortcut** (off by default) and stored locally in `windows_hotkey.json`. Press the shortcut again or relaunch the app to restore a hidden window.
+- **Runtime logs**: View under **Settings → Debugging → Logs** and export via **More → Export**. Logs append to `logs.txt` in the app data directory (or external storage directory on Android) with credentials/cookies/tokens redacted, rotating to `logs.previous.txt` around `2 MiB`.
+- **Windows global shortcut**: Configured under **Settings → General → Keys → Global hide/restore shortcut** (off by default) and stored locally in `windows_hotkey.json`. Press the shortcut again or relaunch the app to restore a hidden window.

@@ -227,5 +227,5 @@ python .github/scripts/release_version.py --check --tag v3.2.3
 
 ## 日志与桌面热键诊断
 
-- **运行日志**：在「设置 → 高级 → 运行日志」查看，右上角「更多 → 导出」保存文件。日志追加写入应用数据目录（Android 优先外部存储目录）下的 `logs.txt`，自动脱敏密码/Token/Cookie，满约 `2 MiB` 轮转为 `logs.previous.txt`。
-- **Windows 全局老板键**：位于「设置 → 常规 → 窗口 → 全局隐藏／恢复快捷键」（默认关闭），独立保存在本机 `windows_hotkey.json`；窗口隐藏后再次按下快捷键或重新启动程序即可唤回主窗口。
+- **运行日志**：在「设置 → 调试 → 运行日志」查看，右上角「更多 → 导出」保存文件。日志追加写入应用数据目录（Android 优先外部存储目录）下的 `logs.txt`，自动脱敏密码/Token/Cookie，满约 `2 MiB` 轮转为 `logs.previous.txt`。
+- **Windows 全局老板键**：位于「设置 → 常规 → 按键 → 隐藏窗口快捷键」（默认关闭），独立保存在本机 `windows_hotkey.json`；窗口隐藏后再次按下快捷键或重新启动程序即可唤回主窗口。

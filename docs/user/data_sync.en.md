@@ -2,20 +2,20 @@
 
 [简体中文](data_sync.zh.md) · [Documentation Index](../README.en.md)
 
-Configure **Settings → Sync → App Data Sync** to keep your personal library state synchronized across devices through a cloud drive or WebDAV account.
+Add a cloud drive or WebDAV account under **Settings → Cloud Accounts**, then open **Settings → Sync** to configure cross-device sync.
 
-- **Initial setup**: Open **Settings → Sync → App Data Sync**, choose a cloud or WebDAV account, and select a remote directory (case-sensitive; defaults to `/VeneraPlus/`). Expand **Advanced field exclusions** if you want to omit specific setting keys from sync.
+- **Initial setup**: Choose an account and a case-sensitive remote directory on the **Sync** page (default `/VeneraPlus/`). Select the schedule under **Sync Timing** on the same page. Expand **Advanced field exclusions** to skip specific settings, then tap **Save**.
 - **Everyday usage**: Before sync is configured, tapping the **Sync** button in the main top bar opens the setup screen; once configured, tapping **Sync** lets you trigger a manual **Upload** or **Download** anytime.
 
 ## Manual Backup and Migration
 
 To back up offline, move to a new device without cloud sync, or migrate from legacy Venera:
 
-1. On your source device, open **Settings → Sync**, find **Local Backup**, and tap **Export app data** to save a `.venera` archive.
-2. On the new device, tap **Import app data** in the same section, choose the `.venera` file, and confirm. If the sync location changes, confirm the first transfer in **App Data Sync**. Without a local backup, sign in to the sync account on the new device and download from the original folder.
+1. On your source device, open **Settings → Backup → App data** and tap **Export App Data** to save a `.venera` archive.
+2. On the new device, tap **Import App Data** in the same section, choose the `.venera` file, and confirm. If the sync location changes, confirm the first transfer in **Settings → Sync**. Without a local backup, sign in to the sync account on the new device and download from the original folder.
 
 > [!NOTE]
-> `.venera` backups **do not include downloaded comic images or archive files**. To back up or migrate local comics, use **Settings → Sync → Comic Archive Backup** (see [Comic Archive and Restore](import_comic.en.md#comic-archive-and-restore)), or keep your local download folder and rebuild the database index via [Restore Local Downloads](import_comic.en.md#restore-local-downloads).
+> `.venera` backups **do not include downloaded comic images or archive files**. To back up or migrate local comics, use **Settings → Backup → Comic files → Archive settings** (see [Comic Archive and Restore](import_comic.en.md#comic-archive-and-restore)), or keep your local download folder and rebuild the database index via [Restore Local Downloads](import_comic.en.md#restore-local-downloads).
 
 ## Sync modes
 
@@ -61,6 +61,6 @@ Not every setting belongs on another device. Here is how data is scoped:
 Two browsing preferences also travel with your synced app data:
 
 - **Dual-mode search history**: Use the history-mode toggle on the Search page to switch between **Keywords** (plain search terms) and **Detailed entries** (recording source, active filters, and last visited page—restoring standard pagination directly or stepping through cursor pagination with cancelable progress). Each mode is stored and cleared independently.
-- **Keyword blocking rules** (**Settings → Explore → Blocking**):
+- **Keyword blocking rules** (**Settings → Blocking rules**):
   - Manage **Comic keyword blocking** and **Comment keyword blocking** separately using **Substring** (good for CJK phrases), **Whole word** (good for short tokens like `BL` without matching `black`), or **Exact tag** (comics only), with per-rule case sensitivity and a **Test match** preview (literal matching, no regex).
   - Tapping the hidden-count banner on a comic list shows which rule hid each loaded item and lets you edit the rule inline. Excluding `blockedWords` or `blockedCommentWords` in Advanced field exclusions excludes their rule options together.

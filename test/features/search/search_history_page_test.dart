@@ -159,6 +159,55 @@ void main() {
     await appdata.saveData(false);
   });
 
+  testSearchPage('搜索设置显示临时回退来源，自选范围即时作用于聚合搜索', (tester) async {
+    final data = SearchPageData(const [], null, null);
+    install('alpha', data);
+    install('beta', data);
+    appdata.settings['defaultSearchTarget'] = 'beta';
+    appdata.settings['searchSources'] = ['alpha'];
+    appdata.settings['aggregateSearchMode'] = 'subset';
+    appdata.settings['aggregateSources'] = ['beta', 'alpha'];
+    await mount(tester, const ExploreSettings());
+    final target = find.widgetWithText(Select, 'Default Search Target');
+    expect(
+      tester.widget<Select>(target).current,
+      'Automatic (first available) · alpha',
+    );
+    expect(appdata.settings['defaultSearchTarget'], 'beta');
+    appdata.settings['searchSources'] = ['alpha', 'beta'];
+    await _frames(tester);
+    expect(tester.widget<Select>(target).current, 'beta');
+    await tester.tap(find.text('Default Search Target'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Automatic (first available)').hitTestable());
+    await tester.pumpAndSettle();
+    expect(appdata.settings['defaultSearchTarget'], isNull);
+
+    final subset = find.text('Selected sources');
+    await tester.ensureVisible(subset);
+    await tester.tap(subset);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, 'beta'));
+    await _frames(tester);
+    expect(aggregateSearchTargets().map((source) => source.key), ['alpha']);
+    await readAggregateSnapshot(tester, ['alpha']);
+    await tester.tap(find.text('Deselect All'));
+    await _frames(tester);
+    expect(aggregateSearchTargets(), isEmpty);
+    expect(
+      find.text('Please select at least one search source').hitTestable(),
+      findsOneWidget,
+    );
+    await readAggregateSnapshot(tester, []);
+    await tester.tap(find.text('Select All'));
+    await _frames(tester);
+    expect(aggregateSearchTargets().map((source) => source.key), [
+      'alpha',
+      'beta',
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
   testSearchPage(
     'custom aggregate choices persist and filter actual requests',
     (tester) async {
@@ -1429,7 +1478,7 @@ void main() {
     appdata.settings['disabledLibrarySearchSources'] = <String>[];
 
     final searchSourcesPopup = find.ancestor(
-      of: find.text('Search Sources'),
+      of: find.text('Manage search sources'),
       matching: find.byType(PopUpWidgetScaffold),
     );
     Finder sourceChip(String name) => find.widgetWithText(OptionChip, name);

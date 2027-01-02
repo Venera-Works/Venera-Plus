@@ -8,19 +8,18 @@ import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/app.dart';
-import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/comic_open_settings.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 
-/// Ordinary cards follow the reading preference; explicit Details actions keep
-/// using [openComic] with read: false.
+/// 普通卡片未指定操作时跟随默认值，收藏等入口可传入已解析的点击偏好。
 Future<void> openComicFromEntry(
   BuildContext context,
   Comic comic, {
-  bool read = false,
+  bool? read,
   int? heroID,
 }) {
-  final direct = appdata.settings['directOpenComic'] == true;
+  final direct = read ?? readComicOnTap;
   if (direct) {
     final local = LocalManager().find(comic.id, _comicType(comic));
     if (local != null && _completeLocalCopy(local)) {
@@ -31,7 +30,7 @@ Future<void> openComicFromEntry(
   return openComic(
     context,
     comic,
-    read: read || direct,
+    read: direct,
     heroID: heroID,
     fallbackToDetails: direct,
   );

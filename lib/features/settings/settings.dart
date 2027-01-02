@@ -1,6 +1,7 @@
 export 'about.dart';
 export 'app.dart';
 export 'appearance.dart';
+export 'comic_cards.dart';
 export 'content_sources_page.dart';
 export 'data_sync_schedule_fields.dart';
 export 'debug.dart';
@@ -11,5 +12,7 @@ export 'library.dart';
 export 'logs.dart';
 export 'network.dart';
 export 'reader.dart';
+export 'setting_components.dart' show SettingPartTitle, settingsSlivers;
+export 'setting_search.dart' show SettingEntry, SettingSearchAnchor;
 export 'settings_page.dart';
 export 'storage.dart';

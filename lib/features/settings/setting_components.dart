@@ -634,12 +634,14 @@ class CallbackSetting extends StatelessWidget {
     required this.callback,
     required this.actionTitle,
     this.subtitle,
+    this.help,
     this.isLoading = false,
   });
 
   final String title;
 
   final String? subtitle;
+  final String? help;
 
   final VoidCallback callback;
 
@@ -650,7 +652,7 @@ class CallbackSetting extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListTile(
-      title: Text(title),
+      title: SettingTitle(title: title, help: help),
       subtitle: subtitle == null ? null : Text(subtitle!),
       trailing: FilledButton.tonal(
         style: context.modernTheme == null ? actionButtonStyle : null,

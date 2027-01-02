@@ -2,14 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/components/window_hotkey_scope.dart';
 import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
-import 'package:venera_plus/foundation/navigation_settings.dart';
+import 'package:venera_plus/foundation/navigation_visibility.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
+import 'navigation_visibility_settings.dart';
 import 'setting_components.dart';
 import 'window_hotkey_setting.dart';
 
@@ -41,17 +43,34 @@ class _GeneralSettingsState extends State<GeneralSettings> {
           },
           onChanged: App.forceRebuild,
         ),
-        SelectSetting(
-          entry: SettingEntry.initialPage,
-          settingKey: 'initialPage',
-          optionTranslation: {
-            StartupPage.home.id: 'Home'.tl,
-            StartupPage.library.id: 'Library (restore last)'.tl,
-            StartupPage.favorites.id: 'Comic Favorites'.tl,
-            StartupPage.browse.id: 'Explore / Browse'.tl,
-            StartupPage.categories.id: 'Explore / Categories'.tl,
+        ListenableBuilder(
+          listenable: appdata.settings,
+          builder: (context, _) {
+            final pages = availableStartupPages;
+            final startup = effectiveStartupPage;
+            if (startup == null) {
+              return ListTile(
+                enabled: false,
+                title: Text(SettingEntry.initialPage.title),
+                subtitle: Text(startupPageTitle(null)),
+              );
+            }
+            return LayoutBuilder(
+              builder: (context, constraints) => Select(
+                title: Text(SettingEntry.initialPage.title),
+                compact: constraints.maxWidth < 450,
+                current: startupPageTitle(startup),
+                values: pages.map(startupPageTitle).toList(),
+                selectedIndex: pages.indexOf(startup),
+                minWidth: 64,
+                onTap: (index) {
+                  appdata.settings['initialPage'] = pages[index].id;
+                  appdata.saveData();
+                },
+              ),
+            );
           },
-        ),
+        ).markSetting(context, SettingEntry.initialPage),
         if (!App.isLinux) ...[
           SettingPartTitle(title: 'Security'.tl, icon: Icons.lock_outline),
           SwitchSetting(
@@ -73,11 +92,23 @@ class _GeneralSettingsState extends State<GeneralSettings> {
             },
           ),
         ],
-        if (windowHotkey != null) ...[
-          SettingPartTitle(title: 'Window'.tl, icon: Icons.window),
+        if (windowHotkey != null || App.isAndroid)
+          SettingPartTitle(title: 'Keys'.tl, icon: Icons.keyboard_outlined),
+        if (windowHotkey != null)
           WindowHotkeySetting(
             controller: windowHotkey,
           ).markSetting(context, SettingEntry.windowHotkey),
+        if (App.isAndroid) ...[
+          SwitchSetting(
+            entry: SettingEntry.interfaceVolumeKeys,
+            settingKey: 'interfaceVolumeKeys',
+            onChangedImmediately: () => setState(() {}),
+          ),
+          if (appdata.settings['interfaceVolumeKeys'] == true)
+            SwitchSetting(
+              entry: SettingEntry.volumeUpLongPressBack,
+              settingKey: 'volumeUpLongPressBack',
+            ),
         ],
       ]),
     );

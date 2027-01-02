@@ -7,7 +7,7 @@ VeneraPlus includes a command-line headless mode (`--headless`) for running clou
 ## How to Use
 
 Complete the required one-time setup in the GUI first:
-- **App data sync target**: **Settings → Sync → App Data Sync**
+- **App data sync target**: **Settings → Sync**
 - **Installed website sources**: **Settings → Sources → Website Sources**
 - **Bound follow-updates folder**: **Home → More (⋯) → Folder**
 
@@ -41,7 +41,7 @@ venera-plus [--ignore-disheadless-log] --headless <command> [subcommand] [option
 
 ### `webdav`
 
-Transfers complete `.venera` snapshots using the cloud or WebDAV account and directory configured in **Settings → Sync → App Data Sync** (see [App Data Synchronization](data_sync.en.md) for sync boundaries):
+Transfers complete `.venera` snapshots using the cloud or WebDAV account and directory configured in **Settings → Sync** (see [App Data Synchronization](data_sync.en.md) for sync boundaries):
 
 ```bash
 venera-plus --headless webdav up

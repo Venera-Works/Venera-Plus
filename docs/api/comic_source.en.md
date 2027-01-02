@@ -17,7 +17,7 @@ This repository does not provide, host, recommend, endorse, maintain, or verify 
 3. Add optional features as needed: explore, categories, accounts, network favorites, comments, unidirectional remote progress sync, and settings.
 4. Extensions run inside the QuickJS engine. Do not use `import`, `export`, `require`, or globals that rely on Node.js or browser DOM environments.
 
-To test your own extension, open **Settings → Sources → Website Sources**, choose **Add**, and select the local JS file. Check errors under **Settings → Advanced → Logs**, or use **Reload Comic Sources** in **Advanced** to reload installed scripts.
+To test your own extension, open **Settings → Sources → Website Sources**, choose **Add**, and select the local JS file. Check errors under **Settings → Debugging → Logs**, or use **Settings → Sources → Reload Comic Sources** to reload installed scripts.
 
 ## 1. Scripts and Minimal Template
 

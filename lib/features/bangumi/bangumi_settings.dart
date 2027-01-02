@@ -14,6 +14,8 @@ import 'package:venera_plus/foundation/translations.dart';
 
 Future<void> _saveBangumiSettings() => appdata.saveData();
 
+enum BangumiSettingsField { server, token, autoSync, metadata }
+
 class BangumiSettingsPage extends StatefulWidget {
   const BangumiSettingsPage({
     super.key,
@@ -22,6 +24,10 @@ class BangumiSettingsPage extends StatefulWidget {
     this.launchTokenPage = _launchTokenPage,
     this.onConnectionChanged,
     this.probeServer = probeBangumiServer,
+    this.pageBuilder,
+    this.markField,
+    this.onTokenEdited,
+    this.onSavingChanged,
   });
 
   final BangumiService? service;
@@ -29,6 +35,11 @@ class BangumiSettingsPage extends StatefulWidget {
   final Future<bool> Function(Uri uri) launchTokenPage;
   final VoidCallback? onConnectionChanged;
   final BangumiServerProbe probeServer;
+  final Widget Function(Widget account, List<Widget> features, Widget server)?
+  pageBuilder;
+  final Widget Function(BangumiSettingsField field, Widget child)? markField;
+  final ValueChanged<bool>? onTokenEdited;
+  final ValueChanged<bool>? onSavingChanged;
 
   static Future<bool> _launchTokenPage(Uri uri) =>
       launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -44,12 +55,25 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
   bool _isConnecting = false;
   bool _isSavingAutoSync = false;
   bool _isSavingAutoMetadataScrape = false;
+  int _pendingSaves = 0;
   bool _tokenVisible = false;
   late bool _savedConnectionInvalid;
   String? _tokenError;
   String? _errorMessage;
 
   BangumiService get _service => widget.service ?? BangumiService();
+
+  // 验证连接和保存偏好可能同时进行，最后一个操作结束后才能离开。
+  Future<T> _whileSaving<T>(Future<T> Function() save) async {
+    _pendingSaves++;
+    if (_pendingSaves == 1) widget.onSavingChanged?.call(true);
+    try {
+      return await save();
+    } finally {
+      _pendingSaves--;
+      if (_pendingSaves == 0 && mounted) widget.onSavingChanged?.call(false);
+    }
+  }
 
   @override
   void initState() {
@@ -73,13 +97,18 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    Widget field(BangumiSettingsField id, Widget child) =>
+        widget.markField?.call(id, child) ?? child;
+
     final username = _settingString('bangumiUsername');
     final errorStyle = TextStyle(color: Theme.of(context).colorScheme.error);
     final modern = context.modernTheme != null;
     final colors = context.colorScheme;
-    final credentials = <Widget>[
+    final pageBuilder = widget.pageBuilder;
+    final server = field(
+      BangumiSettingsField.server,
       BangumiServerSetting(
-        saveSettings: widget.saveSettings,
+        saveSettings: () => _whileSaving(widget.saveSettings),
         enabled: !_isConnecting,
         probe: widget.probeServer,
         onChanged: () {
@@ -91,31 +120,41 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
           });
         },
       ),
-      const SizedBox(height: 12),
-      TextField(
-        key: const Key('bangumi-token-field'),
-        controller: _tokenController,
-        enabled: !_isConnecting,
-        obscureText: !_tokenVisible,
-        autocorrect: false,
-        enableSuggestions: false,
-        onChanged: (_) {
-          if (_tokenError != null) setState(() => _tokenError = null);
-        },
-        decoration: InputDecoration(
-          labelText: 'Bangumi Access Token'.tl,
-          errorText: _tokenError,
-          errorMaxLines: 3,
-          isDense: true,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(
-              context.modernTheme?.controlRadius ?? 10,
+    );
+    final credentials = <Widget>[
+      if (pageBuilder == null) ...[server, const SizedBox(height: 12)],
+      field(
+        BangumiSettingsField.token,
+        TextField(
+          key: const Key('bangumi-token-field'),
+          controller: _tokenController,
+          enabled: !_isConnecting,
+          obscureText: !_tokenVisible,
+          autocorrect: false,
+          enableSuggestions: false,
+          onChanged: (text) {
+            widget.onTokenEdited?.call(
+              text.trim() != _settingString('bangumiAccessToken').trim(),
+            );
+            if (_tokenError != null) setState(() => _tokenError = null);
+          },
+          decoration: InputDecoration(
+            labelText: 'Bangumi Access Token'.tl,
+            errorText: _tokenError,
+            errorMaxLines: 3,
+            isDense: true,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(
+                context.modernTheme?.controlRadius ?? 10,
+              ),
             ),
-          ),
-          suffixIcon: IconButton(
-            tooltip: (_tokenVisible ? 'Hide token' : 'Show token').tl,
-            icon: Icon(_tokenVisible ? Icons.visibility_off : Icons.visibility),
-            onPressed: () => setState(() => _tokenVisible = !_tokenVisible),
+            suffixIcon: IconButton(
+              tooltip: (_tokenVisible ? 'Hide token' : 'Show token').tl,
+              icon: Icon(
+                _tokenVisible ? Icons.visibility_off : Icons.visibility,
+              ),
+              onPressed: () => setState(() => _tokenVisible = !_tokenVisible),
+            ),
           ),
         ),
       ),
@@ -128,26 +167,33 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
       ),
     ];
     final preferences = <Widget>[
-      SwitchListTile(
-        key: const Key('bangumi-auto-sync'),
-        contentPadding: modern
-            ? const EdgeInsets.symmetric(horizontal: 16)
-            : EdgeInsets.zero,
-        title: Text('Automatically sync after completing a chapter'.tl),
-        value: _autoSyncEnabled,
-        onChanged: _isSavingAutoSync ? null : _setAutoSyncEnabled,
+      field(
+        BangumiSettingsField.autoSync,
+        SwitchListTile(
+          key: const Key('bangumi-auto-sync'),
+          contentPadding: modern || pageBuilder != null
+              ? const EdgeInsets.symmetric(horizontal: 16)
+              : EdgeInsets.zero,
+          title: Text('Automatically sync after completing a chapter'.tl),
+          value: _autoSyncEnabled,
+          onChanged: _isSavingAutoSync ? null : _setAutoSyncEnabled,
+        ),
       ),
-      SettingSwitchTile(
-        key: const Key('bangumi-auto-metadata-scrape'),
-        contentPadding: modern
-            ? const EdgeInsets.symmetric(horizontal: 16)
-            : EdgeInsets.zero,
-        title: 'Automatic metadata scraping'.tl,
-        help: 'When enabled, Bangumi will be used to scrape comic metadata.'.tl,
-        value: _autoMetadataScrapeEnabled,
-        onChanged: _isSavingAutoMetadataScrape
-            ? null
-            : _setAutoMetadataScrapeEnabled,
+      field(
+        BangumiSettingsField.metadata,
+        SettingSwitchTile(
+          key: const Key('bangumi-auto-metadata-scrape'),
+          contentPadding: modern || pageBuilder != null
+              ? const EdgeInsets.symmetric(horizontal: 16)
+              : EdgeInsets.zero,
+          title: 'Automatic metadata scraping'.tl,
+          help:
+              'When enabled, Bangumi will be used to scrape comic metadata.'.tl,
+          value: _autoMetadataScrapeEnabled,
+          onChanged: _isSavingAutoMetadataScrape
+              ? null
+              : _setAutoMetadataScrapeEnabled,
+        ),
       ),
     ];
     final connection = <Widget>[
@@ -203,75 +249,88 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
         ),
       ],
     ];
-    return PopUpWidgetScaffold(
-      title: 'Bangumi',
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (modern) ...[
-              Card(
-                margin: EdgeInsets.zero,
-                color: _savedConnectionInvalid
-                    ? colors.errorContainer
-                    : colors.primaryContainer,
-                child: ListTile(
-                  leading: Icon(
-                    _savedConnectionInvalid
-                        ? Icons.link_off_rounded
-                        : username.isEmpty
-                        ? Icons.person_outline
-                        : Icons.person_rounded,
-                  ),
-                  textColor: _savedConnectionInvalid
-                      ? colors.onErrorContainer
-                      : colors.onPrimaryContainer,
-                  iconColor: _savedConnectionInvalid
-                      ? colors.onErrorContainer
-                      : colors.onPrimaryContainer,
-                  title: Text(
-                    _savedConnectionInvalid
-                        ? 'Bangumi connection is invalid. Please check your Access Token.'
-                              .tl
-                        : username.isEmpty
-                        ? 'Not connected'.tl
-                        : 'Connected as'.tl,
-                  ),
-                  subtitle: username.isEmpty || _savedConnectionInvalid
-                      ? null
-                      : Text(username, overflow: TextOverflow.ellipsis),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Card(
-                color: colors.surface,
-                margin: EdgeInsets.zero,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [...credentials, ...connection],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Card(
-                color: colors.surface,
-                clipBehavior: Clip.antiAlias,
-                margin: EdgeInsets.zero,
-                child: Column(children: preferences),
-              ),
-            ] else ...[
-              ...credentials,
-              const SizedBox(height: 12),
-              ...preferences,
-              ...connection,
-            ],
-          ],
+    final status = <Widget>[
+      if (modern) ...[
+        Card(
+          margin: EdgeInsets.zero,
+          color: _savedConnectionInvalid
+              ? colors.errorContainer
+              : colors.primaryContainer,
+          child: ListTile(
+            leading: Icon(
+              _savedConnectionInvalid
+                  ? Icons.link_off_rounded
+                  : username.isEmpty
+                  ? Icons.person_outline
+                  : Icons.person_rounded,
+            ),
+            textColor: _savedConnectionInvalid
+                ? colors.onErrorContainer
+                : colors.onPrimaryContainer,
+            iconColor: _savedConnectionInvalid
+                ? colors.onErrorContainer
+                : colors.onPrimaryContainer,
+            title: Text(
+              _savedConnectionInvalid
+                  ? 'Bangumi connection is invalid. Please check your Access Token.'
+                        .tl
+                  : username.isEmpty
+                  ? 'Not connected'.tl
+                  : 'Connected as'.tl,
+            ),
+            subtitle: username.isEmpty || _savedConnectionInvalid
+                ? null
+                : Text(username, overflow: TextOverflow.ellipsis),
+          ),
         ),
+        const SizedBox(height: 16),
+      ],
+    ];
+    if (pageBuilder != null) {
+      return pageBuilder(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [...status, ...credentials, ...connection],
+        ),
+        preferences,
+        server,
+      );
+    }
+    final body = SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (modern) ...[
+            ...status,
+            Card(
+              color: colors.surface,
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [...credentials, ...connection],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              color: colors.surface,
+              clipBehavior: Clip.antiAlias,
+              margin: EdgeInsets.zero,
+              child: Column(children: preferences),
+            ),
+          ] else ...[
+            ...credentials,
+            const SizedBox(height: 12),
+            ...preferences,
+            ...connection,
+          ],
+        ],
       ),
     );
+    return PopUpWidgetScaffold(title: 'Bangumi', body: body);
   }
 
   Future<void> _connect() async {
@@ -287,10 +346,11 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
       _errorMessage = null;
     });
     try {
-      await _service.connect(token);
+      await _whileSaving(() => _service.connect(token));
       RemoteLibraryEngines.processAllCachedMetadata();
       widget.onConnectionChanged?.call();
       if (mounted) {
+        widget.onTokenEdited?.call(false);
         setState(() => _savedConnectionInvalid = false);
         context.showMessage(message: 'Connection successful'.tl);
       }
@@ -354,7 +414,7 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
     });
     appdata.settings['bangumiAutoSyncEnabled'] = value;
     try {
-      await widget.saveSettings();
+      await _whileSaving(widget.saveSettings);
       if (mounted && context.modernTheme == null) {
         setState(() => _errorMessage = null);
       }
@@ -375,7 +435,7 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
     });
     appdata.settings['bangumiAutoMetadataScrapeEnabled'] = value;
     try {
-      await widget.saveSettings();
+      await _whileSaving(widget.saveSettings);
       if (value && _service.isConnected) {
         RemoteLibraryEngines.processAllCachedMetadata();
       }
@@ -404,10 +464,11 @@ class _BangumiSettingsPageState extends State<BangumiSettingsPage> {
     if (_isConnecting) return;
     setState(() => _isConnecting = true);
     try {
-      await _service.disconnect();
+      await _whileSaving(_service.disconnect);
       widget.onConnectionChanged?.call();
       if (!mounted) return;
       _tokenController.clear();
+      widget.onTokenEdited?.call(false);
       setState(() {
         _savedConnectionInvalid = false;
         _tokenError = null;

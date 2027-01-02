@@ -29,6 +29,7 @@ import 'package:venera_plus/features/follow_updates/follow_updates.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/comic_open_settings.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -747,13 +748,12 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
     }
   }
 
-  void _openComic(FavoriteItem group, {required bool read, int? heroID}) {
+  void _openComic(FavoriteItem group, {required bool read}) {
     unawaited(
-      openComic(
+      openComicFromEntry(
         App.mainNavigatorKey?.currentContext ?? context,
         group,
         read: read,
-        heroID: heroID,
       ),
     );
   }
@@ -1447,10 +1447,6 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                       final current = _resolveTargets(folderGeneration, {key});
                       if (current.isNotEmpty) action(current.first);
                     };
-                final readOnTap =
-                    appdata.settings['directOpenComic'] == true ||
-                    (group.type != ComicType.local &&
-                        appdata.settings['onClickFavorite'] != 'viewDetail');
                 return [
                   if (!isAllFolder)
                     MenuEntry(
@@ -1474,15 +1470,14 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                       (group) => unawaited(_downloadComics([group])),
                     ),
                   ),
-                  MenuEntry(
-                    icon: readOnTap
-                        ? Icons.info_outline
-                        : Icons.menu_book_outlined,
-                    text: (readOnTap ? 'View Detail' : 'Read').tl,
-                    onClick: whenCurrent(
-                      (group) => _openComic(group, read: !readOnTap),
+                  if (!FavoriteOpenAction.current.shouldRead(group.type))
+                    MenuEntry(
+                      icon: Icons.menu_book_outlined,
+                      text: 'Read'.tl,
+                      onClick: whenCurrent(
+                        (group) => _openComic(group, read: true),
+                      ),
                     ),
-                  ),
                   if (manager.hasNewUpdate(group.id, group.type))
                     MenuEntry(
                       icon: Icons.done_all,
@@ -1504,21 +1499,15 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                   openComicFromEntry(
                     App.mainNavigatorKey?.currentContext ?? context,
                     group,
-                    read:
-                        group.type != ComicType.local &&
-                        appdata.settings['onClickFavorite'] != 'viewDetail',
+                    read: FavoriteOpenAction.current.shouldRead(group.type),
                     heroID: heroID,
                   );
                 }
               },
-              onLongPressed:
-                  !multiSelectMode &&
-                      appdata.settings['directOpenComic'] == true
-                  ? null
-                  : (c, heroID) {
-                      final group = currentTile(_keyOf(c as FavoriteItem));
-                      if (group != null) _selectRange(group);
-                    },
+              onLongPressed: (c, heroID) {
+                final group = currentTile(_keyOf(c as FavoriteItem));
+                if (group != null) _selectRange(group);
+              },
             ),
         ],
       ],

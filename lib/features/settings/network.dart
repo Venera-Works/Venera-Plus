@@ -35,6 +35,7 @@ class NetworkSettings extends StatelessWidget {
         return SmoothCustomScrollView(
           slivers: settingsSlivers(context, [
             SliverAppbar(title: Text('Network'.tl)),
+            SettingPartTitle(title: 'Connection'.tl, icon: Icons.public),
             PopupWindowSetting(
               entry: SettingEntry.proxy,
               subtitle: proxy,
@@ -44,6 +45,12 @@ class NetworkSettings extends StatelessWidget {
               entry: SettingEntry.dnsOverrides,
               subtitle: dns,
               builder: () => const _DNSOverrides(),
+            ),
+            SettingPartTitle(title: 'Advanced'.tl, icon: Icons.tune),
+            SwitchSetting(
+              entry: SettingEntry.sni,
+              settingKey: 'sni',
+              onChanged: () => JsEngine().resetDio(),
             ),
             SwitchSetting(
               entry: SettingEntry.ignoreBadCertificate,
@@ -283,7 +290,6 @@ class __DNSOverridesState extends State<_DNSOverrides> {
   final _formKey = GlobalKey<FormState>();
   final _duplicates = <String>{};
   late bool _enabled = appdata.settings['enableDnsOverrides'] == true;
-  late bool _sni = appdata.settings['sni'] != false;
   bool _saving = false;
 
   @override
@@ -328,7 +334,6 @@ class __DNSOverridesState extends State<_DNSOverrides> {
     setState(() => _saving = true);
     appdata.settings['dnsOverrides'] = rules;
     appdata.settings['enableDnsOverrides'] = _enabled;
-    appdata.settings['sni'] = _sni;
     try {
       await appdata.saveData();
       JsEngine().resetDio();
@@ -353,11 +358,6 @@ class __DNSOverridesState extends State<_DNSOverrides> {
                 title: Text('Enable DNS Overrides'.tl),
                 value: _enabled,
                 onChanged: (value) => setState(() => _enabled = value),
-              ),
-              SwitchListTile(
-                title: Text('Server Name Indication'.tl),
-                value: _sni,
-                onChanged: (value) => setState(() => _sni = value),
               ),
               const SizedBox(height: 8),
               Container(

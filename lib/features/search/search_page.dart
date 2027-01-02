@@ -214,7 +214,7 @@ class _SearchPageState extends State<SearchPage> {
   void initState() {
     findSearchSources();
     var defaultSearchTarget = appdata.settings['defaultSearchTarget'];
-    if (defaultSearchTarget == "_aggregated_") {
+    if (defaultSearchTarget == SearchHistoryEntry.aggregatedSourceKey) {
       aggregatedSearch = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && aggregatedSearch) initializeAggregateSearchSources();
@@ -332,9 +332,6 @@ class _SearchPageState extends State<SearchPage> {
     final modern = context.modernTheme != null;
     final sources = enabledSearchTargets();
     final chooseSubset = aggregatedSearch && usesAggregateSearchSubset;
-    final selected = chooseSubset
-        ? aggregateSearchSourceKeys(sources)
-        : const <String>{};
     return SliverToBoxAdapter(
       child: Container(
         width: double.infinity,
@@ -364,62 +361,28 @@ class _SearchPageState extends State<SearchPage> {
                 onPressed: manageSearchSources,
               ),
             ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: sources.map((e) {
-                if (chooseSubset) {
-                  return FilterChip(
-                    label: Text(
-                      e.name,
-                      maxLines: modern ? 2 : null,
-                      overflow: modern ? TextOverflow.ellipsis : null,
-                    ),
-                    selected: selected.contains(e.key),
-                    onSelected: (checked) {
-                      final keys = aggregateSearchSourceKeys(sources);
-                      if (checked) {
-                        keys.add(e.key);
-                      } else {
-                        keys.remove(e.key);
-                      }
-                      saveAggregateSearchSources(keys);
-                    },
-                  );
-                }
-                return OptionChip(
-                  text: e.name,
-                  isSelected: searchTarget == e.key || aggregatedSearch,
-                  onTap: () {
-                    if (aggregatedSearch || searchTarget == e.key) return;
-                    setState(() {
-                      searchTarget = e.key;
-                      useDefaultOptions();
-                    });
-                  },
-                );
-              }).toList(),
-            ),
             if (chooseSubset)
+              AggregateSourcePicker(sources: sources)
+            else
               Wrap(
                 spacing: 8,
+                runSpacing: 8,
                 children: [
-                  TextButton(
-                    onPressed:
-                        sources.every((target) => selected.contains(target.key))
-                        ? null
-                        : () => saveAggregateSearchSources(
-                            aggregateSearchSourceKeys(sources)
-                              ..addAll(sources.map((target) => target.key)),
-                          ),
-                    child: Text('Select All'.tl),
-                  ),
-                  TextButton(
-                    onPressed: selected.isEmpty
-                        ? null
-                        : () => saveAggregateSearchSources(const []),
-                    child: Text('Deselect All'.tl),
-                  ),
+                  for (final source in sources)
+                    OptionChip(
+                      text: source.name,
+                      isSelected:
+                          searchTarget == source.key || aggregatedSearch,
+                      onTap: () {
+                        if (aggregatedSearch || searchTarget == source.key) {
+                          return;
+                        }
+                        setState(() {
+                          searchTarget = source.key;
+                          useDefaultOptions();
+                        });
+                      },
+                    ),
                 ],
               ),
             ListTile(
@@ -644,6 +607,69 @@ class _SearchPageState extends State<SearchPage> {
             return buildItem(suggestions[index]);
           }, childCount: suggestions.length),
         ),
+      ],
+    );
+  }
+}
+
+class AggregateSourcePicker extends StatelessWidget {
+  const AggregateSourcePicker({super.key, required this.sources});
+
+  final List<SearchTarget> sources;
+
+  @override
+  Widget build(BuildContext context) {
+    final modern = context.modernTheme != null;
+    final selected = aggregateSearchSourceKeys(sources);
+    final enabled = sources.map((source) => source.key);
+    final hasSelection = enabled.any(selected.contains);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final source in sources)
+              FilterChip(
+                label: Text(
+                  source.name,
+                  maxLines: modern ? 2 : null,
+                  overflow: modern ? TextOverflow.ellipsis : null,
+                ),
+                selected: selected.contains(source.key),
+                onSelected: (checked) {
+                  final keys = aggregateSearchSourceKeys(sources);
+                  if (checked) {
+                    keys.add(source.key);
+                  } else {
+                    keys.remove(source.key);
+                  }
+                  saveAggregateSearchSources(keys);
+                },
+              ),
+          ],
+        ),
+        Wrap(
+          spacing: 8,
+          children: [
+            TextButton(
+              onPressed: enabled.every(selected.contains)
+                  ? null
+                  : () => saveAggregateSearchSources(
+                      aggregateSearchSourceKeys(sources)..addAll(enabled),
+                    ),
+              child: Text('Select All'.tl),
+            ),
+            TextButton(
+              onPressed: selected.isEmpty
+                  ? null
+                  : () => saveAggregateSearchSources(const []),
+              child: Text('Deselect All'.tl),
+            ),
+          ],
+        ),
+        if (!hasSelection) Text('Please select at least one search source'.tl),
       ],
     );
   }

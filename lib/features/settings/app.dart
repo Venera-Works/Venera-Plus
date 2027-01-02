@@ -25,54 +25,150 @@ import 'content_sources_page.dart';
 import 'data_sync_schedule_fields.dart';
 import 'setting_components.dart';
 
-class SyncSettings extends StatefulWidget {
-  const SyncSettings({super.key});
-
-  @override
-  State<SyncSettings> createState() => _SyncSettingsState();
+Widget _guardSettingsDraft(
+  BuildContext context, {
+  required bool dirty,
+  required bool saving,
+  required Widget child,
+}) {
+  return PopScope<void>(
+    canPop: !dirty && !saving,
+    onPopInvokedWithResult: (didPop, _) async {
+      if (didPop) return;
+      if (saving) {
+        context.showMessage(message: 'Saving changes, please wait.'.tl);
+        return;
+      }
+      if (!dirty) return;
+      var discard = false;
+      await showConfirmDialog(
+        context: context,
+        title: 'Discard unsaved changes?'.tl,
+        content: 'Leaving this page will discard your unsaved changes.'.tl,
+        confirmText: 'Discard changes',
+        onConfirm: () => discard = true,
+      );
+      if (discard &&
+          context.mounted &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop();
+      }
+    },
+    child: child,
+  );
 }
 
-class _SyncSettingsState extends State<SyncSettings> {
+class CloudAccountsSettings extends StatelessWidget {
+  const CloudAccountsSettings({super.key});
+
+  @override
+  Widget build(BuildContext context) => StorageAccountsPage(
+    title: Text(
+      SettingEntry.accounts.title,
+    ).markSetting(context, SettingEntry.accounts),
+    onPurposeSelected: (account, purpose) async {
+      switch (purpose) {
+        case StorageAccountPurpose.library:
+          await context.to(
+            () => ContentSourcesPage(initialAccountId: account.id),
+          );
+        case StorageAccountPurpose.sync:
+          await showDataSyncSettings(context, initialAccount: account);
+        case StorageAccountPurpose.archive:
+          await showPopUpWidget(
+            context,
+            _BackupWebdavSetting(initialAccount: account),
+          );
+      }
+    },
+  );
+}
+
+class BangumiServiceSettings extends StatefulWidget {
+  const BangumiServiceSettings({
+    super.key,
+    this.onDirtyChanged,
+    this.onSavingChanged,
+  });
+
+  final ValueChanged<bool>? onDirtyChanged;
+  final ValueChanged<bool>? onSavingChanged;
+
+  @override
+  State<BangumiServiceSettings> createState() => _BangumiServiceSettingsState();
+}
+
+class _BangumiServiceSettingsState extends State<BangumiServiceSettings> {
+  bool _dirty = false;
+  bool _saving = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final page = BangumiSettingsPage(
+      pageBuilder: (account, features, server) => Scaffold(
+        body: SmoothCustomScrollView(
+          slivers: settingsSlivers(context, [
+            const SliverAppbar(title: Text('Bangumi')),
+            SettingPartTitle(title: 'Account'.tl, icon: Icons.person_outline),
+            Padding(padding: const EdgeInsets.all(16), child: account),
+            SettingPartTitle(title: 'Features'.tl, icon: Icons.tune),
+            ...features,
+            SettingPartTitle(title: 'Server'.tl, icon: Icons.dns_outlined),
+            Padding(padding: const EdgeInsets.all(16), child: server),
+          ]),
+        ),
+      ),
+      markField: (field, child) => child.markSetting(context, switch (field) {
+        BangumiSettingsField.server => SettingEntry.bangumiServer,
+        BangumiSettingsField.token => SettingEntry.bangumi,
+        BangumiSettingsField.autoSync => SettingEntry.bangumiAutoSync,
+        BangumiSettingsField.metadata => SettingEntry.bangumiMetadata,
+      }),
+      onTokenEdited: (dirty) {
+        if (_dirty == dirty) return;
+        setState(() => _dirty = dirty);
+        widget.onDirtyChanged?.call(dirty);
+      },
+      onSavingChanged: (saving) {
+        setState(() => _saving = saving);
+        widget.onSavingChanged?.call(saving);
+      },
+    );
+    return widget.onDirtyChanged == null
+        ? _guardSettingsDraft(
+            context,
+            dirty: _dirty,
+            saving: _saving,
+            child: page,
+          )
+        : page;
+  }
+}
+
+class BackupSettings extends StatefulWidget {
+  const BackupSettings({super.key});
+
+  @override
+  State<BackupSettings> createState() => _BackupSettingsState();
+}
+
+class _BackupSettingsState extends State<BackupSettings> {
   final _storage = RemoteStorageAccounts.instance;
   final _sync = DataSync();
   bool _importing = false;
 
-  Future<void> _manageAccounts() async {
-    final result = await context.to<(StorageAccount, StorageAccountPurpose)>(
-      () => StorageAccountsPage(selectPurposeOnAdd: true),
-    );
-    if (!mounted || result == null) return;
-    final (account, purpose) = result;
-    switch (purpose) {
-      case StorageAccountPurpose.library:
-        context.to(() => ContentSourcesPage(initialAccountId: account.id));
-      case StorageAccountPurpose.sync:
-        await showDataSyncSettings(context, initialAccount: account);
-      case StorageAccountPurpose.archive:
-        await showPopUpWidget(
-          context,
-          _BackupWebdavSetting(initialAccount: account),
-        );
-    }
-  }
-
-  Future<void> _showBackupSettings([SettingSearchRequest? request]) async {
+  Future<void> _showBackupSettings() async {
     await _storage.migrateLegacyWebDavLocations();
     if (mounted) {
-      await showPopUpWidget(
-        context,
-        SettingSearchScope(
-          request: request,
-          child: const _BackupWebdavSetting(),
-        ),
-      );
+      await showPopUpWidget(context, const _BackupWebdavSetting());
     }
   }
 
-  String _locationSummary(String key) {
-    final raw = appdata.settings[key];
-    if (raw is! Map) return 'Not Configured'.tl;
-    final location = RemoteLocation.fromJson(raw);
+  String _locationSummary(BackupConfig config) {
+    final location = config.location;
+    if (location == null) {
+      return config.isValid ? config.remotePath : 'Not Configured'.tl;
+    }
     final account = _storage.account(location.accountId);
     return '${account?.name ?? 'Account unavailable'.tl} · ${location.directory}';
   }
@@ -138,93 +234,14 @@ class _SyncSettingsState extends State<SyncSettings> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([_storage, _sync, appdata.settings]),
+      listenable: Listenable.merge([_storage, appdata.settings]),
       builder: (context, _) {
-        final accounts = _storage.accounts;
-        final rawBangumiUsername = appdata.settings['bangumiUsername'];
-        final bangumiUsername = rawBangumiUsername is String
-            ? rawBangumiUsername
-            : '';
-        final status = _sync.statusSnapshot;
-        final mode = switch (DataSync.mode) {
-          DataSyncMode.manual => 'Manual'.tl,
-          DataSyncMode.realtime => 'Real-time'.tl,
-          DataSyncMode.scheduled => 'Scheduled'.tl,
-        };
-        final syncStatus = status.isSyncing
-            ? 'Syncing Data'.tl
-            : status.lastError != null
-            ? '${'Last sync failed'.tl}: ${status.lastError}'
-            : status.lastSyncTime > 0
-            ? '${'Last synced'.tl}: ${status.formattedLastSyncTime}'
-            : 'Not synced yet'.tl;
+        final config = BackupConfig.fromSettings();
         return SmoothCustomScrollView(
           slivers: settingsSlivers(context, [
-            SliverAppbar(title: Text('Sync'.tl)),
+            SliverAppbar(title: Text('Backup'.tl)),
             SettingPartTitle(
-              title: 'Cloud Accounts'.tl,
-              icon: Icons.cloud_outlined,
-            ),
-            ListTile(
-              title: Text(
-                '@count accounts'.tlParams({'count': accounts.length}),
-              ),
-              subtitle: Text(
-                accounts.isEmpty
-                    ? 'Add Cloud Storage Account'.tl
-                    : accounts.map((account) => account.name).join(' · '),
-              ),
-              trailing: const Icon(Icons.arrow_right),
-              onTap: _manageAccounts,
-            ).markSetting(context, SettingEntry.accounts),
-            SettingPartTitle(
-              title: 'Cloud Services'.tl,
-              icon: Icons.cloud_sync_outlined,
-            ),
-            ListTile(
-              key: const Key('data-sync-entry'),
-              title: Text(SettingEntry.appDataSync.title),
-              subtitle: Text(
-                '${_locationSummary('syncRemoteLocation')}'
-                '${status.isConfigured ? '\n$mode · $syncStatus' : ''}',
-              ),
-              trailing: const Icon(Icons.arrow_right),
-              onTap: () => showDataSyncSettings(context),
-            ).markSetting(
-              context,
-              SettingEntry.appDataSync,
-              open: () => showDataSyncSettings(
-                context,
-                request: SettingSearchScope.of(context),
-              ),
-            ),
-            ListTile(
-              key: const Key('comic-backup-entry'),
-              title: Text(SettingEntry.comicArchiveBackup.title),
-              subtitle: Text(_locationSummary('backupRemoteLocation')),
-              trailing: const Icon(Icons.arrow_right),
-              onTap: () => _showBackupSettings(),
-            ).markSetting(
-              context,
-              SettingEntry.comicArchiveBackup,
-              open: () => _showBackupSettings(SettingSearchScope.of(context)),
-            ),
-            SettingPartTitle(
-              title: 'Progress Tracking'.tl,
-              icon: Icons.track_changes_outlined,
-            ),
-            CallbackSetting(
-              key: const Key('bangumi-settings-entry'),
-              title: SettingEntry.bangumi.title,
-              subtitle: bangumiUsername.isEmpty
-                  ? 'Not connected'.tl
-                  : bangumiUsername,
-              callback: () =>
-                  showPopUpWidget(context, const BangumiSettingsPage()),
-              actionTitle: 'Set'.tl,
-            ).markSetting(context, SettingEntry.bangumi),
-            SettingPartTitle(
-              title: 'Local Backup'.tl,
+              title: 'App data'.tl,
               icon: Icons.save_alt_outlined,
             ),
             CallbackSetting(
@@ -234,9 +251,14 @@ class _SyncSettingsState extends State<SyncSettings> {
                       .tl,
               callback: () async {
                 final controller = showLoadingDialog(context);
-                final file = await exportAppData(false);
-                await saveFile(filename: 'data.venera', file: file);
-                controller.close();
+                try {
+                  final file = await exportAppData(false);
+                  if (!controller.closed) {
+                    await saveFile(filename: 'data.venera', file: file);
+                  }
+                } finally {
+                  controller.close();
+                }
               },
               actionTitle: 'Export'.tl,
             ).markSetting(context, SettingEntry.exportAppData),
@@ -245,6 +267,28 @@ class _SyncSettingsState extends State<SyncSettings> {
               callback: _importData,
               actionTitle: 'Import'.tl,
             ).markSetting(context, SettingEntry.importAppData),
+            SettingPartTitle(
+              title: 'Comic files'.tl,
+              icon: Icons.inventory_2_outlined,
+            ),
+            ListTile(
+              key: const Key('comic-backup-entry'),
+              title: Text(SettingEntry.comicArchiveBackup.title),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: _showBackupSettings,
+            ).markSetting(context, SettingEntry.comicArchiveBackup),
+            ListTile(
+              title: SettingTitle(
+                title: SettingEntry.browseBackups.title,
+                help: 'Use the saved backup location.'.tl,
+              ),
+              subtitle: Text(_locationSummary(config)),
+              trailing: const Icon(Icons.arrow_right),
+              enabled: config.isValid,
+              onTap: config.isValid
+                  ? () => context.to(() => const ComicArchivePage())
+                  : null,
+            ).markSetting(context, SettingEntry.browseBackups),
           ]),
         );
       },
@@ -261,7 +305,9 @@ Widget _cloudSettingsForm(
   required VoidCallback onTest,
   required VoidCallback onSave,
   Key? saveKey,
+  Widget? exclusions,
   bool archive = false,
+  bool embedded = false,
 }) {
   final modern = context.modernTheme != null;
   final test = OutlinedButton(
@@ -282,86 +328,76 @@ Widget _cloudSettingsForm(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [test, const SizedBox(height: 8), save],
   );
-  final content = modern
-      ? ColoredBox(
-          color: context.colorScheme.surface,
-          child: SmoothCustomScrollView(
-            slivers: [
-              SettingPartTitle(
-                title: archive
-                    ? 'Backup destination'.tl
-                    : 'Sync destination'.tl,
-                icon: archive
-                    ? Icons.drive_folder_upload_outlined
-                    : Icons.cloud_sync_outlined,
-              ),
-              SliverToBoxAdapter(
-                child: SettingsPanel(
-                  children: [
-                    Padding(padding: const EdgeInsets.all(16), child: location),
-                  ],
-                ),
-              ),
-              SettingPartTitle(
-                title: archive ? 'Comic Archive'.tl : 'Sync mode'.tl,
-                icon: archive
-                    ? Icons.inventory_2_outlined
-                    : Icons.schedule_outlined,
-              ),
-              SliverToBoxAdapter(
-                child: SettingsPanel(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: children,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) =>
-                        constraints.maxWidth <
-                            344 *
-                                MediaQuery.textScalerOf(context).scale(16) /
-                                16
-                        ? actions
-                        : Row(
-                            children: [
-                              Expanded(child: test),
-                              const SizedBox(width: 12),
-                              Expanded(child: save),
-                            ],
-                          ),
+  Widget section(Widget child) {
+    final padded = Padding(padding: const EdgeInsets.all(16), child: child);
+    return SliverToBoxAdapter(
+      child: modern ? SettingsPanel(children: [padded]) : padded,
+    );
+  }
+
+  final content = SmoothCustomScrollView(
+    slivers: [
+      SettingPartTitle(
+        title: archive ? 'Backup destination'.tl : 'Sync destination'.tl,
+        icon: archive
+            ? Icons.drive_folder_upload_outlined
+            : Icons.cloud_sync_outlined,
+      ),
+      section(location),
+      SettingPartTitle(
+        title: archive ? 'Comic files'.tl : 'Sync schedule'.tl,
+        icon: archive ? Icons.inventory_2_outlined : Icons.schedule_outlined,
+      ),
+      section(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
+      ),
+      if (exclusions != null) ...[
+        SettingPartTitle(title: 'Advanced'.tl, icon: Icons.tune),
+        section(exclusions),
+      ],
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
+          child: LayoutBuilder(
+            builder: (context, constraints) =>
+                constraints.maxWidth <
+                    344 * MediaQuery.textScalerOf(context).scale(16) / 16
+                ? actions
+                : Row(
+                    children: [
+                      Expanded(child: test),
+                      const SizedBox(width: 12),
+                      Expanded(child: save),
+                    ],
                   ),
-                ),
-              ),
-            ],
           ),
-        )
-      : SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            crossAxisAlignment: archive
-                ? CrossAxisAlignment.stretch
-                : CrossAxisAlignment.center,
-            children: [
-              location,
-              ...children,
-              const SizedBox(height: 16),
-              actions,
-            ],
-          ),
-        );
-  return PopUpWidgetScaffold(
-    title: title,
-    body: AbsorbPointer(absorbing: testing, child: content),
+        ),
+      ),
+    ],
   );
+  // 提交后也暂停键盘输入，避免将请求发出后才编辑的值标记为已保存。
+  final body = ExcludeFocus(
+    excluding: testing,
+    child: AbsorbPointer(absorbing: testing, child: content),
+  );
+  return embedded
+      ? Scaffold(
+          appBar: Appbar(title: Text(title)),
+          body: body,
+        )
+      : PopUpWidgetScaffold(title: title, body: body);
+}
+
+void _closeSettingsPopup(BuildContext context) {
+  // 弹窗自带内层导航器，异步保存结束时可能已经在播放关闭动画。
+  final popup = context
+      .getElementForInheritedWidgetOfExactType<PopupIndicatorWidget>();
+  if (popup != null && ModalRoute.isCurrentOf(popup) == true) {
+    Navigator.of(popup).pop();
+  }
 }
 
 Widget _cloudSettingsNotice(BuildContext context, String message, {Key? key}) {
@@ -393,18 +429,28 @@ Widget _cloudSettingsNotice(BuildContext context, String message, {Key? key}) {
   );
 }
 
-class _WebdavSetting extends StatefulWidget {
-  const _WebdavSetting({this.initialAccount});
-  final StorageAccount? initialAccount;
+class SyncSettings extends StatefulWidget {
+  const SyncSettings({super.key, this.onDirtyChanged, this.onSavingChanged})
+    : _initialAccount = null,
+      _embedded = true;
+
+  const SyncSettings._popup(this._initialAccount)
+    : onDirtyChanged = null,
+      onSavingChanged = null,
+      _embedded = false;
+
+  final ValueChanged<bool>? onDirtyChanged;
+  final ValueChanged<bool>? onSavingChanged;
+  final StorageAccount? _initialAccount;
+  final bool _embedded;
 
   @override
-  State<_WebdavSetting> createState() => _WebdavSettingState();
+  State<SyncSettings> createState() => _SyncSettingsState();
 }
 
 Future<void> showDataSyncSettings(
   BuildContext context, {
   StorageAccount? initialAccount,
-  SettingSearchRequest? request,
 }) async {
   final sync = DataSync();
   if (sync.isSyncing) {
@@ -413,24 +459,31 @@ Future<void> showDataSyncSettings(
   }
   await RemoteStorageAccounts.instance.migrateLegacyWebDavLocations();
   if (context.mounted) {
-    await showPopUpWidget(
-      context,
-      SettingSearchScope(
-        request: request,
-        child: _WebdavSetting(initialAccount: initialAccount),
-      ),
-    );
+    await showPopUpWidget(context, SyncSettings._popup(initialAccount));
   }
 }
 
-class _WebdavSettingState extends State<_WebdavSetting> {
+class _SyncSettingsState extends State<SyncSettings> {
+  final _sync = DataSync();
   String disableSync = '';
   DataSyncMode syncMode = DataSyncMode.realtime;
   int syncInterval = 30;
-  late final TextEditingController fieldsController;
+  final fieldsController = TextEditingController();
   bool isTesting = false;
+  bool _saving = false;
   StorageAccount? remoteAccount;
   String remoteDirectory = '/VeneraPlus/';
+  late (String?, String, DataSyncMode, int, String) _saved;
+
+  (String?, String, DataSyncMode, int, String) get _draft =>
+      (remoteAccount?.id, remoteDirectory, syncMode, syncInterval, disableSync);
+
+  void _edit(VoidCallback change) {
+    final wasDirty = _draft != _saved;
+    setState(change);
+    final dirty = _draft != _saved;
+    if (dirty != wasDirty) widget.onDirtyChanged?.call(dirty);
+  }
 
   RemoteLocation? get _location {
     final account = remoteAccount;
@@ -445,8 +498,19 @@ class _WebdavSettingState extends State<_WebdavSetting> {
   @override
   void initState() {
     super.initState();
+    _loadSettings();
+    if (widget._embedded) _sync.addListener(_syncChanged);
+    if (widget._initialAccount != null) {
+      remoteAccount = widget._initialAccount;
+      remoteDirectory = '/VeneraPlus/';
+    }
+  }
+
+  void _loadSettings() {
     disableSync = appdata.settings['disableSyncFields'] as String? ?? '';
-    fieldsController = TextEditingController(text: disableSync);
+    if (fieldsController.text != disableSync) {
+      fieldsController.text = disableSync;
+    }
     syncInterval = DataSync.intervalMinutes;
     final raw = appdata.settings['syncRemoteLocation'];
     if (raw is Map) {
@@ -456,15 +520,26 @@ class _WebdavSettingState extends State<_WebdavSetting> {
       );
       remoteDirectory = location.directory;
       syncMode = DataSync.mode;
-    }
-    if (widget.initialAccount != null) {
-      remoteAccount = widget.initialAccount;
+    } else {
+      remoteAccount = null;
       remoteDirectory = '/VeneraPlus/';
+      syncMode = DataSyncMode.realtime;
     }
+    _saved = _draft;
+  }
+
+  void _syncChanged() {
+    // 顶栏也能完成首次配置。仅刷新未编辑的表单，保留当前草稿。
+    setState(() {
+      if (!isTesting && !_saving && !_sync.isSyncing && _draft == _saved) {
+        _loadSettings();
+      }
+    });
   }
 
   @override
   void dispose() {
+    if (widget._embedded) _sync.removeListener(_syncChanged);
     fieldsController.dispose();
     super.dispose();
   }
@@ -473,23 +548,26 @@ class _WebdavSettingState extends State<_WebdavSetting> {
   Widget build(BuildContext context) {
     final modern = context.modernTheme != null;
     final location = RemoteLocationFields(
+      key: const Key('data-sync-entry'),
       accountId: remoteAccount?.id,
       directories: remoteAccount == null ? const [] : [remoteDirectory],
       allowNone: true,
-      onChanged: (account, directories) => setState(() {
+      onChanged: (account, directories) => _edit(() {
         remoteAccount = account;
         remoteDirectory = directories.isEmpty
             ? '/VeneraPlus/'
             : directories.single;
       }),
-    );
+    ).markSetting(context, SettingEntry.appDataSync);
     final schedule = DataSyncScheduleFields(
       mode: syncMode,
       minutes: syncInterval,
-      onModeChanged: (value) => setState(() => syncMode = value),
-      onIntervalChanged: (value) => setState(() => syncInterval = value),
+      onModeChanged: (value) => _edit(() => syncMode = value),
+      onIntervalChanged: (value) => _edit(() => syncInterval = value),
     ).markSetting(context, SettingEntry.syncTiming);
     final exclusions = ExpansionTile(
+      initiallyExpanded:
+          SettingSearchScope.of(context)?.target == SettingEntry.exclusions,
       tilePadding: EdgeInsets.zero,
       shape: modern ? const Border() : null,
       childrenPadding: modern ? const EdgeInsets.only(top: 6, bottom: 8) : null,
@@ -539,7 +617,7 @@ class _WebdavSettingState extends State<_WebdavSetting> {
                                   icon: const Icon(Icons.open_in_new),
                                   onPressed: () {
                                     launchUrlString(
-                                      "https://github.com/Venera-Works/Venera-Plus/blob/main/lib/foundation/appdata.dart#L335",
+                                      "https://github.com/Venera-Works/Venera-Plus/blob/main/lib/foundation/appdata.dart",
                                     );
                                   },
                                 ),
@@ -555,7 +633,7 @@ class _WebdavSettingState extends State<_WebdavSetting> {
             ),
           ),
           controller: fieldsController,
-          onChanged: (value) => disableSync = value,
+          onChanged: (value) => _edit(() => disableSync = value),
         ),
       ],
     ).markSetting(context, SettingEntry.exclusions);
@@ -566,21 +644,56 @@ class _WebdavSettingState extends State<_WebdavSetting> {
             key: const Key('data-sync-mode-notice'),
           )
         : null;
-    return _cloudSettingsForm(
+    final page = _cloudSettingsForm(
       context,
-      title: 'App Data Sync'.tl,
-      location: location,
-      testing: isTesting,
+      title: widget._embedded ? 'Sync'.tl : 'App Data Sync'.tl,
+      embedded: widget._embedded,
+      location: widget._embedded
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [_syncStatus(), const SizedBox(height: 16), location],
+            )
+          : location,
+      testing: isTesting || _saving,
       onTest: testConnection,
       onSave: _save,
       saveKey: const Key('data-sync-save'),
+      exclusions: exclusions,
       children: [
-        if (!modern) const SizedBox(height: 12),
         schedule,
-        const SizedBox(height: 12),
-        exclusions,
-        ?manualNotice,
+        if (manualNotice != null) ...[const SizedBox(height: 12), manualNotice],
       ],
+    );
+    return widget.onDirtyChanged == null
+        ? _guardSettingsDraft(
+            context,
+            dirty: widget._embedded && _draft != _saved,
+            saving: _saving,
+            child: page,
+          )
+        : page;
+  }
+
+  Widget _syncStatus() {
+    final status = _sync.statusSnapshot;
+    final mode = switch (DataSync.mode) {
+      DataSyncMode.manual => 'Manual'.tl,
+      DataSyncMode.realtime => 'Real-time'.tl,
+      DataSyncMode.scheduled => 'Scheduled'.tl,
+    };
+    final syncStatus = status.isSyncing
+        ? 'Syncing Data'.tl
+        : status.lastError != null
+        ? '${'Last sync failed'.tl}: ${status.lastError}'
+        : status.lastSyncTime > 0
+        ? '${'Last synced'.tl}: ${status.formattedLastSyncTime}'
+        : 'Not synced yet'.tl;
+    return _cloudSettingsNotice(
+      context,
+      status.isConfigured
+          ? '$mode · $syncStatus'
+          : 'Sync settings, favorites and reading records; comic images are excluded.'
+                .tl,
     );
   }
 
@@ -640,16 +753,16 @@ class _WebdavSettingState extends State<_WebdavSetting> {
   }
 
   Future<void> _save() async {
-    if (isTesting) return;
-    setState(() => isTesting = true);
+    if (isTesting || _saving) return;
+    setState(() => _saving = true);
+    widget.onSavingChanged?.call(true);
     try {
       final location = _location;
-      final sync = DataSync();
-      if (sync.isSyncing) {
+      if (_sync.isSyncing) {
         context.showMessage(message: 'Sync is currently in progress'.tl);
         return;
       }
-      final result = await sync.configure(
+      final result = await _sync.configure(
         config: const [],
         excludedFields: disableSync,
         syncMode: syncMode,
@@ -666,17 +779,28 @@ class _WebdavSettingState extends State<_WebdavSetting> {
       }
 
       context.showMessage(message: 'Saved'.tl);
-      Navigator.of(context, rootNavigator: true).pop();
+      if (widget._embedded) {
+        _edit(() {
+          syncMode = DataSync.mode;
+          syncInterval = DataSync.intervalMinutes;
+          _saved = _draft;
+        });
+      } else {
+        _closeSettingsPopup(context);
+      }
     } catch (error, stack) {
       Log.error('Data Sync', error.toString(), stack);
       if (mounted) context.showMessage(message: 'Saved Failed'.tl);
     } finally {
-      if (mounted) setState(() => isTesting = false);
+      if (mounted) {
+        setState(() => _saving = false);
+        widget.onSavingChanged?.call(false);
+      }
     }
   }
 
   Future<void> testConnection() async {
-    if (isTesting) return;
+    if (isTesting || _saving) return;
     final account = remoteAccount;
     if (account == null) {
       context.showMessage(message: 'Select an account'.tl);
@@ -737,12 +861,6 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
 
   @override
   Widget build(BuildContext context) {
-    final config = BackupConfig.fromSettings();
-    final modern = context.modernTheme != null;
-    final saved = config.location;
-    final savedAccount = saved == null
-        ? null
-        : RemoteStorageAccounts.instance.account(saved.accountId);
     return _cloudSettingsForm(
       context,
       title: 'Comic Archive Backup'.tl,
@@ -762,34 +880,10 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
       onSave: save,
       archive: true,
       children: [
-        if (!modern) const SizedBox(height: 16),
         _cloudSettingsNotice(
           context,
           'This is only used for CBZ archive backup and restore.'.tl,
         ),
-        if (modern) const SizedBox(height: 8),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const Icon(Icons.archive_outlined),
-          title: SettingTitle(
-            title: SettingEntry.browseBackups.title,
-            help: 'Use the saved backup location.'.tl,
-          ),
-          subtitle: !modern
-              ? null
-              : Text(
-                  saved != null
-                      ? '${savedAccount?.name ?? 'Account unavailable'.tl} · ${saved.directory}'
-                      : config.isValid
-                      ? config.remotePath
-                      : 'Not Configured'.tl,
-                ),
-          trailing: const Icon(Icons.arrow_right),
-          enabled: config.isValid,
-          onTap: config.isValid
-              ? () => context.to(() => const ComicArchivePage())
-              : null,
-        ).markSetting(context, SettingEntry.browseBackups),
       ],
     );
   }
@@ -860,7 +954,7 @@ class _BackupWebdavSettingState extends State<_BackupWebdavSetting> {
       }
       if (!mounted) return;
       context.showMessage(message: 'Saved'.tl);
-      App.rootPop();
+      _closeSettingsPopup(context);
     } catch (error) {
       if (mounted) context.showMessage(message: error.toString().tl);
     } finally {

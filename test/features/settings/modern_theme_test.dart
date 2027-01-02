@@ -321,7 +321,20 @@ void main() {
 
     Future<void> select(SettingsDestination destination) async {
       final tile = find.byKey(ValueKey(destination));
-      await tester.ensureVisible(tile);
+      final list = find
+          .descendant(
+            of: find.byType(SettingsPage),
+            matching: find.byType(ListView),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        tile,
+        destination == SettingsDestination.about ? 320 : -320,
+        scrollable: find
+            .descendant(of: list, matching: find.byType(Scrollable))
+            .first,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(tile);
       await tester.pumpAndSettle();
     }

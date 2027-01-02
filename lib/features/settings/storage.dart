@@ -432,6 +432,7 @@ class _StorageSettingsState extends State<StorageSettings> {
           max: 16,
         ).toSliver(),
         SwitchSetting(
+          help: 'This default applies only to new image downloads.'.tl,
           entry: SettingEntry.skipUnavailableDownloadImages,
           settingKey: 'skipUnavailableDownloadImages',
         ).toSliver(),
@@ -443,6 +444,27 @@ class _StorageSettingsState extends State<StorageSettings> {
           title: Text(SettingEntry.cacheUsage.title),
           subtitle: Text(bytesToReadableString(CacheManager().currentSize)),
         ).markSetting(context, SettingEntry.cacheUsage).toSliver(),
+        CallbackSetting(
+          title: SettingEntry.cacheLimit.title,
+          subtitle: "${appdata.settings['cacheSize']} MB",
+          callback: () {
+            showInputDialog(
+              context: context,
+              title: 'Set Cache Limit'.tl,
+              hintText: 'Size in MB'.tl,
+              inputValidator: RegExp(r'^\d+$'),
+              onConfirm: (value) {
+                final limit = int.parse(value);
+                appdata.settings['cacheSize'] = limit;
+                appdata.saveData();
+                setState(() {});
+                CacheManager().setLimitSize(limit);
+                return null;
+              },
+            );
+          },
+          actionTitle: 'Set'.tl,
+        ).markSetting(context, SettingEntry.cacheLimit).toSliver(),
         CallbackSetting(
           title: SettingEntry.clearCache.title,
           actionTitle: 'Clear'.tl,
@@ -469,27 +491,6 @@ class _StorageSettingsState extends State<StorageSettings> {
             setState(() {});
           },
         ).markSetting(context, SettingEntry.clearCache).toSliver(),
-        CallbackSetting(
-          title: SettingEntry.cacheLimit.title,
-          subtitle: "${appdata.settings['cacheSize']} MB",
-          callback: () {
-            showInputDialog(
-              context: context,
-              title: 'Set Cache Limit'.tl,
-              hintText: 'Size in MB'.tl,
-              inputValidator: RegExp(r'^\d+$'),
-              onConfirm: (value) {
-                final limit = int.parse(value);
-                appdata.settings['cacheSize'] = limit;
-                appdata.saveData();
-                setState(() {});
-                CacheManager().setLimitSize(limit);
-                return null;
-              },
-            );
-          },
-          actionTitle: 'Set'.tl,
-        ).markSetting(context, SettingEntry.cacheLimit).toSliver(),
       ], sliverRows: true),
     );
   }

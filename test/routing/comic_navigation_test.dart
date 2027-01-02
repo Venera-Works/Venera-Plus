@@ -141,14 +141,28 @@ void main() {
       expect(reader.initialPage, isNull);
       expect(reader.initialNavigationSource, ReadingNavigationSource.restore);
       expect(reader.detailsBuilder!(context), isA<ComicPage>());
+      // 收藏明确选择详情时，普通入口不可再次套用全局直读开关。
+      expect(
+        await route(() => openComicFromEntry(context, _comic, read: false)),
+        isA<ComicPage>(),
+      );
       expect(
         await route(() => openComic(context, _comic, read: false)),
         isA<ComicPage>(),
       );
       appdata.settings['directOpenComic'] = false;
+      final favorite = await route(
+        () => openComicFromEntry(context, _comic, read: true),
+      );
+      expect(favorite, isA<ReaderWithLoading>());
+      expect(
+        (favorite as ReaderWithLoading).detailsBuilder!(context),
+        isA<ComicPage>(),
+      );
+      source.readable = false;
       expect(
         await route(() => openComicFromEntry(context, _comic, read: true)),
-        isA<ReaderWithLoading>(),
+        isA<ComicPage>(),
       );
       appdata.settings['directOpenComic'] = true;
       source.readable = false;

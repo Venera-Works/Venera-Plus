@@ -20,16 +20,19 @@ This is the English index for `docs/`. Except for research notes under `experime
 
 ## Settings Pages
 
-Use **Search settings** to find an option by name or keyword, such as “preload” or “cache”. Select a result to open the relevant page or dialog, scroll to the option and briefly highlight it. Searching leaves your preferences unchanged.
+Use **Search settings** to find an option by name or keyword, such as “preload” or “cache”. Select a result to open the relevant page or dialog, scroll to the option and briefly highlight it. If a prerequisite is missing, search explains why and points to the setting to adjust first. For example, searching for “Side margins” in horizontal Gallery points to **Reading mode**. Searching leaves your preferences unchanged.
 
-By default, the main navigation shows **Home**, **Library**, **Explore**, and **Settings**. Under **Settings → Appearance**, you can hide unused entries, move **Settings** to the bottom left, or add **Reading Records** to the main navigation. The 13 settings pages are organized into four groups.
+The 18 settings pages are organized into five groups.
 
 | Group | Pages | What You Configure Here |
 |---|---|---|
-| **Preferences** | General · Appearance · Reader | Language, app lock, and window hotkey; theme colors and comic-card badges; global reader layout and navigation options |
-| **Content** | Library · Explore · Sources | Quick-favorite target and history retention; explore layout, search sources, and keyword filters; website extensions and cloud comic libraries |
-| **Data** | Sync · Storage · Reading statistics | Cloud accounts, app-data sync, comic archive backup, Bangumi connection, and local `.venera` import/export; local comic directory, download options, and cache cleanup; reading time and rankings |
-| **System** | Network · AI services · Advanced · About | Proxy and custom DNS, [cloud file organization](user/multi_cloud.en.md#ai-organization), runtime logs, debug switches, source reload, update checks, release channels and download channels |
+| **Preferences** | General · Appearance · Comic Cards · Reader | Language, startup page, app lock, keys, themes, navigation, card actions and layouts, reader layout and controls |
+| **Content** | Library · Search · Blocking rules · Sources | Favorites, history retention, search sources, aggregated search, keyword filters, website extensions and cloud comic libraries |
+| **Data** | Storage · Sync · Backup · Reading statistics | Local storage, downloads, cache, sync, `.venera` export and restore, comic archives and reading time |
+| **Services** | Cloud Accounts · Bangumi · AI services | Cloud authorization, Bangumi progress and metadata, [cloud file organization](user/multi_cloud.en.md#ai-organization) |
+| **System** | Network · Debugging · About | Proxy, DNS overrides, logs, script debugging, update checks, release channels and download channels |
+
+The main navigation shows **Home**, **Library**, **Explore**, and **Settings** by default. Under **Settings → Appearance → Navigation**, hide unused entries, move **Settings** to the bottom left, or add **Reading Records** to the main navigation. **Settings → General → Startup Page** lists only visible options. Hiding the current startup page shows a message naming its replacement. When no options remain, the app opens the standalone **Reading Records** page if enabled, otherwise **Settings**.
 
 Choose **Classic** or **Modern** under **Settings → Appearance → Interface style**. New installations and upgrades default to **Classic**. The choice takes effect immediately on this device only. Theme mode, theme color, card layout, and reading preferences stay the same. You can switch back to **Classic** at any time.
 
@@ -37,13 +40,13 @@ With **Modern** enabled, tap the navigation icons in the Appearance preview to t
 
 In **Modern**, content on Home and Explore scrolls behind the floating navigation controls. Drag the slim scrollbar on the right of Home or local favorites to move through a long list. In Explore, **Browse** and **Categories** share a row with the comic source selector and switch to icons when space is tight. On desktop, the source list opens next to the selector.
 
-If Home has a linked folder and Reading Records is accessible, open the top-right menu on Home and choose **Show continue reading**. This device-only option is off by default. The card shows the most recently read comic among the last 20 records that belongs to the linked folder, has reading progress, and passes your keyword filters. If none qualify, the card stays hidden. Tap the card to resume reading.
+Link or unlink a folder under **Settings → Appearance → Home**. In Modern, if a folder is linked and Reading Records is accessible, choose **Show continue reading** here or in the top-right menu on Home. This device-only option is off by default. The card shows the most recently read comic among the last 20 records that belongs to the linked folder, has reading progress, and passes your keyword filters. If none qualify, the card stays hidden. Tap the card to resume reading.
 
-The global **Tap comics to read directly** switch under **Settings → Reader** is off by default. Turn it on to resume reading from a comic card, using a fully downloaded local copy when available. This overrides **Settings → Library → Favorite tap action** until you turn the switch off.
+Under **Settings → Comic Cards → Card taps**, set **Default opening action** to **View Detail** or **Read directly**. **Local favorites** can follow the default or use either action independently. This choice also applies to favorites on Home. Local-only comics and online favorites follow the default. Direct reading prefers a complete local copy and can fall back to the details page. Upgrading preserves the behavior of the previous settings.
 
-On Android, enable **Scroll interface with volume keys** under **Settings → Reader** to scroll the current page. You can then enable **Hold Volume Up to go back**. Both options are off by default. In the reader, **Turn page by volume keys** works independently. When it is off, the keys adjust the system volume.
+On Android, enable **Scroll interface with volume keys** under **Settings → General → Keys** to scroll the current page. You can then enable **Hold Volume Up to go back**. Both options are off by default. In the reader, **Turn page by volume keys** works independently. When it is off, the keys adjust the system volume.
 
-Enable **E-Ink display** under **Settings → Reader** for a grayscale interface and fewer animations in navigation, dialogs, and the reader toolbar. Comic images retain their original colors. Page flashes apply only in gallery modes.
+Enable **E-Ink display** under **Settings → Reader → E-Ink** for a grayscale interface and fewer animations in navigation, dialogs, and the reader toolbar. Comic images retain their original colors. Page flashes apply only in gallery modes.
 
 Under **Settings → About**, **Check for updates on startup** is on by default. Upgrades preserve your saved preference. Choose an update channel (Stable or Beta) and a download channel (GitHub by default, or Gitee) independently. Startup and manual checks, release notes and downloads all use the selected download channel. If the mirror is behind or unavailable, switch channels and check again. The app asks before downloading or installing updates.
 

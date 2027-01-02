@@ -2,7 +2,7 @@
 
 [简体中文](downloads.zh.md) · [Import Comic](import_comic.en.md) · [Documentation Index](../README.en.md)
 
-Click **Downloading** in the top bar of **Library → Local Comics** to view, pause, or resume active download tasks. Default download preferences live under **Settings → Storage → Download**, where **Download threads** can be set between `1` and `16` (default: `5`).
+Click **Downloading** in the top bar of **Library → Local Comics** to view, pause, or resume active download tasks. Default download preferences live under **Settings → Storage → Downloads**, where **Concurrent image downloads** can be set between `1` and `16` (default: `5`).
 
 ## Add chapters to an existing download
 
@@ -30,7 +30,7 @@ When you tap **Download** from a cloud comic's details page or reader chapter li
 
 By default, an image download task stops if any page fails to download. To skip broken pages and finish downloading the remaining images, enable missing-page tolerance at either level:
 
-- **Global default for new tasks**: Turn on **Skip unavailable images when downloading** under **Settings → Storage → Download** (off by default).
+- **Global default for new tasks**: Turn on **Skip unavailable images when downloading** under **Settings → Storage → Downloads** (off by default).
 - **Per-task override**: Toggle **Continue with available images** in an individual task's menu. Existing tasks and tasks restored after restart keep their own setting.
 
 When enabled, exhausted network retries, `404 / 410` missing images, and unsupported image bytes are recorded as missing pages while the rest of the chapter continues. Authentication errors, TLS certificate failures, manual cancellation, and local disk-write errors still stop the task immediately.

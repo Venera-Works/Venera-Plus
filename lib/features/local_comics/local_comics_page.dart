@@ -13,6 +13,7 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/comic_open_settings.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/features/local_comics/downloading_page.dart';
@@ -831,7 +832,9 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                     openComicFromEntry(
                       context,
                       c,
-                      read: c.cloudOriginal?.isIncomplete == true,
+                      read:
+                          c.cloudOriginal?.isIncomplete == true ||
+                          readComicOnTap,
                       heroID: heroID,
                     );
                   }
@@ -915,12 +918,6 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
                       text: "Read".tl,
                       onClick: () => openComic(context, c, read: true),
                     ),
-                    if (cloud?.isIncomplete == true)
-                      MenuEntry(
-                        icon: Icons.chrome_reader_mode_outlined,
-                        text: 'View Detail'.tl,
-                        onClick: () => openComic(context, c, read: false),
-                      ),
                     MenuEntry(
                       icon: Icons.folder_open,
                       text: "Open Folder".tl,

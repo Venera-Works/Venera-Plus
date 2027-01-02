@@ -6,7 +6,7 @@ VeneraPlus bundles a standalone `Venera-OpenList-Core` binary to connect directl
 
 ## Add and authorize accounts
 
-Go to **Settings → Sync**, tap **Cloud Accounts**, and use **Add cloud account** in the bottom-right corner to choose a storage provider:
+Open **Settings → Cloud Accounts** and tap **Add Cloud Storage Account** to choose a storage provider.
 
 | Provider | Sign-in Method | Setup Notes |
 |---|---|---|
@@ -32,12 +32,12 @@ Go to **Settings → Sync**, tap **Cloud Accounts**, and use **Add cloud account
 
 Once added, a single cloud or WebDAV account can be shared across three features:
 
-1. **Cloud Comic Libraries** (**Settings → Sources → Cloud Libraries**, or **Explore → Manage → Sources**):
+1. **Cloud Comic Libraries** (**Settings → Sources → Cloud Comic Libraries**, or **Explore → Manage → Sources**):
    - Tap **Add**, name the library, select an account, and pick one or more comic directories.
    - Switch to the library from the top source selector in **Explore** to browse and read.
    - Multiple directories in one library are merged: identical full remote paths are deduplicated, while same-named works under different paths remain separate.
-2. **App Data Sync** (**Settings → Sync → App Data Sync**): Select one account and a single folder for `.venera` app-data snapshots.
-3. **Comic Archive Backup** (**Settings → Sync → Comic Archive Backup**): Select one account and a single folder to back up local comics into per-comic subfolders containing the body CBZ, cover, and metadata (see [Comic Archive and Restore](import_comic.en.md#comic-archive-and-restore)).
+2. **App Data Sync** (**Settings → Sync**): Select one account and a single folder for `.venera` app-data snapshots.
+3. **Comic Archive Backup** (**Settings → Backup → Comic files → Archive settings**): Select one account and a single folder to back up local comics into per-comic subfolders containing the body CBZ, cover, and metadata (see [Comic Archive and Restore](import_comic.en.md#comic-archive-and-restore)).
 
 **Directory picker tip**: Tapping a folder's name navigates inside it; tapping the checkbox at the end of a row (or **Current folder**) selects it. Cloud libraries allow multi-directory selection across folders, whereas App Data Sync and Comic Archive Backup accept a single directory. Tap **Done** in the bottom-right corner to confirm.
 
@@ -67,7 +67,7 @@ The pinned OpenList **beta.15** core supports creating metadata, renaming files 
 
 ## Refresh, caches, and rate limits
 
-- Opening a **cloud library** shows cached or newly discovered entries first. During a scan, covers for the current list take priority. The app loads authors and tags in the background. Chapter lists and archive contents load on demand when you open details or volumes. Both **Explore** and **Settings → Sources → Cloud Libraries** display scan progress, metadata updates, and rate-limit status.
+- Opening a **cloud library** shows cached or newly discovered entries first. During a scan, covers for the current list take priority. The app loads authors and tags in the background. Chapter lists and archive contents load on demand when you open details or volumes. Both **Explore** and **Settings → Sources → Cloud Comic Libraries** display scan progress, metadata updates, and rate-limit status.
 - If the **initial scan fails**, you can still browse works already discovered. List updates do not repeatedly restart the scan. Tap **Refresh** when your connection recovers or after moving, adding, or removing files on the drive.
 - **Retry failed scans**. On the cloud library management page, tap **View details** to see all failed paths. Only failed roots still in the library are retried. When a failed subdirectory is known, the app rescans its subtree and reuses cached listings elsewhere. It may check the parent or other editions of the same work when needed. Failures survive restarts. A partial retry leaves the last full sync time unchanged.
 - **Automatic refresh intervals**: Newly created **115** libraries default to **Auto refresh library** turned off; other providers default to on (every 6 hours by default; configurable to 15 minutes, 1 hour, 6 hours, or daily while the app is running). Opening an unindexed library for the first time builds an initial index even when auto-refresh is off.

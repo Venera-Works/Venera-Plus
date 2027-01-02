@@ -177,6 +177,11 @@ Set<String> getDisabledAppDataSyncFields(Map<String, dynamic> settings) {
           .where((field) => field.isNotEmpty),
     );
   }
+  // 收藏打开方式的旧字段和明确选择详情的标记必须一起排除。
+  if (disabled.contains('onClickFavorite') ||
+      disabled.contains('favoriteOpenDetails')) {
+    disabled.addAll(const ['onClickFavorite', 'favoriteOpenDetails']);
+  }
   for (final (words, rules) in const [
     ('blockedWords', 'blockedWordRules'),
     ('blockedCommentWords', 'blockedCommentWordRules'),

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/scroll.dart';
-import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/settings/logs.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/settings/setting_search.dart';
@@ -11,52 +10,19 @@ import 'package:venera_plus/foundation/js_engine.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
-class AdvancedSettings extends StatefulWidget {
+class AdvancedSettings extends StatelessWidget {
   const AdvancedSettings({super.key});
-
-  @override
-  State<AdvancedSettings> createState() => _AdvancedSettingsState();
-}
-
-class _AdvancedSettingsState extends State<AdvancedSettings> {
-  bool _isReloading = false;
-
-  Future<void> _reloadSources() async {
-    if (_isReloading) return;
-    setState(() => _isReloading = true);
-    String message;
-    try {
-      await ComicSourceManager().reload();
-      message = 'Source reloaded'.tl;
-    } catch (error) {
-      message = '${'Error'.tl}: ${error.toString().tl}';
-    }
-    if (!mounted) return;
-    setState(() => _isReloading = false);
-    context.showMessage(message: message);
-  }
 
   @override
   Widget build(BuildContext context) {
     return SmoothCustomScrollView(
       slivers: settingsSlivers(context, [
-        SliverAppbar(title: Text('Advanced'.tl)),
-        SettingPartTitle(
-          title: 'Diagnostics'.tl,
-          icon: Icons.bug_report_outlined,
-        ),
+        SliverAppbar(title: Text('Debugging'.tl)),
         ListTile(
           title: Text(SettingEntry.logs.title),
           trailing: const Icon(Icons.arrow_right),
           onTap: () => context.to(() => const LogsPage()),
         ).markSetting(context, SettingEntry.logs),
-        CallbackSetting(
-          title: SettingEntry.reloadComicSources.title,
-          actionTitle: 'Reload'.tl,
-          isLoading: _isReloading,
-          callback: _reloadSources,
-        ).markSetting(context, SettingEntry.reloadComicSources),
-        SettingPartTitle(title: 'Developer'.tl, icon: Icons.code),
         ListTile(
           title: Text(SettingEntry.jsEvaluator.title),
           trailing: const Icon(Icons.arrow_right),

@@ -2,16 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/layout.dart';
+import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
-import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorites_display.dart';
 import 'package:venera_plus/features/favorites/favorites_manager.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
-import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/comic_open_settings.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
+import 'package:venera_plus/routing/comic_navigation.dart';
 
 class ReorderComicsPage extends StatefulWidget {
   const ReorderComicsPage(this.name, {super.key});
@@ -80,26 +81,25 @@ class _ReorderComicsPageState extends State<ReorderComicsPage> {
     final displayMode = gallery
         ? ComicTileDisplayMode.gallery
         : ComicTileDisplayMode.detailed;
-    var tiles = comics.map((e) {
-      var comicSource = e.type.comicSource;
+    final action = FavoriteOpenAction.current;
+    final tiles = comics.map((e) {
+      final readOnTap = action.shouldRead(e.type);
       return Padding(
         key: Key(e.hashCode.toString()),
         padding: const EdgeInsets.all(4),
         child: ComicTile(
           enableLongPressed: false,
           displayMode: displayMode,
-          comic: Comic(
-            e.name,
-            e.coverPath,
-            e.id,
-            e.author,
-            e.tags,
-            "${e.time} | ${comicSource?.name ?? "Unknown"}",
-            comicSource?.key ??
-                (e.type == ComicType.local ? "local" : "Unknown"),
-            null,
-            null,
-          ),
+          comic: e,
+          onTap: () => openComicFromEntry(context, e, read: readOnTap),
+          menuOptions: [
+            if (!readOnTap)
+              MenuEntry(
+                icon: Icons.menu_book_outlined,
+                text: 'Read'.tl,
+                onClick: () => openComicFromEntry(context, e, read: true),
+              ),
+          ],
         ),
       );
     }).toList();
