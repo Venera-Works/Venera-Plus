@@ -90,6 +90,7 @@ class NaviPaneState extends State<NaviPane>
   bool _snapOnRestore = false;
 
   late int _currentPage = _resolvePage(widget.initialPage);
+  int? _pageAfterPop;
 
   int _pageIdAt(int index) => widget.pageIds?[index] ?? index;
 
@@ -161,9 +162,35 @@ class NaviPaneState extends State<NaviPane>
     for (var listener in _naviItemTapListeners) {
       listener(index);
     }
-    if (widget.observer.routes.length > 1) {
-      widget.navigatorKey.currentState!.popUntil((route) => route.isFirst);
+    if (_pageAfterPop != null) {
+      _pageAfterPop = index;
+      return;
     }
+    final routes = widget.observer.routes;
+    if (routes.length > 1) {
+      final navigator = widget.navigatorKey.currentState!;
+      final aboveRoot = routes.elementAt(1);
+      navigator.popUntil((route) => route.isFirst);
+      if (aboveRoot is PageRoute && currentPage != index) {
+        // 返回主页面的转场结束前保持原栏目激活，否则 Hero 会跳过封面并留下占位。
+        _pageAfterPop = index;
+        aboveRoot.completed.then((_) {
+          final target = _pageAfterPop!;
+          _pageAfterPop = null;
+          if (!mounted ||
+              widget.navigatorKey.currentState != navigator ||
+              navigator.canPop()) {
+            return;
+          }
+          _switchPage(target);
+        });
+        return;
+      }
+    }
+    _switchPage(index);
+  }
+
+  void _switchPage(int index) {
     if (currentPage == index) {
       return;
     }
