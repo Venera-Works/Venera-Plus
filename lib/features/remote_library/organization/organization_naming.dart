@@ -156,6 +156,13 @@ String _editionKey(String label) => label
   return (title: title, edition: edition);
 }
 
+String _layoutStem(OrganizationWork work, OrganizationVolume volume) {
+  if (!volume.number.numbered) return work.title;
+  final label = _volumeLabel(volume, OrganizationNaming.volume);
+  // 单文件按文件名独立收录，多卷归档按上级作品目录命名。
+  return work.volumes.length == 1 ? '${work.title} $label' : label;
+}
+
 String _targetStem(
   OrganizationWork work,
   OrganizationVolume volume,
@@ -248,10 +255,9 @@ String _targetStem(
     final number = volume.number;
     if (!number.numbered || _special.hasMatch(volume.file.name)) continue;
     final unit = number.unit.isEmpty ? '卷' : number.unit;
-    final edition = _withEdition(
-      volume.edition,
-      _stem(volume.file.name),
-    ).trim();
+    final edition = work.smartLayout
+        ? volume.edition
+        : _withEdition(volume.edition, _stem(volume.file.name)).trim();
     if (number.fraction.isNotEmpty) {
       if (!fractions.add((edition, unit, number.first!, number.fraction))) {
         duplicates.add(

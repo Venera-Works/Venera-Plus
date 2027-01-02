@@ -60,6 +60,17 @@ class RemoteLibrarySource {
         : scraperVersion.trim();
   }
 
+  /// 用户主动查询只返回候选资料，不受自动刮削开关影响，也不写入网盘或绑定记录。
+  static Future<ComicMetaData?> lookupOrganizationMetadata(
+    RemoteLibraryMetadataInput input,
+  ) async {
+    final scraper = _metadataScraper;
+    if (scraper == null) {
+      throw StateError('Metadata scraping is unavailable'.tl);
+    }
+    return scraper(input);
+  }
+
   static void configureMetadataSubjectHandler(
     FutureOr<void> Function({
       required String scopeId,

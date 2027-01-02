@@ -534,6 +534,29 @@ class BangumiService {
   bool hasPendingProgress(String sourceKey, String comicId) =>
       _pendingEntries(_bindingKey(sourceKey, comicId)).isNotEmpty;
 
+  /// 同一书库内的文件搬迁保留用户的进度模式，旧键和新键在一次设置保存中变更。
+  Future<void> relocateBinding(BangumiBinding binding, String targetComicId) {
+    final sourceKey = binding.sourceKey;
+    final expected = _operationSnapshot(binding);
+    final ids = [binding.comicId, targetComicId]..sort();
+    if (ids.first == ids.last) return Future.value();
+    // 迁移与撤销按同一顺序排队，避免同时改写任一端的绑定。
+    return _runBinding(
+      sourceKey,
+      ids.first,
+      () => _runBinding(
+        sourceKey,
+        ids.last,
+        () => _saveBinding(
+          binding.copyWith(comicId: targetComicId),
+          shareSubjectState: false,
+          expected: expected,
+          moveFrom: binding.comicId,
+        ),
+      ),
+    );
+  }
+
   /// Keep an explicitly selected replacement linked without a remote write.
   Future<void> copyBindingToSource({
     required String sourceKey,
@@ -1742,6 +1765,7 @@ class BangumiService {
     bool remoteSucceeded = false,
     bool shareSubjectState = true,
     _BangumiOperationSnapshot? expected,
+    String? moveFrom,
   }) async {
     if (!_isValidBinding(binding)) {
       throw ArgumentError.value(
@@ -1756,6 +1780,15 @@ class BangumiService {
       }
       final previousBindings = appdata.settings['bangumiBindings'];
       final bindings = _copiedBindings();
+      if (moveFrom != null) {
+        final key = binding.sourceKey;
+        if (bindings.containsKey(_bindingKey(key, binding.comicId)) ||
+            hasPendingProgress(key, moveFrom) ||
+            hasPendingProgress(key, binding.comicId)) {
+          throw const _BangumiStaleOperationException();
+        }
+        bindings.remove(_bindingKey(key, moveFrom));
+      }
       if (shareSubjectState) {
         for (final related in _bindingsForSubject(binding.subjectId)) {
           bindings[bangumiBindingKey(

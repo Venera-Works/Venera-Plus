@@ -246,6 +246,8 @@ class _RemoteLibraryMetadataPipeline {
     _RemoteComicSnapshot? snapshot,
     _RemoteLibrarySyncRun? run,
   }) {
+    // 补全快照时扫描可能已经结束，按任务所属的扫描批次判断。
+    if (run?.allowMetadataScrape == false) return;
     final generation = run?.generation ?? _engine._state.syncGeneration;
     final contextIsCurrent = _engine._captureMetadataContext(
       config,

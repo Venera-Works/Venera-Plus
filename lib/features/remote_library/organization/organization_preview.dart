@@ -9,16 +9,34 @@ class _MetadataPreview extends StatelessWidget {
   Widget build(BuildContext context) {
     final values = jsonDecode(change.content!) as Map<String, dynamic>;
     final author = values['author'] as String;
-    return Wrap(
-      spacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    final tags = (values['tags'] as List).join(' · ');
+    final description = (values['description'] as String? ?? '').trim();
+    final summaryStyle = Theme.of(context).textTheme.bodySmall;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           [
             values['title'] as String,
             if (author.isNotEmpty) author,
+            if (values['bangumiSubjectId'] case final int id)
+              '${'Bangumi subject ID'.tl} $id',
           ].join(' · '),
         ),
+        if (tags.isNotEmpty)
+          Text(
+            '${'Tags'.tl} · $tags',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: summaryStyle,
+          ),
+        if (description.isNotEmpty)
+          Text(
+            '${'Description'.tl} · $description',
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: summaryStyle,
+          ),
         TextButton.icon(
           onPressed: () => showDialog<void>(
             context: context,
@@ -47,12 +65,14 @@ class _AnalysisPage extends StatefulWidget {
     required this.names,
     required this.directories,
     required this.noUncertain,
+    this.smartLayout = false,
   });
 
   final AiProfile profile;
   final Map<String, List<String>> names;
   final Map<String, String> directories;
   final bool noUncertain;
+  final bool smartLayout;
 
   @override
   State<_AnalysisPage> createState() => _AnalysisPageState();
@@ -107,8 +127,11 @@ class _AnalysisPageState extends State<_AnalysisPage> {
                                   ),
                                   const SizedBox(height: 8),
                                   Text(
-                                    'Choose names for AI here. Select file changes in the next step.'
-                                        .tl,
+                                    widget.smartLayout
+                                        ? 'Smart organization identifies the work, format and volume or episode range for each file. Only checked names are sent to AI and used for grouping.'
+                                              .tl
+                                        : 'Choose names for AI here. Select file changes in the next step.'
+                                              .tl,
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
@@ -121,8 +144,11 @@ class _AnalysisPageState extends State<_AnalysisPage> {
                                   if (widget.noUncertain) ...[
                                     const SizedBox(height: 8),
                                     Text(
-                                      'No uncertain titles found. Choose specific works below or continue with local rules.'
-                                          .tl,
+                                      widget.smartLayout
+                                          ? 'No uncertain files found. Select files below or continue with local rules.'
+                                                .tl
+                                          : 'No uncertain titles found. Choose specific works below or continue with local rules.'
+                                                .tl,
                                       style: TextStyle(
                                         color: context.colorScheme.primary,
                                       ),
@@ -171,7 +197,11 @@ class _AnalysisPageState extends State<_AnalysisPage> {
                                     ],
                                   ),
                                   if (rows.isEmpty)
-                                    Text('No matching works.'.tl),
+                                    Text(
+                                      widget.smartLayout
+                                          ? 'No matching files.'.tl
+                                          : 'No matching works.'.tl,
+                                    ),
                                 ],
                               ),
                             ),
@@ -218,7 +248,9 @@ class _AnalysisPageState extends State<_AnalysisPage> {
                         child: Column(
                           children: [
                             Text(
-                              '@count works · about @batches AI requests'
+                              (widget.smartLayout
+                                      ? '@count files · about @batches AI requests'
+                                      : '@count works · about @batches AI requests')
                                   .tlParams({
                                     'count': _selected.length,
                                     'batches': batches,
@@ -234,7 +266,9 @@ class _AnalysisPageState extends State<_AnalysisPage> {
                               ),
                             if (hidden > 0)
                               Text(
-                                '@count selected works are hidden and will also be sent.'
+                                (widget.smartLayout
+                                        ? '@count selected files are hidden and will also be sent.'
+                                        : '@count selected works are hidden and will also be sent.')
                                     .tlParams({'count': hidden}),
                                 textAlign: TextAlign.center,
                                 style: Theme.of(context).textTheme.bodySmall
@@ -284,6 +318,7 @@ class _PreviewPage extends StatelessWidget {
     required this.before,
     required this.after,
     required this.folders,
+    this.report,
   });
 
   final RemoteLibrary library;
@@ -294,6 +329,7 @@ class _PreviewPage extends StatelessWidget {
   final List<OrganizationBook> before;
   final List<OrganizationBook> after;
   final List<String> folders;
+  final String? report;
 
   Widget _books(List<OrganizationBook> books) {
     if (books.isEmpty) {
@@ -362,7 +398,10 @@ class _PreviewPage extends StatelessWidget {
     );
   }
 
-  Widget _operations() => ListView.builder(
+  Widget _operations(
+    Set<String> backups,
+    Map<String, String> titles,
+  ) => ListView.builder(
     itemCount: changes.length + folders.length,
     itemBuilder: (context, index) {
       if (index < folders.length) {
@@ -376,19 +415,44 @@ class _PreviewPage extends StatelessWidget {
           ),
         );
       }
-      final change = changes[index - folders.length];
+      final offset = index - folders.length;
+      final change = changes[offset];
+      final first =
+          offset == 0 || changes[offset - 1].groupId != change.groupId;
+      final title = first ? titles[change.groupId] : null;
       final source = change.source;
       return PanelListItem(
         index: index,
         count: changes.length + folders.length,
         child: ListTile(
           leading: Icon(
-            source == null
+            change.isMetadataBackup
+                ? Icons.backup_outlined
+                : source == null
                 ? Icons.note_add_outlined
                 : Icons.drive_file_move_outline,
           ),
-          title: Text(
-            source == null ? 'Create metadata'.tl : 'Move or rename'.tl,
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (title != null)
+                Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    color: context.colorScheme.primary,
+                  ),
+                ),
+              Text(
+                change.isMetadataBackup
+                    ? 'Back up original metadata'.tl
+                    : source != null
+                    ? 'Move or rename'.tl
+                    : backups.contains(change.groupId)
+                    ? 'Create metadata after backup only if the file does not exist'
+                          .tl
+                    : 'Create metadata'.tl,
+              ),
+            ],
           ),
           subtitle: source == null
               ? Column(
@@ -398,7 +462,11 @@ class _PreviewPage extends StatelessWidget {
                     _MetadataPreview(change),
                   ],
                 )
-              : SelectableText('${source.path}\n→ ${change.destination}'),
+              : SelectableText(
+                  change.isMetadataBackup
+                      ? '${'Original file'.tl} · ${source.path}\n${'Backup'.tl} · ${change.destination}'
+                      : '${source.path}\n→ ${change.destination}',
+                ),
         ),
       );
     },
@@ -410,9 +478,16 @@ class _PreviewPage extends StatelessWidget {
     var moves = 0;
     var renames = 0;
     var metadata = 0;
+    final backups = <String>{};
+    final destinations = <String, String>{};
     for (final change in changes) {
       final path = change.source?.path;
       final target = change.destination;
+      if (change.isMetadataBackup) {
+        backups.add(change.groupId);
+        continue;
+      }
+      destinations[target] = change.groupId;
       if (path == null) {
         metadata++;
       } else if (path.substring(0, path.lastIndexOf('/')) ==
@@ -422,25 +497,47 @@ class _PreviewPage extends StatelessWidget {
         moves++;
       }
     }
+    // 以模拟扫描的实际归属标注每组首项，保持清单与执行顺序一致。
+    final titles = <String, String>{};
+    for (final book in after) {
+      final group =
+          destinations[book.metadataPath] ??
+          destinations[book.archive] ??
+          book.volumes
+              .map((v) => destinations[v.id])
+              .whereType<String>()
+              .firstOrNull ??
+          book.images
+              .map((path) => destinations[path])
+              .whereType<String>()
+              .firstOrNull;
+      if (group != null) titles[group] = book.title;
+    }
     final account = RemoteStorageAccounts.instance.account(library.accountId);
     final scope = directory ?? library.directories.join('\n');
-    final counts =
-        'Move @move files between folders · Rename @rename in place · Create @create metadata files'
-            .tlParams({'move': moves, 'rename': renames, 'create': metadata});
+    final counts = [
+      'Move @move files between folders · Rename @rename in place · Create @create metadata files'
+          .tlParams({'move': moves, 'rename': renames, 'create': metadata}),
+      if (backups.isNotEmpty)
+        'Back up @count metadata files'.tlParams({'count': backups.length}),
+    ].join(' · ');
     final details = [
+      summary,
       if (account != null && account.name != library.name) account.name,
       library.name,
       scope,
-      summary,
       'Existing files will not be overwritten.'.tl,
     ].join('\n');
     final irreversible = writable && metadata > 0;
     final notice = !writable
         ? 'Preview only. No changes will be written to cloud storage.'.tl
-        : irreversible
-        ? 'Creating metadata prevents undo for this entire batch, including moves and renames.'
+        : backups.isNotEmpty
+        ? 'Original metadata is renamed to .bak first. Check the backup if interrupted. Cloud changes cannot be undone.'
               .tl
-        : 'You can try to undo moves and renames from history if file versions still match and checks pass.'
+        : irreversible
+        ? 'Confirming writes to cloud storage. Creating metadata prevents undo for this entire batch.'
+              .tl
+        : 'Confirming writes to cloud storage. Undo requires matching file versions.'
               .tl;
     final noticeColor = irreversible
         ? context.colorScheme.error
@@ -452,21 +549,48 @@ class _PreviewPage extends StatelessWidget {
     ];
     final overview = SingleChildScrollView(
       primary: false,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const _OrganizationSteps(step: 3),
-          ModernPanel(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(counts, style: Theme.of(context).textTheme.titleSmall),
+      // 扫描完成后自动进入此页，初始焦点停在摘要，回车不会直接确认写入。
+      child: Focus(
+        autofocus: true,
+        skipTraversal: true,
+        child: ModernPanel(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (report case final text? when text.isNotEmpty) ...[
+                  Text(text, style: Theme.of(context).textTheme.titleSmall),
                   const SizedBox(height: 4),
-                  SelectableText(details),
                 ],
-              ),
+                Text(counts, style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 4),
+                SelectableText(details),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final warning = SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            irreversible ? Icons.warning_amber_rounded : Icons.info_outline,
+            color: noticeColor,
+            size: 18,
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              notice,
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: noticeColor),
             ),
           ),
         ],
@@ -474,58 +598,45 @@ class _PreviewPage extends StatelessWidget {
     );
     final actions = SingleChildScrollView(
       primary: false,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-      child: Column(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                irreversible ? Icons.warning_amber_rounded : Icons.info_outline,
-                color: noticeColor,
-                size: 20,
-              ),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  notice,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.titleSmall?.copyWith(color: noticeColor),
-                ),
-              ),
-            ],
+          Flexible(
+            flex: 2,
+            child: TextButton(
+              onPressed: () => context.pop(false),
+              child: Text('Adjust plan'.tl, textAlign: TextAlign.center),
+            ),
           ),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 8,
-            alignment: WrapAlignment.center,
-            children: [
-              TextButton(
-                onPressed: () => context.pop(false),
-                child: Text('Back to plan'.tl),
-              ),
-              if (writable)
-                FilledButton(
-                  onPressed: () => showConfirmDialog(
-                    context: context,
-                    title: 'Apply selected changes?'.tl,
-                    content: [
-                      notice,
-                      'This writes to your cloud storage. Avoid editing these files elsewhere until verification finishes.'
-                          .tl,
-                      counts,
-                      details,
-                    ].join('\n\n'),
-                    btnColor: irreversible ? noticeColor : null,
-                    confirmText: 'Apply changes',
-                    onConfirm: () => context.pop(true),
+          if (writable) ...[
+            const SizedBox(width: 8),
+            Flexible(
+              flex: 3,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
                   ),
-                  child: Text('Apply changes'.tl),
                 ),
-            ],
-          ),
+                onPressed: changes.isEmpty
+                    ? null
+                    : () {
+                        final route = ModalRoute.of(context);
+                        if (route != null &&
+                            route.isCurrent &&
+                            route.animation?.isCompleted != false) {
+                          context.pop(true);
+                        }
+                      },
+                child: Text(
+                  'Confirm @count changes'.tlParams({'count': changes.length}),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -535,7 +646,7 @@ class _PreviewPage extends StatelessWidget {
       length: 3,
       child: Scaffold(
         appBar: Appbar(
-          title: Text(writable ? 'Simulation result'.tl : 'Preview only'.tl),
+          title: Text(writable ? 'Review changes'.tl : 'Preview only'.tl),
         ),
         body: SafeArea(
           child: Center(
@@ -543,7 +654,7 @@ class _PreviewPage extends StatelessWidget {
               constraints: const BoxConstraints(maxWidth: 900),
               child: LayoutBuilder(
                 builder: (context, size) {
-                  // 为标签和清单留出空间，短屏下摘要和操作区分别滚动。
+                  // 底部先留出按钮位置，长提示独立滚动。极短屏幕下按钮本身也能滚动。
                   final tabHeight =
                       kTextTabBarHeight + (modern ? tabPadding.vertical : 0);
                   final available = (size.maxHeight - tabHeight)
@@ -552,7 +663,7 @@ class _PreviewPage extends StatelessWidget {
                   return Column(
                     children: [
                       ConstrainedBox(
-                        constraints: BoxConstraints(maxHeight: available * .36),
+                        constraints: BoxConstraints(maxHeight: available * .32),
                         child: overview,
                       ),
                       if (modern)
@@ -565,15 +676,26 @@ class _PreviewPage extends StatelessWidget {
                       Expanded(
                         child: TabBarView(
                           children: [
-                            _operations(),
+                            _operations(backups, titles),
                             _books(before),
                             _books(after),
                           ],
                         ),
                       ),
                       ConstrainedBox(
-                        constraints: BoxConstraints(maxHeight: available * .4),
-                        child: actions,
+                        constraints: BoxConstraints(maxHeight: available * .45),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(child: warning),
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight: available * .32,
+                              ),
+                              child: actions,
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   );

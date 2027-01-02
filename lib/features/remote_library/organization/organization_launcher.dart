@@ -33,6 +33,7 @@ Future<List<RemoteEntry>> _organizationDirectories(
   final entries = validateOrganizationListing(
     directory,
     await store.listForOrganization(directory),
+    includeHiddenDirectories: true,
   );
   return entries
       .where((entry) => entry.isDirectory && !entry.organizationBlocked)

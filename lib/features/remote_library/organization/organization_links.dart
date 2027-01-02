@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:venera_plus/features/bangumi/bangumi.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
@@ -31,8 +31,9 @@ class OrganizationLinks {
     String sourceKey,
     List<OrganizationBook> before,
     List<OrganizationBook> after,
-    Map<String, String> moves,
-  ) async {
+    Map<String, String> moves, {
+    Map<String, int> metadataSubjects = const {},
+  }) async {
     final links = OrganizationLinks._(sourceKey, Map.unmodifiable(moves));
     final files = <String, List<OrganizationBook>>{};
     for (final book in after) {
@@ -57,6 +58,17 @@ class OrganizationLinks {
       final target = exact && matches.length == 1
           ? matches.values.single
           : null;
+      // 新元数据会被自动用于绑定。即使作品 ID 没有变化，也不能让它与用户绑定的条目冲突。
+      final subjectId = metadataSubjects[target?.metadataPath];
+      if (subjectId != null) {
+        final binding = BangumiService().bindingFor(sourceKey, book.id);
+        if (binding != null && binding.subjectId != subjectId) {
+          links._conflict(
+            book,
+            'The Bangumi match conflicts with the current binding.'.tl,
+          );
+        }
+      }
       if (target != null &&
           target.id == book.id &&
           listEquals(paths, _paths(target)) &&
@@ -66,9 +78,13 @@ class OrganizationLinks {
       for (final entry in matches.entries) {
         if (entry.key != book.id) links._targets[entry.key] = entry.value;
       }
+      final targetPaths = target == null ? null : _paths(target);
       links._sources.add((
         book: book,
-        target: target != null && listEquals(mapped, _paths(target))
+        target:
+            targetPaths != null &&
+                mapped.length == targetPaths.length &&
+                setEquals(mapped.toSet(), targetPaths.toSet())
             ? target
             : null,
       ));
@@ -92,11 +108,11 @@ class OrganizationLinks {
       step.write();
     }
     for (final step in plan) {
-      await step.copyBinding?.call();
+      await step.moveBinding?.call();
     }
   }
 
-  Future<List<({void Function() write, Future<void> Function()? copyBinding})>>
+  Future<List<({void Function() write, Future<void> Function()? moveBinding})>>
   _plan() async {
     if (_sources.isEmpty && _targets.isEmpty) return [];
     final type = ComicType.fromKey(sourceKey);
@@ -105,7 +121,7 @@ class OrganizationLinks {
     final images = ImageFavoriteManager();
     final bangumi = BangumiService();
     final plan =
-        <({void Function() write, Future<void> Function()? copyBinding})>[];
+        <({void Function() write, Future<void> Function()? moveBinding})>[];
     for (final id in {
       ..._targets.keys,
       for (final source in _sources) source.book.id,
@@ -136,14 +152,11 @@ class OrganizationLinks {
       if (bangumi.hasPendingProgress(sourceKey, id)) {
         _conflict(book, 'Bangumi progress is still pending.'.tl);
       }
-      if (history == null &&
-          !data.hasStats &&
-          pages == null &&
-          !favorite &&
-          binding == null) {
-        continue;
-      }
-      if (target == null || !_sameLayout(book, target)) {
+      final personal =
+          history != null || data.hasStats || pages != null || favorite;
+      if (!personal && binding == null) continue;
+      // Bangumi 绑定只关联整部作品。个人记录另需保证分组和章节位置完全可对应。
+      if (target == null || personal && !_sameLayout(book, target)) {
         _conflict(
           book,
           'Personal records cannot be matched to the new chapter layout.'.tl,
@@ -156,7 +169,7 @@ class OrganizationLinks {
           volume.id: _moves[volume.id] ?? volume.id,
       };
       var state = favorites.getUpdateState(id, type);
-      if (ids.isNotEmpty) {
+      if (personal && ids.isNotEmpty) {
         try {
           _renameVolumes(book, target, history, pages);
           if (!state.isEmpty) state = state.renameChapters(ids);
@@ -217,20 +230,20 @@ class OrganizationLinks {
           }
           if (favorite) favorites.relocateComic(id, type, nextId, cover, state);
         },
-        copyBinding: binding == null || !changed
+        moveBinding: binding == null || !changed
             ? null
-            : () => bangumi.copyBindingToSource(
-                sourceKey: sourceKey,
-                comicId: id,
-                targetSourceKey: sourceKey,
-                targetComicId: nextId,
-              ),
+            : () => bangumi.relocateBinding(binding, nextId),
       ));
     }
     return plan;
   }
 
   bool _sameLayout(OrganizationBook book, OrganizationBook target) {
+    if (!listEquals([
+      for (final path in _paths(book)) _moves[path] ?? path,
+    ], _paths(target))) {
+      return false;
+    }
     if (book.archive != null) return target.archive != null;
     if (book.volumes.isNotEmpty) {
       if (book.volumes.length != target.volumes.length) return false;

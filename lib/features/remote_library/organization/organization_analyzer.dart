@@ -2,13 +2,17 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:venera_plus/features/ai/ai.dart';
+import 'package:venera_plus/features/bangumi/bangumi.dart'
+    show BangumiMetadataHints;
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
+import 'package:venera_plus/foundation/opencc.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 import '../remote_comic_work.dart';
 import 'organization_plan.dart';
 
 part 'organization_ai.dart';
+part 'organization_ai_layout.dart';
 part 'organization_naming.dart';
 
 String _parent(String path) => path.substring(
@@ -217,6 +221,23 @@ class OrganizationAnalyzer {
   final _existing = <String>{};
   final _files = <String>{};
   final _ambiguous = <String>{};
+  late final _unassignedAttachments = {
+    for (final file in retained)
+      if (_attachmentPrefix(file.name.toLowerCase()) == '')
+        _parent(file.path): file.path,
+  };
+  // 按实际路径查找可用目录。大小写不同的同名目录、快捷方式均不能作为落点。
+  late final _layoutDirectories = () {
+    final directories = <String, List<RemoteEntry>>{
+      for (final root in roots) root: [],
+      for (final entry in entries)
+        if (entry.isDirectory && !entry.organizationBlocked) entry.path: [],
+    };
+    for (final entry in entries) {
+      directories[_parent(entry.path)]?.add(entry);
+    }
+    return directories;
+  }();
   int _nextId = 0;
 
   void _images(_Folder folder, List<_Folder> chapters) {
@@ -412,7 +433,9 @@ class OrganizationAnalyzer {
     final labels = <OrganizationVolume, String>{};
     for (final work in works) {
       final directory = work.directory;
-      if (!tagged.contains(directory) ||
+      if (work.smartLayout ||
+          work.analyzedByAi && !work.suggested ||
+          !tagged.contains(directory) ||
           work.directoryWork ||
           work.volumes.isEmpty ||
           shared.contains(directory.toLowerCase()) ||
@@ -510,14 +533,29 @@ class OrganizationAnalyzer {
         : number.series;
   }
 
-  /// 用户只能更正单个编号，保留章、话等原始单位，不能把番外或合卷改成单卷。
+  /// 以文件名为准，AI 补充的单位和用户上次的校对都不算原始单位。
+  static bool canEditUnit(OrganizationVolume volume) {
+    if (!volume.canEditSerial || !volume.number.numbered) return false;
+    final original = _parseVolume(volume.file.name);
+    return original.unit.isEmpty &&
+        !original.special &&
+        original.fraction.isEmpty &&
+        original.first == original.last;
+  }
+
+  /// 仅智能归档允许更正推断的单位，原文件中明确标注的卷、话、章不能改写。
   bool setSerial(
     OrganizationWork work,
     OrganizationVolume volume,
-    String value,
-  ) {
+    String value, {
+    String? unit,
+  }) {
     if (!work.volumes.contains(volume) ||
         !volume.canEditSerial ||
+        unit != null &&
+            (!work.smartLayout ||
+                !const {'卷', '话', '章'}.contains(unit) ||
+                !canEditUnit(volume)) ||
         !RegExp(r'^\d{1,5}$').hasMatch(value)) {
       return false;
     }
@@ -528,7 +566,7 @@ class OrganizationAnalyzer {
     volume.number = ComicVolumeName(
       series: old.numbered ? old.series : work.title,
       title: value,
-      unit: old.unit,
+      unit: unit ?? old.unit,
       first: first,
       last: first,
     );
@@ -634,7 +672,12 @@ class OrganizationAnalyzer {
         }
       }
       final directory = plan.destinationDirectory;
-      if (directory != null && directory != work.directory) {
+      if (directory != null &&
+          mode == OrganizationMode.full &&
+          work.smartLayout) {
+        claim(folders, directory, plan.moveConflicts);
+        if (plan.moves.isNotEmpty) _checkLayoutDirectory(plan, directory);
+      } else if (directory != null && directory != work.directory) {
         claim(folders, directory, plan.moveConflicts);
         if (_existing.contains(
           directory.substring(0, directory.length - 1).toLowerCase(),
@@ -670,6 +713,8 @@ class OrganizationAnalyzer {
           parent = _parent(parent);
         }
       }
+      // 备份和新建是同一项补全操作，原件仍参与普通随迁的路径冲突检查。
+      if (createMetadata) plan.applyMetadataBackup();
     }
     for (final entry in plannedParents.entries) {
       final clash = targets[entry.key];
@@ -678,6 +723,56 @@ class OrganizationAnalyzer {
       entry.value.add(entry.key);
     }
     return result;
+  }
+
+  // 可以复用撤销后留下的空目录，也可以原地整理。其他作品的正文或资料不能混入。
+  void _checkLayoutDirectory(OrganizationProposal proposal, String directory) {
+    final work = proposal.work;
+    final editions = <String, String>{};
+    for (final volume in work.volumes) {
+      final label = volume.edition;
+      if (editions.putIfAbsent(label.toLowerCase(), () => label) != label) {
+        proposal.moveConflicts.add('$directory$label/');
+      }
+    }
+    if (directory != work.root &&
+        !_existing.contains(
+          directory.substring(0, directory.length - 1).toLowerCase(),
+        )) {
+      return;
+    }
+    final existing = _layoutDirectories[directory];
+    if (existing == null) {
+      proposal.moveConflicts.add(directory);
+      return;
+    }
+    final owned = work.files.map((file) => file.path).toSet();
+    final sources = {
+      for (final volume in work.volumes) _parent(volume.file.path),
+    };
+    final original = work.directoryWork && directory == work.directory;
+    for (final item in existing) {
+      final edition = editions[item.name.toLowerCase()];
+      if (item.organizationBlocked) {
+        proposal.moveConflicts.add(item.path);
+      } else if (!item.isDirectory) {
+        if (!original && !owned.contains(item.path)) {
+          proposal.moveConflicts.add(item.path);
+        }
+      } else if (edition != null && edition != item.name) {
+        proposal.moveConflicts.add(item.path);
+      } else if (edition != null || sources.contains(item.path)) {
+        for (final file in _layoutDirectories[item.path]!) {
+          if (file.organizationBlocked ||
+              !owned.contains(file.path) &&
+                  !(original && sources.contains(item.path))) {
+            proposal.moveConflicts.add(file.path);
+          }
+        }
+      } else if (!original) {
+        proposal.moveConflicts.add(item.path);
+      }
+    }
   }
 
   OrganizationProposal _compileWork(
@@ -694,8 +789,15 @@ class OrganizationAnalyzer {
     }
     final folder = work.directory;
     final full = mode == OrganizationMode.full;
+    final smart = full && work.smartLayout;
     var destination = folder;
-    if (full) {
+    if (smart) {
+      final selectedWork =
+          !libraryRoots.contains(work.root) &&
+          (work.directoryWork && folder == work.root ||
+              _folderName(work.root) == work.title);
+      destination = selectedWork ? work.root : '${work.root}${work.title}/';
+    } else if (full) {
       if (work.directoryWork) {
         if (folder != work.root && _folderName(folder) != work.title) {
           destination = '${_parent(folder)}${work.title}/';
@@ -713,14 +815,20 @@ class OrganizationAnalyzer {
     proposal.duplicate = issues.duplicates.isNotEmpty;
     if (issues.missing.isNotEmpty || proposal.duplicate) work.review = true;
     late final content = jsonEncode(
-      ComicMetaData(
-        title: work.title,
-        author: work.author,
-        tags: const [],
-      ).toJson(),
+      (work.metadata ??
+              ComicMetaData(
+                title: work.title,
+                author: work.author,
+                tags: const [],
+              ))
+          .toJson(),
     );
     OrganizationChange? create(String? path) {
-      if (path == null || _existing.contains(path.toLowerCase())) return null;
+      if (path == null ||
+          work.requireMatchedMetadata && work.metadata == null ||
+          _existing.contains(path.toLowerCase())) {
+        return null;
+      }
       return OrganizationChange(
         groupId: work.id,
         destination: path,
@@ -744,6 +852,14 @@ class OrganizationAnalyzer {
         : work.family == null
         ? null
         : '$folder${work.family}.metadata.json';
+    proposal.sourceMetadataPath = proposal.targetMetadataPath = sourceMeta;
+    // 原件缺失而备份仍在时，可能是上一次补全被中断。保留现场供用户恢复。
+    if (sourceMeta != null &&
+        !_existing.contains(sourceMeta.toLowerCase()) &&
+        _existing.contains('${sourceMeta.toLowerCase()}.bak')) {
+      proposal.conflicts.add('$sourceMeta.bak');
+      return proposal;
+    }
     if (createMetadata && !work.regrouped && !work.uncertainDirectory) {
       proposal.originalMetadata = create(sourceMeta);
     }
@@ -751,7 +867,7 @@ class OrganizationAnalyzer {
       proposal.metadata = proposal.originalMetadata;
       return proposal;
     }
-    if (keepNames && !single && !work.directoryWork) {
+    if (keepNames && !single && (!work.directoryWork || smart)) {
       // 新建元数据可单独取消。原名必须能让书库独立识别每个版本的分卷。
       final editions = <String, List<RemoteEntry>>{};
       for (final volume in work.volumes) {
@@ -762,16 +878,29 @@ class OrganizationAnalyzer {
       }
     }
     String? targetMeta;
+    String? singlePath;
     String? renamedFamily;
     var commonFamily = true;
+    final classifications = <String, Set<String>>{};
     for (final volume in work.volumes) {
       final file = volume.file;
       final prefix = volume.edition.isEmpty
           ? destination
           : '$destination${volume.edition}/';
+      if (smart) {
+        if (!validOrganizationTitle(volume.edition) ||
+            !isRemoteComicEditionDirectory(
+              volume.edition,
+              parent: work.title,
+            ) ||
+            !single && !volume.number.numbered) {
+          proposal.moveConflicts.add(file.path);
+        }
+        (classifications[_parent(file.path)] ??= {}).add(prefix);
+      }
       final name = keepNames
           ? file.name
-          : '${_targetStem(work, volume, naming)}'
+          : '${smart ? _layoutStem(work, volume) : _targetStem(work, volume, naming)}'
                 '${file.name.substring(_stem(file.name).length)}';
       final path = '$prefix$name';
       final number = volume.number;
@@ -806,10 +935,46 @@ class OrganizationAnalyzer {
               : '$path${sidecar.name.substring(file.name.length)}',
         );
       }
-      if (single) targetMeta = '$path.metadata.json';
+      if (single) {
+        singlePath = path;
+        targetMeta = '$path.metadata.json';
+      }
     }
 
-    if (work.directoryWork) {
+    if (smart) {
+      if (!single) targetMeta = '${destination}metadata.json';
+      // 未纳入作品的目录级资料不能擅自留在原地，更不能分配给其中一本书。
+      for (final source in classifications.keys) {
+        if (_unassignedAttachments[source] case final path?) {
+          proposal.moveConflicts.add(path);
+        }
+        if (_unassignedAttachments[_parent(source)] case final path?
+            when source != work.root) {
+          proposal.moveConflicts.add(path);
+        }
+      }
+      for (final file in work.shared) {
+        final parent = _parent(file.path);
+        final prefix = _attachmentPrefix(file.name.toLowerCase());
+        if (parent == folder &&
+            !rootWork &&
+            (work.directoryWork && prefix == '' ||
+                work.family != null && prefix == work.family!.toLowerCase())) {
+          final name = prefix == ''
+              ? file.name
+              : file.name.substring(work.family!.length + 1);
+          final base = single ? '$singlePath.' : destination;
+          move(file, '$base$name');
+        } else if (parent != folder &&
+            prefix == '' &&
+            classifications[parent]?.length == 1) {
+          move(file, '${classifications[parent]!.single}${file.name}');
+        } else {
+          // 一个原分类被拆到多个目录时，不能猜测共享元数据或封面属于哪一份。
+          proposal.moveConflicts.add(file.path);
+        }
+      }
+    } else if (work.directoryWork) {
       if (!rootWork) targetMeta = '${destination}metadata.json';
       for (final file in work.images.followedBy(work.shared)) {
         move(file, '$destination${file.path.substring(folder.length)}');
@@ -830,8 +995,16 @@ class OrganizationAnalyzer {
         );
       }
     }
-    // 原有资料随文件移动，永不重建或覆盖。路径差异和附属资料均展示于预览。
-    if (work.uncertainDirectory && destination == folder) return proposal;
+    // 原件默认随书移动。用户选中补全时，由方案替换为备份与排他新建。
+    if (targetMeta != null &&
+        targetMeta != sourceMeta &&
+        _existing.contains('${targetMeta.toLowerCase()}.bak')) {
+      proposal.moveConflicts.add('$targetMeta.bak');
+    }
+    if (proposal.moves.isNotEmpty) proposal.targetMetadataPath = targetMeta;
+    if (!smart && work.uncertainDirectory && destination == folder) {
+      return proposal;
+    }
     if (sourceMeta == null || !_existing.contains(sourceMeta.toLowerCase())) {
       if (createMetadata) proposal.metadata = create(targetMeta);
       if (targetMeta != null &&
@@ -839,6 +1012,9 @@ class OrganizationAnalyzer {
           _existing.contains(targetMeta.toLowerCase())) {
         proposal.moveConflicts.add(targetMeta);
       }
+    }
+    if (smart && proposal.moves.isEmpty && proposal.moveConflicts.isEmpty) {
+      proposal.originalMetadata = proposal.metadata;
     }
     return proposal;
   }

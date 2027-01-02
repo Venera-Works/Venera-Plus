@@ -287,7 +287,7 @@ class BangumiMetadataHints {
     if (!_hanTitle.hasMatch(key)) return const {};
     final full = <String, Set<String>>{};
     final short = <String, List<({String file, String number})>>{};
-    late final initials = _pinyinInitials(key);
+    late final initials = pinyinInitials(key);
     for (final file in fileNames) {
       if (!isComicVolumeFileName(file)) continue;
       final volume = ComicVolumeName.parse(file);
@@ -311,7 +311,8 @@ class BangumiMetadataHints {
     };
   }
 
-  static String? _pinyinInitials(String title) {
+  static String? pinyinInitials(String title) {
+    if (!_hanTitle.hasMatch(title)) return null;
     // GB 2312 一级汉字按拼音排列。只认该区的首字母分界，扩展字不猜读音。
     const initials = 'abcdefghjklmnopqrstwxyz';
     const starts = [
@@ -340,6 +341,7 @@ class BangumiMetadataHints {
       5249,
     ];
     final bytes = const GbkCodec().encode(title);
+    if (bytes.length != title.length * 2) return null;
     final result = StringBuffer();
     for (var i = 0; i < bytes.length; i += 2) {
       final row = bytes[i] - 160;

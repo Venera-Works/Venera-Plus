@@ -118,7 +118,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Choose what to organize, review the plan, then confirm changes.'
+            'Choose a folder and tap Organize to preview file changes and metadata. Confirm once to write to the drive.'
                 .tl,
             style: theme.bodyMedium,
           ),
@@ -126,9 +126,9 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
             const SizedBox(height: 4),
             Text(
               active == null
-                  ? 'To use AI, select a default service below or turn on AI identification for a single scan.'
+                  ? 'Select a default service below or choose one in Advanced for this scan.'
                         .tl
-                  : 'You can turn off AI identification for any scan. Names are sent only after you confirm.'
+                  : 'Organize sends file and nearby folder names to AI. Charges may apply. Use Advanced to change what you send.'
                         .tl,
               style: theme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
             ),

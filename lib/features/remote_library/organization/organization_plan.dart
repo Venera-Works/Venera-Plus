@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
@@ -47,6 +49,15 @@ enum OrganizationAiScope { all, uncertain }
 
 enum OrganizationBatchAction { retry, skip, local, stop }
 
+enum OrganizationMetadataStatus { matched, noMatch, failed, kept, pending }
+
+/// 智能归档的目标分类必须与书库模拟扫描出的实际归属完全一致。
+typedef OrganizationExpectedWork = ({
+  String title,
+  String metadataPath,
+  Map<String, String> editions,
+});
+
 typedef OrganizationSuggestion = ({
   String title,
   String author,
@@ -56,21 +67,35 @@ typedef OrganizationSuggestion = ({
 
 /// 仅保存已通过本地校验的建议。后续的人工编辑和归组不改写原始对照。
 class OrganizationRecognition {
-  OrganizationRecognition(OrganizationWork work, this.ai)
-    : id = work.id,
-      localTitle = work.title,
-      localSerial = work.volumes.length == 1 ? work.volumes.single.serial : '',
-      fileName = work.volumes.length == 1 ? work.volumes.single.file.name : '';
+  OrganizationRecognition(
+    OrganizationWork work,
+    this.ai, {
+    OrganizationVolume? volume,
+    this.unit = '',
+    this.edition = '',
+  }) : id = volume?.file.path ?? work.id,
+       localTitle = work.title,
+       localSerial =
+           volume?.serial ??
+           (work.volumes.length == 1 ? work.volumes.single.serial : ''),
+       localUnit = volume?.number.unit ?? '',
+       fileName =
+           volume?.file.name ??
+           (work.volumes.length == 1 ? work.volumes.single.file.name : '');
 
   final String id;
   final String localTitle;
   final String localSerial;
+  final String localUnit;
   final String fileName;
+  final String unit;
+  final String edition;
   final OrganizationSuggestion ai;
 
   bool get changed =>
       ai.title.isNotEmpty && ai.title != localTitle ||
       ai.author.isNotEmpty ||
+      unit.isNotEmpty && unit != localUnit ||
       ai.serial.isNotEmpty && int.parse(ai.serial) != int.tryParse(localSerial);
 }
 
@@ -87,6 +112,13 @@ class OrganizationChange {
   final RemoteEntry? source;
   final String destination;
   final String? content;
+
+  bool get isMetadataBackup {
+    final file = source;
+    if (file == null || destination != '${file.path}.bak') return false;
+    final name = file.name.toLowerCase();
+    return name == 'metadata.json' || name.endsWith('.metadata.json');
+  }
 }
 
 /// 归档和同名附属文件是不可拆开的移动单元。
@@ -146,9 +178,30 @@ class OrganizationWork {
   bool review;
   bool suggested = false;
   bool regrouped = false;
+  bool smartLayout = false;
+  ComicMetaData? metadata;
+  bool requireMatchedMetadata = false;
+  OrganizationMetadataStatus? metadataStatus;
+  RemoteEntry? metadataSource;
   bool move = false;
   bool create = false;
   OrganizationRecognition? _imageRecognition;
+
+  void recordVolumeSuggestion(
+    OrganizationVolume volume,
+    OrganizationSuggestion suggestion, {
+    String unit = '',
+    String edition = '',
+  }) {
+    volume._recognition = OrganizationRecognition(
+      this,
+      suggestion,
+      volume: volume,
+      unit: unit,
+      edition: edition,
+    );
+    review = true;
+  }
 
   // 同一原作品的各卷共享一份依据。拆分、合并时只展示随卷带来的建议。
   void recordSuggestion(OrganizationSuggestion suggestion) {
@@ -199,15 +252,77 @@ class OrganizationProposal {
   final duplicateNumbers = <String>[];
   OrganizationChange? metadata;
   OrganizationChange? originalMetadata;
+  String? sourceMetadataPath;
+  String? targetMetadataPath;
   String? destinationDirectory;
   bool duplicate = false;
 
   OrganizationChange? get selectedMetadata =>
       work.move ? metadata : originalMetadata;
 
+  void applyMetadataBackup() {
+    final source = work.metadataSource;
+    final data = work.metadata;
+    if (source == null || data == null) return;
+    // 只有原位、或原资料确实随书移到的路径，才能被此次补全接管。
+    final destination = moves
+        .where((move) => move.source == source)
+        .firstOrNull
+        ?.destination;
+    final content = jsonEncode(data.toJson());
+    originalMetadata = OrganizationChange(
+      groupId: work.id,
+      destination: source.path,
+      content: content,
+    );
+    metadata = destination != null
+        ? OrganizationChange(
+            groupId: work.id,
+            destination: destination,
+            content: content,
+          )
+        : targetMetadataPath == source.path
+        ? originalMetadata
+        : null;
+  }
+
+  OrganizationExpectedWork? get expectedWork {
+    if (!work.smartLayout || !work.move || work.volumes.length < 2) return null;
+    final targets = {
+      for (final change in moves) change.source!.path: change.destination,
+    };
+    return (
+      title: work.title,
+      metadataPath: '${destinationDirectory!}metadata.json',
+      editions: {
+        for (final v in work.volumes)
+          targets[v.file.path] ?? v.file.path: v.edition,
+      },
+    );
+  }
+
+  /// 只有本次勾选了补全才替换原来的随迁操作，其他情况下元数据仍随书移动。
+  Iterable<OrganizationChange> get selectedMoves sync* {
+    final backup = work.create && selectedMetadata != null
+        ? work.metadataSource
+        : null;
+    if (work.move) {
+      for (final change in moves) {
+        if (change.source != backup) yield change;
+      }
+    }
+    if (backup != null) {
+      yield OrganizationChange(
+        groupId: work.id,
+        source: backup,
+        destination: '${backup.path}.bak',
+      );
+    }
+  }
+
   Iterable<OrganizationChange> get selected sync* {
     if (conflicts.isNotEmpty || work.move && moveConflicts.isNotEmpty) return;
-    if (work.move) yield* moves;
+    yield* selectedMoves;
     if (work.create && selectedMetadata != null) yield selectedMetadata!;
   }
 }

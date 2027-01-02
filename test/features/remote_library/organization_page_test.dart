@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/ai/ai.dart';
+import 'package:venera_plus/features/comic_storage/comic_storage.dart'
+    show ComicMetaData;
 import 'package:venera_plus/features/remote_library/organization/organization_log.dart'
     show OrganizationLog;
 import 'package:venera_plus/features/remote_library/organization/organization_plan.dart';
@@ -39,6 +41,7 @@ class _Store extends WebDavFileStore {
   final entries = <RemoteEntry>[];
   final reads = <String>[];
   final writes = <String>[];
+  final metadata = <String, String>{};
   Completer<void>? listing;
   bool writable = true;
 
@@ -75,7 +78,18 @@ class _Store extends WebDavFileStore {
   @override
   Future<void> createOrganizationText(String path, String content) async {
     writes.add(path);
+    metadata[path] = content;
     add(path, size: utf8.encode(content).length);
+  }
+
+  @override
+  Future<RemoteTextFile> readText(String path) async =>
+      RemoteTextFile(content: metadata[path]!);
+
+  @override
+  Future<void> mkdir(String path) async {
+    writes.add(path);
+    add(path);
   }
 
   @override
@@ -128,7 +142,7 @@ Future<void> _open(
       ),
     ),
   );
-  await _ready(tester, find.text('Scan and prepare a plan'));
+  await _ready(tester, find.text('Organize'));
 }
 
 Future<void> _tap(WidgetTester tester, Finder target) async {
@@ -139,6 +153,7 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 }
 
 Future<void> _metadataOnly(WidgetTester tester) async {
+  await _tap(tester, find.text('Advanced'));
   await _tap(tester, find.text('Standardize file names'));
   await _tap(tester, find.text('Group by title'));
   await _tap(tester, find.text('Add missing metadata'));
@@ -165,9 +180,194 @@ void main() {
 
   tearDown(() async {
     RemoteStorageAccounts.instance.debugWebDavStoreFactory = null;
+    RemoteLibrarySource.configureMetadataScraper(null);
     await RemoteLibrarySource.resetCacheForTesting();
     RemoteLibrarySource.archiveSchedulerFactory = null;
     await root.delete(recursive: true);
+  });
+
+  void connectBangumi(RemoteLibraryMetadataScraper scraper) {
+    final token = appdata.settings['bangumiAccessToken'];
+    final username = appdata.settings['bangumiUsername'];
+    appdata.settings['bangumiAccessToken'] = 'test-token';
+    appdata.settings['bangumiUsername'] = 'test-user';
+    addTearDown(() {
+      appdata.settings['bangumiAccessToken'] = token;
+      appdata.settings['bangumiUsername'] = username;
+    });
+    RemoteLibrarySource.configureMetadataScraper(
+      scraper,
+      isEnabled: () => false,
+    );
+  }
+
+  testWidgets('点整理自动归档并匹配 Bangumi，确认一次后按清单写入', (tester) async {
+    final folder = OrganizationFolder(
+      accountId: _account.id,
+      name: _account.name,
+      directory: '/.TEMP/',
+    );
+    store
+      ..add('/.TEMP/下载甲/')
+      ..add('/.TEMP/下载甲/Night_01.pdf')
+      ..add('/.TEMP/下载乙/')
+      ..add('/.TEMP/下载乙/[Night]卷02.kepub.epub');
+    final prompts = <String>[];
+    final lookups = <String>[];
+    final overrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = overrides);
+    await tester.runAsync(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final input = jsonDecode(await utf8.decoder.bind(request).join());
+        final prompt = input['messages'][1]['content'] as String;
+        prompts.add(prompt);
+        final records = jsonDecode(prompt) as List;
+        request.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': jsonEncode([
+                    for (final row in records)
+                      {
+                        'id': row['id'],
+                        'title': 'Night',
+                        'author': '',
+                        'review': false,
+                        'serial':
+                            (row['names'] as List).first.toString().endsWith(
+                              '.pdf',
+                            )
+                            ? '01'
+                            : '02',
+                        'unit': '卷',
+                        'edition': '',
+                      },
+                  ]),
+                },
+              },
+            ],
+          }),
+        );
+        await request.response.close();
+      });
+      await AiService.instance.save(
+        AiProfile(
+          name: 'My AI',
+          address: 'http://127.0.0.1:${server.port}',
+          apiKey: null,
+          model: 'test-model',
+        ),
+        selectForOrganization: true,
+      );
+    });
+    connectBangumi((input) async {
+      lookups.add(input.title);
+      return const ComicMetaData(
+        title: 'Night',
+        author: 'Ada',
+        tags: ['Travel'],
+        description: 'Through the night',
+        bangumiSubjectId: 321,
+      );
+    });
+    await _open(tester, library: folder, modern: true);
+    expect(find.text('Advanced'), findsOneWidget);
+    expect(find.text('Choose names before sending'), findsNothing);
+    expect(find.textContaining('Charges may apply'), findsOneWidget);
+    expect(find.textContaining('Bangumi will look up'), findsOneWidget);
+    expect(prompts, isEmpty);
+    expect(lookups, isEmpty);
+    await tester.tap(find.text('Organize'));
+    await _ready(tester, find.text('Review changes'));
+    expect(prompts, hasLength(1));
+    expect(prompts.single, isNot(contains('/.TEMP/')));
+    expect(lookups, ['Night']);
+    expect(find.textContaining('Bangumi metadata for 1 works'), findsOneWidget);
+    expect(store.writes, isEmpty);
+    expect(find.text('Confirm 3 changes').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Confirm 3 changes'));
+    await _ready(tester, find.text('Organize'));
+    expect(
+      store.writes,
+      containsAll([
+        '/.TEMP/Night/PDF/第01卷.pdf',
+        '/.TEMP/Night/EPUB/第02卷.kepub.epub',
+        '/.TEMP/Night/metadata.json',
+      ]),
+    );
+    final saved = jsonDecode(store.metadata.values.single);
+    expect(saved['bangumiSubjectId'], 321);
+    expect(saved['author'], 'Ada');
+    expect(saved['tags'], ['Travel']);
+    expect(saved['description'], 'Through the night');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('高级可单独核对 Bangumi 查询，取消或匹配失败均不建占位资料', (tester) async {
+    store.add('/books/Night.cbz');
+    var calls = 0;
+    connectBangumi((input) async {
+      calls++;
+      throw const SocketException('offline');
+    });
+    await _open(tester);
+    await _tap(tester, find.text('Advanced'));
+    await _tap(tester, find.text('Choose works before lookup'));
+    await _tap(tester, find.text('Organize'));
+    expect(find.text('Review Bangumi lookup'), findsOneWidget);
+    expect(calls, 0);
+    await _tap(tester, find.text('Cancel'));
+    expect(find.text('Organize'), findsOneWidget);
+    expect(store.writes, isEmpty);
+    await _tap(tester, find.text('Organize'));
+    await _tap(tester, find.text('Look up 1 works'));
+    expect(calls, 1);
+    expect(find.text('Review changes'), findsOneWidget);
+    expect(
+      find.textContaining('Bangumi lookup failed · 1 works'),
+      findsOneWidget,
+    );
+    expect(find.text('Confirm 1 changes'), findsOneWidget);
+    expect(find.textContaining('metadata.json'), findsNothing);
+    await _tap(tester, find.text('Adjust plan'));
+    expect(find.textContaining('Bangumi lookup failed'), findsOneWidget);
+    expect(store.writes, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('仅补元数据时未匹配可重试，匹配成功后允许核对和确认', (tester) async {
+    store.add('/books/Night.cbz');
+    var calls = 0;
+    connectBangumi((input) async {
+      if (++calls == 1) return null;
+      return const ComicMetaData(
+        title: 'Night',
+        author: 'Ada',
+        tags: ['Travel'],
+        bangumiSubjectId: 321,
+      );
+    });
+    await _open(tester);
+    await _tap(tester, find.text('Advanced'));
+    await _tap(tester, find.text('Standardize file names'));
+    await _tap(tester, find.text('Group by title'));
+    await _tap(tester, find.text('Organize'));
+    expect(find.textContaining('Expand a work to retry.'), findsOneWidget);
+    expect(find.text('Preview 0 changes'), findsOneWidget);
+    expect(store.writes, isEmpty);
+    await _tap(tester, find.text('Night'));
+    await _tap(tester, find.text('Match with Bangumi'));
+    expect(find.text('Bangumi matched (1)'), findsOneWidget);
+    expect(find.text('Preview only'), findsNothing);
+    await _tap(tester, find.text('Select safe matches'));
+    await _tap(tester, find.text('Preview 1 changes'));
+    expect(find.text('Confirm 1 changes'), findsOneWidget);
+    expect(store.writes, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('现代整理分组限宽，切换整理内容后可以进入并选择库内子目录', (tester) async {
@@ -180,7 +380,13 @@ void main() {
     final options = tester.getRect(panel('Books'));
     expect(options.width, lessThanOrEqualTo(900));
     expect(options.center.dx, closeTo(800, 1));
-    expect(options, tester.getRect(panel('Standardize file names')));
+    expect(find.text('Standardize file names'), findsNothing);
+    expect(find.text('AI services'), findsNothing);
+    await _tap(tester, find.text('Advanced'));
+    expect(
+      tester.getRect(panel('Advanced')),
+      tester.getRect(panel('Standardize file names')),
+    );
     expect(
       tester.getRect(panel('AI services')).top,
       greaterThanOrEqualTo(options.bottom),
@@ -211,33 +417,33 @@ void main() {
       ..add('/books/夜航 第1卷.cbz')
       ..add('/books/夜航 第2卷.cbz');
     await _open(tester, modern: true);
-    expect(find.textContaining('Choose actions'), findsOneWidget);
+    await _tap(tester, find.text('Advanced'));
     await _tap(tester, find.text('Group by title'));
     expect(find.text('Group editions in one work folder'), findsNothing);
     await _tap(tester, find.text('Standardize file names'));
     expect(find.text('Volume naming'), findsNothing);
     expect(find.text('Choose at least one action to scan.'), findsOneWidget);
-    await tester.tap(find.text('Scan and prepare a plan'));
+    await tester.tap(find.text('Organize'));
     await tester.pumpAndSettle();
     expect(store.reads, isEmpty);
     await _tap(tester, find.text('Group by title'));
-    await _tap(tester, find.text('Scan and prepare a plan'));
-    expect(find.textContaining('Review the plan'), findsOneWidget);
-    await _tap(tester, find.text('Preview 2 changes'));
-    expect(find.textContaining('Confirm changes'), findsOneWidget);
+    await _tap(tester, find.text('Organize'));
+    expect(find.text('Review changes'), findsOneWidget);
+    expect(find.text('Confirm 2 changes'), findsOneWidget);
     expect(
-      find.textContaining('try to undo moves and renames'),
+      find.textContaining('Undo requires matching file versions'),
       findsOneWidget,
     );
     expect(find.textContaining('/books/夜航/夜航 第1卷.cbz'), findsOneWidget);
     expect(find.textContaining('metadata.json'), findsNothing);
-    await _tap(tester, find.text('Back to plan'));
+    await _tap(tester, find.text('Adjust plan'));
     expect(find.text('Preview 2 changes'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Discard the current plan?'), findsOneWidget);
     await _tap(tester, find.text('Discard'));
-    expect(find.text('Scan and prepare a plan'), findsOneWidget);
+    expect(find.text('Organize'), findsOneWidget);
+    await _tap(tester, find.text('Advanced'));
     expect(find.text('Volume naming'), findsNothing);
     expect(store.writes, isEmpty);
     expect(tester.takeException(), isNull);
@@ -246,12 +452,14 @@ void main() {
   testWidgets('只取消新建元数据后，批选安全项仍保留纯移动方案', (tester) async {
     store.add('/books/Title.cbz');
     await _open(tester);
+    await _tap(tester, find.text('Advanced'));
     await _tap(tester, find.text('Add missing metadata'));
     expect(
       find.textContaining('prevents undo for this entire batch'),
       findsOneWidget,
     );
-    await _tap(tester, find.text('Scan and prepare a plan'));
+    await _tap(tester, find.text('Organize'));
+    await _tap(tester, find.text('Adjust plan'));
     expect(find.text('Preview 2 changes'), findsOneWidget);
     await _tap(tester, find.text('Title'));
     await _tap(tester, find.text('Create metadata'));
@@ -267,7 +475,7 @@ void main() {
     expect(find.text('Preview 1 changes'), findsOneWidget);
     await _tap(tester, find.text('Preview 1 changes'));
     expect(
-      find.textContaining('try to undo moves and renames'),
+      find.textContaining('Undo requires matching file versions'),
       findsOneWidget,
     );
     expect(find.textContaining('metadata.json'), findsNothing);
@@ -286,7 +494,7 @@ void main() {
     await _tap(tester, find.text('Select'));
     store.reads.clear();
     final pending = store.listing = Completer<void>();
-    await tester.tap(find.text('Scan and prepare a plan'));
+    await tester.tap(find.text('Organize'));
     await tester.pump();
     expect(find.text('Scanning folders…'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
@@ -294,7 +502,7 @@ void main() {
     pending.complete();
     store.listing = null;
     await tester.pumpAndSettle();
-    expect(find.text('Scan and prepare a plan'), findsOneWidget);
+    expect(find.text('Organize'), findsOneWidget);
     expect(find.text('Preview 1 changes'), findsNothing);
     expect(store.reads, ['/books/sub/']);
     expect(store.writes, isEmpty);
@@ -317,7 +525,13 @@ void main() {
       ),
     );
     await _open(tester, modern: true);
-    await _tap(tester, find.text('Scan and prepare a plan'));
+    await _tap(tester, find.text('Advanced'));
+    await _tap(
+      tester,
+      find.widgetWithText(SwitchListTile, 'Smart AI organization'),
+    );
+    await _tap(tester, find.text('Choose names before sending'));
+    await _tap(tester, find.text('Organize'));
     expect(find.text('Review names for AI'), findsOneWidget);
     expect(find.text('2 works · about 1 AI requests'), findsOneWidget);
     expect(find.textContaining('Plain.cbz'), findsNothing);
@@ -331,6 +545,7 @@ void main() {
     expect(find.text('1 works · about 1 AI requests'), findsOneWidget);
     expect(find.textContaining('will also be sent'), findsNothing);
     await _tap(tester, find.text('Use local rules'));
+    await _tap(tester, find.text('Adjust plan'));
     expect(find.text('3 works'), findsOneWidget);
     expect(find.text('Needs review (2)'), findsOneWidget);
     expect(find.text('Preview 1 changes'), findsOneWidget);
@@ -352,7 +567,13 @@ void main() {
       ),
     );
     await _open(tester);
-    await _tap(tester, find.text('Scan and prepare a plan'));
+    await _tap(tester, find.text('Advanced'));
+    await _tap(
+      tester,
+      find.widgetWithText(SwitchListTile, 'Smart AI organization'),
+    );
+    await _tap(tester, find.text('Choose names before sending'));
+    await _tap(tester, find.text('Organize'));
     expect(find.text('Review names for AI'), findsOneWidget);
     expect(find.textContaining('No uncertain titles found.'), findsOneWidget);
     expect(find.text('0 works · about 0 AI requests'), findsOneWidget);
@@ -370,7 +591,7 @@ void main() {
     expect(find.text('1 works · about 1 AI requests'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('Scan and prepare a plan'), findsOneWidget);
+    expect(find.text('Organize'), findsOneWidget);
     expect(store.writes, isEmpty);
   });
 
@@ -422,16 +643,24 @@ void main() {
       );
     });
     await _open(tester, modern: true);
+    await _tap(tester, find.text('Advanced'));
     expect(find.text('Local rules · No AI requests'), findsOneWidget);
     await _tap(tester, find.text('AI identification'));
     expect(find.text('My AI'), findsOneWidget);
-    expect(find.textContaining('test-model'), findsOneWidget);
-    await _tap(tester, find.text('Scan and prepare a plan'));
+    expect(find.textContaining('test-model'), findsWidgets);
+    await _tap(
+      tester,
+      find.widgetWithText(SwitchListTile, 'Smart AI organization'),
+    );
+    await _tap(tester, find.text('Choose names before sending'));
+    await _tap(tester, find.text('Organize'));
     expect(find.text('Review names for AI'), findsOneWidget);
     expect(prompts, isEmpty);
     expect(find.text('1 works · about 1 AI requests'), findsOneWidget);
     await tester.tap(find.text('Send and analyze'));
-    await _ready(tester, find.text('AI identification (1)'));
+    await _ready(tester, find.text('Review changes'));
+    await _tap(tester, find.text('Adjust plan'));
+    expect(find.text('AI identification (1)'), findsOneWidget);
     expect(prompts, hasLength(1));
     expect(prompts.single, contains('[Ada]Night.cbz'));
     expect(prompts.single, isNot(contains('Plain.cbz')));
@@ -477,7 +706,8 @@ void main() {
       ..add('/books/[raw]Other.pdf');
     await _open(tester);
     await _metadataOnly(tester);
-    await _tap(tester, find.text('Scan and prepare a plan'));
+    await _tap(tester, find.text('Organize'));
+    await _tap(tester, find.text('Adjust plan'));
     expect(find.text('Preview 2 changes'), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'alpha');
     await tester.pumpAndSettle();
@@ -492,7 +722,7 @@ void main() {
     expect(find.text('Preview 2 changes'), findsOneWidget);
     await _tap(tester, find.text('Deselect matches'));
     await _tap(tester, find.text('Preview 1 changes'));
-    expect(find.text('Simulation result'), findsOneWidget);
+    expect(find.text('Review changes'), findsOneWidget);
     expect(
       find.textContaining('prevents undo for this entire batch'),
       findsOneWidget,
@@ -505,18 +735,13 @@ void main() {
     );
     await _tap(tester, find.text('After'));
     expect(find.text('Alpha'), findsWidgets);
-    await _tap(tester, find.text('Apply changes'));
-    expect(find.text('Apply selected changes?'), findsOneWidget);
+    expect(find.text('Confirm 1 changes'), findsOneWidget);
     expect(
-      find.descendant(
-        of: find.byType(Dialog),
-        matching: find.textContaining('prevents undo for this entire batch'),
-      ),
+      find.textContaining('prevents undo for this entire batch'),
       findsOneWidget,
     );
     expect(store.writes, isEmpty);
-    await _tap(tester, find.text('Cancel'));
-    await _tap(tester, find.text('Back to plan'));
+    await _tap(tester, find.text('Adjust plan'));
     expect(find.text('Preview 1 changes'), findsOneWidget);
     expect(find.text('alpha'), findsOneWidget);
     expect(store.writes, isEmpty);
@@ -528,11 +753,10 @@ void main() {
       ..add('/books/Title.cbz')
       ..writable = false;
     await _open(tester);
-    await _tap(tester, find.text('Scan and prepare a plan'));
-    await _tap(tester, find.text('Preview 1 changes'));
+    await _tap(tester, find.text('Organize'));
     expect(find.text('Preview only'), findsOneWidget);
     expect(find.textContaining('No changes will be written'), findsOneWidget);
-    expect(find.text('Apply changes'), findsNothing);
+    expect(find.text('Confirm 1 changes'), findsNothing);
     expect(store.writes, isEmpty);
   });
 
@@ -545,7 +769,7 @@ void main() {
     );
     await _open(tester, library: folder);
     await _metadataOnly(tester);
-    await _tap(tester, find.text('Scan and prepare a plan'));
+    await _tap(tester, find.text('Organize'));
     expect(find.text('Needs review (1)'), findsOneWidget);
     expect(find.text('Preview 0 changes'), findsOneWidget);
     await tester.scrollUntilVisible(
@@ -567,10 +791,9 @@ void main() {
       ),
     );
     await _tap(tester, find.text('Preview 1 changes'));
-    await _tap(tester, find.text('Apply changes'));
     expect(store.writes, isEmpty);
-    await tester.tap(find.text('Apply changes').last);
-    await _ready(tester, find.text('Rescan'));
+    await tester.tap(find.text('Confirm 1 changes'));
+    await _ready(tester, find.text('Organize'));
     expect(store.writes, ['/outside/Title.pdf.metadata.json']);
     expect(store.reads.toSet(), {'/outside/'});
     expect(find.textContaining('Verified 1 file changes'), findsOneWidget);
@@ -602,7 +825,7 @@ void main() {
       await log.finish(store.entries);
     });
     await _open(tester, library: folder);
-    await _tap(tester, find.text('Scan and prepare a plan'));
+    await _tap(tester, find.text('Organize'));
     await tester.tap(find.byTooltip('Organization history'));
     await _ready(tester, find.textContaining('Verified · 1/1'));
     await tester.tap(find.textContaining('Verified · 1/1'));
@@ -620,7 +843,7 @@ void main() {
     await _ready(tester, find.textContaining('Undo verified · 1/1'));
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('Scan and prepare a plan'), findsOneWidget);
+    expect(find.text('Organize'), findsOneWidget);
     expect(find.text('Preview 0 changes'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -648,7 +871,8 @@ void main() {
       ], mode: FileMode.append);
     });
     await _open(tester);
-    await _tap(tester, find.text('Scan and prepare a plan'));
+    await _tap(tester, find.text('Organize'));
+    await _tap(tester, find.text('Adjust plan'));
     await tester.tap(find.byTooltip('Organization history'));
     await _ready(tester, find.textContaining('Incomplete log.'));
     await tester.tap(find.textContaining('Incomplete log.'));

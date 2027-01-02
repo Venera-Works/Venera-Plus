@@ -17,8 +17,9 @@ import 'organization_plan.dart';
 /// 选择目录和正式扫描使用同一套路径及同名检查。被阻止的条目仍占用其原始路径。
 List<RemoteEntry> validateOrganizationListing(
   String directory,
-  List<RemoteEntry> entries,
-) {
+  List<RemoteEntry> entries, {
+  bool includeHiddenDirectories = false,
+}) {
   final result = <RemoteEntry>[];
   final names = <String>{};
   for (final entry in entries) {
@@ -32,7 +33,14 @@ List<RemoteEntry> validateOrganizationListing(
         'Invalid or ambiguous remote path: @path'.tlParams({'path': path}),
       );
     }
-    if (isIgnoredComicStorageEntry(entry.name)) continue;
+    // 仅允许用户在选择器中显式进入隐藏目录，递归扫描仍忽略隐藏项。
+    if (isIgnoredComicStorageEntry(entry.name) &&
+        !(includeHiddenDirectories &&
+            entry.isDirectory &&
+            entry.name.startsWith('.') &&
+            entry.name != '.DS_Store')) {
+      continue;
+    }
     result.add(
       entry.isDirectory
           ? RemoteEntry(
@@ -89,6 +97,7 @@ class OrganizationSession {
   bool _executing = false;
   List<String> _roots = const [];
   final _listing = <String, List<RemoteEntry>>{};
+  final _backupCandidates = <RemoteEntry>{};
   List<OrganizationBook>? _before;
   OrganizationProjection? _projection;
   bool get needsRescan => _roots.isEmpty;
@@ -118,6 +127,50 @@ class OrganizationSession {
       _store.organizationCapabilities();
   bool canMove(RemoteEntry source) =>
       _engine?.organizationStore.canMoveForOrganization(source) ?? false;
+
+  /// 只读本轮可核对版本的小型标准资料。未知结构、章节或已有绑定均保留原件。
+  Future<ComicMetaData?> readOrganizationMetadata(
+    RemoteEntry entry,
+    CancelToken token,
+  ) async {
+    final size = entry.size;
+    final name = entry.name.toLowerCase();
+    if (_roots.isEmpty ||
+        _executing ||
+        !canMove(entry) ||
+        size == null ||
+        size <= 0 ||
+        size > 256 * 1024 ||
+        !(name == 'metadata.json' || name.endsWith('.metadata.json'))) {
+      return null;
+    }
+    final parent = entry.path.substring(0, entry.path.lastIndexOf('/') + 1);
+    if (_listing[parent]?.contains(entry) != true) return null;
+    _backupCandidates.remove(entry);
+    final file = await _run(() => _store.readText(entry.path), token);
+    if (token.isCancelled) throw token.cancelError!;
+    if (file.eTag != null && entry.eTag != null && file.eTag != entry.eTag ||
+        utf8.encode(file.content).length != size) {
+      throw StateError(
+        'Directory changed. Scan again: @path'.tlParams({'path': parent}),
+      );
+    }
+    try {
+      final json = jsonDecode(file.content);
+      if (json is! Map<String, dynamic> ||
+          json.keys.any((key) => !organizationMetadataFields.contains(key)) ||
+          json['chapters'] != null ||
+          json['bangumiSubjectId'] != null) {
+        return null;
+      }
+      final metadata = ComicMetaData.fromJson(json);
+      if (metadata.title.trim().isEmpty) return null;
+      _backupCandidates.add(entry);
+      return metadata;
+    } on FormatException {
+      return null;
+    }
+  }
 
   void _checkDirectory(String directory) {
     if (!library.directories.any(directory.startsWith) ||
@@ -194,7 +247,10 @@ class OrganizationSession {
     return files;
   }
 
-  Future<String> preview(List<OrganizationChange> changes) async {
+  Future<String> preview(
+    List<OrganizationChange> changes, {
+    List<OrganizationExpectedWork> expectedWorks = const [],
+  }) async {
     _projection = null;
     if (_roots.isEmpty || _executing) {
       throw StateError('Start a new organization scan.'.tl);
@@ -210,6 +266,8 @@ class OrganizationSession {
       _before!,
       changes,
       libraryDirectories: library.directories,
+      expectedWorks: expectedWorks,
+      backupCandidates: _backupCandidates,
     );
     _projection = plan;
     return plan.summary();
@@ -338,6 +396,10 @@ class OrganizationSession {
       }
     }
     final confirmed = plan.changes.take(completed);
+    final created = {
+      for (final change in confirmed)
+        if (change.source == null) change.destination,
+    };
     for (final change in confirmed) {
       final file = actual[change.destination];
       final source = change.source;
@@ -349,7 +411,9 @@ class OrganizationSession {
           file.size != null &&
               expectedSize != null &&
               file.size != expectedSize ||
-          source != null && actual.containsKey(source.path)) {
+          source != null &&
+              actual.containsKey(source.path) &&
+              !(change.isMetadataBackup && created.contains(source.path))) {
         throw StateError(
           'Remote verification failed: @path'.tlParams({
             'path': change.destination,
@@ -366,6 +430,7 @@ class OrganizationSession {
       for (final book in books) {
         final expected = predicted.remove(book.id);
         if (expected == null ||
+            expected.metadataPath != book.metadataPath ||
             expected.archive != book.archive ||
             !listEquals(expected.images, book.images) ||
             !listEquals(
@@ -420,6 +485,8 @@ class OrganizationSession {
     var verified = false;
     var completed = 0;
     var refreshed = false;
+    final pendingBackups = <String, String>{};
+    String? verifyingMetadata;
     final log = OrganizationLog(library);
     try {
       await engine.organize(() async {
@@ -431,6 +498,7 @@ class OrganizationSession {
                 _before!,
                 plan.after,
                 plan.moves,
+                metadataSubjects: plan.metadataSubjects,
               );
         await log.begin(
           _roots,
@@ -455,11 +523,22 @@ class OrganizationSession {
             final source = change.source;
             final path = change.destination;
             if (source != null) {
+              if (change.isMetadataBackup) {
+                pendingBackups[change.groupId] = path;
+              }
               await _run(() => _store.moveForOrganization(source, path));
             } else {
-              await _run(
-                () => _store.createOrganizationText(path, change.content!),
-              );
+              final content = change.content!;
+              await _run(() => _store.createOrganizationText(path, content));
+              // 上传回执或临时文件校验不能证明最终路径上的资料与预览一致。
+              // 每份新资料只回读一次，确认前保留备份提示，也不继续下一项写入。
+              verifyingMetadata = path;
+              final saved = await _run(() => _store.readText(path));
+              if (saved.content != content) {
+                throw StateError(MetadataWriteStage.readBack.message.tl);
+              }
+              verifyingMetadata = null;
+              pendingBackups.remove(change.groupId);
             }
             await log.completed(path);
             onProgress(++completed);
@@ -476,7 +555,9 @@ class OrganizationSession {
           final location = hint != null && _roots.any(hint.startsWith)
               ? hint
               : null;
-          final stage = error is RemoteStorageException
+          final stage = verifyingMetadata != null
+              ? MetadataWriteStage.readBack
+              : error is RemoteStorageException
               ? error.metadataStage
               : null;
           await log.interrupted(verified, location, stage);
@@ -497,7 +578,12 @@ class OrganizationSession {
           throw StateError(
             [
               reason,
+              if (pendingBackups.isNotEmpty)
+                'Metadata replacement was interrupted. Check the .bak files before refreshing the library: @paths'
+                    .tlParams({'paths': pendingBackups.values.join('\n')}),
               if (stage != null) stage.message.tl,
+              if (verifyingMetadata case final path?)
+                'Remote verification failed: @path'.tlParams({'path': path}),
               if (error is RemoteStorageException &&
                   (error.code == 'source_changed' ||
                       error.code == 'conflict' ||
@@ -519,9 +605,11 @@ class OrganizationSession {
       _executing = false;
       if (attempted) {
         _roots = const [];
+        // 备份可能已生效而新资料还未确认，避免将中间状态发布到书库。
         if (library is! OrganizationFolder &&
+            pendingBackups.isEmpty &&
             identical(RemoteLibraryEngines.find(library.sourceKey), engine)) {
-          final refresh = await engine.synchronize(force: true, deep: true);
+          final refresh = await engine.refreshAfterOrganization();
           refreshed = !refresh.error && engine.failedPaths.isEmpty;
         }
       }

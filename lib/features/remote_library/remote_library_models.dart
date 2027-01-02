@@ -993,6 +993,7 @@ class _RemoteLibrarySyncRun {
     required this.retrying,
     this.refresh = false,
     this.deep = true,
+    this.allowMetadataScrape = true,
   });
 
   final String configurationIdentity;
@@ -1002,6 +1003,7 @@ class _RemoteLibrarySyncRun {
   final bool retrying;
   final bool refresh;
   final bool deep;
+  final bool allowMetadataScrape;
   final reusableRootChildren = <String, Set<String>>{};
   bool hasPublished = false;
 

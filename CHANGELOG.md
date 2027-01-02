@@ -6,7 +6,7 @@
 
 ### 新增
 
-- **AI 服务与网盘整理**可从「设置 → AI 服务」、发现页或云端漫画库进入。按需选择统一文件名、按作品和版本归档或补充缺失的漫画信息，检查整理方案并模拟预览，确认后再写入网盘。支持本地规则和多个 OpenAI 兼容服务，可为单次扫描启用 AI、选择发送的名称、对比本地结果和 AI 建议、分批重试及查看用量。可筛选缺卷和疑似重复卷、修正卷号，在整理记录中查看元数据写入失败的阶段、核对中断路径并撤销符合条件的移动或改名。支持百度网盘、115、123 云盘、夸克网盘、OneDrive、Google Drive 和支持条件写入的 WebDAV。
+- **AI 服务与网盘整理**可从「设置 → AI 服务」、发现页或云端漫画库进入。选定目录后点「整理」，自动识别分卷并模拟书库扫描，核对清单后一次确认写入。连接 Bangumi 后默认匹配漫画信息，对仅含书名、作者的基础资料先备份再补全。支持本地规则和多个 OpenAI 兼容服务，AI 智能归档可将散落的文件按作品、格式和版别跨目录移动并改名。「高级」可调整模型、命名、归类、发送范围和已有资料的处理方式。可筛选缺卷和疑似重复卷、修正卷话编号、查看 AI 用量，在整理记录中核对中断路径并撤销符合条件的移动或改名。支持百度网盘、115、123 云盘、夸克网盘、OneDrive、Google Drive 和支持条件写入的 WebDAV。
 - **阅读记录**支持切换画廊、单独设置列数，并将多条记录一次加入本地收藏夹。by [@CyrilPeng](https://github.com/CyrilPeng) in [Venera-Next #329](https://github.com/CyrilPeng/Venera-Next/pull/329)
 - **单源搜索**支持跨页勾选、区间选择和批量收藏，切换搜索源后可逐级返回原结果，保留筛选条件和浏览位置。by [@CyrilPeng](https://github.com/CyrilPeng) in [Venera-Next #291](https://github.com/CyrilPeng/Venera-Next/pull/291)、[Venera-Next #332](https://github.com/CyrilPeng/Venera-Next/pull/332)
 - **设置搜索**支持按名称、旧名称、常用说法和选项值查找。点选结果会定位并短暂高亮设置项，选项暂不可用时会说明原因并指向前置设置。参考 [@JieZhiF 的设置搜索](https://github.com/venera-app/venera-prime/commit/487820b7f003bbf827df40d3a87f2569c92912a8)和[弹窗定位](https://github.com/venera-app/venera-prime/commit/000b9a4cf253752c1a5311104f72354ac21cbc43)。

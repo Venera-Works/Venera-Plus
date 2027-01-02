@@ -13,6 +13,10 @@ typedef OrganizationBook = ({
 });
 
 extension OrganizationDiscovery on RemoteLibraryEngine {
+  /// 整理后只刷新索引和已有资料，不能在确认清单之外补写元数据。
+  Future<Res<bool>> refreshAfterOrganization() =>
+      _scanner.synchronize(force: true, deep: true, allowMetadataScrape: false);
+
   Future<List<OrganizationBook>> inspectOrganization(
     List<String> roots,
     Map<String, List<RemoteLibraryEntry>> tree,
@@ -95,6 +99,7 @@ class _RemoteLibraryScanner {
     bool force = false,
     bool automatic = false,
     bool deep = true,
+    bool allowMetadataScrape = true,
   }) {
     if (_engine._state.disposed) {
       return Future.value(const Res.error('Remote comic library is closed'));
@@ -104,13 +109,19 @@ class _RemoteLibraryScanner {
         const Res.error('Invalid remote comic library configuration'),
       );
     }
-    return start(force: force, automatic: automatic, deep: deep).complete;
+    return start(
+      force: force,
+      automatic: automatic,
+      deep: deep,
+      allowMetadataScrape: allowMetadataScrape,
+    ).complete;
   }
 
   _RemoteLibrarySyncRun start({
     bool force = false,
     bool automatic = false,
     bool deep = true,
+    bool allowMetadataScrape = true,
     List<String>? roots,
   }) {
     final state = _engine._state;
@@ -161,6 +172,7 @@ class _RemoteLibraryScanner {
       retrying: roots != null,
       refresh: force || roots != null,
       deep: deep,
+      allowMetadataScrape: allowMetadataScrape,
     );
     state.syncRun = run;
     unawaited(
@@ -371,7 +383,8 @@ class _RemoteLibraryScanner {
                       eTag: comic.eTag,
                       modifiedAt: comic.modifiedAt,
                     ) ||
-                    (RemoteLibrarySource._canScrapeMetadata &&
+                    (run.allowMetadataScrape &&
+                        RemoteLibrarySource._canScrapeMetadata &&
                         cached.shouldRetryMetadataScrape(
                           scraperVersion:
                               RemoteLibrarySource._metadataScraperVersion,

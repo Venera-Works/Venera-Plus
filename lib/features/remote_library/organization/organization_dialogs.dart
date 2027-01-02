@@ -167,8 +167,9 @@ class _WorkEditorDialogState extends State<_WorkEditorDialog> {
 }
 
 class _VolumeNumberDialog extends StatefulWidget {
-  const _VolumeNumberDialog(this.volume);
+  const _VolumeNumberDialog(this.volume, {required this.smartLayout});
   final OrganizationVolume volume;
+  final bool smartLayout;
 
   @override
   State<_VolumeNumberDialog> createState() => _VolumeNumberDialogState();
@@ -176,12 +177,20 @@ class _VolumeNumberDialog extends StatefulWidget {
 
 class _VolumeNumberDialogState extends State<_VolumeNumberDialog> {
   late String _value = widget.volume.serial;
+  late final bool _editUnit =
+      widget.smartLayout && OrganizationAnalyzer.canEditUnit(widget.volume);
+  late final String _initialUnit = widget.volume.number.unit.isEmpty
+      ? '卷'
+      : widget.volume.number.unit;
+  late String _unit = _initialUnit;
 
   @override
   Widget build(BuildContext context) {
     final valid = RegExp(r'^\d{1,5}$').hasMatch(_value);
+    final units = {'卷': 'Volume'.tl, '话': 'Episode'.tl, '章': 'Chapter'.tl};
+    final changed = _value != widget.volume.serial || _unit != _initialUnit;
     return ContentDialog(
-      title: 'Edit volume number'.tl,
+      title: widget.smartLayout ? 'Edit number'.tl : 'Edit volume number'.tl,
       content: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         child: Column(
@@ -195,7 +204,12 @@ class _VolumeNumberDialogState extends State<_VolumeNumberDialog> {
               initialValue: widget.volume.serial,
               keyboardType: TextInputType.number,
               decoration: InputDecoration(
-                labelText: 'Volume number'.tl,
+                labelText: widget.smartLayout
+                    ? 'Number'.tl
+                    : 'Volume number'.tl,
+                suffixText: widget.smartLayout && !_editUnit
+                    ? units[_unit]
+                    : null,
                 helperText: 'Enter 1 to 5 digits.'.tl,
                 border: context.modernTheme == null
                     ? const OutlineInputBorder()
@@ -203,14 +217,27 @@ class _VolumeNumberDialogState extends State<_VolumeNumberDialog> {
               ),
               onChanged: (text) => setState(() => _value = text.trim()),
             ),
+            if (_editUnit) ...[
+              const SizedBox(height: 12),
+              Select(
+                title: Text('Numbering unit'.tl),
+                current: units[_unit],
+                values: units.values.toList(),
+                onTap: (index) =>
+                    setState(() => _unit = units.keys.elementAt(index)),
+              ),
+            ],
           ],
         ),
       ),
       actions: [
         TextButton(onPressed: () => context.pop(), child: Text('Cancel'.tl)),
         FilledButton(
-          onPressed: valid && _value != widget.volume.serial
-              ? () => context.pop(_value)
+          onPressed: valid && changed
+              ? () => context.pop((
+                  serial: _value,
+                  unit: _editUnit ? _unit : null,
+                ))
               : null,
           child: Text('Save'.tl),
         ),
@@ -235,6 +262,7 @@ class _OrganizationFilesDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final work = plan?.work;
+    final smartLayout = work?.smartLayout ?? false;
     final volumes = {
       if (work != null)
         for (final volume in work.volumes) volume.file.path: volume,
@@ -242,6 +270,8 @@ class _OrganizationFilesDialog extends StatelessWidget {
     final paths = {
       for (final change in plan?.moves ?? const <OrganizationChange>[])
         change.source!.path: change.destination,
+      for (final change in plan?.selectedMoves ?? const <OrganizationChange>[])
+        if (change.isMetadataBackup) change.source!.path: change.destination,
     };
     return ContentDialog(
       title: '@count files'.tlParams({'count': files.length}),
@@ -280,8 +310,24 @@ class _OrganizationFilesDialog extends StatelessWidget {
                               icon: const Icon(Icons.numbers),
                               label: Text(
                                 [
-                                  'Edit volume number'.tl,
-                                  if (volume.serial.isNotEmpty) volume.serial,
+                                  smartLayout
+                                      ? 'Edit number'.tl
+                                      : 'Edit volume number'.tl,
+                                  if (volume.serial.isNotEmpty)
+                                    if (smartLayout)
+                                      switch (volume.number.unit) {
+                                        '话' => 'Episode @ep'.tlParams({
+                                          'ep': volume.serial,
+                                        }),
+                                        '章' => 'Chapter @ep'.tlParams({
+                                          'ep': volume.serial,
+                                        }),
+                                        _ => 'Volume @ep'.tlParams({
+                                          'ep': volume.serial,
+                                        }),
+                                      }
+                                    else
+                                      volume.serial,
                                 ].join(' · '),
                               ),
                             ),
@@ -306,10 +352,20 @@ class _RecognitionDetails extends StatelessWidget {
 
   Widget _comparison(BuildContext context, OrganizationRecognition record) {
     final ai = record.ai;
+    String labelFor(String serial, String unit) => switch (unit) {
+      '卷' => 'Volume @ep'.tlParams({'ep': serial}),
+      '话' => 'Episode @ep'.tlParams({'ep': serial}),
+      '章' => 'Chapter @ep'.tlParams({'ep': serial}),
+      _ => record.unit.isNotEmpty ? serial : '${'Volume number'.tl} $serial',
+    };
+    // 合卷、合话沿用本地范围，模型只补充单位。
+    final serial = ai.serial.isEmpty && record.unit.isNotEmpty
+        ? record.localSerial
+        : ai.serial;
     final local = [
       record.localTitle,
       if (record.localSerial.isNotEmpty)
-        '${'Volume number'.tl} ${record.localSerial}',
+        labelFor(record.localSerial, record.localUnit),
     ].join(' · ');
     final suggestion = [
       if (ai.title.isEmpty)
@@ -318,7 +374,8 @@ class _RecognitionDetails extends StatelessWidget {
         'Same title as local result'.tl
       else
         ai.title,
-      if (ai.serial.isNotEmpty) '${'Volume number'.tl} ${ai.serial}',
+      if (serial.isNotEmpty) labelFor(serial, record.unit),
+      if (record.edition.isNotEmpty) record.edition,
       if (ai.author.isNotEmpty) '${'Author'.tl} ${ai.author}',
       if (ai.review) 'Needs review'.tl,
     ].join(' · ');
@@ -382,6 +439,103 @@ class _RecognitionDetails extends StatelessWidget {
               'View all @count comparisons'.tlParams({'count': records.length}),
             ),
           ),
+      ],
+    );
+  }
+}
+
+/// 查询授权只包含勾选的作品。跳过返回空集合，关闭对话框则取消本次操作。
+class _BangumiLookupDialog extends StatefulWidget {
+  const _BangumiLookupDialog({required this.works});
+
+  final List<OrganizationWork> works;
+
+  @override
+  State<_BangumiLookupDialog> createState() => _BangumiLookupDialogState();
+}
+
+class _BangumiLookupDialogState extends State<_BangumiLookupDialog> {
+  late final _selected = {for (final work in widget.works) work.id};
+
+  @override
+  Widget build(BuildContext context) {
+    final works = widget.works;
+    final allSelected = _selected.length == works.length;
+    return ContentDialog(
+      title: 'Review Bangumi lookup'.tl,
+      content: SizedBox(
+        width: 480,
+        height: context.height * .5,
+        child: ListView.builder(
+          primary: false,
+          itemCount: works.length + 1,
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Bangumi will match the selected titles and available author names. Images and cloud account details stay private.'
+                          .tl,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'This only authorizes a lookup. No placeholder metadata is created for unmatched works.'
+                          .tl,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    if (works.length > 1)
+                      TextButton(
+                        onPressed: () => setState(() {
+                          if (allSelected) {
+                            _selected.clear();
+                          } else {
+                            _selected.addAll(works.map((work) => work.id));
+                          }
+                        }),
+                        child: Text(
+                          allSelected ? 'Deselect all'.tl : 'Select all'.tl,
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            }
+            final work = works[index - 1];
+            return PanelListItem(
+              index: index - 1,
+              count: works.length,
+              child: CheckboxListTile(
+                controlAffinity: ListTileControlAffinity.leading,
+                title: Text(work.title),
+                subtitle: work.author.isEmpty ? null : Text(work.author),
+                value: _selected.contains(work.id),
+                onChanged: (checked) => setState(() {
+                  if (checked!) {
+                    _selected.add(work.id);
+                  } else {
+                    _selected.remove(work.id);
+                  }
+                }),
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => context.pop(), child: Text('Cancel'.tl)),
+        TextButton(
+          onPressed: () => context.pop(<String>{}),
+          child: Text('Skip lookup'.tl),
+        ),
+        FilledButton(
+          onPressed: _selected.isEmpty ? null : () => context.pop(_selected),
+          child: Text(
+            'Look up @count works'.tlParams({'count': _selected.length}),
+          ),
+        ),
       ],
     );
   }

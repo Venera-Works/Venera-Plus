@@ -2,6 +2,49 @@ part of 'organization_analyzer.dart';
 
 const organizationBatchSize = 20;
 
+typedef OrganizationBatchErrorHandler =
+    Future<OrganizationBatchAction> Function(
+      int batch,
+      int total,
+      Object error,
+    );
+
+// 在所有批次完成后才应用结果。取消或退回本地时，丢弃之前的批次。
+Future<Map<String, T>?> _organizationBatches<T>(
+  List<String> ids,
+  CancelToken token,
+  void Function(int completed, int total) onProgress,
+  Future<Map<String, T>> Function(List<String> batch) request,
+  OrganizationBatchErrorHandler? onBatchError,
+) async {
+  final suggestions = <String, T>{};
+  final total = (ids.length / organizationBatchSize).ceil();
+  for (var i = 0; i < total; i++) {
+    final start = i * organizationBatchSize;
+    final batch = ids.skip(start).take(organizationBatchSize).toList();
+    while (!token.isCancelled) {
+      try {
+        suggestions.addAll(await request(batch));
+        break;
+      } on Exception catch (error) {
+        if (token.isCancelled) return null;
+        if (onBatchError == null) rethrow;
+        final action = await onBatchError(i + 1, total, error);
+        if (action == OrganizationBatchAction.retry) continue;
+        if (action == OrganizationBatchAction.stop) token.cancel();
+        if (action != OrganizationBatchAction.skip) return null;
+        break;
+      }
+    }
+    if (token.isCancelled) return null;
+    onProgress(start + batch.length, ids.length);
+  }
+  return token.isCancelled ? null : suggestions;
+}
+
+bool _sendableName(String label) =>
+    label.isNotEmpty && !label.contains(RegExp(r'[/\\\x00-\x1f]'));
+
 /// 仅生成书目信息，文件操作始终由本地计划编译。
 extension OrganizationSuggestions on OrganizationAnalyzer {
   /// 仅选取局部名称，发送前的复核和实际请求共用这份清单。
@@ -13,24 +56,15 @@ extension OrganizationSuggestions on OrganizationAnalyzer {
     for (final work in works) {
       if (selectedIds != null && !selectedIds.contains(work.id)) continue;
       if (scope == OrganizationAiScope.uncertain && !work.review) continue;
-      final labels =
-          {
-                if (work.directory != work.root ||
-                    work.images.isNotEmpty &&
-                        !libraryRoots.contains(work.directory))
-                  _folderName(work.directory),
-                for (final volume in work.volumes.take(4)) ...[
-                  if (volume.edition.isNotEmpty) volume.edition,
-                  volume.file.name,
-                ],
-              }
-              .where(
-                (label) =>
-                    label.isNotEmpty &&
-                    label.length <= 220 &&
-                    !label.contains(RegExp(r'[/\\\x00-\x1f]')),
-              )
-              .toList();
+      final labels = {
+        if (work.directory != work.root ||
+            work.images.isNotEmpty && !libraryRoots.contains(work.directory))
+          _folderName(work.directory),
+        for (final volume in work.volumes.take(4)) ...[
+          if (volume.edition.isNotEmpty) volume.edition,
+          volume.file.name,
+        ],
+      }.where((label) => label.length <= 220 && _sendableName(label)).toList();
       if (labels.isNotEmpty) names[work.id] = labels;
     }
     return names;
@@ -44,46 +78,31 @@ extension OrganizationSuggestions on OrganizationAnalyzer {
     OrganizationAiScope scope = OrganizationAiScope.all,
     Set<String>? selectedIds,
     bool renameFiles = true,
-    Future<OrganizationBatchAction> Function(
-      int batch,
-      int total,
-      Object error,
-    )?
-    onBatchError,
+    OrganizationBatchErrorHandler? onBatchError,
   }) async {
-    final suggestions = <String, OrganizationSuggestion>{};
     final names = aiNames(scope, selectedIds: selectedIds);
-    final items = works.where((work) => names.containsKey(work.id)).toList();
-    final total = (items.length / organizationBatchSize).ceil();
-    for (var i = 0; i < total; i++) {
-      final start = i * organizationBatchSize;
-      final batch = items.skip(start).take(organizationBatchSize).toList();
-      final labels = {for (final work in batch) work.id: names[work.id]!};
-      while (!token.isCancelled) {
-        try {
-          suggestions.addAll(
-            await _suggestBatch(profile, token, batch, labels),
-          );
-          break;
-        } on Exception catch (error) {
-          if (token.isCancelled) return;
-          if (onBatchError == null) rethrow;
-          final action = await onBatchError(i + 1, total, error);
-          if (action == OrganizationBatchAction.retry) continue;
-          if (action == OrganizationBatchAction.stop) token.cancel();
-          if (action != OrganizationBatchAction.skip) return;
-          break;
-        }
-      }
-      if (token.isCancelled) return;
-      onProgress(start + batch.length, items.length);
-    }
-    if (token.isCancelled) return;
-    // 只在确认所有批次结果后统一应用，取消和退回本地时不改动任何作品。
+    final byId = {for (final work in works) work.id: work};
+    final suggestions = await _organizationBatches(
+      names.keys.toList(),
+      token,
+      onProgress,
+      (ids) => _suggestBatch(
+        profile,
+        token,
+        [for (final id in ids) byId[id]!],
+        {for (final id in ids) id: names[id]!},
+      ),
+      onBatchError,
+    );
+    if (suggestions == null || token.isCancelled) return;
     final groups = <(String, String), List<OrganizationWork>>{};
     for (final work in works) {
       final suggestion = suggestions[work.id];
-      if (suggestion == null) continue;
+      if (suggestion == null) {
+        // 跳过的失败批次可保留本地识别，不能因此自动勾选写入。
+        if (names.containsKey(work.id)) work.review = true;
+        continue;
+      }
       work.recordSuggestion(suggestion);
       if (suggestion.title.isNotEmpty) {
         work.title = _retainEdition(work, suggestion.title);
@@ -188,61 +207,81 @@ extension OrganizationSuggestions on OrganizationAnalyzer {
       ]),
       cancelToken: token,
     );
-    final fenced = RegExp(
-      r'^```(?:json)?\s*([\s\S]*?)\s*```$',
-      caseSensitive: false,
-    ).firstMatch(text.trim());
-    final Object? data;
-    try {
-      data = jsonDecode(fenced?[1] ?? text);
-    } on FormatException {
-      // 禁止把含原始回复的解析异常传入界面或日志。
-      throw const FormatException();
-    }
     final suggestions = <String, OrganizationSuggestion>{};
-    if (data is! List || data.length != names.length) {
-      throw const FormatException();
-    }
-    for (final row in data) {
-      if (row is! Map || row.length != 5) throw const FormatException();
-      final id = row['id'];
-      final title = row['title'];
-      final author = row['author'];
-      final review = row['review'];
-      final serial = row['serial'];
-      if (id is! String ||
-          !names.containsKey(id) ||
-          suggestions.containsKey(id) ||
-          title is! String ||
-          author is! String ||
-          review is! bool ||
-          serial is! String ||
-          serial.isNotEmpty && !RegExp(r'^\d{1,5}$').hasMatch(serial) ||
-          title.isEmpty && !review ||
-          title.isNotEmpty &&
-              (!validOrganizationTitle(title) ||
-                  !names[id]!.any((label) => label.contains(title))) ||
-          author.isNotEmpty &&
-              (author.length > 80 ||
-                  !validOrganizationTitle(author) ||
-                  !names[id]!.any((label) => label.contains(author)))) {
-        throw const FormatException();
-      }
+    for (final entry in _organizationRows(text, names).entries) {
+      final id = entry.key;
+      if (entry.value.length != 5) throw const FormatException();
+      final suggestion = _readSuggestion(entry.value, names[id]!);
+      final serial = suggestion.serial;
       if (serial.isNotEmpty) {
         final files = batch.firstWhere((work) => work.id == id).volumes;
         if (files.length != 1 ||
             !names[id]!.contains(files.single.file.name) ||
-            !_hasNumber(files.single, title, serial)) {
+            !_hasNumber(files.single, suggestion.title, serial)) {
           throw const FormatException();
         }
       }
-      suggestions[id] = (
-        title: title,
-        author: author,
-        review: review,
-        serial: serial,
-      );
+      suggestions[id] = suggestion;
     }
     return suggestions;
   }
+}
+
+Map<String, Map<String, dynamic>> _organizationRows(
+  String text,
+  Map<String, List<String>> names,
+) {
+  final fenced = RegExp(
+    r'^```(?:json)?\s*([\s\S]*?)\s*```$',
+    caseSensitive: false,
+  ).firstMatch(text.trim());
+  final Object? data;
+  try {
+    data = jsonDecode(fenced?[1] ?? text);
+  } on FormatException {
+    // 禁止把含原始回复的解析异常传入界面或日志。
+    throw const FormatException();
+  }
+  if (data is! List || data.length != names.length) {
+    throw const FormatException();
+  }
+  final rows = <String, Map<String, dynamic>>{};
+  for (final row in data) {
+    if (row is! Map<String, dynamic>) throw const FormatException();
+    final id = row['id'];
+    if (id is! String || !names.containsKey(id) || rows.containsKey(id)) {
+      throw const FormatException();
+    }
+    rows[id] = row;
+  }
+  return rows;
+}
+
+OrganizationSuggestion _readSuggestion(
+  Map<String, dynamic> row,
+  List<String> names, {
+  Iterable<String>? titleEvidence,
+}) {
+  final title = row['title'];
+  final author = row['author'];
+  final review = row['review'];
+  final serial = row['serial'];
+  if (title is! String ||
+      author is! String ||
+      review is! bool ||
+      serial is! String ||
+      serial.isNotEmpty && !RegExp(r'^\d{1,5}$').hasMatch(serial) ||
+      title.isEmpty && !review ||
+      title.isNotEmpty &&
+          (!validOrganizationTitle(title) ||
+              !(titleEvidence ?? names).any(
+                (label) => label.contains(title),
+              )) ||
+      author.isNotEmpty &&
+          (author.length > 80 ||
+              !validOrganizationTitle(author) ||
+              !names.any((label) => label.contains(author)))) {
+    throw const FormatException();
+  }
+  return (title: title, author: author, review: review, serial: serial);
 }

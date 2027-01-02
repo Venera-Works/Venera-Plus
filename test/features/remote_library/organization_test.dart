@@ -4,10 +4,15 @@ import 'dart:io';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/ai/ai.dart';
+import 'package:venera_plus/features/bangumi/bangumi.dart'
+    show BangumiService, BangumiProgressMode, bangumiBindingKey;
+import 'package:venera_plus/features/comic_storage/comic_storage.dart'
+    show ComicMetaData;
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/remote_library/organization/organization_analyzer.dart';
 import 'package:venera_plus/features/remote_library/organization/organization_log.dart';
+import 'package:venera_plus/features/remote_library/organization/organization_metadata.dart';
 import 'package:venera_plus/features/remote_library/organization/organization_plan.dart';
 import 'package:venera_plus/features/remote_library/organization/organization_session.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
@@ -43,6 +48,7 @@ class _Store implements OrganizationRemoteFileStore {
   final listed = <String>[];
   String? failMove;
   RemoteStorageException? createFailure;
+  bool corruptCreatedMetadata = false;
   String? intermediate;
   bool failReadBack = false;
   void add(String path, {String tag = '"1"', int size = 900}) {
@@ -104,6 +110,7 @@ class _Store implements OrganizationRemoteFileStore {
       throw StateError('冲突');
     }
     files.remove(source.path);
+    if (texts.remove(source.path) case final text?) texts[destination] = text;
     writes.add(destination);
     add(destination, size: source.size!);
   }
@@ -113,7 +120,9 @@ class _Store implements OrganizationRemoteFileStore {
     if (createFailure case final failure?) throw failure;
     if (files.containsKey(path)) throw StateError('同名文件');
     writes.add(path);
-    texts[path] = content;
+    texts[path] = corruptCreatedMetadata
+        ? content.replaceFirst('条目简介', '回读异常')
+        : content;
     add(path, size: utf8.encode(content).length);
   }
 
@@ -132,6 +141,8 @@ class _FolderStore extends _Store implements WebDavFileStore {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = null;
   late Directory dir;
   late _Store store;
   late RemoteLibraryEngine engine;
@@ -213,6 +224,562 @@ void main() {
       model: 'test',
     );
   }
+
+  const matched = ComicMetaData(
+    title: '女儿的朋友',
+    author: '匹配作者',
+    tags: ['漫画', '剧情'],
+    description: '条目简介',
+    bangumiSubjectId: 283966,
+  );
+
+  void metadataFile(String path, {Map<String, dynamic> extra = const {}}) {
+    final content = jsonEncode({
+      'title': '女儿的朋友',
+      'author': '原作者',
+      'tags': ['原标签'],
+      'description': '',
+      'chapters': null,
+      ...extra,
+    });
+    store.texts[path] = content;
+    store.add(path, size: utf8.encode(content).length);
+  }
+
+  Future<void> organizeFiles(
+    OrganizationAnalyzer analyzer,
+    AiProfile profile, {
+    Set<String>? selected,
+  }) async {
+    await analyzer.suggestLayout(
+      profile,
+      CancelToken(),
+      (_, _) {},
+      scope: OrganizationAiScope.all,
+      groupEditions: true,
+      selectedIds:
+          selected ??
+          analyzer.layoutNames(OrganizationAiScope.all).keys.toSet(),
+    );
+  }
+
+  for (final enrich in [false, true]) {
+    test('智能归档跨格式的 15 个源文件，模拟后按两类回读，补齐已有资料=$enrich', () async {
+      const parent = '/library/N 女儿的朋友/';
+      const pdf = '${parent}01 Nedpy_PDF单页高清-62话-台版/';
+      const epub = '$parent【漫画】Epub格式/';
+      const oldMetadata = '${parent}metadata.json';
+      store
+        ..add(parent)
+        ..add(enrich ? epub : pdf)
+        ..add(enrich ? pdf : epub);
+      metadataFile(oldMetadata);
+      final oldText = store.texts[oldMetadata];
+      for (final part in ['01', '02', '03', '04', '05', '45-53话', '54-62话']) {
+        store.add('${pdf}Nedpy_$part.pdf');
+      }
+      for (final part in [
+        '卷01',
+        '卷02',
+        '卷03',
+        '卷04',
+        '卷05',
+        '卷06',
+        '話051-055',
+        '話056-062',
+      ]) {
+        store.add('$epub[女兒的朋友]$part.kepub.epub');
+      }
+      final analyzer = await analyze();
+      final allowed = analyzer.layoutNames(OrganizationAiScope.all);
+      expect(allowed, hasLength(15));
+      final requests = <List<Map<String, dynamic>>>[];
+      final model = await serveModel((rows) {
+        requests.add(rows);
+        return jsonEncode(
+          rows.map((row) {
+            final file = (row['names'] as List).first as String;
+            final range = file.contains('-');
+            final serial = RegExp(r'\d+').firstMatch(file)![0]!;
+            return {
+              'id': row['id'],
+              'title': file.endsWith('.pdf') ? '女儿的朋友' : '女兒的朋友',
+              'author': '',
+              'review': false,
+              'serial': range
+                  ? (enrich ? RegExp(r'\d+-\d+').firstMatch(file)![0] : '')
+                  : enrich
+                  ? int.parse(serial)
+                  : serial,
+              'unit': range ? (enrich ? '話' : '话') : '卷',
+              'edition': file.endsWith('.pdf') ? '台版' : '',
+            };
+          }).toList(),
+        );
+      });
+      await organizeFiles(analyzer, model);
+      expect(requests.single, hasLength(15));
+      for (final row in requests.single) {
+        expect(row['names'], allowed[row['id']]);
+        expect(row['names'], contains('N 女儿的朋友'));
+        expect(row['names'].toString(), isNot(contains('/library/')));
+        expect(row['names'].toString(), isNot(contains('metadata.json')));
+      }
+      final work = analyzer.works.single;
+      expect(work.title, '女儿的朋友');
+      expect(work.smartLayout, isTrue);
+      expect(work.recognitions, hasLength(15));
+      expect(work.review, isFalse);
+      expect(work.move || work.create, isFalse);
+      var plan = analyzer.compile(OrganizationMode.full).single;
+      expect(plan.moveConflicts, isEmpty);
+      expect(plan.conflicts, isEmpty);
+      expect(plan.missingNumbers, isEmpty);
+      expect(plan.duplicateNumbers, isEmpty);
+      final lookup = OrganizationMetadataLookup(
+        session,
+        analyzer.entries,
+        existing: enrich
+            ? ExistingMetadataPolicy.enrich
+            : ExistingMetadataPolicy.keep,
+      );
+      final candidates = lookup.candidates([plan]);
+      expect(candidates.length, enrich ? 1 : 0);
+      final queries = <RemoteLibraryMetadataInput>[];
+      RemoteLibrarySource.configureMetadataScraper((input) async {
+        queries.add(input);
+        return matched;
+      }, isEnabled: () => false);
+      await lookup.match(
+        [plan],
+        candidates.map((item) => item.id).toSet(),
+        CancelToken(),
+        (_, _) {},
+      );
+      expect(queries.length, enrich ? 1 : 0);
+      if (enrich) {
+        expect(queries.single.manual, isTrue);
+        expect(queries.single.title, '女儿的朋友');
+        expect(queries.single.fileNames, isEmpty);
+        expect(queries.single.directoryTitle, isNull);
+        expect(work.metadataStatus, OrganizationMetadataStatus.matched);
+      }
+      plan = analyzer.compile(OrganizationMode.full).single;
+      work
+        ..move = true
+        ..create = enrich;
+      final changes = plan.selected.toList();
+      const target = '/library/女儿的朋友/';
+      final targets = changes.map((item) => item.destination).toSet();
+      expect(targets, {
+        for (final part in [
+          '01卷',
+          '02卷',
+          '03卷',
+          '04卷',
+          '05卷',
+          '45-53话',
+          '54-62话',
+        ])
+          '${target}PDF 台版/第$part.pdf',
+        for (final part in [
+          '01卷',
+          '02卷',
+          '03卷',
+          '04卷',
+          '05卷',
+          '06卷',
+          '51-55话',
+          '56-62话',
+        ])
+          '${target}EPUB/第$part.kepub.epub',
+        if (enrich) '$oldMetadata.bak',
+        '${target}metadata.json',
+      });
+      if (enrich) {
+        expect(changes[changes.length - 2].isMetadataBackup, isTrue);
+        expect(changes.last.source, isNull);
+        work.create = false;
+        expect(plan.selected.last.source?.path, oldMetadata);
+        work.create = true;
+      }
+      final expected = plan.expectedWork!;
+      await expectLater(
+        session.preview(
+          changes,
+          expectedWorks: [
+            (
+              title: work.title,
+              metadataPath: expected.metadataPath,
+              editions: {...expected.editions}
+                ..remove(expected.editions.keys.first),
+            ),
+          ],
+        ),
+        throwsStateError,
+      );
+      await session.preview(changes, expectedWorks: [expected]);
+      final book = session.previewBooks.single;
+      expect(book.volumes, hasLength(15));
+      expect(
+        book.volumes.where((item) => item.edition == 'EPUB'),
+        hasLength(8),
+      );
+      expect(
+        book.volumes.where((item) => item.edition == 'PDF 台版'),
+        hasLength(7),
+      );
+      expect(book.volumes.where((item) => item.name.unit == '话'), hasLength(4));
+      expect(
+        book.volumes.where((item) => item.name.unit == '卷'),
+        hasLength(11),
+      );
+      expect(book.metadataPath, '${target}metadata.json');
+      expect(store.writes, isEmpty);
+      final previousBindings = appdata.settings['bangumiBindings'];
+      final originalId = session.previewBeforeBooks.single.id;
+      if (enrich) {
+        addTearDown(
+          () => appdata.settings['bangumiBindings'] = previousBindings,
+        );
+        appdata.settings['bangumiBindings'] = {
+          bangumiBindingKey(_library.sourceKey, originalId): {
+            'comicId': originalId,
+            'sourceKey': _library.sourceKey,
+            'subjectId': matched.bangumiSubjectId,
+            'subjectTitle': matched.title,
+            'progressMode': 'episode',
+          },
+        };
+      }
+      await session.execute(changes, onProgress: (_) {});
+      for (final path in targets) {
+        expect(store.files, contains(path));
+      }
+      expect(store.files.containsKey(oldMetadata), isFalse);
+      if (enrich) {
+        expect(originalId, isNot(book.id));
+        expect(
+          BangumiService().bindingFor(_library.sourceKey, originalId),
+          isNull,
+        );
+        final binding = BangumiService().bindingFor(
+          _library.sourceKey,
+          book.id,
+        );
+        expect(binding?.subjectId, matched.bangumiSubjectId);
+        expect(binding?.progressMode, BangumiProgressMode.episode);
+        expect(store.texts['$oldMetadata.bak'], oldText);
+        final saved = jsonDecode(store.texts[book.metadataPath]!);
+        expect(saved['bangumiSubjectId'], matched.bangumiSubjectId);
+        expect(saved['author'], '原作者');
+        expect(saved['description'], matched.description);
+        expect(saved['tags'], ['原标签', ...matched.tags]);
+      } else {
+        expect(store.texts[book.metadataPath], oldText);
+      }
+    });
+  }
+
+  test('智能归档按同一选择根跨散落目录合并，校对单位仍保留卷号证据', () async {
+    store
+      ..add('/library/散装/')
+      ..add('/library/散装/夜航_01.pdf')
+      ..add('/library/散装/夜航_01.pdf.cover.png')
+      ..add('/library/补档/')
+      ..add('/library/补档/夜航 第02话.pdf')
+      ..add('/library/私密/')
+      ..add('/library/私密/其他 03.pdf');
+    final analyzer = await analyze();
+    final names = analyzer.layoutNames(OrganizationAiScope.all);
+    final selected = names.keys
+        .where((key) => names[key]!.first.contains('夜航'))
+        .toSet();
+    final sent = <String>[];
+    final model = await serveModel((rows) {
+      sent.add(jsonEncode(rows));
+      return jsonEncode([
+        for (final row in rows)
+          {
+            'id': row['id'],
+            'title': '夜航',
+            'author': '',
+            'review': false,
+            'serial': row['names'].first.contains('01') ? '01' : '02',
+            'unit': '话',
+            'edition': '',
+          },
+      ]);
+    });
+    await organizeFiles(analyzer, model, selected: selected);
+    expect(sent.single, isNot(contains('私密')));
+    expect(sent.single, isNot(contains('其他')));
+    final work = analyzer.works.singleWhere((w) => w.smartLayout);
+    expect(work.review, isFalse);
+    expect(
+      analyzer.works.singleWhere((w) => !w.smartLayout).analyzedByAi,
+      isFalse,
+    );
+    final plan = analyzer
+        .compile(OrganizationMode.full, createMetadata: false)
+        .singleWhere((p) => p.work == work);
+    expect(plan.moveConflicts, isEmpty);
+    expect(
+      plan.moves.map((m) => m.destination),
+      unorderedEquals([
+        '/library/夜航/PDF/第01话.pdf',
+        '/library/夜航/PDF/第01话.pdf.cover.png',
+        '/library/夜航/PDF/第02话.pdf',
+      ]),
+    );
+    work.move = true;
+    await session.preview(
+      plan.selected.toList(),
+      expectedWorks: [plan.expectedWork!],
+    );
+    final first = work.volumes.singleWhere((v) => v.serial == '1');
+    final second = work.volumes.singleWhere((v) => v.serial == '2');
+    expect(analyzer.setSerial(work, second, '2', unit: '卷'), isFalse);
+    expect(analyzer.setSerial(work, first, '1', unit: '卷'), isTrue);
+    expect(work.move, isFalse);
+    expect(work.review, isTrue);
+    expect(
+      work.recognitions.firstWhere((r) => r.fileName == first.file.name).unit,
+      '话',
+    );
+    expect(
+      analyzer
+          .compile(OrganizationMode.full)
+          .singleWhere((p) => p.work == work)
+          .moves
+          .map((m) => m.destination),
+      contains('/library/夜航/PDF/第01卷.pdf'),
+    );
+    expect(store.writes, isEmpty);
+  });
+
+  test('同名同卷与越界书名不能写入，未完整选择时不替用户拆组', () async {
+    store
+      ..add('/library/A/')
+      ..add('/library/B/')
+      ..add('/library/A/夜航 第01卷.pdf')
+      ..add('/library/A/夜航 第02卷.pdf')
+      ..add('/library/B/夜航 第01卷.pdf');
+    final analyzer = await analyze();
+    String title = '../夜航';
+    final model = await serveModel(
+      (rows) => jsonEncode([
+        for (final row in rows)
+          {
+            'id': row['id'],
+            'title': title,
+            'author': '',
+            'review': false,
+            'serial': '',
+            'unit': '卷',
+            'edition': '',
+          },
+      ]),
+    );
+    await expectLater(organizeFiles(analyzer, model), throwsFormatException);
+    expect(analyzer.works.any((w) => w.analyzedByAi), isFalse);
+    title = '夜航';
+    final selected = analyzer
+        .layoutNames(OrganizationAiScope.all)
+        .entries
+        .where((row) => row.value.first.contains('01'))
+        .map((row) => row.key)
+        .toSet();
+    await organizeFiles(analyzer, model, selected: selected);
+    expect(analyzer.works.any((w) => w.smartLayout), isFalse);
+    expect(analyzer.works.first.volumes, hasLength(2));
+    final full = OrganizationAnalyzer(
+      analyzer.entries,
+      _library.directories,
+      _library.directories,
+    );
+    await organizeFiles(full, model);
+    final duplicate = full.compile(OrganizationMode.full).single;
+    expect(duplicate.duplicate, isTrue);
+    expect(duplicate.moveConflicts, contains('/library/夜航/PDF/第01卷.pdf'));
+    duplicate.work.move = true;
+    expect(duplicate.selected, isEmpty);
+    expect(store.writes, isEmpty);
+  });
+
+  test('已有基础元数据只在完整配对时原位补全，不覆盖已有绑定或备份', () async {
+    const file = '/library/夜航.cbz';
+    const path = '$file.metadata.json';
+    store.add(file);
+    metadataFile(path, extra: {'title': '夜航', 'tags': <String>[]});
+    final old = store.texts[path];
+    final analyzer = await analyze();
+    final lookup = OrganizationMetadataLookup(session, analyzer.entries);
+    var plans = analyzer.compile(OrganizationMode.metadata);
+    final work = lookup.candidates(plans).single;
+    RemoteLibrarySource.configureMetadataScraper(
+      (_) async => const ComicMetaData(
+        title: '夜航',
+        author: '作者',
+        description: '漫画介绍',
+        tags: ['冒险'],
+        bangumiSubjectId: 52,
+      ),
+      isEnabled: () => false,
+    );
+    await lookup.match(plans, {work.id}, CancelToken(), (_, _) {});
+    plans = analyzer.compile(OrganizationMode.metadata);
+    work.create = true;
+    final changes = plans.single.selected.toList();
+    expect(changes.map((change) => change.destination), ['$path.bak', path]);
+    await expectLater(session.preview([changes.first]), throwsFormatException);
+    await expectLater(
+      session.preview(changes.reversed.toList()),
+      throwsFormatException,
+    );
+    await session.preview(changes);
+    final previousBindings = appdata.settings['bangumiBindings'];
+    final id = session.previewBeforeBooks.single.id;
+    try {
+      appdata.settings['bangumiBindings'] = {
+        bangumiBindingKey(_library.sourceKey, id): {
+          'comicId': id,
+          'sourceKey': _library.sourceKey,
+          'subjectId': 53,
+          'subjectTitle': '另一部作品',
+        },
+      };
+      await expectLater(
+        session.execute(changes, onProgress: (_) {}),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'reason',
+            contains('Bangumi'),
+          ),
+        ),
+      );
+    } finally {
+      appdata.settings['bangumiBindings'] = previousBindings;
+    }
+    await session.preview(changes);
+    expect(store.writes, isEmpty);
+    await session.execute(changes, onProgress: (_) {});
+    expect(store.texts['$path.bak'], old);
+    expect(jsonDecode(store.texts[path]!)['bangumiSubjectId'], 52);
+    expect(store.writes, ['$path.bak', path]);
+  });
+
+  test('未匹配、查询取消或已有备份和自定义资料时，不创建占位文件', () async {
+    for (final name in [
+      '普通',
+      '未选',
+      '已备份',
+      '自定义',
+      '已关联',
+      '章节',
+      '已有标签',
+      '其他作品',
+      '仅剩备份',
+    ]) {
+      store.add('/library/$name.cbz');
+    }
+    metadataFile(
+      '/library/其他作品.cbz.metadata.json',
+      extra: {'tags': <String>[]},
+    );
+    store.add('/library/仅剩备份.cbz.metadata.json.bak');
+    metadataFile('/library/已备份.cbz.metadata.json');
+    store.add('/library/已备份.cbz.metadata.json.bak');
+    metadataFile('/library/自定义.cbz.metadata.json', extra: {'custom': 10});
+    metadataFile(
+      '/library/已关联.cbz.metadata.json',
+      extra: {'bangumiSubjectId': 89},
+    );
+    metadataFile('/library/章节.cbz.metadata.json', extra: {'chapters': []});
+    metadataFile('/library/已有标签.cbz.metadata.json');
+    final analyzer = await analyze();
+    final lookup = OrganizationMetadataLookup(session, analyzer.entries);
+    final plans = analyzer.compile(OrganizationMode.metadata);
+    final choices = lookup.candidates(plans);
+    expect(choices.map((w) => w.title), isNot(contains('已备份')));
+    expect(choices.map((w) => w.title), isNot(contains('仅剩备份')));
+    expect(
+      plans.singleWhere((p) => p.work.title == '仅剩备份').conflicts,
+      contains('/library/仅剩备份.cbz.metadata.json.bak'),
+    );
+    final calls = <String>[];
+    RemoteLibrarySource.configureMetadataScraper((input) async {
+      calls.add(input.title);
+      return null;
+    });
+    await lookup.match(
+      plans,
+      {
+        for (final work in choices)
+          if (work.title != '未选') work.id,
+      },
+      CancelToken(),
+      (_, _) {},
+    );
+    expect(calls, ['普通']);
+    expect(
+      choices.firstWhere((w) => w.title == '其他作品').metadataStatus,
+      OrganizationMetadataStatus.kept,
+    );
+    final normal = choices.firstWhere((w) => w.title == '普通');
+    expect(normal.metadataStatus, OrganizationMetadataStatus.noMatch);
+    final token = CancelToken();
+    RemoteLibrarySource.configureMetadataScraper((input) async {
+      token.cancel();
+      return matched;
+    });
+    await lookup.match(plans, {normal.id}, token, (_, _) {});
+    expect(normal.metadata, isNull);
+    expect(
+      analyzer
+          .compile(OrganizationMode.metadata)
+          .every((p) => p.originalMetadata == null && p.metadata == null),
+      isTrue,
+    );
+    expect(store.writes, isEmpty);
+  });
+
+  test('补全后回读到等长错误内容立即中止，保留原资料和备份位置', () async {
+    const file = '/library/女儿的朋友.cbz';
+    const path = '$file.metadata.json';
+    store
+      ..add(file)
+      ..corruptCreatedMetadata = true;
+    metadataFile(path, extra: {'tags': <String>[]});
+    final old = store.texts[path];
+    final analyzer = await analyze();
+    final lookup = OrganizationMetadataLookup(session, analyzer.entries);
+    final plans = analyzer.compile(OrganizationMode.metadata);
+    final work = lookup.candidates(plans).single;
+    RemoteLibrarySource.configureMetadataScraper((_) async => matched);
+    await lookup.match(plans, {work.id}, CancelToken(), (_, _) {});
+    work.create = true;
+    final changes = analyzer
+        .compile(OrganizationMode.metadata)
+        .single
+        .selected
+        .toList();
+    await session.preview(changes);
+    await expectLater(
+      session.execute(changes, onProgress: (_) {}),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'backup',
+          contains('$path.bak'),
+        ),
+      ),
+    );
+    expect(store.texts['$path.bak'], old);
+    expect(store.writes, ['$path.bak', path]);
+    expect(session.needsRescan, isTrue);
+  });
 
   for (final action in OrganizationBatchAction.values) {
     test('分批分析失败后 ${action.name} 不会重复发送已识别项或混入未选名称', () async {
@@ -318,6 +885,21 @@ void main() {
     await session.preview(plan.moves);
     expect(session.previewBooks.single.volumes, hasLength(2));
     expect(store.writes, isEmpty);
+    final queries = <String>[];
+    RemoteLibrarySource.configureMetadataScraper((input) async {
+      queries.add(input.title);
+      return matched;
+    }, isEnabled: () => true);
+    await session.execute(plan.moves, onProgress: (_) {});
+    await engine.waitForBackgroundTasks();
+    expect(queries, isEmpty);
+    expect(
+      store.writes,
+      unorderedEquals([
+        '/library/夜航/',
+        for (final change in plan.moves) change.destination,
+      ]),
+    );
   });
 
   test('平铺分卷的系列前缀写法不同，按书库顺序找到并迁移已有资料', () async {
