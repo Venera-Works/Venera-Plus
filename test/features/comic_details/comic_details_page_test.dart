@@ -1416,9 +1416,7 @@ void main() {
           await tester.tap(find.text('Read'));
           await _waitForReaderRoute(tester);
           expect(folders.isCompleted, isFalse);
-          App.rootNavigatorKey.currentState!.pop();
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 400));
+          await _popReader(tester, fixture);
         }
         folders.complete(
           const Res({'folder': 'Favorites'}, subData: ['folder']),
