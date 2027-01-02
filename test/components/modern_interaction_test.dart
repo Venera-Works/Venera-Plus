@@ -277,10 +277,15 @@ void main() {
         'venera-modern-nav-',
       );
       App.dataPath = App.cachePath = directory.path;
+      final previousHistory = HistoryManager.cache;
+      final history = _LibraryHistory();
+      HistoryManager.cache = history;
       final previous = DataSync.debugDisableWindowCloseHandler;
       DataSync.resetForTesting();
       DataSync.debugDisableWindowCloseHandler = true;
       addTearDown(() {
+        HistoryManager.cache = previousHistory;
+        history.dispose();
         appdata.settings.replaceAll(saved);
         appdata.implicitData = implicit;
         DataSync.resetForTesting();
@@ -297,7 +302,6 @@ void main() {
         'libraryFavorites': false,
         'libraryLocal': false,
         'libraryImageFavorites': false,
-        'libraryHistory': false,
       };
       appdata.settings.replaceAll({
         'language': 'en-US',
