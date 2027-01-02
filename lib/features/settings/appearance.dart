@@ -124,7 +124,11 @@ class AppearanceSettings extends StatelessWidget {
               children: [
                 ListTile(
                   title: Text(SettingEntry.homeFolder.title),
-                  subtitle: FavoriteFolderTitle(folder ?? 'None selected'.tl),
+                  subtitle: FavoriteFolderTitle(
+                    folder == null
+                        ? 'None selected'.tl
+                        : homeFolderTitle(folder),
+                  ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [

@@ -12,6 +12,7 @@ import 'package:venera_plus/features/favorites/favorite_sync_data.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/log.dart';
@@ -120,7 +121,8 @@ String? validateFolderName(String newFolderName, {String? currentName}) {
     return "Folder name cannot be empty".tl;
   } else if (newFolderName.length > 50) {
     return "Folder name is too long".tl;
-  } else if (isInternalFavoriteTable(newFolderName) ||
+  } else if (newFolderName == localAllFolderLabel ||
+      isInternalFavoriteTable(newFolderName) ||
       hasFavoriteFolderName(folders, newFolderName, excluding: currentName)) {
     return "Folder already exists".tl;
   }

@@ -177,7 +177,8 @@ enum SettingEntry {
     SettingsDestination.appearance,
     'Home folder',
     'Home',
-    '首页收藏夹 绑定收藏夹 设为主页显示 取消主页显示',
+    '首页收藏夹 绑定收藏夹 绑定全部 全部收藏夹 全部收藏 绑定文件夹 选择文件夹 新建文件夹 新建收藏夹 设为主页显示 取消主页显示 '
+        '綁定收藏夾 綁定資料夾 選擇資料夾 建立資料夾 新增收藏夾',
   ),
   homeResume(
     SettingsDestination.appearance,
@@ -200,14 +201,14 @@ enum SettingEntry {
   directOpenComic(
     SettingsDestination.cards,
     'Default opening action',
-    'Card taps',
-    '点击漫画直接阅读 直接续读 点击卡片 点击封面 打开漫画 查看详情 跳过详情 点开漫画 點擊漫畫直接閱讀 點擊封面 查看詳情 續讀 Tap comics to read directly view details resume',
+    'Comic taps',
+    '点击漫画直接阅读 直接续读 点击卡片时 点击封面 打开漫画 查看详情 跳过详情 点开漫画 點擊漫畫直接閱讀 點擊卡片時 點擊封面 查看詳情 續讀 Card taps Tap comics to read directly view details resume',
   ),
   onClickFavorite(
     SettingsDestination.cards,
     'Local favorites',
-    'Card taps',
-    '点击收藏项行为 点击卡片 主页收藏 点击封面 收藏直接阅读 查看详情 跟随默认 续读 點擊收藏項行為 收藏直接閱讀 查看詳情 Favorite tap action read directly view details follow default',
+    'Comic taps',
+    '点击收藏项行为 点击卡片时 主页收藏 点击封面 收藏直接阅读 查看详情 跟随默认 续读 點擊收藏項行為 點擊卡片時 收藏直接閱讀 查看詳情 Card taps Favorite tap action read directly view details follow default',
   ),
   comicDisplayMode(
     SettingsDestination.cards,
@@ -495,10 +496,10 @@ enum SettingEntry {
   ),
   moveFavoriteAfterRead(
     SettingsDestination.library,
-    'Reorder when reading',
+    'Reorder after reading',
     'Manage favorites',
-    '阅读后移动收藏 最近阅读 排序 置顶 置底 保持原位 移至顶部 移至底部 閱讀後移動收藏 移至頂部 '
-        'Move favorite after reading Keep position Move to top Move to bottom',
+    '阅读时调整排序 阅读后移动收藏 最近阅读 排序 置顶 置底 保持原位 移至顶部 移至底部 閱讀時調整排序 閱讀後移動收藏 移至頂部 '
+        'Reorder when reading Move favorite after reading Keep position Move to top Move to bottom',
   ),
   networkFavoritePages(
     SettingsDestination.library,

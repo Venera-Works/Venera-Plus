@@ -221,8 +221,10 @@ Future<ComicUpdateResult> updateComic(
 ) async {
   final manager = LocalFavoritesManager();
   if (manager.isCurrentGeneration(manager.generation) &&
-      (!manager.existsFolder(folder) ||
-          !manager.comicExists(folder, comic.id, comic.type))) {
+      (folder == localAllFolderLabel
+          ? !manager.isExist(comic.id, comic.type)
+          : !manager.existsFolder(folder) ||
+                !manager.comicExists(folder, comic.id, comic.type))) {
     return ComicUpdateResult(
       ComicUpdateCheckStatus.unknown,
       'Favorites changed during refresh. Refresh again.',
@@ -354,9 +356,12 @@ Future<void> _runFolderUpdate(
     if (folder != localAllFolderLabel && !manager.existsFolder(folder)) {
       throw StateError('Folder not found');
     }
-    final comics = folder == localAllFolderLabel
-        ? manager.getAllComicsWithUpdatesInfo()
-        : manager.getComicsWithUpdatesInfo(folder);
+    final comics = manager.folderComics(folder) < favoritesAsyncFetchLimit
+        ? manager.getComicsWithUpdatesInfo(folder)
+        : await manager.getComicsWithUpdatesInfoAsync(folder);
+    if (!manager.isCurrentGeneration(generation)) {
+      throw StateError('Favorites changed during refresh. Refresh again.');
+    }
     final pending = comics
         .where(
           (comic) =>

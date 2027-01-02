@@ -38,10 +38,6 @@ import 'package:venera_plus/foundation/opencc.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 
-/// If the number of comics in a folder exceeds this limit, it will be
-/// fetched asynchronously.
-const _asyncDataFetchLimit = 500;
-
 typedef _ComicKey = (ComicType, String);
 
 _ComicKey _keyOf(FavoriteItem comic) => (comic.type, comic.id);
@@ -367,12 +363,12 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
 
   FutureOr<List<FavoriteItem>> _fetchComics(String folder) {
     if (folder == localAllFolderLabel) {
-      return manager.totalComics < _asyncDataFetchLimit
+      return manager.totalComics < favoritesAsyncFetchLimit
           ? manager.getAllComics()
           : manager.getAllComicsAsync();
     }
     if (!manager.existsFolder(folder)) return [];
-    return manager.folderComics(folder) < _asyncDataFetchLimit
+    return manager.folderComics(folder) < favoritesAsyncFetchLimit
         ? manager.getFolderComics(folder)
         : manager.getFolderComicsAsync(folder);
   }
@@ -850,7 +846,8 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
 
     SliverAppbar buildHeader(int slots) {
       final sync = networkSource != null && !isAllFolder;
-      final showDisplay = slots >= (currentFolder == null && !sync ? 3 : 4);
+      final canBindHome = currentFolder != null || (isAllFolder && canRead);
+      final showDisplay = slots >= (canBindHome || sync ? 4 : 3);
       final showSync = sync && slots >= 5;
       void filter() {
         showDialog(
@@ -1025,6 +1022,8 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                     }
                   },
                 ),
+            ],
+            if (canBindHome)
               MenuEntry(
                 icon: manager.readingFolder == widget.folder
                     ? Icons.home
@@ -1045,6 +1044,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
                   );
                 },
               ),
+            if (currentFolder != null) ...[
               MenuEntry(
                 icon: Icons.reorder,
                 text: "Reorder".tl,
@@ -1155,7 +1155,7 @@ class _LocalFavoritesPageState extends State<LocalFavoritesPage> {
           ),
         if (sync && !showSync)
           withSyncFlyout(menu)
-        else if (currentFolder != null || !showDisplay)
+        else if (canBindHome || !showDisplay)
           menu,
       ];
       return SliverAppbar(

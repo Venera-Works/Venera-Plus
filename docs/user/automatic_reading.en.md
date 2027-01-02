@@ -6,6 +6,8 @@
 
 Open **Settings → Reader** or tap **Settings** on the reader’s bottom toolbar. The eight groups are **Settings scope**, **Layout**, **Controls**, **Auto Reading**, **Display**, **Chapters**, **Image**, and **E-Ink**.
 
+New installations use **Gallery (Right to Left)** with **Page animation** and **Double tap to zoom** enabled. Change the reading mode under **Layout** and the two switches under **Controls**. Upgrades keep your existing preferences.
+
 The top of the panel shows which preferences you are editing. Enable device settings on the global page or comic settings inside the reader. Most preferences follow **Current comic > This device > Global defaults**. A separate reading mode can remain active after disabling comic settings. Choose **Follow default** under **Reading mode** to clear it. Custom image processing applies to all comics.
 
 The available options depend on the mode. Continuous and Waterfall support mouse scroll speed. Vertical Continuous and Waterfall also support width limits and [side margins](reader_width.en.md). Only Waterfall offers **Show chapter dividers**. In horizontal Gallery, turn on **Show Chapter Comments** to access **Show Comments at Chapter End**. Turning comments off preserves the end-of-chapter preference. Flash controls appear only in Gallery with **E-Ink display** enabled.

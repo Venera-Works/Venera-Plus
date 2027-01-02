@@ -34,15 +34,24 @@ The 18 settings pages are organized into five groups.
 
 The main navigation shows **Home**, **Library**, **Explore**, and **Settings** by default. Under **Settings → Appearance → Navigation**, hide unused entries, move **Settings** to the bottom left, or add **Reading Records** to the main navigation. **Settings → General → Startup Page** lists only visible options. Hiding the current startup page shows a message naming its replacement. When no options remain, the app opens the standalone **Reading Records** page if enabled, otherwise **Settings**.
 
-Choose **Classic** or **Modern** under **Settings → Appearance → Interface style**. New installations and upgrades default to **Classic**. The choice takes effect immediately on this device only. Theme mode, theme color, card layout, and reading preferences stay the same. You can switch back to **Classic** at any time.
+**New installations use Modern by default. Upgrades keep your existing settings.** Choose **Classic** or **Modern** under **Settings → Appearance → Interface style**. The change takes effect immediately on this device only. Theme mode, theme color, card layout, and reading preferences stay the same.
 
 With **Modern** enabled, tap the navigation icons in the Appearance preview to try the current colors and transitions. On phones, drag the handle at the top of the folder, search filter, reader settings, or chapter panel to adjust its height. On wide screens these panels open from the side. When space allows, comic details keep the cover and reading controls on the left while the right pane scrolls independently. System reduced motion and E-Ink display settings limit interface animations.
 
 In **Modern**, content on Home and Explore scrolls behind the floating navigation controls. Drag the slim scrollbar on the right of Home or local favorites to move through a long list. In Explore, **Browse** and **Categories** share a row with the comic source selector and switch to icons when space is tight. On desktop, the source list opens next to the selector.
 
-Link or unlink a folder under **Settings → Appearance → Home**. In Modern, if a folder is linked and Reading Records is accessible, choose **Show continue reading** here or in the top-right menu on Home. This device-only option is off by default. The card shows the most recently read comic among the last 20 records that belongs to the linked folder, has reading progress, and passes your keyword filters. If none qualify, the card stays hidden. Tap the card to resume reading.
+On new installations, **Home folder** defaults to **All**, which includes every local favorites folder. Comics with the same source and ID appear only once. Choose **Home → More → Folders** or **Settings → Appearance → Home folder** to select a specific folder. You can also unlink Home from your favorites.
 
-Under **Settings → Comic Cards → Card taps**, set **Default opening action** to **View Detail** or **Read directly**. **Local favorites** can follow the default or use either action independently. This choice also applies to favorites on Home. Local-only comics and online favorites follow the default. Direct reading prefers a complete local copy and can fall back to the details page. Upgrading preserves the behavior of the previous settings.
+**Show continue reading** is on by default for new installations and saved on this device only. In Modern, with favorites linked to Home and Reading Records accessible, you can change it under **Settings → Appearance → Home** or in the top-right menu on Home. The card shows the most recent comic among the last 20 records that appears in your Home collection, has reading progress, and passes your keyword filters. Tap to resume reading. If none qualify, the card stays hidden.
+
+Under **Settings → Comic Cards → Comic taps**, new installations set **Default opening action** to **View Detail** and **Local favorites** to **Read directly**. Local favorites can also follow the default or open details. The same choice applies to favorites on Home. Local-only comics and online favorites always follow the default. Direct reading prefers a complete local copy and can fall back to the details page.
+
+New installations also use the following defaults.
+
+- **Reader** uses **Gallery (Right to Left)** with page animation and double-tap zoom enabled.
+- **Library** shows local favorites first, puts new favorites at the top, and moves a comic to the top of its folders after reading. Change the last option under **Settings → Library → Manage favorites → Reorder after reading**.
+- **Search** defaults to **Aggregated**. Change it under **Settings → Search → Default Search Target**.
+- **Bangumi** enables progress sync and automatic metadata scraping. Both require a connected account. Progress sync also requires a linked title.
 
 On Android, enable **Scroll interface with volume keys** under **Settings → General → Keys** to scroll the current page. You can then enable **Hold Volume Up to go back**. Both options are off by default. In the reader, **Turn page by volume keys** works independently. When it is off, the keys adjust the system volume.
 

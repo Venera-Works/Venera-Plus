@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:fake_async/fake_async.dart';
@@ -346,6 +347,47 @@ void main() {
             });
           },
         );
+
+        test('全部绑定在大收藏中只追更一次，单本检查和更新列表使用相同范围', () async {
+          final requests = <String>[];
+          ComicSourceManager().add(
+            _source(
+              sourceKey,
+              loadComicInfo: (id) async {
+                requests.add(id);
+                return Res(_details(sourceKey, id));
+              },
+            ),
+          );
+          await _withLiveFavorites((manager) async {
+            manager.createFolder('other');
+            manager.batchAddFavorites('在读', [
+              for (var i = 0; i < favoritesAsyncFetchLimit; i++)
+                _tracked('local', 'local-$i'),
+            ]);
+            final item = _tracked(sourceKey, 'shared');
+            manager.addComic('在读', item, null, _oldSnapshot);
+            manager.addComic('other', item, null, _oldSnapshot);
+            await manager.setReadingFolder(localAllFolderLabel);
+            final folder = manager.readingFolder!;
+            final progress = await updateFolder(folder, true).last;
+            expect(progress.total, 1);
+            expect(progress.updated, 1);
+            expect(requests, ['shared']);
+            final updated =
+                jsonDecode(await getUpdatedComicsAsJson(folder)) as List;
+            expect(updated.single['id'], 'shared');
+            final result = await updateComic(item, folder);
+            expect(result.errorMessage, isNull);
+            expect(requests, ['shared', 'shared']);
+            final removed = await updateComic(
+              _tracked(sourceKey, 'removed'),
+              folder,
+            );
+            expect(removed.errorMessage, isNotNull);
+            expect(requests, hasLength(2));
+          });
+        });
 
         test(
           'late scope subscribers receive cumulative progress and share remaining work',

@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -14,6 +15,7 @@ import 'dart:io';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/consts.dart';
 import 'package:uuid/uuid.dart';
 import 'package:venera_plus/foundation/sync_records.dart';
 import 'package:venera_plus/features/favorites/favorite_sync_data.dart';
@@ -282,6 +284,7 @@ class LocalFavoritesManager with ChangeNotifier {
   }
 
   int folderComics(String folder) {
+    if (folder == localAllFolderLabel) return totalComics;
     return counts[folder] ?? 0;
   }
 
@@ -332,9 +335,14 @@ class LocalFavoritesManager with ChangeNotifier {
     final quickFavorite = appdata.settings['quickFavorite'];
     if (reconcileReadingBinding &&
         (quickFavorite is! String ||
+            quickFavorite == localAllFolderLabel ||
             !this.folderNames.contains(quickFavorite))) {
-      appdata.settings['quickFavorite'] = readingFolder;
-      await appdata.saveData(false);
+      final reading = readingFolder;
+      final fallback = reading == localAllFolderLabel ? null : reading;
+      if (quickFavorite != fallback) {
+        appdata.settings['quickFavorite'] = fallback;
+        await appdata.saveData(false);
+      }
     }
     await _waitForHashedIdsRefresh();
   }
@@ -356,7 +364,9 @@ class LocalFavoritesManager with ChangeNotifier {
     final configured = appdata.settings['readingFolder'];
     if (_isClosed || configured == null) return null;
     if (configured is String) {
-      if (existsFolder(configured)) return configured;
+      if (configured == localAllFolderLabel || existsFolder(configured)) {
+        return configured;
+      }
       final resolved = getFolderNameById(configured);
       if (resolved != null && existsFolder(resolved)) return resolved;
     }
@@ -364,7 +374,9 @@ class LocalFavoritesManager with ChangeNotifier {
   }
 
   Future<void> setReadingFolder(String? folder) async {
-    if (folder != null && !existsFolder(folder)) {
+    if (folder != null &&
+        folder != localAllFolderLabel &&
+        !existsFolder(folder)) {
       throw ArgumentError.value(folder, 'folder', 'Folder does not exist');
     }
     appdata.settings['readingFolder'] = folder;
@@ -381,7 +393,7 @@ class LocalFavoritesManager with ChangeNotifier {
       final binding = appdata.settings['readingFolder'];
       if (binding != null) {
         if (binding is String) {
-          if (!existsFolder(binding)) {
+          if (binding != localAllFolderLabel && !existsFolder(binding)) {
             final resolved = getFolderNameById(binding);
             if (resolved != null && existsFolder(resolved)) {
               appdata.settings['readingFolder'] = resolved;
@@ -423,15 +435,8 @@ class LocalFavoritesManager with ChangeNotifier {
     }
   }
 
-  List<FavoriteItemWithUpdateInfo> getAllComicsWithUpdatesInfo() {
-    final comics = <(String, int), FavoriteItemWithUpdateInfo>{};
-    for (final folder in folderNames) {
-      for (final comic in getComicsWithUpdatesInfo(folder)) {
-        comics.putIfAbsent((comic.id, comic.type.value), () => comic);
-      }
-    }
-    return comics.values.toList();
-  }
+  List<FavoriteItemWithUpdateInfo> getAllComicsWithUpdatesInfo() =>
+      getAllComics().map(_withUpdateInfo).toList();
 
   void _renameTables(String before, String after) {
     FavoriteSyncData.ensureFolderMetadataTable(_db);
@@ -714,6 +719,19 @@ class LocalFavoritesManager with ChangeNotifier {
         0;
   }
 
+  // 各实体夹仍独立排序。用带符号的时间区分跨夹的头尾操作，
+  // 同一时刻的连续写入和既有顺序值也必须落在目标夹的边界之外。
+  int _lastOrderMagnitude = 0;
+
+  int _nextOrder(String folder, bool append) {
+    final edge = append ? maxValue(folder) : -minValue(folder);
+    _lastOrderMagnitude = math.max(
+      DateTime.now().microsecondsSinceEpoch,
+      math.max(_lastOrderMagnitude, edge) + 1,
+    );
+    return append ? _lastOrderMagnitude : -_lastOrderMagnitude;
+  }
+
   List<FavoriteItem> getFolderComics(String folder) {
     var rows = _db.select(
       "select * from ${quoteSqlIdentifier(folder)} ORDER BY display_order;",
@@ -743,13 +761,29 @@ class LocalFavoritesManager with ChangeNotifier {
     return _trackPendingRead(_getFolderComicsAsync(folder, _dbPath));
   }
 
-  List<FavoriteItem> getAllComics() {
-    var res = <FavoriteItem>{};
-    for (final folder in folderNames) {
-      var comics = _db.select("select * from ${quoteSqlIdentifier(folder)};");
-      res.addAll(comics.map((element) => FavoriteItem.fromRow(element)));
+  List<FavoriteItem> getAllComics() => _readAllComics(_db, folderNames);
+
+  static List<FavoriteItem> _readAllComics(Database db, List<String> folders) {
+    final items = <(String, int), ({int order, FavoriteItem comic})>{};
+    for (final folder in folders) {
+      final rows = db.select('SELECT * FROM ${quoteSqlIdentifier(folder)};');
+      for (final row in rows) {
+        final key = (row['id'] as String, row['type'] as int);
+        final order = row['display_order'] as int? ?? 0;
+        // 同一作品在多个夹中时，保留最近一次置顶或置底的记录。
+        final previous = items[key];
+        if (previous != null && previous.order.abs() >= order.abs()) continue;
+        items[key] = (order: order, comic: FavoriteItem.fromRow(row));
+      }
     }
-    return res.toList();
+    final sorted = items.values.toList()
+      ..sort((a, b) {
+        final order = a.order.compareTo(b.order);
+        if (order != 0) return order;
+        final type = a.comic.type.value.compareTo(b.comic.type.value);
+        return type != 0 ? type : a.comic.id.compareTo(b.comic.id);
+      });
+    return [for (final item in sorted) item.comic];
   }
 
   static Future<List<FavoriteItem>> _getAllComicsAsync(
@@ -759,14 +793,7 @@ class LocalFavoritesManager with ChangeNotifier {
     return Isolate.run(() {
       var db = openSqliteDatabase(dbPath);
       try {
-        var res = <FavoriteItem>{};
-        for (final folder in folders) {
-          var comics = db.select(
-            "select * from ${quoteSqlIdentifier(folder)};",
-          );
-          res.addAll(comics.map((element) => FavoriteItem.fromRow(element)));
-        }
-        return res.toList();
+        return _readAllComics(db, folders);
       } finally {
         db.close();
       }
@@ -850,6 +877,7 @@ class LocalFavoritesManager with ChangeNotifier {
       throw StateError('Invalid parent favorite folder');
     }
     bool unavailable(String candidate) =>
+        candidate == localAllFolderLabel ||
         hasFavoriteFolderName(folders, candidate) ||
         isInternalFavoriteTable(candidate);
     if (name.isEmpty && !renameWhenInvalidName) {
@@ -1051,31 +1079,17 @@ class LocalFavoritesManager with ChangeNotifier {
       comic.time,
       translatedTags,
     ];
-    if (order != null) {
-      _db.execute(
-        """
-        insert into $qf (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?);
-      """,
-        [...params, order],
-      );
-    } else if (appdata.settings['newFavoriteAddTo'] == "end") {
-      _db.execute(
-        """
-        insert into $qf (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?);
-      """,
-        [...params, maxValue(folder) + 1],
-      );
-    } else {
-      _db.execute(
-        """
-        insert into $qf (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?);
-      """,
-        [...params, minValue(folder) - 1],
-      );
-    }
+    _db.execute(
+      """
+      insert into $qf (id, name, author, type, tags, cover_path, time, translated_tags, display_order)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?);
+    """,
+      [
+        ...params,
+        order ??
+            _nextOrder(folder, appdata.settings['newFavoriteAddTo'] == 'end'),
+      ],
+    );
     if (updateSnapshot != null) {
       saveUpdateState(
         comic.id,
@@ -1102,7 +1116,7 @@ class LocalFavoritesManager with ChangeNotifier {
     if (!existsFolder(folder)) throw Exception('Folder does not exist');
     final table = quoteSqlIdentifier(folder);
     final append = appdata.settings['newFavoriteAddTo'] == 'end';
-    var order = append ? maxValue(folder) : minValue(folder);
+    var next = _nextOrder(folder, append);
     final inserted = <(String, int)>[];
     _db.execute('BEGIN TRANSACTION');
     try {
@@ -1113,7 +1127,6 @@ class LocalFavoritesManager with ChangeNotifier {
       ''');
       try {
         for (final comic in comics) {
-          final next = order + (append ? 1 : -1);
           statement.execute([
             comic.id,
             comic.name,
@@ -1126,7 +1139,8 @@ class LocalFavoritesManager with ChangeNotifier {
             next,
           ]);
           if (_db.updatedRows == 0) continue;
-          order = next;
+          _lastOrderMagnitude = next.abs();
+          next += append ? 1 : -1;
           inserted.add((comic.id, comic.type.value));
         }
       } finally {
@@ -1484,6 +1498,7 @@ class LocalFavoritesManager with ChangeNotifier {
       (folder) => favoriteFolderNameKey(folder) == sourceKey,
     );
     if (after.isEmpty ||
+        after == localAllFolderLabel ||
         isInternalFavoriteTable(after) ||
         hasFavoriteFolderName(folders, after, excluding: before)) {
       throw "Name already exists!";
@@ -1506,9 +1521,9 @@ class LocalFavoritesManager with ChangeNotifier {
   }
 
   void onRead(String id, ComicType type) {
-    if (_isClosed || appdata.settings['moveFavoriteAfterRead'] == 'none') {
-      return;
-    }
+    final move = appdata.settings['moveFavoriteAfterRead'];
+    if (_isClosed || (move != 'start' && move != 'end')) return;
+    final time = _getTimeString(DateTime.now());
     var changed = false;
     for (final folder in folderNames) {
       final qf = quoteSqlIdentifier(folder);
@@ -1517,35 +1532,9 @@ class LocalFavoritesManager with ChangeNotifier {
         type.value,
       ]);
       if (rows.isNotEmpty) {
-        var newTime = DateTime.now()
-            .toIso8601String()
-            .replaceFirst("T", " ")
-            .substring(0, 19);
-        String updateLocationSql = "";
-        if (appdata.settings['moveFavoriteAfterRead'] == "end") {
-          int maxValue =
-              _db
-                  .select("SELECT MAX(display_order) AS max_value FROM $qf;")
-                  .firstOrNull?["max_value"] ??
-              0;
-          updateLocationSql = "display_order = ${maxValue + 1},";
-        } else if (appdata.settings['moveFavoriteAfterRead'] == "start") {
-          int minValue =
-              _db
-                  .select("SELECT MIN(display_order) AS min_value FROM $qf;")
-                  .firstOrNull?["min_value"] ??
-              0;
-          updateLocationSql = "display_order = ${minValue - 1},";
-        }
         _db.execute(
-          """
-            UPDATE $qf
-            SET 
-              $updateLocationSql
-              time = ?
-            WHERE id == ? and type == ?;
-          """,
-          [newTime, id, type.value],
+          'UPDATE $qf SET display_order = ?, time = ? WHERE id == ? AND type == ?;',
+          [_nextOrder(folder, move == 'end'), time, id, type.value],
         );
         changed = true;
       }
@@ -1638,6 +1627,9 @@ class LocalFavoritesManager with ChangeNotifier {
   }
 
   bool hasNewUpdate(String id, ComicType type, [String? folder]) {
+    if (folder == localAllFolderLabel) {
+      return isExist(id, type) && _updatedIds.contains((id, type.value));
+    }
     if (folder != null &&
         (!existsFolder(folder) || !comicExists(folder, id, type))) {
       return false;
@@ -1947,9 +1939,19 @@ class LocalFavoritesManager with ChangeNotifier {
     String folder,
     String id,
     ComicType type,
-  ) => _withUpdateInfo(getComic(folder, id, type));
+  ) {
+    if (folder == localAllFolderLabel) {
+      final match = find(id, type).firstOrNull;
+      if (match == null) throw Exception('Comic not found');
+      folder = match;
+    }
+    return _withUpdateInfo(getComic(folder, id, type));
+  }
 
   int countUpdates(String folder) {
+    if (folder == localAllFolderLabel) {
+      return _updatedIds.where(_hashedIds.containsKey).length;
+    }
     var count = 0;
     for (final row in _db.select(
       'SELECT id, type FROM ${quoteSqlIdentifier(folder)};',
@@ -1967,19 +1969,19 @@ class LocalFavoritesManager with ChangeNotifier {
       ).where((comic) => comic.hasNewUpdate).toList();
 
   List<FavoriteItemWithUpdateInfo> getComicsWithUpdatesInfo(String folder) {
+    if (folder == localAllFolderLabel) return getAllComicsWithUpdatesInfo();
     if (!existsFolder(folder)) return [];
-    return _db
-        .select(
-          'SELECT * FROM ${quoteSqlIdentifier(folder)} ORDER BY display_order;',
-        )
-        .map((row) => _withUpdateInfo(FavoriteItem.fromRow(row)))
-        .toList();
+    return getFolderComics(folder).map(_withUpdateInfo).toList();
   }
 
   Future<List<FavoriteItemWithUpdateInfo>> getComicsWithUpdatesInfoAsync(
     String folder,
   ) async {
-    final items = await getFolderComicsAsync(folder);
+    final generation = _generation;
+    final items = folder == localAllFolderLabel
+        ? await getAllComicsAsync()
+        : await getFolderComicsAsync(folder);
+    if (!isCurrentGeneration(generation)) return [];
     return items.map(_withUpdateInfo).toList();
   }
 
@@ -2030,29 +2032,24 @@ class LocalFavoritesManager with ChangeNotifier {
 
   String? get readingFolderId {
     final current = readingFolder;
-    return current != null ? getFolderId(current) : null;
+    if (current == null || current == localAllFolderLabel) return null;
+    return getFolderId(current);
   }
 
   SyncRecords exportSyncRecords() {
     FavoriteSyncData.ensureFolderMetadataTable(_db);
-    final currentReading = readingFolder;
-    final rFolderId = currentReading != null
-        ? getFolderId(currentReading)
-        : null;
-    return FavoriteSyncData.readSyncRecords(_db, readingFolderId: rFolderId);
+    return FavoriteSyncData.readSyncRecords(
+      _db,
+      readingFolderId: readingFolderId,
+    );
   }
 
   void applySyncRecords(SyncRecords records) {
     FavoriteSyncData.ensureFolderMetadataTable(_db);
-    final currentReading = readingFolder;
-    final currentReadingId = currentReading != null
-        ? getFolderId(currentReading)
-        : null;
-
     final result = FavoriteSyncData.applyFavoriteSyncRecords(
       _db,
       records,
-      currentReadingFolderId: currentReadingId,
+      currentReadingFolderId: readingFolderId,
     );
 
     if (result.readingFolderChanged) {

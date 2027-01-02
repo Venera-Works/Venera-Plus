@@ -11,6 +11,7 @@ import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorite_actions.dart';
 import 'package:venera_plus/features/favorites/favorite_folder_title.dart';
+import 'package:venera_plus/features/favorites/favorites_constants.dart';
 import 'package:venera_plus/features/favorites/favorites_display.dart';
 import 'package:venera_plus/features/favorites/favorites_manager.dart';
 import 'package:venera_plus/features/favorites/reorder_comics_page.dart';
@@ -25,7 +26,13 @@ import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/routing/comic_navigation.dart';
 
-const _asyncDataFetchLimit = 500;
+String homeFolderTitle(String name) {
+  final all = 'All'.tl;
+  if (name == localAllFolderLabel) return all;
+  // 实体收藏夹也可能名叫“全部”。
+  return name == all ? '@name (folder)'.tlParams({'name': name}) : name;
+}
+
 Future<void> _createReadingFolder(LocalFavoritesManager manager) async {
   final folder = await newFolder();
   if (folder == null) return;
@@ -45,14 +52,16 @@ void showReadingFolderSelector(BuildContext context) {
       minimum: 56,
     );
     final entries = <Widget>[
-      if (folders.isEmpty)
-        Padding(padding: const EdgeInsets.all(24), child: Text("Empty".tl)),
-      for (final folder in folders)
+      for (final (name, title) in [
+        (localAllFolderLabel, 'All'.tl),
+        for (final folder in folders)
+          (folder.name, homeFolderTitle(folder.path)),
+      ])
         SimpleDialogOption(
           padding: const EdgeInsets.symmetric(horizontal: 24),
           onPressed: () {
             Navigator.of(dialogContext).pop();
-            unawaited(manager.setReadingFolder(folder.name));
+            unawaited(manager.setReadingFolder(name));
           },
           child: ListTile(
             contentPadding: EdgeInsets.zero,
@@ -60,11 +69,13 @@ void showReadingFolderSelector(BuildContext context) {
             minVerticalPadding: 6,
             titleAlignment: ListTileTitleAlignment.center,
             leading: Icon(
-              selected == folder.name
+              selected == name
                   ? Icons.check_circle_outline
+                  : name == localAllFolderLabel
+                  ? Icons.folder_copy_outlined
                   : Icons.folder_outlined,
             ),
-            title: FavoriteFolderTitle(folder.path, fontSize: fontSize),
+            title: FavoriteFolderTitle(title, fontSize: fontSize),
           ),
         ),
       SimpleDialogOption(
@@ -171,7 +182,7 @@ class _ReadingFavoritesMenuButtonState
             if (mounted) setState(() {});
           },
         ),
-      if (readingFolder != null)
+      if (readingFolder != null && readingFolder != localAllFolderLabel)
         MenuEntry(
           icon: Icons.reorder,
           text: "Reorder".tl,
@@ -220,7 +231,7 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
     final generation = ++_loadGeneration;
     final managerGen = manager.generation;
     final folder = manager.readingFolder;
-    if (folder == null || !manager.existsFolder(folder)) {
+    if (folder == null) {
       _historyFabController.reset();
       setState(() {
         comics = [];
@@ -231,7 +242,7 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
     }
 
     final folderCount = manager.folderComics(folder);
-    if (folderCount < _asyncDataFetchLimit) {
+    if (folderCount < favoritesAsyncFetchLimit) {
       final items = manager.getComicsWithUpdatesInfo(folder);
       if (items.isEmpty) _historyFabController.reset();
       setState(() {
@@ -301,7 +312,7 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
       if (!mounted) return;
       final folder = manager.readingFolder;
       refreshedFolder = folder;
-      if (folder == null || !manager.existsFolder(folder)) {
+      if (folder == null) {
         return;
       }
 
@@ -373,7 +384,7 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
             manager.markAsRead(item.id, item.type);
           },
         ),
-      if (folder != null)
+      if (folder != null && folder != localAllFolderLabel)
         MenuEntry(
           icon: Icons.delete_outline,
           text: "Delete".tl,
@@ -452,7 +463,10 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
         ),
       );
     } else if (comics.isEmpty) {
-      final isFolderUnbound = manager.readingFolder == null;
+      final folder = manager.readingFolder;
+      final isFolderUnbound = folder == null;
+      final canCreateFolder =
+          folder == localAllFolderLabel && manager.folderNames.isEmpty;
       sliverContent = stateMessage(
         Center(
           child: Column(
@@ -465,7 +479,7 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
               ),
               const SizedBox(height: 16),
               Text(
-                (isFolderUnbound ? "No favorite folder bound" : "Empty").tl,
+                (isFolderUnbound ? "No favorite folder bound" : "No Comics").tl,
                 style: TextStyle(
                   fontSize: 16,
                   color: Theme.of(context).colorScheme.outline,
@@ -476,6 +490,12 @@ class _ReadingFavoritesViewState extends State<ReadingFavoritesView> {
                 Button.outlined(
                   onPressed: () => showReadingFolderSelector(context),
                   child: Text("Select a folder".tl),
+                ),
+              ] else if (canCreateFolder) ...[
+                const SizedBox(height: 16),
+                Button.outlined(
+                  onPressed: () => newFolder(),
+                  child: Text("New Folder".tl),
                 ),
               ],
             ],
@@ -614,7 +634,7 @@ class _ReadingShelfHeaderState extends State<_ReadingShelfHeader> {
                         onPressed: () => showReadingFolderSelector(context),
                         icon: const Icon(Icons.folder_open_rounded, size: 20),
                         label: Text(
-                          '${widget.folder} · ${widget.comics.length}',
+                          '${homeFolderTitle(widget.folder)} · ${widget.comics.length}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

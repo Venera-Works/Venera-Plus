@@ -24,7 +24,7 @@ Tap **Import** in the top bar of **Library → Local Comics** to add comics from
 
 - **Custom virtual categories**: In **Library → Local Comics**, tap the current category name to switch categories or choose **New category**. Use **Move to category** in a comic's menu or multi-select bar to organize titles (categories live in the local database without moving files on disk; removing a category assignment or deleting a category returns its comics to **Uncategorized**).
 - **In-shelf filtering**: The search box and tag filter inside Local Comics apply to the active category, matching title, author, and tags; selecting multiple tags requires **all** selected tags to match (AND filter).
-- **Global & cross-library search**: Tap **Search** in the main top bar and use **Search in** to query **Local Comics** (across all categories), any indexed **Cloud Library** (with multi-tag filtering), or **Aggregated Search** across all enabled sources. Use the gear icon next to **Search in** or **Settings → Search → Manage search sources** to enable, disable, and reorder search targets.
+- **Cross-library search**. On new installations, **Search** in the top bar defaults to **Aggregated** across all enabled sources. Use **Search in** to switch to **Local Comics** across all categories or an indexed **Cloud Library** with multi-tag filtering. Under **Settings → Search**, change **Default Search Target**, choose the scope of aggregated search, or use **Manage search sources** to enable, disable, and reorder sources.
 
 ## Local Favorites Folders
 
@@ -33,7 +33,8 @@ Local Favorites support a **two-level folder hierarchy**:
 1. Under **Local** in the folder sidebar of **Library → Favorites**, select **New folder** to create a top-level folder.
 2. Select any top-level folder and choose **New subfolder** from its menu (both parent folders and subfolders can hold comics directly).
 
-- **Quick bindings**: Choose **Settings → Appearance → Home folder** or **Home → More (⋯) → Folders** to display a local favorites folder on Home and follow updates. Choose **Settings → Library → Quick favorite folder** to set the destination for a long press on the favorite button. Folder hierarchy and order are preserved in [App Data Synchronization](data_sync.en.md#snapshots-and-restore).
+- **Favorites on Home**. New installations show all local favorites on Home. Comics with the same source and ID appear only once. Choose **Home → More → Folders** or **Settings → Appearance → Home folder** to select a specific folder. You can also unlink Home from your favorites. Upgrades keep your existing choice.
+- **Favorite order**. New installations show local favorites first, add new favorites at the top, and move a comic to the top of its folders after reading. Under **Settings → Library → Manage favorites**, adjust **Add new favorite to** and **Reorder after reading**. **Quick favorite folder** sets the destination for a long press on the favorite button. [App Data Synchronization](data_sync.en.md#snapshots-and-restore) preserves folder hierarchy and order.
 
 ## File-based Comics and Metadata
 
@@ -247,7 +248,7 @@ Extracted CBZ folders exported by VeneraPlus pair flat images with a UTF-8 `meta
 
 When connected under **Settings → Bangumi** (with write access on the remote folder):
 
-- **Title and author matching**. With **Automatic metadata scraping** enabled (off by default), the app searches with the cleaned title first and gives full title matches precedence. It recognizes square brackets, enclosing parentheses, circle and author credits, original and translated titles written side by side, and extras separated by plus signs. Removing unknown tags or splitting an unclear extra requires a creator credit. With no unknown tags, an exact original and translated title on the same entry, or a main title followed only by recognizable bonus booklets, can establish a match. Magazine matches require the full title and issue date. Ambiguous or conflicting results stay unmatched to avoid repeating searches on refresh.
+- **Title and author matching**. With **Automatic metadata scraping** enabled (on by default for new installations), the app searches with the cleaned title first and gives full title matches precedence. It recognizes square brackets, enclosing parentheses, circle and author credits, original and translated titles written side by side, and extras separated by plus signs. Removing unknown tags or splitting an unclear extra requires a creator credit. With no unknown tags, an exact original and translated title on the same entry, or a main title followed only by recognizable bonus booklets, can establish a match. Magazine matches require the full title and issue date. Ambiguous or conflicting results stay unmatched to avoid repeating searches on refresh.
 - **Background checks for standalone cloud archives**. Eligible archives, image-based EPUBs, and PDFs are checked on demand in the background, including unopened files and files with external covers. The app uses embedded metadata when available and writes successful Bangumi matches to a sibling `<full filename>.metadata.json` sidecar.
 - **Create-only safety**: Automatic scraping writes new `metadata.json` files using create-only requests (merging official `meta_tags` and top 10 user tags without downloading Bangumi covers) and never overwrites existing or malformed JSON files.
 - **Manual re-scrape & binding**:

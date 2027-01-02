@@ -33,9 +33,9 @@ Switching from the reader resumes reading when a position is available. If you s
 Open **Settings → Bangumi** to connect your account and configure progress tracking.
 
 1. **Connect account**: Tap **Apply for Access Token**, paste your token, and tap **Connect** (use **Verify connection** anytime to check account status; detailed error messages are shown if network or token checks fail).
-2. **Toggle sync & scraping**:
-   - **Automatically sync after completing a chapter** (on by default): Uploads episode/volume progress whenever you finish reading a bound chapter.
-   - **Automatic metadata scraping** (off by default): Matches local and cloud comics lacking metadata against Bangumi to fill in title, author, summary, and tags.
+2. Adjust the two switches under **Features** independently. New installations enable both. Upgrades keep your existing preferences.
+   - **Automatically sync after completing a chapter** sends episode or volume progress to Bangumi when you finish a chapter of a linked title.
+   - **Automatic metadata scraping** matches local and cloud comics that lack metadata against Bangumi to fill in the title, author, summary, and tags.
 
 ### Mirrors and custom API servers
 

@@ -15,3 +15,6 @@ const firstPage = 1;
 
 /// Chapters for all comics is started from this value.
 const firstChapter = 1;
+
+/// 主页和本地收藏共用的虚拟“全部”入口。
+const localAllFolderLabel = '^_^[%local_all%]^_^';

@@ -9,7 +9,7 @@ VeneraPlus 提供命令行无头模式（`--headless`），无需打开图形窗
 先在图形界面完成对应功能的初始配置：
 - **数据同步目标**：「设置 → 同步」
 - **已安装网站源**：「设置 → 漫画源 → 网站源」
-- **追更绑定收藏夹**：主页右上角「更多 → 文件夹」
+- 在主页右上角「更多 → 收藏夹」选择追更范围。
 
 随后在终端调用可执行文件（Linux 为 `venera-plus`，Windows 为 `VeneraPlus.exe`）并传入 `--headless`：
 
@@ -30,8 +30,8 @@ venera-plus [--ignore-disheadless-log] --headless <command> [subcommand] [option
 | `webdav up` | 将本机当前应用数据打包为 `.venera` 快照上传至已配置的网盘/WebDAV 目录 | 非 `0` |
 | `webdav down` | 下载并恢复远端按版本号排序最新的一份 `.venera` 快照（即使版本低于本机也会恢复） | 非 `0` |
 | `updatescript all` | 检查并批量更新所有存在新版本的已安装漫画源脚本 | 批处理完成返回 `0`（单源错误看 JSON `data.errors`） |
-| `updatesubscribe` | 检查主页已绑定本地收藏夹内所有漫画的章节更新 | 存在检查错误或未绑定时非 `0` |
-| `updatesubscribe --update-comic-by-id-type <id> <type>` | 仅检查主页绑定收藏夹中指定漫画 ID 与来源标识（`sourceKey`）的单部作品 | 失败或不在夹内时非 `0` |
+| `updatesubscribe` | 检查主页绑定的全部本地收藏或指定收藏夹中的漫画更新 | 存在检查错误或未绑定时非 `0` |
+| `updatesubscribe --update-comic-by-id-type <id> <type>` | 按漫画 ID 和来源标识（`sourceKey`）检查主页收藏范围内的单部作品 | 失败或不在范围内时非 `0` |
 
 ## 全局选项
 
@@ -86,13 +86,13 @@ venera-plus --headless updatescript all
 
 ### `updatesubscribe`
 
-对主页绑定的本地收藏夹执行追更检查（启动后会先等待在途的数据同步下载完成；若尚未绑定收藏夹或目标收藏夹已删除则报错退出）：
+命令先等待正在进行的数据同步下载完成，再按主页的绑定范围追更。新安装默认检查全部本地收藏，同一来源、同一编号的漫画只检查一次。也可以指定一个收藏夹。若已解绑或指定收藏夹已删除，命令会报错退出。
 
 ```bash
-# 检查绑定收藏夹内的全部漫画
+# 检查主页收藏范围内的全部漫画
 venera-plus --headless updatesubscribe
 
-# 仅检查该收藏夹内的指定单部漫画
+# 仅检查该范围内的指定单部漫画
 venera-plus --headless updatesubscribe --update-comic-by-id-type "comic-id" "source-key"
 ```
 

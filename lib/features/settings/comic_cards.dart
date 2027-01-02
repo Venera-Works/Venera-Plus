@@ -18,7 +18,10 @@ class ComicCardSettings extends StatelessWidget {
     return SmoothCustomScrollView(
       slivers: settingsSlivers(context, [
         SliverAppbar(title: Text('Comic Cards'.tl)),
-        SettingPartTitle(title: 'Card taps'.tl, icon: Icons.touch_app_outlined),
+        SettingPartTitle(
+          title: 'Comic taps'.tl,
+          icon: Icons.touch_app_outlined,
+        ),
         _tapSetting(context, localFavorites: false),
         _tapSetting(context, localFavorites: true),
         SettingPartTitle(title: 'Style'.tl, icon: Icons.grid_view_outlined),

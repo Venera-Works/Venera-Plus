@@ -221,6 +221,9 @@ void main() {
       ('点击封面', '默认打开方式'),
       ('点击漫画直接阅读', '默认打开方式'),
       ('点击收藏项行为', '本地收藏'),
+      ('点击卡片时', '默认打开方式'),
+      ('绑定全部', '主页收藏夹'),
+      ('阅读时调整排序', '阅读后调整排序'),
       ('收藏直接阅读', '本地收藏'),
       ('长按收藏', '快速收藏夹'),
       ('反转默认章节顺序', '章节排序'),
@@ -241,7 +244,7 @@ void main() {
     }
     await tester.enterText(search, '点击收藏项行为');
     await tester.pumpAndSettle();
-    expect(find.text('偏好 › 漫画卡片 › 点击卡片时'), findsOneWidget);
+    expect(find.text('偏好 › 漫画卡片 › 点击漫画时'), findsOneWidget);
     await tester.tap(find.text('本地收藏'));
     await tester.pumpAndSettle();
     expect(find.byType(ComicCardSettings), findsOneWidget);

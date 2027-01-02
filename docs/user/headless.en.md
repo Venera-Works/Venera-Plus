@@ -9,7 +9,7 @@ VeneraPlus includes a command-line headless mode (`--headless`) for running clou
 Complete the required one-time setup in the GUI first:
 - **App data sync target**: **Settings → Sync**
 - **Installed website sources**: **Settings → Sources → Website Sources**
-- **Bound follow-updates folder**: **Home → More (⋯) → Folder**
+- Choose which favorites to check under **Home → More → Folders**.
 
 Then invoke the executable (`venera-plus` on Linux, `VeneraPlus.exe` on Windows) with `--headless`:
 
@@ -30,8 +30,8 @@ venera-plus [--ignore-disheadless-log] --headless <command> [subcommand] [option
 | `webdav up` | Packs and uploads the current local `.venera` snapshot to your configured cloud/WebDAV folder | Unconfigured or upload fails |
 | `webdav down` | Downloads and restores the highest-version remote `.venera` snapshot (even if older than local) | Unconfigured or restore fails |
 | `updatescript all` | Checks and updates every installed comic source script that has an available update | Invalid args (check JSON `data.errors` for per-source failures) |
-| `updatesubscribe` | Checks all comics inside the Home-bound local favorite folder for new chapters | Unbound folder or any comic check error |
-| `updatesubscribe --update-comic-by-id-type <id> <type>` | Checks a single comic (`id` and `sourceKey`) inside the bound favorite folder | Missing comic or check error |
+| `updatesubscribe` | Checks all local favorites or the specific folder linked to Home for new chapters | No favorites linked to Home or any comic check error |
+| `updatesubscribe --update-comic-by-id-type <id> <type>` | Checks a single comic (`id` and `sourceKey`) in the Home collection | Missing comic or check error |
 
 ## Global Options
 
@@ -86,10 +86,10 @@ venera-plus --headless updatescript all
 
 ### `updatesubscribe`
 
-Runs follow-update checks against the local favorite folder bound to Home (waits for any pending initial sync download first; exits with an error if no valid folder is bound):
+The command waits for any pending sync download, then checks the favorites linked to Home. New installations check all local favorites by default, counting each source and comic ID pair only once. You can also select a specific folder. The command exits with an error if you unlink your favorites or delete the selected folder.
 
 ```bash
-# Update all comics in the bound folder
+# Check all comics in the Home collection
 venera-plus --headless updatesubscribe
 
 # Update a single comic

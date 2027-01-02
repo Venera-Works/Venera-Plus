@@ -10,6 +10,7 @@ import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/opencc.dart';
 
 import '../../widget_test_io.dart';
@@ -185,6 +186,86 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(OpenCC.init);
   final skip = !isSqliteAvailable();
+
+  testWidgets('主页切换到全部会合并收藏、显示其他收藏夹的续读，并支持解绑', (tester) async {
+    final fixture = await _FavoritesFixture.create(tester);
+    final manager = fixture.manager;
+    appdata.settings['modernHomeResume'] = true;
+    manager.createFolder('All');
+    manager.addComic('Outside', _favorite('primary', 'Primary title'));
+    fixture.history.addHistory(
+      History.fromMap({
+        'id': 'outside',
+        'title': 'Outside source',
+        'type': ComicType.local.value,
+        'ep': 1,
+        'page': 3,
+        'time': 1234,
+      }),
+    );
+    await runWidgetIo(tester, () => manager.setReadingFolder('Main'));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: const ModernTheme().apply(ThemeData()),
+        navigatorKey: App.rootNavigatorKey,
+        home: Scaffold(
+          appBar: AppBar(actions: const [ReadingFavoritesMenuButton()]),
+          body: ReadingFavoritesView(onOpenHistory: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Continue reading'), findsNothing);
+    await tester.tap(find.text('Main · 4'));
+    await tester.pumpAndSettle();
+    expect(find.text('All (folder)'), findsOneWidget);
+    await tester.tap(find.text('All'));
+    await runWidgetIo(tester, appdata.waitForQueuedDataSaves);
+    await tester.pumpAndSettle();
+    expect(find.text('All · 5'), findsOneWidget);
+    expect(find.textContaining(localAllFolderLabel), findsNothing);
+    expect(find.text('Continue reading'), findsOneWidget);
+    final all = _grid(tester);
+    expect(all.comics.where((c) => c.id == 'primary'), hasLength(1));
+    expect(
+      all.menuBuilder!(all.comics.first).map((e) => e.text),
+      isNot(contains('Delete')),
+    );
+    await tester.tap(find.byTooltip('more'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reorder'), findsNothing);
+    await tester.tap(find.text('Remove from Home Page'));
+    await runWidgetIo(tester, appdata.waitForQueuedDataSaves);
+    await tester.pumpAndSettle();
+    expect(manager.readingFolder, isNull);
+    expect(find.text('No favorite folder bound'), findsOneWidget);
+    expect(find.text('Continue reading'), findsNothing);
+    expect(tester.takeException(), isNull);
+  }, skip: skip);
+
+  testWidgets('漫画收藏的全部页可直接绑定主页，不提供实体收藏夹管理操作', (tester) async {
+    final fixture = await _FavoritesFixture.create(tester);
+    appdata.implicitData['favoriteFolder'] = {
+      'name': localAllFolderLabel,
+      'isNetwork': false,
+    };
+    await fixture.openLocal(tester);
+    await tester.tap(find.byTooltip('more').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Rename'), findsNothing);
+    expect(find.text('Reorder'), findsNothing);
+    await tester.tap(find.text('Show on Home Page'));
+    await runWidgetIo(tester, appdata.waitForQueuedDataSaves);
+    await tester.pumpAndSettle();
+    expect(fixture.manager.readingFolder, localAllFolderLabel);
+    await tester.tap(find.byTooltip('more').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove from Home Page'));
+    await runWidgetIo(tester, appdata.waitForQueuedDataSaves);
+    await tester.pumpAndSettle();
+    expect(fixture.manager.readingFolder, isNull);
+    expect(tester.takeException(), isNull);
+  }, skip: skip);
 
   testWidgets('主页和收藏菜单共用打开方式，直读不抢占长按多选', (tester) async {
     final fixture = await _FavoritesFixture.create(tester);

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/comic_layout.dart';
+import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/file_system.dart';
 import 'package:venera_plus/foundation/init.dart';
 import 'package:venera_plus/foundation/log.dart';
@@ -817,6 +818,18 @@ class Appdata with Init {
           dataPath,
         );
       }
+      // 仅在本机没有任何配置或恢复副本时使用新偏好。旧版缺失字段沿用原有默认值。
+      settings.replaceAll({
+        ...Settings._createDefaults(),
+        'interfaceStyle': 'modern',
+        'readingFolder': localAllFolderLabel,
+        'modernHomeResume': true,
+        'onClickFavorite': 'read',
+        'readerMode': 'galleryRightToLeft',
+        'moveFavoriteAfterRead': 'start',
+        'defaultSearchTarget': SearchHistoryEntry.aggregatedSourceKey,
+        'bangumiAutoMetadataScrapeEnabled': true,
+      });
       _lastSyncDataSnapshot = _captureSyncDataSnapshot();
       return;
     }

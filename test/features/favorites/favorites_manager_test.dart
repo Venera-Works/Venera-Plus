@@ -117,6 +117,84 @@ void main() {
   group(
     'reading role and favorites persistence',
     () {
+      test('主页全部可跨重启保留，不创建实体收藏夹或用作快速收藏目标', () async {
+        await _withManager(
+          (manager) async {
+            expect(manager.readingFolder, localAllFolderLabel);
+            expect(manager.readingFolderId, isNull);
+            expect(manager.folderNames, isEmpty);
+            expect(appdata.settings['quickFavorite'], isNull);
+            expect(
+              manager.getComicsWithUpdatesInfo(localAllFolderLabel),
+              isEmpty,
+            );
+            manager.createFolder('Main');
+            manager.createSubfolder('Child', manager.getFolderId('Main')!);
+            manager.addComic('Main', _favorite('one'));
+            manager.addComic('Child', _favorite('one'));
+            manager.addComic('Child', _favorite('one', const ComicType(99)));
+            manager.addComic('Child', _favorite('two'));
+            manager.saveUpdateState(
+              'one',
+              ComicType.local,
+              ComicUpdateState.fromLegacy(
+                updateTime: '2026-11-01',
+                unread: true,
+              ),
+            );
+            await manager.waitForPendingReads();
+            manager.close();
+            await manager.init();
+            expect(manager.readingFolder, localAllFolderLabel);
+            expect(appdata.settings['quickFavorite'], isNull);
+            expect(manager.folderComics(localAllFolderLabel), 3);
+            expect(manager.countUpdates(localAllFolderLabel), 1);
+            expect(manager.getUpdates(localAllFolderLabel).single.id, 'one');
+            final rows = manager.getComicsWithUpdatesInfo(localAllFolderLabel);
+            expect(rows.first.id, 'two');
+            expect(
+              rows.where((row) => row.id == 'one').map((row) => row.type),
+              unorderedEquals([ComicType.local, const ComicType(99)]),
+            );
+            appdata.settings['moveFavoriteAfterRead'] = 'start';
+            manager.onRead('one', ComicType.local);
+            final moved = manager.getComicsWithUpdatesInfo(localAllFolderLabel);
+            expect(moved.first.id, 'one');
+            expect(moved.first.type, ComicType.local);
+            expect(moved.first.hasNewUpdate, isTrue);
+            expect(
+              await manager.getComicsWithUpdatesInfoAsync(localAllFolderLabel),
+              moved,
+            );
+            expect(
+              manager.getFolderComics('Child').first.type,
+              ComicType.local,
+            );
+            appdata.settings['moveFavoriteAfterRead'] = 'end';
+            manager.onRead('one', ComicType.local);
+            expect(
+              manager.getComicsWithUpdatesInfo(localAllFolderLabel).last,
+              moved.first,
+            );
+            manager.rename('Child', 'Renamed');
+            manager.deleteFolder('Renamed');
+            expect(manager.readingFolder, localAllFolderLabel);
+            expect(
+              manager.getComicsWithUpdatesInfo(localAllFolderLabel).single.id,
+              'one',
+            );
+            await manager.setReadingFolder(null);
+            await manager.reconcileReadingFolderBinding();
+            expect(manager.readingFolder, isNull);
+          },
+          settings: () {
+            appdata.settings['readingFolder'] = localAllFolderLabel;
+            appdata.settings['quickFavorite'] = null;
+            appdata.settings['newFavoriteAddTo'] = 'start';
+          },
+        );
+      });
+
       test(
         'unconfigured database preserves existing folders without binding one',
         () async {
