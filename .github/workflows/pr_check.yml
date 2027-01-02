@@ -1,0 +1,78 @@
+name: 检查 PR 声明
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review, converted_to_draft]
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  check:
+    name: AI 使用声明与人工确认
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: 检查 PR 描述
+        shell: python3 {0}
+        run: |
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          body = event["pull_request"]["body"] or ""
+          # 忽略模板提示、示例和代码块，避免将其当作实际声明。
+          body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+          body = re.sub(r"(?ms)^ {0,3}(```|~~~).*?^ {0,3}\1[ \t]*\r?$", "", body)
+
+          def cells(line):
+              line = line.strip().removeprefix("|").removesuffix("|")
+              return [part.strip() for part in re.split(r"(?<!\\)\|", line)]
+
+          def valid_details():
+              rows = (cells(line) for line in body.splitlines())
+              for row in rows:
+                  if row == ["Model", "Harness", "Reasoning Effort", "Usage"]:
+                      break
+              divider = next(rows, [])
+              if len(divider) != 4 or not all(re.fullmatch(r":?-+:?", cell) for cell in divider):
+                  return False
+
+              found = False
+              for row in rows:
+                  if len(row) == 1:
+                      break
+                  if len(row) != 4 or not all(row[i] for i in (0, 1, 3)):
+                      return False
+                  found = True
+              return found
+
+          levels = (
+              "未使用 AI",
+              "仅用于咨询、分析、翻译或审查",
+              "人类主导开发，AI 辅助实现",
+              "AI 主导开发，人类审查和验证",
+          )
+          checked = [
+              item.split(" / ", 1)[0].strip()
+              for item in re.findall(r"^ *- \[[xX]\] +(.+)$", body, re.MULTILINE)
+          ]
+          selected = [item for item in checked if item in levels]
+          errors = []
+          if len(selected) != 1:
+              errors.append("请在模板中只勾选一项 AI 使用情况。Select exactly one AI disclosure option.")
+          elif selected[0] != "未使用 AI" and not valid_details():
+              errors.append("请保留模板表头，每行填写模型、工具和用途。Keep the table header and fill in Model, Harness and Usage in each row.")
+          if "我已审查并理解本次变更，确认以上声明属实，并对提交内容负责。" not in checked:
+              errors.append("请在审查并理解变更后勾选人工确认。Review the changes and check the human review box.")
+
+          for error in errors:
+              print(f"::error::{error}")
+          if errors:
+              raise SystemExit(1)
