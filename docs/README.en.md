@@ -29,7 +29,7 @@ The 18 settings pages are organized into five groups.
 | **Preferences** | General · Appearance · Comic Cards · Reader | Language, startup page, app lock, keys, themes, navigation, card actions and layouts, reader layout and controls |
 | **Content** | Library · Search · Blocking rules · Sources | Favorites, history retention, search sources, aggregated search, keyword filters, website extensions and cloud comic libraries |
 | **Data** | Storage · Sync · Backup · Reading statistics | Local storage, downloads, cache, sync, `.venera` export and restore, comic archives and reading time |
-| **Services** | Cloud Accounts · Bangumi · AI services | Cloud authorization, Bangumi progress and metadata, [cloud file organization](user/multi_cloud.en.md#ai-organization) |
+| **Services** | Cloud Accounts · Bangumi · AI services | Cloud authorization, Bangumi progress and metadata, [cloud file organization and AI usage](user/multi_cloud.en.md#ai-organization) |
 | **System** | Network · Debugging · About | Proxy, DNS overrides, logs, script debugging, update checks, release channels and download channels |
 
 The main navigation shows **Home**, **Library**, **Explore**, and **Settings** by default. Under **Settings → Appearance → Navigation**, hide unused entries, move **Settings** to the bottom left, or add **Reading Records** to the main navigation. **Settings → General → Startup Page** lists only visible options. Hiding the current startup page shows a message naming its replacement. When no options remain, the app opens the standalone **Reading Records** page if enabled, otherwise **Settings**.

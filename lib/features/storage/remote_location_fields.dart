@@ -13,6 +13,7 @@ class RemoteLocationFields extends StatefulWidget {
     required this.directories,
     required this.onChanged,
     this.multiSelect = false,
+    this.loadDirectories,
     this.accountLocked = false,
     this.allowNone = false,
     this.accounts,
@@ -25,6 +26,7 @@ class RemoteLocationFields extends StatefulWidget {
   final void Function(StorageAccount? account, List<String> directories)
   onChanged;
   final bool multiSelect;
+  final RemoteDirectoryLoader? loadDirectories;
   final bool accountLocked;
   final bool allowNone;
   final RemoteStorageAccounts? accounts;
@@ -236,6 +238,7 @@ class _RemoteLocationFieldsState extends State<RemoteLocationFields> {
                         store: store,
                         initialDirectories: widget.directories,
                         multiSelect: widget.multiSelect,
+                        loadDirectories: widget.loadDirectories,
                         disposeStore: true,
                         onDisposeStore: _storage.release,
                       ),

@@ -7,6 +7,7 @@ import 'package:venera_plus/features/ai/ai.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/remote_library/organization/organization_analyzer.dart';
+import 'package:venera_plus/features/remote_library/organization/organization_log.dart';
 import 'package:venera_plus/features/remote_library/organization/organization_plan.dart';
 import 'package:venera_plus/features/remote_library/organization/organization_session.dart';
 import 'package:venera_plus/features/remote_library/remote_library.dart';
@@ -39,8 +40,10 @@ class _Store implements OrganizationRemoteFileStore {
   final files = <String, RemoteEntry>{};
   final texts = <String, String>{};
   final writes = <String>[];
+  final listed = <String>[];
   String? failMove;
   String? intermediate;
+  bool failReadBack = false;
   void add(String path, {String tag = '"1"', int size = 900}) {
     final dir = path.endsWith('/');
     files[path] = RemoteEntry(
@@ -56,11 +59,18 @@ class _Store implements OrganizationRemoteFileStore {
   Future<List<RemoteEntry>> list(
     String directory, {
     bool refresh = false,
-  }) async => [
-    for (final file in files.values)
-      if (file.path == '$directory${file.name}${file.isDirectory ? '/' : ''}')
-        file,
-  ];
+  }) async {
+    listed.add(directory);
+    if (failReadBack && files.containsKey(intermediate)) {
+      throw const RemoteStorageException('回读失败');
+    }
+    return [
+      for (final file in files.values)
+        if (file.path == '$directory${file.name}${file.isDirectory ? '/' : ''}')
+          file,
+    ];
+  }
+
   @override
   Future<OrganizationCapabilities> organizationCapabilities() async =>
       (create: true, move: true);
@@ -114,6 +124,11 @@ class _Store implements OrganizationRemoteFileStore {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _FolderStore extends _Store implements WebDavFileStore {
+  @override
+  void close() {}
+}
+
 void main() {
   late Directory dir;
   late _Store store;
@@ -161,6 +176,386 @@ void main() {
     }
     await CacheManager.resetForTesting();
     await dir.delete(recursive: true);
+  });
+
+  Future<OrganizationAnalyzer> analyze() async => OrganizationAnalyzer(
+    await scan(),
+    _library.directories,
+    _library.directories,
+  );
+
+  Future<AiProfile> serveModel(
+    String Function(List<Map<String, dynamic>>) reply,
+  ) async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      final input = jsonDecode(await utf8.decoder.bind(request).join());
+      final prompt = input['messages'][1]['content'] as String;
+      final rows = (jsonDecode(prompt) as List).cast<Map<String, dynamic>>();
+      request.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': reply(rows)},
+            },
+          ],
+        }),
+      );
+      await request.response.close();
+    });
+    return AiProfile(
+      name: '本机',
+      address: 'http://127.0.0.1:${server.port}',
+      apiKey: null,
+      model: 'test',
+    );
+  }
+
+  for (final action in OrganizationBatchAction.values) {
+    test('分批分析失败后 ${action.name} 不会重复发送已识别项或混入未选名称', () async {
+      for (var i = 0; i < 22; i++) {
+        store.add('/library/[原稿]作品$i完结.cbz');
+      }
+      store.add('/library/已整理.cbz');
+      final analyzer = await analyze();
+      final scope = OrganizationAiScope.uncertain;
+      final names = analyzer.aiNames(scope);
+      expect(names, hasLength(22));
+      final selected = names.keys.take(21).toSet();
+      expect(
+        analyzer.aiNames(scope, selectedIds: selected).keys,
+        selected.toList(),
+      );
+      final calls = <List<String>>[];
+      final model = await serveModel((rows) {
+        calls.add([for (final row in rows) row['id'] as String]);
+        // 模型返回的路径既不是原文证据，也不能当作写入目标使用。
+        final invalid = calls.length == 2;
+        final data = [
+          for (final row in rows)
+            {
+              'id': row['id'],
+              'title': invalid
+                  ? '../other'
+                  : (row['names'][0] as String)
+                        .split(']')
+                        .last
+                        .split('.')
+                        .first,
+              'author': '',
+              'review': false,
+              'serial': '',
+            },
+        ];
+        return '```json\n${jsonEncode(data)}\n```';
+      });
+      final token = CancelToken();
+      var errors = 0;
+      await analyzer.suggest(
+        model,
+        token,
+        OrganizationMode.metadata,
+        (_, _) {},
+        scope: scope,
+        selectedIds: selected,
+        onBatchError: (batch, total, error) async {
+          errors++;
+          expect((batch, total), (2, 2));
+          expect(error, isFormatException);
+          expect(analyzer.works.any((w) => w.suggested), isFalse);
+          return action;
+        },
+      );
+      expect(errors, 1);
+      expect(calls[0], selected.take(20));
+      expect(calls[1], [selected.last]);
+      if (action == OrganizationBatchAction.retry) {
+        expect(calls, hasLength(3));
+        expect(calls.last, calls[1]);
+      } else {
+        expect(calls, hasLength(2));
+      }
+      expect(token.isCancelled, action == OrganizationBatchAction.stop);
+      final adopted = analyzer.works.where((w) => w.suggested).map((w) => w.id);
+      expect(adopted, switch (action) {
+        OrganizationBatchAction.retry => selected.toList(),
+        OrganizationBatchAction.skip => selected.take(20).toList(),
+        _ => <String>[],
+      });
+      expect(store.writes, isEmpty);
+    });
+  }
+
+  test('同目录同作品的明确版本生成待确认子目录，未选择元数据也能识别', () async {
+    store
+      ..add('/library/夜航 [台版] 01.cbz')
+      ..add('/library/夜航 [台版] 01.cbz.cover.jpg')
+      ..add('/library/夜航 [台版] 02.cbz')
+      ..add('/library/夜航 [日版] 01.cbz')
+      ..add('/library/夜航 01 [全彩版].zip');
+    final analyzer = await analyze();
+    expect(analyzer.works.length, greaterThan(1));
+    analyzer.groupEditions();
+    final work = analyzer.works.single;
+    expect(work.review, isTrue);
+    expect(work.move || work.create, isFalse);
+    expect(work.canRegroup, isFalse);
+    final plan = analyzer.compile(OrganizationMode.full).single;
+    expect(plan.conflicts, isEmpty);
+    expect(plan.moveConflicts, isEmpty);
+    expect(plan.duplicate, isFalse);
+    expect(
+      plan.moves.map((c) => c.destination),
+      unorderedEquals([
+        '/library/夜航/台版/夜航 01.cbz',
+        '/library/夜航/台版/夜航 01.cbz.cover.jpg',
+        '/library/夜航/台版/夜航 02.cbz',
+        '/library/夜航/日版/夜航 01.cbz',
+        '/library/夜航/全彩版/夜航 01.zip',
+      ]),
+    );
+    await session.preview(plan.moves);
+    final book = session.previewBooks.single;
+    expect(book.volumes.map((v) => v.edition).toSet(), {'台版', '日版', '全彩版'});
+    expect(book.volumes, hasLength(4));
+    expect(store.writes, isEmpty);
+  });
+
+  test('同一原系列的不同版别共用原处元数据，分目录后仍可模拟两版', () async {
+    store
+      ..add('/library/夜航 第01卷 [台版].cbz')
+      ..add('/library/夜航 第01卷 [日版].cbz');
+    final analyzer = await analyze();
+    final original = analyzer.compile(OrganizationMode.metadata).single;
+    expect(original.originalMetadata?.destination, '/library/夜航.metadata.json');
+    await session.preview([original.originalMetadata!]);
+    expect(session.previewBooks, hasLength(1));
+    analyzer.groupEditions();
+    final plan = analyzer.compile(OrganizationMode.full).single;
+    expect(plan.originalMetadata?.destination, '/library/夜航.metadata.json');
+    expect(
+      plan.moves.map((c) => c.destination),
+      unorderedEquals([
+        '/library/夜航/台版/夜航 第01卷.cbz',
+        '/library/夜航/日版/夜航 第01卷.cbz',
+      ]),
+    );
+    await session.preview(plan.moves);
+    expect(session.previewBooks.single.volumes.map((v) => v.edition).toSet(), {
+      '台版',
+      '日版',
+    });
+    expect(store.writes, isEmpty);
+  });
+
+  test('手动将单卷并入已有单卷时不重复卷号，扫描后仍为第一、二卷', () async {
+    store
+      ..add('/library/乙 第01卷.cbz')
+      ..add('/library/甲 第02卷.cbz')
+      ..add('/library/甲 第02卷.cbz.cover.jpg');
+    final analyzer = await analyze();
+    final target = analyzer.works.first;
+    final source = analyzer.works.last;
+    analyzer.reassign(source, source.volumes.single, target.title);
+    final plan = analyzer.compile(OrganizationMode.full).single;
+    expect(plan.work.title, '乙');
+    expect(plan.work.review, isTrue);
+    expect(plan.moveConflicts, isEmpty);
+    expect(
+      plan.moves.map((c) => c.destination),
+      containsAll([
+        '/library/乙/乙 第01卷.cbz',
+        '/library/乙/乙 第02卷.cbz',
+        '/library/乙/乙 第02卷.cbz.cover.jpg',
+      ]),
+    );
+    await session.preview(plan.moves);
+    expect(session.previewBooks.single.volumes.map((v) => v.name.first), [
+      1,
+      2,
+    ]);
+    expect(store.writes, isEmpty);
+  });
+
+  test('版本归组不拆共享资料、合并重号或跨目录', () async {
+    store
+      ..add('/library/夜航 [台版] 01.cbz')
+      ..add('/library/夜航 [日版] 01.cbz')
+      ..add('/library/夜航.metadata.json')
+      ..add('/library/春日 [台版] 01.cbz')
+      ..add('/library/春日 [台版] 01.pdf')
+      ..add('/library/春日 [日版] 02.cbz')
+      ..add('/library/冬日 [台版] 01.cbz')
+      ..add('/library/分类/')
+      ..add('/library/分类/冬日 [日版] 01.cbz');
+    final analyzer = await analyze();
+    final original = analyzer.works.length;
+    analyzer.groupEditions();
+    expect(analyzer.works, hasLength(original));
+    expect(analyzer.works.any((work) => work.regrouped), isFalse);
+    expect(store.writes, isEmpty);
+  });
+
+  test('规范文件名也保留 AI 识别的卷号、双扩展名和同名封面', () async {
+    store
+      ..add('/library/夜航 01 完结.kepub.epub')
+      ..add('/library/夜航 01 完结.kepub.epub.cover.jpg');
+    final analyzer = await analyze();
+    final model = await serveModel(
+      (rows) => jsonEncode([
+        {
+          'id': rows.single['id'],
+          'title': '夜航',
+          'author': '',
+          'review': false,
+          'serial': '01',
+        },
+      ]),
+    );
+    await analyzer.suggest(
+      model,
+      CancelToken(),
+      OrganizationMode.rename,
+      (_, _) {},
+    );
+    final plan = analyzer.compile(OrganizationMode.rename).single;
+    expect(plan.moves.map((c) => c.destination), [
+      '/library/夜航 01.kepub.epub',
+      '/library/夜航 01.kepub.epub.cover.jpg',
+    ]);
+    await session.preview(plan.moves);
+    expect(session.previewBooks.single.archive, plan.moves.first.destination);
+    expect(store.writes, isEmpty);
+  });
+
+  test('缺卷和重号按版本独立计算，更正卷号重新编译，保留合卷与话号单位', () async {
+    store
+      ..add('/library/夜航/')
+      ..add('/library/夜航/台版/')
+      ..add('/library/夜航/台版/01.cbz')
+      ..add('/library/夜航/台版/03.cbz')
+      ..add('/library/夜航/台版/03.pdf')
+      ..add('/library/夜航/日版/')
+      ..add('/library/夜航/日版/01-02.cbz')
+      ..add('/library/夜航/日版/第03话.cbz');
+    final analyzer = await analyze();
+    final work = analyzer.works.single;
+    final original = analyzer.compile(OrganizationMode.rename).single;
+    expect(original.missingNumbers, ['台版 2卷']);
+    expect(original.duplicateNumbers, ['台版 3卷']);
+    final pdf = work.volumes.singleWhere((v) => v.file.name == '03.pdf');
+    final range = work.volumes.singleWhere((v) => v.file.name == '01-02.cbz');
+    expect(analyzer.setSerial(work, range, '3'), isFalse);
+    expect(analyzer.setSerial(work, pdf, 'not a number'), isFalse);
+    work.move = work.create = true;
+    expect(analyzer.setSerial(work, pdf, '2'), isTrue);
+    expect(work.move || work.create, isFalse);
+    final plan = analyzer
+        .compile(OrganizationMode.rename, naming: OrganizationNaming.volume)
+        .single;
+    expect(plan.duplicateNumbers, isEmpty);
+    expect(plan.missingNumbers, isEmpty);
+    expect(
+      plan.moves.map((c) => c.destination),
+      containsAll([
+        '/library/夜航/台版/夜航 第02卷.pdf',
+        '/library/夜航/日版/夜航 第01-02卷.cbz',
+        '/library/夜航/日版/夜航 第03话.cbz',
+      ]),
+    );
+    expect(store.writes, isEmpty);
+  });
+
+  test('版本旁有空目录时只生成作品级元数据，模拟结果保持分卷归属', () async {
+    store
+      ..add('/library/夜航/')
+      ..add('/library/夜航/台版/')
+      ..add('/library/夜航/台版/01.cbz')
+      ..add('/library/夜航/台版/02.cbz')
+      ..add('/library/夜航/日版/');
+    final plan = (await analyze()).compile(OrganizationMode.metadata).single;
+    expect(plan.originalMetadata?.destination, '/library/夜航/metadata.json');
+    await session.preview([plan.originalMetadata!]);
+    expect(session.previewBeforeBooks.single.volumes, hasLength(2));
+    expect(session.previewBooks.single.title, '夜航');
+    expect(session.previewDirectories, isEmpty);
+    expect(store.writes, isEmpty);
+  });
+
+  test('目录名与卷名不同时保留共享封面，需确认且不能拆散', () async {
+    store
+      ..add('/library/作者/')
+      ..add('/library/作者/夜航 第01卷.cbz')
+      ..add('/library/作者/夜航 第02卷.cbz')
+      ..add('/library/作者/cover.jpg');
+    final analyzer = await analyze();
+    final work = analyzer.works.single;
+    expect(work.review, isTrue);
+    expect(work.canRegroup, isFalse);
+    work.title = '夜航';
+    final plan = analyzer.compile(OrganizationMode.full).single;
+    expect(
+      plan.moves.map((e) => e.destination),
+      contains('/library/夜航/cover.jpg'),
+    );
+    await session.preview(plan.moves);
+    expect(session.previewDirectories, ['/library/夜航/']);
+    expect(store.writes, isEmpty);
+  });
+
+  test('库根无书名的卷标仅按明确单位归组，裸数字仍独立', () async {
+    store
+      ..add('/library/第01卷.cbz')
+      ..add('/library/第02卷.cbz')
+      ..add('/library/01.cbz')
+      ..add('/library/02.cbz');
+    final analyzer = await analyze();
+    final plans = analyzer.compile(OrganizationMode.metadata);
+    expect(plans, hasLength(3));
+    final changes = [for (final plan in plans) ?plan.originalMetadata];
+    expect(
+      changes.map((change) => change.destination),
+      unorderedEquals([
+        '/library/library.metadata.json',
+        '/library/01.cbz.metadata.json',
+        '/library/02.cbz.metadata.json',
+      ]),
+    );
+    await session.preview(changes);
+    expect(session.previewBooks, hasLength(3));
+    expect(store.writes, isEmpty);
+  });
+
+  test('移动冲突不影响原位置补元数据，目录快捷方式不能浏览、递归或作为目标', () async {
+    const shortcut = RemoteEntry(
+      name: 'Alias',
+      path: '/library/Alias/',
+      isDirectory: true,
+      organizationBlocked: true,
+      organizationVersion: 'version',
+    );
+    store.files[shortcut.path] = shortcut;
+    store
+      ..add('/library/A.cbz')
+      ..add('/library/Alias/Hidden.cbz');
+    expect(await session.listDirectories('/library/'), isEmpty);
+    final analyzer = await analyze();
+    expect(store.listed, isNot(contains(shortcut.path)));
+    expect(analyzer.entries.first.organizationBlocked, isTrue);
+    expect(analyzer.entries.first.organizationVersion, 'version');
+    final work = analyzer.works.single
+      ..title = 'Alias'
+      ..move = true
+      ..create = true;
+    final plan = analyzer.compile(OrganizationMode.full).single;
+    expect(plan.moveConflicts, contains('/library/Alias/'));
+    expect(plan.selected, isEmpty);
+    await expectLater(session.preview(plan.moves), throwsFormatException);
+    work.move = false;
+    expect(plan.selected.single.destination, '/library/A.cbz.metadata.json');
+    await session.preview(plan.selected.toList());
+    expect(store.writes, isEmpty);
   });
 
   test('模型只接收局部名称，按原文字段归组并在真实扫描逻辑下模拟两卷，不改动文件', () async {
@@ -439,6 +834,183 @@ void main() {
     expect(events.last, {'state': 'stopped', 'intermediate': intermediate});
     expect(events.any((item) => item.containsKey('completed')), isFalse);
   }, skip: !isSqliteAvailable());
+
+  test('部分移动和回读同时失败时历史仍保留中间路径与已确认计数', () async {
+    const intermediate = '/library/dest/B.cbz';
+    store
+      ..add('/library/A.cbz')
+      ..add('/library/B.cbz')
+      ..add('/library/dest/')
+      ..failMove = '/library/dest/New B.cbz'
+      ..intermediate = intermediate
+      ..failReadBack = true;
+    final files = await scan();
+    final changes = [
+      for (final file in files.where((f) => !f.isDirectory))
+        OrganizationChange(
+          groupId: file.name,
+          source: file,
+          destination: '/library/dest/New ${file.name}',
+        ),
+    ];
+    await session.preview(changes);
+    await expectLater(
+      session.execute(changes, onProgress: (_) {}),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains(intermediate), contains('Could not verify')),
+        ),
+      ),
+    );
+    final log =
+        await Directory(
+              '${dir.path}/organization',
+            ).list(recursive: true).where((entry) => entry is File).single
+            as File;
+    final events = (await log.readAsLines())
+        .map((line) => jsonDecode(line) as Map)
+        .toList();
+    expect(events.last, {'state': 'stopped', 'intermediate': intermediate});
+    expect(
+      events.where((row) => row.containsKey('completed')).single['completed'],
+      '/library/dest/New A.cbz',
+    );
+    expect(session.needsRescan, isTrue);
+  }, skip: !isSqliteAvailable());
+
+  test('整理记录区分 WebDAV 用户和地址，不受密码轮换影响', () {
+    String identity(String server, String user, String password) =>
+        OrganizationLog.accountIdentity(
+          store.account.copyWith(
+            authorization: {'url': server, 'user': user, 'password': password},
+          ),
+        );
+    final before = identity('https://example.invalid/dav/', 'a', 'one');
+    expect(before, isNotEmpty);
+    expect(identity('https://example.invalid/dav/', 'a', 'two'), before);
+    expect(identity('https://example.invalid/dav/', 'b', 'one'), isNot(before));
+    expect(
+      identity('https://example.invalid/other/', 'a', 'one'),
+      isNot(before),
+    );
+    expect(before, isNot(contains('example.invalid')));
+  });
+
+  for (final overlap in [false, true]) {
+    test('库外单部图片漫画识别不越出目录，执行前新建重叠书库时阻止写入 ($overlap)', () async {
+      final storage = RemoteStorageAccounts.instance;
+      final previousAccounts = appdata.settings[remoteStorageAccountsSetting];
+      final previousLibraries = appdata.settings[remoteLibrariesSetting];
+      final detached = _FolderStore()
+        ..add('/other/夜航/001.jpg')
+        ..add('/other/夜航/002.jpg')
+        ..add('/other/不可访问.cbz');
+      appdata.settings[remoteStorageAccountsSetting] = [
+        detached.account.toJson(),
+      ];
+      appdata.settings[remoteLibrariesSetting] = [];
+      storage.debugWebDavStoreFactory = (_) => detached;
+      final folder = OrganizationFolder(
+        accountId: detached.account.id,
+        name: detached.account.name,
+        directory: '/other/夜航/',
+      );
+      final temporary = OrganizationSession(folder);
+      addTearDown(() {
+        temporary.dispose();
+        storage.debugWebDavStoreFactory = null;
+        appdata.settings[remoteStorageAccountsSetting] = previousAccounts;
+        appdata.settings[remoteLibrariesSetting] = previousLibraries;
+      });
+      final entries = await temporary.scan(
+        folder.directories,
+        cancelToken: CancelToken(),
+        onProgress: (_) {},
+      );
+      expect(entries, hasLength(2));
+      final analyzer = OrganizationAnalyzer(
+        entries,
+        folder.directories,
+        temporary.libraryRoots,
+      );
+      final plan = analyzer.compile(OrganizationMode.metadata).single;
+      final changes = [plan.originalMetadata!];
+      expect(changes.single.destination, '/other/夜航/metadata.json');
+      await temporary.preview(changes);
+      expect(temporary.previewBooks.single.images.length, 2);
+      expect(detached.writes, isEmpty);
+      expect(RemoteLibraryEngines.find(folder.sourceKey), isNull);
+      if (overlap) {
+        appdata.settings[remoteLibrariesSetting] = [
+          _library.copyWith(directories: ['/other/']).toJson(),
+        ];
+        await expectLater(
+          temporary.execute(changes, onProgress: (_) {}),
+          throwsStateError,
+        );
+        expect(detached.writes, isEmpty);
+      } else {
+        await temporary.execute(changes, onProgress: (_) {});
+        expect(detached.writes, ['/other/夜航/metadata.json']);
+        expect(storage.libraries, isEmpty);
+      }
+      expect(detached.listed.toSet(), {'/other/夜航/'});
+    });
+  }
+
+  test('模拟时拒绝整理后无法再次完整扫描的目标深度', () async {
+    store.add('/library/Book.cbz');
+    final file = (await scan()).single;
+    final target =
+        '/library/${List.filled(organizationMaxDepth, 'sub').join('/')}/Book.cbz';
+    await expectLater(
+      session.preview([
+        OrganizationChange(groupId: 'book', source: file, destination: target),
+      ]),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('Too many'),
+        ),
+      ),
+    );
+    expect(store.writes, isEmpty);
+  });
+
+  test('待写入的书库元数据也会阻止同一目标的新建操作', () async {
+    store.add('/library/Book.cbz');
+    final analyzer = await analyze();
+    analyzer.works.single.title = '更正书名';
+    final changes = [
+      analyzer.compile(OrganizationMode.metadata).single.originalMetadata!,
+    ];
+    await session.preview(changes);
+    expect(session.previewBooks.single.title, '更正书名');
+    expect(session.previewBeforeBooks.single.title, isNot('更正书名'));
+    final id = session.previewBeforeBooks.single.id;
+    appdata.implicitData['webdavMetadataPending:${_library.id}'] = {
+      id: {
+        'comicId': id,
+        'libraryId': _library.id,
+        'metadata': {'title': '原有书名', 'author': '', 'tags': <String>[]},
+      },
+    };
+    expect(engine.metadataPendingStatuses.single.comicId, id);
+    await expectLater(
+      session.execute(changes, onProgress: (_) {}),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('pending'),
+        ),
+      ),
+    );
+    expect(store.writes, isEmpty);
+  });
 
   test('后续移动失败时停止写入，仅迁移已核实成功的作品记录', () async {
     store

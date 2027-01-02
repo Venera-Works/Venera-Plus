@@ -65,24 +65,37 @@ class OrganizationProjection {
     List<String> roots,
     Map<String, List<RemoteEntry>> listing,
     List<OrganizationBook> before,
-    List<OrganizationChange> input,
-  ) async {
+    List<OrganizationChange> input, {
+    List<String>? libraryDirectories,
+  }) async {
+    Never tooLarge() => throw StateError(
+      'Too many files or directories. Select a smaller folder.'.tl,
+    );
+
     final changes = List<OrganizationChange>.unmodifiable(input);
+    final scanRoots = roots.toSet();
+    final libraryRoots = engine.library.directories.toSet();
+    final depthBases = libraryDirectories ?? engine.library.directories;
     final files = <String, RemoteEntry>{};
     final occupied = <String>{};
-    final shadow = organizationTree(listing);
+    // 受保护的条目不进入模拟树，但仍占用实际扫描额度。移动不改变条目总数。
+    var entryCount = 0;
+    if (listing.length > organizationMaxDirectories) tooLarge();
     for (final entries in listing.values) {
+      entryCount += entries.length;
+      if (entryCount > organizationMaxEntries) tooLarge();
       for (final entry in entries) {
         final key = entry.path.replaceFirst(RegExp(r'/$'), '').toLowerCase();
         occupied.add(key);
         if (!entry.isDirectory) files[entry.path] = entry;
       }
     }
+    final shadow = organizationTree(listing);
     final check = <String>{};
     final changed = <String>{};
     final create = <String>{};
     final moves = <String, String>{};
-    final metadata = <String>{};
+    final metadata = <String, String>{};
     Never conflict(String path) => throw FormatException(
       'Invalid or conflicting organization target: @path'.tlParams({
         'path': path,
@@ -90,8 +103,10 @@ class OrganizationProjection {
     );
     for (final change in changes) {
       final dest = change.destination;
-      final root = roots.where(dest.startsWith).firstOrNull;
+      final parent = _parent(dest);
+      final root = organizationRootForDirectory(parent, scanRoots);
       if (root == null ||
+          !listing.containsKey(root) ||
           !validOrganizationPath(dest) ||
           dest
               .substring(root.length)
@@ -110,8 +125,7 @@ class OrganizationProjection {
       if (source == null) {
         final content = change.content;
         if (content == null ||
-            name == 'metadata.json' &&
-                engine.library.directories.contains(_parent(dest)) ||
+            name == 'metadata.json' && libraryRoots.contains(parent) ||
             !(name == 'metadata.json' || name.endsWith('.metadata.json'))) {
           conflict(dest);
         }
@@ -126,11 +140,13 @@ class OrganizationProjection {
                 'chapters',
               }.contains(key),
             ) ||
-            json['chapters'] != null ||
-            ComicMetaData.fromJson(json).title.trim().isEmpty) {
+            json['chapters'] != null) {
           conflict(dest);
         }
-        metadata.add(dest);
+        final title = ComicMetaData.fromJson(json).title.trim();
+        if (title.isEmpty) conflict(dest);
+        metadata[dest] = title;
+        if (++entryCount > organizationMaxEntries) tooLarge();
       } else {
         final path = source.path;
         if (source.organizationBlocked ||
@@ -154,6 +170,17 @@ class OrganizationProjection {
         final next = '$dir$part/';
         if (!shadow.containsKey(next)) {
           if (!occupied.add('$dir$part'.toLowerCase())) conflict(next);
+          // 只有新目录需要额外检查深度，基准与会话扫描一致。
+          // 库外目录借用的扫描器父路径绝不能替代实际选择范围。
+          final base = depthBases.where(next.startsWith).firstOrNull;
+          if (base == null) conflict(next);
+          entryCount++;
+          if (shadow.length >= organizationMaxDirectories ||
+              entryCount > organizationMaxEntries ||
+              next.substring(base.length).split('/').length >
+                  organizationMaxDepth) {
+            tooLarge();
+          }
           if (listing.containsKey(dir)) check.add(dir);
           shadow[dir]!.add(RemoteLibraryEntry(name: part, isDirectory: true));
           shadow[next] = [];
@@ -180,8 +207,22 @@ class OrganizationProjection {
     }
     final after = await engine.inspectOrganization(roots, shadow);
     final targets = {for (final book in after) book.metadataPath};
-    for (final path in metadata) {
+    for (final path in metadata.keys) {
       if (!targets.contains(path)) conflict(path);
+    }
+    // 实际扫描会在识别完目录后加载元数据。模拟时只使用本次新建的标题，不回源。
+    for (var i = 0; i < after.length; i++) {
+      final book = after[i];
+      final title = metadata[book.metadataPath];
+      if (title == null || title == book.title) continue;
+      after[i] = (
+        id: book.id,
+        title: title,
+        archive: book.archive,
+        metadataPath: book.metadataPath,
+        volumes: book.volumes,
+        images: book.images,
+      );
     }
     // 已经可读的正文不能因目录标记、冲突归组等从目录中消失。
     Iterable<String> members(OrganizationBook book) sync* {
