@@ -13,6 +13,7 @@ import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 
 import '../../widget_test_io.dart';
 
@@ -93,6 +94,7 @@ void main() {
   Future<LocalFavoritesManager> mountLibrary(
     WidgetTester tester, {
     double scale = 1,
+    bool modern = false,
     _FavoriteIndexProbe Function(LocalFavoritesManager)? probe,
   }) async {
     final previous = LocalFavoritesManager.cache;
@@ -114,6 +116,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         navigatorKey: App.rootNavigatorKey,
+        theme: modern ? const ModernTheme().apply(ThemeData()) : null,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,
@@ -149,6 +152,39 @@ void main() {
       .widgetList<SliverGridComics>(find.byType(SliverGridComics))
       .expand((grid) => grid.comics.map((comic) => comic.id))
       .toList();
+
+  testWidgets('现代本地漫画筛选在宽屏靠左排列，窄屏换行后仍可筛选', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1800, 900);
+    addTearDown(tester.view.reset);
+    await mountLibrary(tester, modern: true, scale: 1.5);
+    Finder filterButton(String label) => find.ancestor(
+      of: find.text(label),
+      matching: find.byWidgetPredicate((widget) => widget is TextButton),
+    );
+    final filters = [
+      filterButton('All Comics'),
+      find.byKey(const Key('local-favorite-filter')),
+      filterButton('Tags'),
+    ];
+    final buttons = filters.map(tester.getRect).toList();
+    expect(buttons.first.left, lessThanOrEqualTo(32));
+    for (var i = 1; i < buttons.length; i++) {
+      expect(buttons[i].left - buttons[i - 1].right, closeTo(8, .1));
+      expect(buttons[i].center.dy, closeTo(buttons.first.center.dy, 1));
+    }
+    tester.view.physicalSize = const Size(320, 900);
+    await tester.pumpAndSettle();
+    for (final control in filters) {
+      expect(control.hitTestable(), findsOneWidget);
+      expect(tester.getTopRight(control).dx, lessThanOrEqualTo(320));
+    }
+    await filter(tester, 'Favorited');
+    expect(shown(tester), isEmpty);
+    await filter(tester, 'All');
+    expect(shown(tester), unorderedEquals(['1', '2']));
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('本地收藏按来源和 ID 筛选，切换或增删收藏时仅保留可见选择', (tester) async {
     final favorites = await mountLibrary(tester);

@@ -117,6 +117,9 @@ class _ComicThumbnailsState extends State<ComicThumbnails> {
               }
               part = ImagePart(x1: x1, y1: y1, x2: x2, y2: y2);
             }
+            final radius = BorderRadius.circular(
+              context.modernTheme?.coverRadius ?? 8,
+            );
             return Padding(
               padding: context.width < changePoint
                   ? const EdgeInsets.all(4)
@@ -127,17 +130,17 @@ class _ComicThumbnailsState extends State<ComicThumbnails> {
                   Expanded(
                     child: ClickInkWell(
                       onTap: () => widget.readPage(index + 1),
-                      borderRadius: const BorderRadius.all(Radius.circular(8)),
+                      borderRadius: radius,
                       child: Container(
                         foregroundDecoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: radius,
                           border: Border.all(
-                            color: Theme.of(context).colorScheme.outline,
+                            color: context.modernTheme == null
+                                ? context.colorScheme.outline
+                                : context.colorScheme.outlineVariant,
                           ),
                         ),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
+                        decoration: BoxDecoration(borderRadius: radius),
                         width: double.infinity,
                         height: double.infinity,
                         clipBehavior: Clip.antiAlias,
@@ -176,7 +179,8 @@ class _ComicThumbnailsState extends State<ComicThumbnails> {
           )
         else if (isLoading)
           const SliverListLoadingIndicator(),
-        const SliverToBoxAdapter(child: Divider()),
+        if (context.modernTheme == null)
+          const SliverToBoxAdapter(child: Divider()),
       ],
     );
   }

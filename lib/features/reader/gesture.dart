@@ -7,6 +7,7 @@ import 'package:photo_view/photo_view.dart';
 import 'package:venera_plus/components/effects.dart';
 import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/menu.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/reader/clipboard_image.dart';
 import 'package:venera_plus/features/reader/images.dart';
@@ -859,18 +860,22 @@ class _ReaderOriginalImagePageState extends State<_ReaderOriginalImagePage> {
                   Expanded(
                     child: Text(
                       'View Original Image'.tl,
-                      style: const TextStyle(fontSize: 18),
+                      style: context.modernTheme == null
+                          ? const TextStyle(fontSize: 18)
+                          : Theme.of(context).textTheme.titleMedium,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.save_alt),
-                    tooltip: 'Save Image'.tl,
-                    onPressed: bytes == null
-                        ? null
-                        : () => widget.onSave(bytes),
-                  ),
+                  ...selectionBarActions(context, [
+                    IconButton(
+                      icon: const Icon(Icons.save_alt),
+                      tooltip: 'Save Image'.tl,
+                      onPressed: bytes == null
+                          ? null
+                          : () => widget.onSave(bytes),
+                    ),
+                  ]),
                   const SizedBox(width: 8),
                 ],
               ),

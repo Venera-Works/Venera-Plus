@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/gesture.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/select.dart';
@@ -467,6 +468,7 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
 
   @override
   Widget build(BuildContext context) {
+    final modern = context.modernTheme;
     var tiles = keys.map((e) => buildItem(e)).toList();
 
     var view = ReorderableBuilder<String>(
@@ -476,6 +478,9 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
           ? const Duration(milliseconds: 100)
           : const Duration(milliseconds: 500),
       dragChildBoxDecoration: BoxDecoration(
+        borderRadius: modern == null
+            ? null
+            : BorderRadius.circular(modern.controlRadius),
         color: Theme.of(context).colorScheme.surfaceContainer,
         boxShadow: const [
           BoxShadow(
@@ -496,9 +501,13 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
         return GridView(
           key: _key,
           controller: scrollController,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          padding: modern == null
+              ? null
+              : const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: 1,
-            mainAxisExtent: 48,
+            mainAxisExtent: modern == null ? 48 : 60,
+            mainAxisSpacing: modern == null ? 0 : 8,
           ),
           children: children,
         );
@@ -510,7 +519,7 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
       tailing: [
         if (widget.pages.keys.any((key) => !keys.contains(key)))
           TextButton.icon(
-            style: actionButtonStyle,
+            style: context.modernTheme == null ? actionButtonStyle : null,
             label: Text("Add".tl),
             icon: const Icon(Icons.add),
             onPressed: showAddDialog,
@@ -534,10 +543,15 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
     );
 
     return ListTile(
+      key: Key(key),
+      tileColor: context.modernTheme == null
+          ? null
+          : context.colorScheme.surfaceContainer,
       title: Text(
         widget.pages[key] ?? '(Invalid) @page'.tlParams({'page': key}),
+        maxLines: context.modernTheme == null ? null : 1,
+        overflow: context.modernTheme == null ? null : TextOverflow.ellipsis,
       ),
-      key: Key(key),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [removeButton, const Icon(Icons.drag_handle)],
@@ -587,7 +601,9 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
               actions: [
                 if (selected.length < canAdd.length)
                   TextButton(
-                    style: actionButtonStyle,
+                    style: context.modernTheme == null
+                        ? actionButtonStyle
+                        : null,
                     child: Text("Select All".tl),
                     onPressed: () {
                       setState(() {
@@ -597,7 +613,9 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
                   )
                 else
                   TextButton(
-                    style: actionButtonStyle,
+                    style: context.modernTheme == null
+                        ? actionButtonStyle
+                        : null,
                     child: Text("Deselect All".tl),
                     onPressed: () {
                       setState(() {
@@ -606,7 +624,7 @@ class _MultiPagesFilterState extends State<MultiPagesFilter> {
                     },
                   ),
                 FilledButton(
-                  style: actionButtonStyle,
+                  style: context.modernTheme == null ? actionButtonStyle : null,
                   onPressed: selected.isNotEmpty
                       ? () {
                           this.setState(() {
@@ -714,18 +732,8 @@ class SettingsPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final modern = context.modernTheme;
-    final outline = context.colorScheme.outlineVariant;
-    return Card(
+    return ModernPanel(
       margin: const EdgeInsets.symmetric(horizontal: 16),
-      semanticContainer: false,
-      clipBehavior: modern == null ? null : Clip.antiAlias,
-      shape: modern == null
-          ? null
-          : RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(modern.panelRadius),
-              side: BorderSide(color: outline.withValues(alpha: .6)),
-            ),
       child: SettingsRows(children: children),
     );
   }

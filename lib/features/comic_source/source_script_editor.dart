@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/code.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 class SourceScriptEditorRoute extends AppPageRoute<bool> {
@@ -125,17 +127,20 @@ class _SourceScriptEditorState extends State<SourceScriptEditor> {
                   child: SelectableText(message!),
                 ),
               ),
-            const Divider(height: 1),
+            if (context.modernTheme == null) const Divider(height: 1),
             Expanded(
-              child: CodeEditor(
-                initialValue: widget.script,
-                onChanged: (value) {
-                  final wasDirty = current != saved;
-                  current = value;
-                  if (wasDirty != (current != saved)) {
-                    setState(() {});
-                  }
-                },
+              child: ModernPanel(
+                margin: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                child: CodeEditor(
+                  initialValue: widget.script,
+                  onChanged: (value) {
+                    final wasDirty = current != saved;
+                    current = value;
+                    if (wasDirty != (current != saved)) {
+                      setState(() {});
+                    }
+                  },
+                ),
               ),
             ),
           ],

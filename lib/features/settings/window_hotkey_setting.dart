@@ -3,6 +3,7 @@ import 'package:venera_plus/components/button.dart';
 import 'package:flutter/services.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/setting_tile.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/window_hotkey.dart';
 import 'package:venera_plus/foundation/window_hotkey_controller.dart';
@@ -234,17 +235,27 @@ class _HotkeyDialogState extends State<_HotkeyDialog> {
               autofocus: true,
               focusNode: _focus,
               onKeyEvent: _record,
-              child: InkWell(
-                onTap: _focus.requestFocus,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(_hotkey.label),
+              child: Material(
+                color: context.modernTheme == null
+                    ? Colors.transparent
+                    : context.colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(
+                  context.modernTheme?.controlRadius ?? 0,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: _focus.requestFocus,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(_hotkey.label),
+                  ),
                 ),
               ),
             ),
+            if (context.modernTheme != null) const SizedBox(height: 12),
             Text('Use Ctrl or Alt with a letter, number or F1-F11.'.tl),
             TextButton(
-              style: actionButtonStyle,
+              style: context.modernTheme == null ? actionButtonStyle : null,
               onPressed: _saving
                   ? null
                   : () => setState(() {
@@ -271,12 +282,12 @@ class _HotkeyDialogState extends State<_HotkeyDialog> {
       ),
       actions: [
         TextButton(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           onPressed: _saving ? null : () => Navigator.pop(context),
           child: Text('Cancel'.tl),
         ),
         FilledButton(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           onPressed: _valid && !_saving ? _save : null,
           child: ButtonLoadingContent(
             isLoading: _saving,

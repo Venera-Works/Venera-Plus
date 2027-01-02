@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -416,9 +417,11 @@ Future<void> sortFolders({String? parentFolderId}) async {
             },
             itemCount: folders.length,
             itemBuilder: (context, index) {
-              return ListTile(
+              return PanelListItem(
                 key: ValueKey(folders[index].id),
-                title: Text(folders[index].name),
+                index: index,
+                count: folders.length,
+                child: ListTile(title: Text(folders[index].name)),
               );
             },
           ),

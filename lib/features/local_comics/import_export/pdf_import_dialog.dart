@@ -2,7 +2,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/message.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
@@ -58,37 +60,45 @@ Future<void> showPdfImportTasksDialog({
                   itemBuilder: (context, index) {
                     final task = manager.tasks[index];
                     final progress = task.progress;
-                    return ListTile(
-                      title: Text(
-                        task.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        [
-                          _taskTitle(task),
-                          if (task.result case final result?)
-                            'Imported: @a'.tlParams({
-                              'a': result.count(PdfImportStatus.imported),
-                            }),
-                          if (task.result case final result?)
-                            'Failed: @a'.tlParams({
-                              'a': result.count(PdfImportStatus.failed),
-                            }),
-                          if (!task.isFinished)
-                            'File @current of @total'.tlParams({
-                              'current': progress == null
-                                  ? 0
-                                  : progress.fileIndex + 1,
-                              'total': task.fileCount,
-                            }),
-                        ].join(' · '),
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => showPdfImportDialog(
-                        context: context,
-                        task: task,
-                        tasks: manager,
+                    return PanelListItem(
+                      index: index,
+                      count: manager.tasks.length,
+                      child: ListTile(
+                        title: Text(
+                          task.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          [
+                            _taskTitle(task),
+                            if (task.result case final result?)
+                              'Imported: @a'.tlParams({
+                                'a': result.count(PdfImportStatus.imported),
+                              }),
+                            if (task.result case final result?)
+                              'Failed: @a'.tlParams({
+                                'a': result.count(PdfImportStatus.failed),
+                              }),
+                            if (!task.isFinished)
+                              'File @current of @total'.tlParams({
+                                'current': progress == null
+                                    ? 0
+                                    : progress.fileIndex + 1,
+                                'total': task.fileCount,
+                              }),
+                          ].join(' · '),
+                        ),
+                        trailing: Icon(
+                          context.modernTheme == null
+                              ? Icons.chevron_right
+                              : Icons.arrow_right,
+                        ),
+                        onTap: () => showPdfImportDialog(
+                          context: context,
+                          task: task,
+                          tasks: manager,
+                        ),
                       ),
                     );
                   },

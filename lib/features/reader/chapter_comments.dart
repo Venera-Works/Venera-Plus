@@ -6,6 +6,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/image.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/rich_comment_content.dart';
 import 'package:venera_plus/components/scroll.dart';
@@ -268,7 +269,7 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage>
         ),
         style: AppbarStyle.shadow,
       ),
-      body: buildBody(context),
+      body: PageContent(child: buildBody(context)),
     );
   }
 
@@ -356,7 +357,9 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage>
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
+        color: context.modernTheme == null
+            ? context.colorScheme.surface
+            : context.colorScheme.surfaceContainerLow,
         border: Border(
           top: BorderSide(
             color: context.colorScheme.outlineVariant,
@@ -366,7 +369,10 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage>
       ),
       child: Material(
         color: context.colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(
+          context.modernTheme?.controlRadius ?? 24,
+        ),
+        clipBehavior: Clip.antiAlias,
         child: Row(
           children: [
             Expanded(
@@ -443,43 +449,46 @@ class _ChapterCommentTileState extends State<_ChapterCommentTile> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (widget.showAvatar)
-            Container(
-              width: 36,
-              height: 36,
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
-                color: Theme.of(context).colorScheme.secondaryContainer,
-              ),
-              child: widget.comment.avatar == null
-                  ? null
-                  : AnimatedImage(
-                      image: CachedImageProvider(
-                        widget.comment.avatar!,
-                        sourceKey: widget.source.key,
+    return ModernPanel(
+      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.showAvatar)
+              Container(
+                width: 36,
+                height: 36,
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(18),
+                  color: Theme.of(context).colorScheme.secondaryContainer,
+                ),
+                child: widget.comment.avatar == null
+                    ? null
+                    : AnimatedImage(
+                        image: CachedImageProvider(
+                          widget.comment.avatar!,
+                          sourceKey: widget.source.key,
+                        ),
                       ),
-                    ),
-            ).paddingRight(8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(widget.comment.userName, style: ts.bold),
-                if (widget.comment.time != null)
-                  Text(widget.comment.time!, style: ts.s12),
-                const SizedBox(height: 4),
-                _CommentContent(text: widget.comment.content),
-                buildActions(),
-              ],
+              ).paddingRight(8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(widget.comment.userName, style: ts.bold),
+                  if (widget.comment.time != null)
+                    Text(widget.comment.time!, style: ts.s12),
+                  const SizedBox(height: 4),
+                  _CommentContent(text: widget.comment.content),
+                  buildActions(),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -491,21 +500,28 @@ class _ChapterCommentTileState extends State<_ChapterCommentTile> {
     if (widget.comment.score == null && widget.comment.replyCount == null) {
       return const SizedBox();
     }
-    return SizedBox(
-      height: 36,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          if (widget.comment.score != null &&
-              widget.source.voteCommentFunc != null)
-            buildVote(),
-          if (widget.comment.score != null &&
-              widget.source.likeCommentFunc != null)
-            buildLike(),
-          // Only show reply button if comment has both id and replyCount
-          if (widget.comment.replyCount != null && widget.comment.id != null)
-            buildReply(),
-        ],
+    final actions = <Widget>[
+      if (widget.comment.score != null && widget.source.voteCommentFunc != null)
+        buildVote(),
+      if (widget.comment.score != null && widget.source.likeCommentFunc != null)
+        buildLike(),
+      // Only show reply button if comment has both id and replyCount
+      if (widget.comment.replyCount != null && widget.comment.id != null)
+        buildReply(),
+    ];
+    if (context.modernTheme == null) {
+      return SizedBox(
+        height: 36,
+        child: Row(mainAxisAlignment: MainAxisAlignment.end, children: actions),
+      ).paddingTop(8);
+    }
+    return Align(
+      alignment: AlignmentDirectional.centerEnd,
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        runSpacing: 6,
+        children: actions,
       ),
     ).paddingTop(8);
   }
@@ -893,7 +909,9 @@ class _EmbeddedChapterCommentsPageState
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
+        color: context.modernTheme == null
+            ? context.colorScheme.surface
+            : context.colorScheme.surfaceContainerLow,
         border: Border(
           top: BorderSide(
             color: context.colorScheme.outlineVariant,
@@ -903,7 +921,10 @@ class _EmbeddedChapterCommentsPageState
       ),
       child: Material(
         color: context.colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(
+          context.modernTheme?.controlRadius ?? 24,
+        ),
+        clipBehavior: Clip.antiAlias,
         child: Row(
           children: [
             Expanded(

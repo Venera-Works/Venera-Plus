@@ -4,8 +4,12 @@ import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/select.dart';
+import 'package:venera_plus/components/selection_bar.dart';
+import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/features/ai/ai.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -516,239 +520,244 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
     OrganizationMode.full => 'Organize into work folders'.tl,
   };
 
+  Widget _option<T extends Object>(
+    String label,
+    T value,
+    Map<T, String> options,
+    ValueChanged<T> onChanged, {
+    Key? key,
+  }) {
+    if (context.modernTheme != null) {
+      final keys = options.keys.toList();
+      return Select(
+        key: key,
+        title: Text(label),
+        current: options[value],
+        selectedIndex: keys.indexOf(value),
+        values: options.values.toList(),
+        onTap: (index) => onChanged(keys[index]),
+      );
+    }
+    return DropdownButtonFormField<T>(
+      key: key,
+      initialValue: value,
+      isExpanded: true,
+      isDense: false,
+      itemHeight: null,
+      decoration: InputDecoration(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        labelText: label,
+        border: const OutlineInputBorder(),
+      ),
+      items: [
+        for (final entry in options.entries)
+          DropdownMenuItem(
+            value: entry.key,
+            child: Text(
+              entry.value,
+              overflow: value is String ? TextOverflow.ellipsis : null,
+            ),
+          ),
+      ],
+      onChanged: (next) => onChanged(next!),
+    );
+  }
+
   Widget _settingsPanel() {
     final profile = _profile;
     final modern = context.modernTheme != null;
-    final settings = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ListTile(
-          leading: const Icon(Icons.folder_open),
-          title: Text(widget.library.name),
-          subtitle: Text(
-            _directory ??
-                [
-                  if (widget.library is! OrganizationFolder)
-                    'Entire library'.tl,
-                  ...widget.library.directories,
-                ].join('\n'),
-          ),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: _scope,
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              DropdownButtonFormField<OrganizationMode>(
-                initialValue: _mode,
-                isExpanded: true,
-                isDense: false,
-                itemHeight: null,
-                decoration: InputDecoration(
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 4,
-                  ),
-                  labelText: 'Organization mode'.tl,
-                  border: const OutlineInputBorder(),
-                ),
-                items: [
-                  DropdownMenuItem(
-                    value: OrganizationMode.metadata,
-                    child: Text('Add missing metadata only'.tl),
-                  ),
-                  DropdownMenuItem(
-                    value: OrganizationMode.rename,
-                    child: Text('Standardize file names'.tl),
-                  ),
-                  DropdownMenuItem(
-                    value: OrganizationMode.full,
-                    child: Text('Organize into work folders'.tl),
-                  ),
-                ],
-                onChanged: (value) => setState(() => _mode = value!),
-              ),
-              const SizedBox(height: 8),
-              Text(switch (_mode) {
-                OrganizationMode.metadata =>
-                  'Create missing metadata.json files. Keep all existing names and folders.'
-                      .tl,
-                OrganizationMode.rename =>
-                  'Rename comics and matching attachments in place. Adding missing metadata is optional.'
-                      .tl,
-                OrganizationMode.full =>
-                  'Group volumes into work folders, for example Night/Night 01.cbz. Matching attachments move with them.'
-                      .tl,
-              }, style: Theme.of(context).textTheme.bodySmall),
-              if (_mode != OrganizationMode.metadata) ...[
-                const SizedBox(height: 16),
-                DropdownButtonFormField<OrganizationNaming>(
-                  initialValue: _naming,
-                  isExpanded: true,
-                  isDense: false,
-                  itemHeight: null,
-                  decoration: InputDecoration(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
-                    labelText: 'Volume naming'.tl,
-                    border: const OutlineInputBorder(),
-                  ),
-                  items: [
-                    DropdownMenuItem(
-                      value: OrganizationNaming.original,
-                      child: Text('Keep volume labels · Night Vol.1.cbz'.tl),
-                    ),
-                    DropdownMenuItem(
-                      value: OrganizationNaming.volume,
-                      child: Text(
-                        'Volume label · Night @label.cbz'.tlParams({
-                          'label': '第01卷',
-                        }),
-                      ),
-                    ),
-                    DropdownMenuItem(
-                      value: OrganizationNaming.number,
-                      child: Text('Number only · Night 01.cbz'.tl),
-                    ),
-                  ],
-                  onChanged: (value) => setState(() => _naming = value!),
-                ),
-                if (_mode == OrganizationMode.full)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text('Group editions in one work folder'.tl),
-                    subtitle: Text(
-                      'Use explicit edition labels to suggest subfolders. Review each group before selecting it.'
-                          .tl,
-                    ),
-                    value: _groupEditions,
-                    onChanged: (value) =>
-                        setState(() => _groupEditions = value),
-                  ),
-              ],
-            ],
-          ),
-        ),
-        const Divider(height: 28),
-        ListTile(
-          leading: const Icon(Icons.auto_awesome_outlined),
-          title: Text('AI services'.tl),
-          subtitle: Text(
-            _profiles.isEmpty
-                ? 'You can preview local rules or configure an AI service.'.tl
-                : 'Manage services and the default selection.'.tl,
-          ),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: _loadingProfile ? null : _settings,
-        ),
-        if (_loadingProfile)
-          const LinearProgressIndicator()
-        else if (_profiles.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                DropdownButtonFormField<String>(
-                  key: ValueKey(profile?.id),
-                  initialValue: profile?.id ?? '',
-                  isExpanded: true,
-                  isDense: false,
-                  itemHeight: null,
-                  decoration: InputDecoration(
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
-                    labelText: 'Use for this scan'.tl,
-                    border: const OutlineInputBorder(),
-                  ),
-                  items: [
-                    DropdownMenuItem(value: '', child: Text('Local rules'.tl)),
-                    for (final item in _profiles)
-                      DropdownMenuItem(
-                        value: item.id,
-                        child: Text(item.name, overflow: TextOverflow.ellipsis),
-                      ),
-                  ],
-                  onChanged: (id) => setState(() {
-                    _profile = _profiles.where((p) => p.id == id).firstOrNull;
-                  }),
-                ),
-                if (profile != null) ...[
-                  const SizedBox(height: 8),
-                  Text('${profile.baseUrl.host} · ${profile.model}'),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<OrganizationAiScope>(
-                    initialValue: _aiScope,
-                    isExpanded: true,
-                    isDense: false,
-                    itemHeight: null,
-                    decoration: InputDecoration(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 4,
-                      ),
-                      labelText: 'Titles to analyze'.tl,
-                      border: const OutlineInputBorder(),
-                    ),
-                    items: [
-                      DropdownMenuItem(
-                        value: OrganizationAiScope.uncertain,
-                        child: Text('Uncertain titles only'.tl),
-                      ),
-                      DropdownMenuItem(
-                        value: OrganizationAiScope.all,
-                        child: Text('All eligible titles'.tl),
-                      ),
-                    ],
-                    onChanged: (value) => setState(() => _aiScope = value!),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Review and select the names to send after scanning. AI requests may incur charges.'
-                        .tl,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-              ],
-            ),
-          ),
-        const SizedBox(height: 8),
-      ],
+    final text = Theme.of(context).textTheme;
+    final hintStyle = text.bodySmall?.copyWith(
+      color: modern ? context.colorScheme.onSurfaceVariant : null,
+    );
+    Widget hint(String message) => Padding(
+      padding: modern
+          ? const EdgeInsets.fromLTRB(16, 0, 16, 12)
+          : const EdgeInsets.only(top: 8),
+      child: Text(message, style: hintStyle),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (_result != null)
-          ListTile(
-            leading: const Icon(Icons.task_alt),
-            title: SelectableText(_result!),
-            subtitle: Text('Organization history'.tl),
-            trailing: const Icon(Icons.arrow_right),
-            onTap: _history,
+          ModernPanel(
+            child: ListTile(
+              leading: const Icon(Icons.task_alt),
+              title: SelectableText(_result!),
+              subtitle: Text('Organization history'.tl),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: _history,
+            ),
           ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
           child: Text(
             'Scan a folder, review suggestions and simulate the result. Files change only after final confirmation.'
                 .tl,
-            style: Theme.of(context).textTheme.bodyMedium,
+            style: text.bodyMedium,
           ),
         ),
-        if (modern)
-          Card(
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            semanticContainer: false,
-            clipBehavior: Clip.antiAlias,
-            child: settings,
-          )
-        else
-          settings,
+        ModernPanel(
+          child: SettingsRows(
+            children: [
+              ListTile(
+                leading: Icon(
+                  Icons.folder_open,
+                  color: modern ? context.colorScheme.primary : null,
+                ),
+                title: Text(widget.library.name),
+                subtitle: Text(
+                  _directory ??
+                      [
+                        if (widget.library is! OrganizationFolder)
+                          'Entire library'.tl,
+                        ...widget.library.directories,
+                      ].join('\n'),
+                ),
+                trailing: const Icon(Icons.arrow_right),
+                onTap: _scope,
+              ),
+              Padding(
+                padding: modern
+                    ? EdgeInsets.zero
+                    : const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _option(
+                      'Organization mode'.tl,
+                      _mode,
+                      {
+                        OrganizationMode.metadata:
+                            'Add missing metadata only'.tl,
+                        OrganizationMode.rename: 'Standardize file names'.tl,
+                        OrganizationMode.full: 'Organize into work folders'.tl,
+                      },
+                      (value) => setState(() => _mode = value),
+                    ),
+                    hint(switch (_mode) {
+                      OrganizationMode.metadata =>
+                        'Create missing metadata.json files. Keep all existing names and folders.'
+                            .tl,
+                      OrganizationMode.rename =>
+                        'Rename comics and matching attachments in place. Adding missing metadata is optional.'
+                            .tl,
+                      OrganizationMode.full =>
+                        'Group volumes into work folders, for example Night/Night 01.cbz. Matching attachments move with them.'
+                            .tl,
+                    }),
+                    if (_mode != OrganizationMode.metadata) ...[
+                      if (!modern) const SizedBox(height: 16),
+                      _option(
+                        'Volume naming'.tl,
+                        _naming,
+                        {
+                          OrganizationNaming.original:
+                              'Keep volume labels · Night Vol.1.cbz'.tl,
+                          OrganizationNaming.volume:
+                              'Volume label · Night @label.cbz'.tlParams({
+                                'label': '第01卷',
+                              }),
+                          OrganizationNaming.number:
+                              'Number only · Night 01.cbz'.tl,
+                        },
+                        (value) => setState(() => _naming = value),
+                      ),
+                      if (_mode == OrganizationMode.full)
+                        SwitchListTile(
+                          contentPadding: modern ? null : EdgeInsets.zero,
+                          title: Text('Group editions in one work folder'.tl),
+                          subtitle: Text(
+                            'Use explicit edition labels to suggest subfolders. Review each group before selecting it.'
+                                .tl,
+                          ),
+                          value: _groupEditions,
+                          onChanged: (value) =>
+                              setState(() => _groupEditions = value),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (!modern) const Divider(height: 28),
+        ModernPanel(
+          child: SettingsRows(
+            children: [
+              ListTile(
+                leading: Icon(
+                  Icons.auto_awesome_outlined,
+                  color: modern ? context.colorScheme.primary : null,
+                ),
+                title: Text('AI services'.tl),
+                subtitle: Text(
+                  _profiles.isEmpty
+                      ? 'You can preview local rules or configure an AI service.'
+                            .tl
+                      : 'Manage services and the default selection.'.tl,
+                ),
+                trailing: const Icon(Icons.arrow_right),
+                onTap: _loadingProfile ? null : _settings,
+              ),
+              if (_loadingProfile)
+                const LinearProgressIndicator()
+              else if (_profiles.isNotEmpty)
+                Padding(
+                  padding: modern
+                      ? EdgeInsets.zero
+                      : const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _option(
+                        'Use for this scan'.tl,
+                        profile?.id ?? '',
+                        {
+                          '': 'Local rules'.tl,
+                          for (final item in _profiles) item.id: item.name,
+                        },
+                        (id) => setState(() {
+                          _profile = _profiles
+                              .where((p) => p.id == id)
+                              .firstOrNull;
+                        }),
+                        key: ValueKey(profile?.id),
+                      ),
+                      if (profile != null) ...[
+                        Padding(
+                          padding: modern
+                              ? const EdgeInsets.symmetric(horizontal: 16)
+                              : const EdgeInsets.only(top: 8),
+                          child: Text(
+                            '${profile.baseUrl.host} · ${profile.model}',
+                            style: modern ? hintStyle : null,
+                          ),
+                        ),
+                        if (!modern) const SizedBox(height: 12),
+                        _option(
+                          'Titles to analyze'.tl,
+                          _aiScope,
+                          {
+                            OrganizationAiScope.uncertain:
+                                'Uncertain titles only'.tl,
+                            OrganizationAiScope.all: 'All eligible titles'.tl,
+                          },
+                          (value) => setState(() => _aiScope = value),
+                        ),
+                        hint(
+                          'Review and select the names to send after scanning. AI requests may incur charges.'
+                              .tl,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
       ],
     );
   }
@@ -797,6 +806,7 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
     ];
     return ExpansionTile(
       key: PageStorageKey(work.id),
+      shape: context.modernTheme == null ? null : const Border(),
       leading: canSelect
           ? Checkbox(
               value: selected,
@@ -1030,7 +1040,9 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 hintText: 'Search title, author or path'.tl,
-                border: const OutlineInputBorder(),
+                border: context.modernTheme == null
+                    ? const OutlineInputBorder()
+                    : null,
                 isDense: true,
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: _search.text.isEmpty
@@ -1150,13 +1162,13 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
       child: Scaffold(
         appBar: Appbar(
           title: Text('AI organization'.tl),
-          actions: [
+          actions: selectionBarActions(context, [
             IconButton(
               tooltip: 'Organization history'.tl,
               onPressed: progress == null ? _history : null,
               icon: const Icon(Icons.history),
             ),
-          ],
+          ]),
         ),
         body: SafeArea(
           child: Center(
@@ -1196,13 +1208,16 @@ class _RemoteOrganizationPageState extends State<RemoteOrganizationPage> {
                               slivers: [
                                 SliverToBoxAdapter(
                                   child: reviewing
-                                      ? _summary(matches, visible)
+                                      ? ModernPanel(
+                                          child: _summary(matches, visible),
+                                        )
                                       : _settingsPanel(),
                                 ),
                                 SliverList.builder(
                                   itemCount: visible.length,
-                                  itemBuilder: (context, index) =>
-                                      _workTile(visible[index]),
+                                  itemBuilder: (context, index) => ModernPanel(
+                                    child: _workTile(visible[index]),
+                                  ),
                                 ),
                               ],
                             ),

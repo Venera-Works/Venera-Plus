@@ -627,28 +627,23 @@ class _ReadingShelfHeaderState extends State<_ReadingShelfHeader> {
                 _HomeResume(comics: widget.comics),
               Row(
                 children: [
-                  Expanded(
-                    child: Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: TextButton.icon(
-                        onPressed: () => showReadingFolderSelector(context),
-                        icon: const Icon(Icons.folder_open_rounded, size: 20),
-                        label: Text(
-                          '${homeFolderTitle(widget.folder)} · ${widget.comics.length}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        style:
-                            TextButton.styleFrom(
-                              textStyle: theme.titleMedium,
-                              foregroundColor: colors.onSurface,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                              ),
-                            ).copyWith(
-                              overlayColor: context.modernTheme?.buttonOverlay,
-                            ),
+                  Flexible(
+                    child: TextButton.icon(
+                      onPressed: () => showReadingFolderSelector(context),
+                      icon: const Icon(Icons.folder_open_rounded, size: 20),
+                      label: Text(
+                        '${homeFolderTitle(widget.folder)} · ${widget.comics.length}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
+                      style:
+                          TextButton.styleFrom(
+                            textStyle: theme.titleMedium,
+                            foregroundColor: colors.onSurface,
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                          ).copyWith(
+                            overlayColor: context.modernTheme?.buttonOverlay,
+                          ),
                     ),
                   ),
                   if (updates > 0) ...[

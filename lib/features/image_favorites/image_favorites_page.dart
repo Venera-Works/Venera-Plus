@@ -4,6 +4,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/components/select.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/image_favorites/image_favorites_item.dart';
 import 'package:venera_plus/features/image_favorites/image_favorites_photo_view.dart';
@@ -120,6 +121,7 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
   @override
   void dispose() {
     ImageFavoriteManager().removeListener(updateImageFavorites);
+    controller.dispose();
     scrollController.dispose();
     super.dispose();
   }
@@ -172,7 +174,7 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
 
   @override
   Widget build(BuildContext context) {
-    List<Widget> selectActions = [
+    final selectActions = [
       IconButton(
         icon: const Icon(Icons.select_all),
         tooltip: "Select All".tl,
@@ -194,73 +196,44 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
       controller: scrollController,
       slivers: [
         if (!searchMode && !multiSelectMode)
-          SliverAppbar(
-            leading: widget.isRoot
-                ? const SizedBox.shrink()
-                : (context.canPop()
-                      ? Tooltip(
-                          message: "Back".tl,
-                          child: IconButton(
-                            onPressed: () {
-                              context.pop();
-                            },
-                            icon: const Icon(Icons.arrow_back),
-                          ),
-                        )
-                      : const SizedBox.shrink()),
-            title: Text("Image Favorites".tl),
+          selectionSliverAppbar(
+            context,
+            showBack: !widget.isRoot,
+            title: 'Image Favorites'.tl,
             actions: [
-              Tooltip(
-                message: "Search".tl,
-                child: IconButton(
-                  icon: const Icon(Icons.search),
-                  onPressed: () {
-                    setState(() {
-                      searchMode = true;
-                    });
-                  },
-                ),
+              IconButton(
+                tooltip: 'Search'.tl,
+                icon: const Icon(Icons.search),
+                onPressed: () => setState(() => searchMode = true),
               ),
-              Tooltip(
-                message: "Sort".tl,
-                child: IconButton(
-                  isSelected:
-                      timeFilterSelect != TimeRange.all ||
-                      numFilterSelect != numFilterList[0],
-                  icon: const Icon(Icons.sort_rounded),
-                  onPressed: sort,
-                ),
+              IconButton(
+                tooltip: 'Sort'.tl,
+                isSelected:
+                    timeFilterSelect != TimeRange.all ||
+                    numFilterSelect != numFilterList[0],
+                icon: const Icon(Icons.sort_rounded),
+                onPressed: sort,
               ),
-              Tooltip(
-                message: multiSelectMode
-                    ? "Exit Multi-Select".tl
-                    : "Multi-Select".tl,
-                child: IconButton(
-                  icon: const Icon(Icons.checklist),
-                  onPressed: () {
-                    setState(() {
-                      multiSelectMode = !multiSelectMode;
-                    });
-                  },
-                ),
+              IconButton(
+                tooltip: 'Multi-Select'.tl,
+                icon: const Icon(Icons.checklist),
+                onPressed: () => setState(() => multiSelectMode = true),
               ),
             ],
           )
         else if (multiSelectMode)
-          SliverAppbar(
-            leading: Tooltip(
-              message: "Cancel".tl,
-              child: IconButton(
-                icon: const Icon(Icons.close),
-                onPressed: () {
-                  setState(() {
-                    multiSelectMode = false;
-                    selectedImageFavorites.clear();
-                  });
-                },
-              ),
+          selectionSliverAppbar(
+            context,
+            selecting: true,
+            leading: IconButton(
+              tooltip: 'Cancel'.tl,
+              icon: const Icon(Icons.close),
+              onPressed: () => setState(() {
+                multiSelectMode = false;
+                selectedImageFavorites.clear();
+              }),
             ),
-            title: Text(selectedImageFavorites.length.toString()),
+            title: selectedImageFavorites.length.toString(),
             actions: selectActions,
           )
         else if (searchMode)
@@ -290,7 +263,7 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
                 updateImageFavorites();
               },
             ),
-            actions: [
+            actions: selectionBarActions(context, [
               if (controller.text.isNotEmpty)
                 IconButton(
                   tooltip: 'Clear'.tl,
@@ -301,7 +274,7 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
                     updateImageFavorites();
                   },
                 ),
-            ],
+            ]),
           ),
         if (comics.isEmpty)
           SliverFillRemaining(

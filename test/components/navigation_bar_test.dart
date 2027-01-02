@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/navigation_bar.dart';
+import 'package:venera_plus/components/window_frame.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 import 'package:venera_plus/main.dart' show androidStatusBarPadding;
 
 void main() {
@@ -70,6 +73,99 @@ void main() {
       await tester.pump();
       expect(node.hasFocus, visible);
     }
+  });
+
+  testWidgets('现代侧栏收放和全屏切换保留所选标签、子路由及手动收起状态', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1440, 900);
+    addTearDown(tester.view.reset);
+    const channel = MethodChannel('window_manager');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (_) async => false,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    final navigator = GlobalKey<NavigatorState>();
+    final changed = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: const ModernTheme().apply(ThemeData()),
+        builder: (_, child) => WindowFrame(child!),
+        home: NaviPane(
+          paneItems: [
+            PaneItemEntry(
+              label: '主页',
+              icon: Icons.home_outlined,
+              activeIcon: Icons.home,
+            ),
+            PaneItemEntry(
+              label: '书库',
+              icon: Icons.book_outlined,
+              activeIcon: Icons.book,
+            ),
+          ],
+          paneActions: const [],
+          onPageChanged: changed.add,
+          pageBuilder: (index) => Center(child: Text('标签 $index')),
+          observer: NaviObserver(),
+          navigatorKey: navigator,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final pane = tester.state<NaviPaneState>(find.byType(NaviPane));
+    final brand = find.byKey(const Key('window-sidebar-toggle'));
+    final fullScreenButton = find.byKey(const Key('fullscreen-sidebar-toggle'));
+    double width() => tester.getTopLeft(find.byKey(navigator)).dx;
+    expect(width(), 224);
+    await tester.tap(find.byIcon(Icons.book_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('标签 1'), findsOneWidget);
+    navigator.currentState!.push(
+      MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Center(child: Text('子页'))),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(brand);
+    await tester.pumpAndSettle();
+    expect(width(), 72);
+    expect(fullScreenButton, findsNothing);
+    for (final size in [880.0, 520.0, 1440.0]) {
+      tester.view.physicalSize = Size(size, 900);
+      await tester.pumpAndSettle();
+      expect(width(), size == 520 ? 0 : 72);
+      expect(find.text('子页'), findsOneWidget);
+    }
+    WindowFrame.of(navigator.currentContext!).setWindowFrame(false);
+    await tester.pumpAndSettle();
+    expect(brand, findsNothing);
+    expect(fullScreenButton.hitTestable(), findsOneWidget);
+    expect(
+      tester.getBottomLeft(fullScreenButton).dy,
+      lessThanOrEqualTo(tester.getTopLeft(find.byIcon(Icons.home_outlined)).dy),
+    );
+    for (final expected in [224, 72, 224]) {
+      await tester.tap(fullScreenButton);
+      await tester.pumpAndSettle();
+      expect(width(), expected);
+      expect(find.text('子页'), findsOneWidget);
+    }
+    WindowFrame.of(navigator.currentContext!).setWindowFrame(true);
+    await tester.pumpAndSettle();
+    expect(brand.hitTestable(), findsOneWidget);
+    expect(fullScreenButton, findsNothing);
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('标签 1'), findsOneWidget);
+    expect(pane.currentPage, 1);
+    expect(changed, [1]);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Windows 最小化恢复时侧栏直接就位，正常调整宽度仍有动画', (tester) async {

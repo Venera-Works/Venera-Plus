@@ -3,9 +3,47 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/features/storage/storage.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
 void main() {
+  testWidgets('现代远程目录的路径与子目录居中对齐，窄屏仍能勾选和返回', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1680, 950);
+    addTearDown(tester.view.reset);
+    final store = _DirectoryStore();
+    final result = await _openPicker(tester, store, modern: true);
+    final current = tester.getRect(
+      find.widgetWithText(ListTile, 'Current folder'),
+    );
+    final folder = tester.getRect(find.widgetWithText(ListTile, 'Comics'));
+    expect(current.center.dx, closeTo(840, 1));
+    expect(current.width, lessThanOrEqualTo(760));
+    expect(folder.width, current.width);
+    expect(folder.left, current.left);
+    expect(folder.top, greaterThan(current.bottom));
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'Comics'),
+        matching: find.byIcon(Icons.arrow_right),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Comics'));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(320, 800);
+    await tester.pumpAndSettle();
+    expect(find.text('/Comics/'), findsOneWidget);
+    await tester.tap(_checkbox('Ongoing'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Parent directory'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    expect(await result.future, ['/Comics/Ongoing/']);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('checkboxes select across folders without navigating', (
     tester,
   ) async {
@@ -157,10 +195,12 @@ Future<Completer<List<String>?>> _openPicker(
   bool disposeStore = false,
   void Function(RemoteFileStore)? onDisposeStore,
   double textScale = 1,
+  bool modern = false,
 }) async {
   final result = Completer<List<String>?>();
   await tester.pumpWidget(
     MaterialApp(
+      theme: modern ? const ModernTheme().apply(ThemeData()) : null,
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(
           context,

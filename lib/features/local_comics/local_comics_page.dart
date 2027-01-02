@@ -208,6 +208,17 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
   }
 
   Widget _buildFilters() {
+    final modern = context.modernTheme != null;
+    ButtonStyle? filterStyle(bool active) => modern
+        ? TextButton.styleFrom(
+            backgroundColor: active
+                ? context.colorScheme.primaryContainer
+                : context.colorScheme.surfaceContainerLow,
+            shape: const StadiumBorder(),
+            iconSize: 18,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+          )
+        : null;
     final categoryName = switch (_categoryId) {
       LocalManager.allCategories => 'All Comics'.tl,
       LocalManager.uncategorized => 'Uncategorized'.tl,
@@ -215,12 +226,14 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
         _categories.firstWhere((category) => category.id == _categoryId).name,
     };
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      padding: EdgeInsets.symmetric(horizontal: modern ? 16 : 8),
       child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
+        alignment: modern ? WrapAlignment.start : WrapAlignment.spaceBetween,
+        spacing: modern ? 8 : 0,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           TextButton.icon(
+            style: filterStyle(_categoryId != LocalManager.allCategories),
             onPressed: _pickCategory,
             icon: const Icon(Icons.folder_outlined),
             label: Text(
@@ -251,6 +264,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
               message: 'Local Favorites'.tl,
               child: TextButton.icon(
                 key: const Key('local-favorite-filter'),
+                style: filterStyle(_favoriteFilter != _FavoriteFilter.all),
                 onPressed: controller.isOpen
                     ? controller.close
                     : controller.open,
@@ -268,6 +282,7 @@ class _LocalComicsPageState extends State<LocalComicsPage> {
             ),
           ),
           TextButton.icon(
+            style: filterStyle(_selectedTags.isNotEmpty),
             onPressed: _pickTags,
             icon: Badge.count(
               count: _selectedTags.length,

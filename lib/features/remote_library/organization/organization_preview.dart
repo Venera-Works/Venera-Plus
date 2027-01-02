@@ -93,73 +93,79 @@ class _AnalysisPageState extends State<_AnalysisPage> {
                     child: SmoothCustomScrollView(
                       slivers: [
                         SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Text(
-                                  '${profile.name} · ${profile.baseUrl.host} · ${profile.model}',
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.titleMedium,
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  'Only the checked names, temporary IDs and comic types will be sent. No images, account details or download links are shared. Requests may incur charges.'
-                                      .tl,
-                                ),
-                                if (widget.noUncertain) ...[
+                          child: ModernPanel(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Text(
+                                    '${profile.name} · ${profile.baseUrl.host} · ${profile.model}',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleMedium,
+                                  ),
                                   const SizedBox(height: 8),
                                   Text(
-                                    'No uncertain titles found. Choose specific works below or continue with local rules.'
+                                    'Only the checked names, temporary IDs and comic types will be sent. No images, account details or download links are shared. Requests may incur charges.'
                                         .tl,
-                                    style: TextStyle(
-                                      color: context.colorScheme.primary,
-                                    ),
                                   ),
-                                ],
-                                const SizedBox(height: 12),
-                                TextField(
-                                  textInputAction: TextInputAction.search,
-                                  decoration: InputDecoration(
-                                    hintText: 'Search file and folder names'.tl,
-                                    prefixIcon: const Icon(Icons.search),
-                                    border: const OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                  onChanged: (value) => setState(
-                                    () => _query = value.trim().toLowerCase(),
-                                  ),
-                                ),
-                                Wrap(
-                                  children: [
-                                    TextButton(
-                                      onPressed: rows.isEmpty
-                                          ? null
-                                          : () => setState(() {
-                                              _selected
-                                                ..clear()
-                                                ..addAll(
-                                                  rows.map((row) => row.key),
-                                                );
-                                            }),
-                                      child: Text(
-                                        _query.isEmpty
-                                            ? 'Select matches'.tl
-                                            : 'Select only matches'.tl,
+                                  if (widget.noUncertain) ...[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      'No uncertain titles found. Choose specific works below or continue with local rules.'
+                                          .tl,
+                                      style: TextStyle(
+                                        color: context.colorScheme.primary,
                                       ),
                                     ),
-                                    TextButton(
-                                      onPressed: _selected.isEmpty
-                                          ? null
-                                          : () => setState(_selected.clear),
-                                      child: Text('Deselect all'.tl),
-                                    ),
                                   ],
-                                ),
-                                if (rows.isEmpty) Text('No matching works.'.tl),
-                              ],
+                                  const SizedBox(height: 12),
+                                  TextField(
+                                    textInputAction: TextInputAction.search,
+                                    decoration: InputDecoration(
+                                      hintText:
+                                          'Search file and folder names'.tl,
+                                      prefixIcon: const Icon(Icons.search),
+                                      border: context.modernTheme == null
+                                          ? const OutlineInputBorder()
+                                          : null,
+                                      isDense: true,
+                                    ),
+                                    onChanged: (value) => setState(
+                                      () => _query = value.trim().toLowerCase(),
+                                    ),
+                                  ),
+                                  Wrap(
+                                    children: [
+                                      TextButton(
+                                        onPressed: rows.isEmpty
+                                            ? null
+                                            : () => setState(() {
+                                                _selected
+                                                  ..clear()
+                                                  ..addAll(
+                                                    rows.map((row) => row.key),
+                                                  );
+                                              }),
+                                        child: Text(
+                                          _query.isEmpty
+                                              ? 'Select matches'.tl
+                                              : 'Select only matches'.tl,
+                                        ),
+                                      ),
+                                      TextButton(
+                                        onPressed: _selected.isEmpty
+                                            ? null
+                                            : () => setState(_selected.clear),
+                                        child: Text('Deselect all'.tl),
+                                      ),
+                                    ],
+                                  ),
+                                  if (rows.isEmpty)
+                                    Text('No matching works.'.tl),
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -167,23 +173,28 @@ class _AnalysisPageState extends State<_AnalysisPage> {
                           itemCount: rows.length,
                           itemBuilder: (context, index) {
                             final row = rows[index];
-                            return CheckboxListTile(
-                              controlAffinity: ListTileControlAffinity.leading,
-                              value: _selected.contains(row.key),
-                              title: Text(row.value.join('\n')),
-                              subtitle: Text(
-                                'Folder (full path stays private) · @path'
-                                    .tlParams({
-                                      'path': widget.directories[row.key]!,
-                                    }),
+                            return PanelListItem(
+                              index: index,
+                              count: rows.length,
+                              child: CheckboxListTile(
+                                controlAffinity:
+                                    ListTileControlAffinity.leading,
+                                value: _selected.contains(row.key),
+                                title: Text(row.value.join('\n')),
+                                subtitle: Text(
+                                  'Folder (full path stays private) · @path'
+                                      .tlParams({
+                                        'path': widget.directories[row.key]!,
+                                      }),
+                                ),
+                                onChanged: (selected) => setState(() {
+                                  if (selected!) {
+                                    _selected.add(row.key);
+                                  } else {
+                                    _selected.remove(row.key);
+                                  }
+                                }),
                               ),
-                              onChanged: (selected) => setState(() {
-                                if (selected!) {
-                                  _selected.add(row.key);
-                                } else {
-                                  _selected.remove(row.key);
-                                }
-                              }),
                             );
                           },
                         ),
@@ -286,39 +297,48 @@ class _PreviewPage extends StatelessWidget {
           for (final volume in book.volumes) volume.id,
           ...book.images,
         ];
-        return ListTile(
-          title: Text(book.title),
-          subtitle: SelectableText(
-            [
-              for (final edition in editions.entries)
-                '@title · @count volumes'.tlParams({
-                  'title': edition.key.isEmpty ? book.title : edition.key,
-                  'count': edition.value,
-                }),
-              book.archive ?? book.metadataPath,
-            ].join('\n'),
-          ),
-          trailing: paths.isEmpty
-              ? null
-              : IconButton(
-                  tooltip: 'View all files'.tl,
-                  icon: const Icon(Icons.folder_open),
-                  onPressed: () => showDialog<void>(
-                    context: context,
-                    builder: (context) => ContentDialog(
-                      title: book.title,
-                      content: SizedBox(
-                        height: context.height * .6,
-                        width: 480,
-                        child: ListView.builder(
-                          itemCount: paths.length,
-                          itemBuilder: (context, index) =>
-                              ListTile(title: SelectableText(paths[index])),
+        return PanelListItem(
+          index: index,
+          count: books.length,
+          child: ListTile(
+            title: Text(book.title),
+            subtitle: SelectableText(
+              [
+                for (final edition in editions.entries)
+                  '@title · @count volumes'.tlParams({
+                    'title': edition.key.isEmpty ? book.title : edition.key,
+                    'count': edition.value,
+                  }),
+                book.archive ?? book.metadataPath,
+              ].join('\n'),
+            ),
+            trailing: paths.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'View all files'.tl,
+                    icon: const Icon(Icons.folder_open),
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (context) => ContentDialog(
+                        title: book.title,
+                        content: SizedBox(
+                          height: context.height * .6,
+                          width: 480,
+                          child: ListView.builder(
+                            itemCount: paths.length,
+                            itemBuilder: (context, index) => PanelListItem(
+                              index: index,
+                              count: paths.length,
+                              child: ListTile(
+                                title: SelectableText(paths[index]),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
+          ),
         );
       },
     );
@@ -328,32 +348,40 @@ class _PreviewPage extends StatelessWidget {
     itemCount: changes.length + folders.length,
     itemBuilder: (context, index) {
       if (index < folders.length) {
-        return ListTile(
-          leading: const Icon(Icons.create_new_folder_outlined),
-          title: Text('Create folder'.tl),
-          subtitle: SelectableText(folders[index]),
+        return PanelListItem(
+          index: index,
+          count: changes.length + folders.length,
+          child: ListTile(
+            leading: const Icon(Icons.create_new_folder_outlined),
+            title: Text('Create folder'.tl),
+            subtitle: SelectableText(folders[index]),
+          ),
         );
       }
       final change = changes[index - folders.length];
       final source = change.source;
-      return ListTile(
-        leading: Icon(
-          source == null
-              ? Icons.note_add_outlined
-              : Icons.drive_file_move_outline,
+      return PanelListItem(
+        index: index,
+        count: changes.length + folders.length,
+        child: ListTile(
+          leading: Icon(
+            source == null
+                ? Icons.note_add_outlined
+                : Icons.drive_file_move_outline,
+          ),
+          title: Text(
+            source == null ? 'Create metadata'.tl : 'Move or rename'.tl,
+          ),
+          subtitle: source == null
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SelectableText(change.destination),
+                    _MetadataPreview(change),
+                  ],
+                )
+              : SelectableText('${source.path}\n→ ${change.destination}'),
         ),
-        title: Text(
-          source == null ? 'Create metadata'.tl : 'Move or rename'.tl,
-        ),
-        subtitle: source == null
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SelectableText(change.destination),
-                  _MetadataPreview(change),
-                ],
-              )
-            : SelectableText('${source.path}\n→ ${change.destination}'),
       );
     },
   );
@@ -387,6 +415,11 @@ class _PreviewPage extends StatelessWidget {
           .tlParams({'move': moves, 'rename': renames, 'create': metadata}),
       'Existing files will not be overwritten.'.tl,
     ].join('\n');
+    final tabs = [
+      Tab(text: 'Changes'.tl),
+      Tab(text: 'Before'.tl),
+      Tab(text: 'After'.tl),
+    ];
     return DefaultTabController(
       length: 3,
       child: Scaffold(
@@ -399,22 +432,27 @@ class _PreviewPage extends StatelessWidget {
               constraints: const BoxConstraints(maxWidth: 900),
               child: Column(
                 children: [
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: context.height * .25,
-                    ),
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                      child: SelectableText(details),
+                  ModernPanel(
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: context.height * .25,
+                        ),
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                          child: SelectableText(details),
+                        ),
+                      ),
                     ),
                   ),
-                  TabBar(
-                    tabs: [
-                      Tab(text: 'Changes'.tl),
-                      Tab(text: 'Before'.tl),
-                      Tab(text: 'After'.tl),
-                    ],
-                  ),
+                  if (context.modernTheme == null)
+                    TabBar(tabs: tabs)
+                  else
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                      child: AppTabBar(tabs: tabs),
+                    ),
                   Expanded(
                     child: TabBarView(
                       children: [_operations(), _books(before), _books(after)],

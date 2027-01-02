@@ -187,6 +187,46 @@ void main() {
   setUpAll(OpenCC.init);
   final skip = !isSqliteAvailable();
 
+  testWidgets('现代主页更新数紧邻收藏夹，窄屏仍能切换收藏夹', (tester) async {
+    final fixture = await _FavoritesFixture.create(tester);
+    tester.view.physicalSize = const Size(1800, 900);
+    appdata.settings['showUpdateStatusOnTile'] = true;
+    fixture.manager.saveUpdateState(
+      'primary',
+      ComicType.local,
+      ComicUpdateState.fromLegacy(updateTime: '2026-11-01', unread: true),
+    );
+    await runWidgetIo(tester, () => fixture.manager.setReadingFolder('Main'));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: const ModernTheme().apply(ThemeData()),
+        navigatorKey: App.rootNavigatorKey,
+        home: const ReadingFavoritesView(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final folder = find.text('Main · 4');
+    final updates = find.text('1 updates');
+    final gap = tester.getTopLeft(updates).dx - tester.getTopRight(folder).dx;
+    expect(gap, inInclusiveRange(8, 36));
+    expect(
+      tester.getCenter(updates).dy,
+      closeTo(tester.getCenter(folder).dy, 2),
+    );
+    tester.view.physicalSize = const Size(320, 900);
+    await tester.pumpAndSettle();
+    expect(tester.getTopRight(updates).dx, lessThanOrEqualTo(320));
+    expect(tester.getRect(folder).overlaps(tester.getRect(updates)), isFalse);
+    await tester.tap(folder);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Outside'));
+    await runWidgetIo(tester, appdata.waitForQueuedDataSaves);
+    await tester.pumpAndSettle();
+    expect(find.text('Outside · 1'), findsOneWidget);
+    expect(updates, findsNothing);
+    expect(tester.takeException(), isNull);
+  }, skip: skip);
+
   testWidgets('主页切换到全部会合并收藏、显示其他收藏夹的续读，并支持解绑', (tester) async {
     final fixture = await _FavoritesFixture.create(tester);
     final manager = fixture.manager;

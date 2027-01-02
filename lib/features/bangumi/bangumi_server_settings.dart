@@ -6,6 +6,7 @@ import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/app_dio.dart';
 
@@ -52,7 +53,7 @@ class BangumiServerSetting extends StatelessWidget {
           ],
         ),
         OutlinedButton.icon(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           key: const Key('bangumi-server-list'),
           icon: const Icon(Icons.list),
           label: Text('Website list'.tl),
@@ -265,7 +266,13 @@ class _BangumiServerListState extends State<_BangumiServerList> {
                   for (final server in _servers)
                     ListTile(
                       key: ValueKey('bangumi-server-${server.apiUrl}'),
-                      contentPadding: EdgeInsets.zero,
+                      contentPadding: context.modernTheme == null
+                          ? EdgeInsets.zero
+                          : const EdgeInsets.symmetric(horizontal: 12),
+                      selected:
+                          context.modernTheme != null &&
+                          currentBangumiServer.apiUrl == server.apiUrl,
+                      selectedTileColor: context.colorScheme.primaryContainer,
                       leading: Icon(
                         currentBangumiServer.apiUrl == server.apiUrl
                             ? Icons.radio_button_checked
@@ -323,19 +330,19 @@ class _BangumiServerListState extends State<_BangumiServerList> {
     ),
     actions: [
       TextButton(
-        style: actionButtonStyle,
+        style: context.modernTheme == null ? actionButtonStyle : null,
         key: const Key('bangumi-server-retest'),
         onPressed: _saving ? null : () => setState(_testAll),
         child: Text('Test again'.tl),
       ),
       TextButton(
-        style: actionButtonStyle,
+        style: context.modernTheme == null ? actionButtonStyle : null,
         key: const Key('bangumi-server-add'),
         onPressed: _saving ? null : () => _edit(),
         child: Text('Add'.tl),
       ),
       TextButton(
-        style: actionButtonStyle,
+        style: context.modernTheme == null ? actionButtonStyle : null,
         onPressed: _saving ? null : () => Navigator.of(context).pop(),
         child: Text('Close'.tl),
       ),
@@ -412,7 +419,9 @@ class _BangumiServerEditorState extends State<_BangumiServerEditor> {
   Widget build(BuildContext context) {
     final decoration = InputDecoration(
       isDense: true,
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+      border: context.modernTheme == null
+          ? OutlineInputBorder(borderRadius: BorderRadius.circular(10))
+          : null,
     );
     return ContentDialog(
       title:
@@ -495,12 +504,12 @@ class _BangumiServerEditorState extends State<_BangumiServerEditor> {
       ),
       actions: [
         TextButton(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           onPressed: () => Navigator.of(context).pop(),
           child: Text('Cancel'.tl),
         ),
         FilledButton(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           key: const Key('bangumi-server-save'),
           onPressed: _submit,
           child: Text('Save'.tl),

@@ -6,6 +6,108 @@ import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
 
+/// 表单和文字列表在宽屏上与设置详情使用同一阅读宽度，网格和阅读画布仍铺满视口。
+class PageContent extends StatelessWidget {
+  const PageContent({super.key, required this.child, this.maxWidth = 960});
+
+  final Widget child;
+  final double maxWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    if (context.modernTheme == null) return child;
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: SizedBox(width: double.infinity, child: child),
+      ),
+    );
+  }
+}
+
+/// 现代风格下为一组相关内容提供统一的底色、细边框和圆角裁剪。
+class ModernPanel extends StatelessWidget {
+  const ModernPanel({
+    super.key,
+    required this.child,
+    this.margin = const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+    this.padding = EdgeInsets.zero,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry margin;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final modern = context.modernTheme;
+    if (modern == null) return child;
+    return Card(
+      semanticContainer: false,
+      margin: margin,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(modern.panelRadius),
+        side: BorderSide(
+          color: context.colorScheme.outlineVariant.withValues(alpha: .6),
+        ),
+      ),
+      child: Padding(padding: padding, child: child),
+    );
+  }
+}
+
+/// 每行独立构建，仅首尾行显示外侧圆角，长列表仍由视口按需加载。
+class PanelListItem extends StatelessWidget {
+  const PanelListItem({
+    super.key,
+    required this.index,
+    required this.count,
+    required this.child,
+    this.inset = 16,
+  });
+
+  final int index;
+  final int count;
+  final Widget child;
+  final double inset;
+
+  @override
+  Widget build(BuildContext context) {
+    final modern = context.modernTheme;
+    if (modern == null) return child;
+    final radius = Radius.circular(modern.panelRadius);
+    final last = index == count - 1;
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: inset),
+      child: Material(
+        color: context.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.vertical(
+          top: index == 0 ? radius : Radius.zero,
+          bottom: last ? radius : Radius.zero,
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            child,
+            if (!last)
+              Divider(
+                height: 1,
+                indent: 16,
+                endIndent: 16,
+                color: context.colorScheme.outlineVariant.withValues(
+                  alpha: .65,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class SliverGridViewWithFixedItemHeight extends StatelessWidget {
   const SliverGridViewWithFixedItemHeight({
     required this.delegate,

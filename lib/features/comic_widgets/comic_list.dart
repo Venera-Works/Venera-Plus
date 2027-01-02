@@ -12,6 +12,7 @@ import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
@@ -609,31 +610,35 @@ class ComicListState extends State<ComicList> {
         icon: const Icon(Icons.close),
         onPressed: () => setState(_resetSelection),
       ),
-      title: Semantics(
-        liveRegion: true,
-        child: FittedBox(
-          alignment: AlignmentDirectional.centerStart,
-          fit: BoxFit.scaleDown,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Selected @c comics'.tlParams({'c': selection.length})),
-              Text(
-                _selectingRange
-                    ? (_rangeStart == null
-                              ? 'Choose range start'
-                              : 'Choose range end')
-                          .tl
-                    : pages == 1
-                    ? '1 page'.tl
-                    : '@count pages'.tlParams({'count': pages}),
-                style: Theme.of(context).textTheme.labelSmall,
-              ),
-            ],
+      title: selectionBarTitle(
+        context,
+        Semantics(
+          liveRegion: true,
+          child: FittedBox(
+            alignment: AlignmentDirectional.centerStart,
+            fit: BoxFit.scaleDown,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Selected @c comics'.tlParams({'c': selection.length})),
+                Text(
+                  _selectingRange
+                      ? (_rangeStart == null
+                                ? 'Choose range start'
+                                : 'Choose range end')
+                            .tl
+                      : pages == 1
+                      ? '1 page'.tl
+                      : '@count pages'.tlParams({'count': pages}),
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ],
+            ),
           ),
         ),
+        selecting: true,
       ),
-      actions: [
+      actions: selectionBarActions(context, [
         IconButton(
           tooltip: (allSelected ? 'Deselect All' : 'Select All').tl,
           icon: Icon(allSelected ? Icons.deselect : Icons.select_all),
@@ -693,7 +698,7 @@ class ComicListState extends State<ComicList> {
             ),
           ],
         ),
-      ],
+      ], selecting: true),
     );
   }
 

@@ -7,6 +7,7 @@ import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorite_actions.dart';
@@ -371,7 +372,7 @@ class _NormalFavoritePageState extends State<_NormalFavoritePage> {
               : AppbarStyle.blur,
           leading: leading,
           title: title,
-          actions: [
+          actions: selectionBarActions(context, [
             const FavoriteDisplayButton(),
             refreshButton,
             MenuButton(
@@ -385,12 +386,12 @@ class _NormalFavoritePageState extends State<_NormalFavoritePage> {
                 ),
               ],
             ),
-          ],
+          ]),
         ),
         errorLeading: Appbar(
           leading: leading,
           title: title,
-          actions: [refreshButton],
+          actions: selectionBarActions(context, [refreshButton]),
         ),
         loadPage: widget.data.loadComic == null
             ? null
@@ -543,12 +544,12 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
       onTap: narrow ? widget.showFolders : null,
       child: Text(widget.data.title),
     );
-    final actions = [
+    final actions = selectionBarActions(context, [
       _refreshButton(
         loading: _loading,
         onPressed: () => _loadFolders(invalidateCache: true),
       ),
-    ];
+    ]);
     var sliverAppBar = SliverAppbar(
       style: context.width < changePoint
           ? AppbarStyle.shadow
@@ -647,7 +648,7 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                   );
                 }, childCount: entries.length + (allId == null ? 0 : 1)),
                 maxCrossAxisExtent: 450,
-                itemHeight: 52,
+                itemHeight: context.modernTheme == null ? 52 : 72,
               ),
             if (addFolder != null)
               SliverToBoxAdapter(
@@ -670,7 +671,9 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
                           title: 'Create a folder'.tl,
                           content: TextField(
                             decoration: InputDecoration(
-                              border: const OutlineInputBorder(),
+                              border: context.modernTheme == null
+                                  ? const OutlineInputBorder()
+                                  : null,
                               labelText: 'name'.tl,
                             ),
                             onChanged: (value) => name = value,
@@ -701,40 +704,48 @@ class _FolderTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      child: ClickInkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: Row(
-            children: [
-              Icon(
-                Icons.folder,
-                size: 28,
-                color: Theme.of(context).colorScheme.secondary,
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    name,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w500,
+    return ModernPanel(
+      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Material(
+        color: context.modernTheme == null ? null : Colors.transparent,
+        child: ClickInkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.folder,
+                  size: 28,
+                  color: Theme.of(context).colorScheme.secondary,
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      name,
+                      maxLines: context.modernTheme == null ? null : 1,
+                      overflow: context.modernTheme == null
+                          ? null
+                          : TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              if (onDelete != null)
-                IconButton(
-                  tooltip: 'Delete Folder'.tl,
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: onDelete,
-                )
-              else
-                const Icon(Icons.arrow_right),
-            ],
+                if (onDelete != null)
+                  IconButton(
+                    tooltip: 'Delete Folder'.tl,
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: onDelete,
+                  )
+                else
+                  const Icon(Icons.arrow_right),
+              ],
+            ),
           ),
         ),
       ),
@@ -850,7 +861,7 @@ class _FavoriteFolderState extends State<_FavoriteFolder> {
         enablePageStorage: true,
         leadingSliver: SliverAppbar(
           title: Text(widget.title),
-          actions: [
+          actions: selectionBarActions(context, [
             const FavoriteDisplayButton(),
             refreshButton,
             MenuButton(
@@ -869,11 +880,11 @@ class _FavoriteFolderState extends State<_FavoriteFolder> {
                 ),
               ],
             ),
-          ],
+          ]),
         ),
         errorLeading: Appbar(
           title: Text(widget.title),
-          actions: [refreshButton],
+          actions: selectionBarActions(context, [refreshButton]),
         ),
         loadPage: widget.data.loadComic == null
             ? null

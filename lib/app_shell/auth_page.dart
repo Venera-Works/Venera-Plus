@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
+import 'package:venera_plus/components/layout.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 class AuthPage extends StatefulWidget {
@@ -39,29 +41,51 @@ class _AuthPageState extends State<AuthPage> {
       },
       child: Material(
         child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.security, size: 36),
-              const SizedBox(height: 16),
-              Text("Authentication Required".tl),
-              if (_error case final error?)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
-                  child: Text(
-                    error,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: _authenticating ? null : _authenticate,
-                child: Text(_error == null ? 'Continue'.tl : 'Retry'.tl),
+          child: SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: context.modernTheme == null ? double.infinity : 460,
               ),
-            ],
+              child: ModernPanel(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.security,
+                      size: 36,
+                      color: context.modernTheme == null
+                          ? null
+                          : context.colorScheme.primary,
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      "Authentication Required".tl,
+                      textAlign: TextAlign.center,
+                      style: context.modernTheme == null
+                          ? null
+                          : Theme.of(context).textTheme.titleMedium,
+                    ),
+                    if (_error case final error?)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+                        child: Text(
+                          error,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: _authenticating ? null : _authenticate,
+                      child: Text(_error == null ? 'Continue'.tl : 'Retry'.tl),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ),

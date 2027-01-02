@@ -5,6 +5,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
@@ -165,20 +166,22 @@ class ComicSourcePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SmoothCustomScrollView(
-        slivers: [
-          SliverAppbar(
-            title: Text('Website Sources'.tl),
-            actions: [
-              TextButton.icon(
-                onPressed: () => showAddWebsiteSource(context),
-                icon: const Icon(Icons.add),
-                label: Text('Add'.tl),
-              ),
-            ],
-          ),
-          const ComicSourcesSliverList(),
-        ],
+      body: PageContent(
+        child: SmoothCustomScrollView(
+          slivers: [
+            SliverAppbar(
+              title: Text('Website Sources'.tl),
+              actions: [
+                TextButton.icon(
+                  onPressed: () => showAddWebsiteSource(context),
+                  icon: const Icon(Icons.add),
+                  label: Text('Add'.tl),
+                ),
+              ],
+            ),
+            const ComicSourcesSliverList(),
+          ],
+        ),
       ),
     );
   }
@@ -231,14 +234,11 @@ Future<void> showAddWebsiteSource(BuildContext context) async {
 
 Widget _sourcePanel(BuildContext context, Widget child) {
   return SliverToBoxAdapter(
-    child: context.modernTheme == null
-        ? child
-        : Card(
-            margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            semanticContainer: false,
-            clipBehavior: Clip.antiAlias,
-            child: child,
-          ),
+    child: ModernPanel(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+
+      child: child,
+    ),
   );
 }
 
@@ -748,8 +748,7 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
           endIndent: modern ? 16 : 8,
           color: context.colorScheme.outlineVariant,
         ),
-        Column(children: buildSourceSettings().toList()),
-        Column(children: _buildAccount().toList()),
+        SettingsRows(children: [...buildSourceSettings(), ..._buildAccount()]),
       ],
     ];
     if (modern) return _sourcePanel(context, Column(children: rows));
@@ -982,112 +981,127 @@ class _LoginPageState extends State<_LoginPage> {
           constraints: const BoxConstraints(maxWidth: 400),
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(16),
-            child: AutofillGroup(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text("Login".tl, style: const TextStyle(fontSize: 24)),
-                  const SizedBox(height: 32),
-                  if (widget.config.cookieFields == null)
-                    TextField(
-                      decoration: InputDecoration(
-                        labelText: "Username".tl,
-                        border: const OutlineInputBorder(),
-                      ),
-                      enabled: widget.config.login != null,
-                      onChanged: (s) {
-                        username = s;
-                      },
-                      autofillHints: const [AutofillHints.username],
-                    ).paddingBottom(16),
-                  if (widget.config.cookieFields == null)
-                    TextField(
-                      decoration: InputDecoration(
-                        labelText: "Password".tl,
-                        border: const OutlineInputBorder(),
-                        suffixIcon: IconButton(
-                          tooltip:
-                              (_obscurePassword
-                                      ? 'Show password'
-                                      : 'Hide password')
-                                  .tl,
-                          icon: Icon(
-                            _obscurePassword
-                                ? Icons.visibility_outlined
-                                : Icons.visibility_off_outlined,
+            child: ModernPanel(
+              margin: EdgeInsets.zero,
+              padding: const EdgeInsets.all(20),
+              child: AutofillGroup(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      "Login".tl,
+                      style: context.modernTheme == null
+                          ? const TextStyle(fontSize: 24)
+                          : Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 32),
+                    if (widget.config.cookieFields == null)
+                      TextField(
+                        decoration: InputDecoration(
+                          labelText: "Username".tl,
+                          border: context.modernTheme == null
+                              ? const OutlineInputBorder()
+                              : null,
+                        ),
+                        enabled: widget.config.login != null,
+                        onChanged: (s) {
+                          username = s;
+                        },
+                        autofillHints: const [AutofillHints.username],
+                      ).paddingBottom(16),
+                    if (widget.config.cookieFields == null)
+                      TextField(
+                        decoration: InputDecoration(
+                          labelText: "Password".tl,
+                          border: context.modernTheme == null
+                              ? const OutlineInputBorder()
+                              : null,
+                          suffixIcon: IconButton(
+                            tooltip:
+                                (_obscurePassword
+                                        ? 'Show password'
+                                        : 'Hide password')
+                                    .tl,
+                            icon: Icon(
+                              _obscurePassword
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                            ),
+                            onPressed: widget.config.login == null
+                                ? null
+                                : () => setState(
+                                    () => _obscurePassword = !_obscurePassword,
+                                  ),
                           ),
-                          onPressed: widget.config.login == null
-                              ? null
-                              : () => setState(
-                                  () => _obscurePassword = !_obscurePassword,
-                                ),
                         ),
-                      ),
-                      obscureText: _obscurePassword,
-                      enabled: widget.config.login != null,
-                      onChanged: (s) {
-                        password = s;
-                      },
-                      onSubmitted: (s) => login(),
-                      autofillHints: const [AutofillHints.password],
-                    ).paddingBottom(16),
-                  for (var field in widget.config.cookieFields ?? <String>[])
-                    TextField(
-                      decoration: InputDecoration(
-                        labelText: field,
-                        border: const OutlineInputBorder(),
-                      ),
-                      obscureText: true,
-                      enabled: widget.config.validateCookies != null,
-                      onChanged: (s) {
-                        _cookies[field] = s;
-                      },
-                    ).paddingBottom(16),
-                  if (widget.config.login == null &&
-                      widget.config.cookieFields == null)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.error_outline),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text("Login with password is disabled".tl),
+                        obscureText: _obscurePassword,
+                        enabled: widget.config.login != null,
+                        onChanged: (s) {
+                          password = s;
+                        },
+                        onSubmitted: (s) => login(),
+                        autofillHints: const [AutofillHints.password],
+                      ).paddingBottom(16),
+                    for (var field in widget.config.cookieFields ?? <String>[])
+                      TextField(
+                        decoration: InputDecoration(
+                          labelText: field,
+                          border: context.modernTheme == null
+                              ? const OutlineInputBorder()
+                              : null,
                         ),
-                      ],
-                    )
-                  else
-                    Button.filled(
-                      isLoading: loading,
-                      onPressed: login,
-                      child: Text("Continue".tl),
-                    ),
-                  const SizedBox(height: 24),
-                  if (widget.config.loginWebsite != null)
-                    TextButton(
-                      onPressed: () {
-                        if (App.isLinux) {
-                          loginWithWebview2();
-                        } else {
-                          loginWithWebview();
-                        }
-                      },
-                      child: Text("Login with webview".tl),
-                    ),
-                  const SizedBox(height: 8),
-                  if (widget.config.registerWebsite != null)
-                    TextButton(
-                      onPressed: () =>
-                          launchUrlString(widget.config.registerWebsite!),
-                      child: Row(
+                        obscureText: true,
+                        enabled: widget.config.validateCookies != null,
+                        onChanged: (s) {
+                          _cookies[field] = s;
+                        },
+                      ).paddingBottom(16),
+                    if (widget.config.login == null &&
+                        widget.config.cookieFields == null)
+                      Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.link),
+                          const Icon(Icons.error_outline),
                           const SizedBox(width: 8),
-                          Text("Create Account".tl),
+                          Flexible(
+                            child: Text("Login with password is disabled".tl),
+                          ),
                         ],
+                      )
+                    else
+                      Button.filled(
+                        isLoading: loading,
+                        onPressed: login,
+                        child: Text("Continue".tl),
                       ),
-                    ),
-                ],
+                    const SizedBox(height: 24),
+                    if (widget.config.loginWebsite != null)
+                      TextButton(
+                        onPressed: () {
+                          if (App.isLinux) {
+                            loginWithWebview2();
+                          } else {
+                            loginWithWebview();
+                          }
+                        },
+                        child: Text("Login with webview".tl),
+                      ),
+                    const SizedBox(height: 8),
+                    if (widget.config.registerWebsite != null)
+                      TextButton(
+                        onPressed: () =>
+                            launchUrlString(widget.config.registerWebsite!),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.link),
+                            const SizedBox(width: 8),
+                            Text("Create Account".tl),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),

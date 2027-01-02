@@ -141,7 +141,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             isEnabledSpecificSettings,
             Center(
               child: TextButton(
-                style: actionButtonStyle,
+                style: context.modernTheme == null ? actionButtonStyle : null,
                 onPressed: () => showConfirmDialog(
                   context: context,
                   title: 'Reset'.tl,
@@ -181,7 +181,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
             useDeviceSpecificSettings,
             Center(
               child: TextButton(
-                style: actionButtonStyle,
+                style: context.modernTheme == null ? actionButtonStyle : null,
                 onPressed: () {
                   setState(() {
                     appdata.settings.resetDeviceReaderSettings();
@@ -727,12 +727,13 @@ class __CustomImageProcessingState extends State<_CustomImageProcessing> {
 
   @override
   Widget build(BuildContext context) {
+    final modern = context.modernTheme;
     return Scaffold(
       appBar: Appbar(
         title: Text("Custom Image Processing".tl),
         actions: [
           TextButton(
-            style: actionButtonStyle,
+            style: context.modernTheme == null ? actionButtonStyle : null,
             onPressed: () => showConfirmDialog(
               context: context,
               title: 'Reset'.tl,
@@ -753,15 +754,23 @@ class __CustomImageProcessingState extends State<_CustomImageProcessing> {
       ),
       body: Column(
         children: [
-          SwitchSetting(
-            entry: SettingEntry.enableCustomImageProcessing,
-            settingKey: "enableCustomImageProcessing",
+          ModernPanel(
+            child: SwitchSetting(
+              entry: SettingEntry.enableCustomImageProcessing,
+              settingKey: "enableCustomImageProcessing",
+            ),
           ),
           Expanded(
             child: Container(
-              margin: EdgeInsets.all(8),
+              margin: modern == null
+                  ? const EdgeInsets.all(8)
+                  : const EdgeInsets.fromLTRB(16, 6, 16, 16),
+              clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: BorderRadius.circular(modern?.panelRadius ?? 4),
+                color: modern == null
+                    ? null
+                    : context.colorScheme.surfaceContainerLow,
                 border: Border.all(color: context.colorScheme.outlineVariant),
               ),
               child: SizedBox.expand(

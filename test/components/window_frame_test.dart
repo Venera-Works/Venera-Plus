@@ -8,8 +8,10 @@ import 'package:venera_plus/components/window_frame.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_exit.dart';
 import 'package:venera_plus/foundation/log.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 import 'package:venera_plus/foundation/translations.dart';
-import 'package:window_manager/window_manager.dart' show WindowListener;
+import 'package:window_manager/window_manager.dart'
+    show DragToMoveArea, WindowListener;
 
 Widget _app() => MaterialApp(
   navigatorKey: App.rootNavigatorKey,
@@ -36,6 +38,53 @@ void main() {
     Log.isMuted = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('window_manager'), null);
+  });
+
+  testWidgets('现代标题栏整行使用侧栏底色，图标可收放且保留拖动区域', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1560, 900);
+    addTearDown(tester.view.reset);
+    const modern = ModernTheme();
+    final theme = modern.apply(
+      ThemeData(colorScheme: modern.colorScheme(const ColorScheme.light())),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        navigatorKey: App.rootNavigatorKey,
+        builder: (_, child) => WindowFrame(child!),
+        home: const SizedBox.expand(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final bar = find.byKey(const Key('window-title-bar'));
+    final button = find.byKey(const Key('window-sidebar-toggle'));
+    final drag = find
+        .descendant(of: bar, matching: find.byType(DragToMoveArea))
+        .last;
+    final bounds = tester.getRect(bar);
+    expect(bounds.width, 1560);
+    expect(
+      tester.widget<Material>(bar).color,
+      theme.colorScheme.surfaceContainerLow,
+    );
+    expect(find.text('VeneraPlus'), findsOneWidget);
+    for (final collapsed in [true, false]) {
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(WindowFrame.of(App.rootContext).sidebarCollapsed, collapsed);
+      expect(
+        find.text('VeneraPlus'),
+        collapsed ? findsNothing : findsOneWidget,
+      );
+      expect(tester.getRect(drag).height, bounds.height);
+      expect(tester.getRect(drag).overlaps(tester.getRect(button)), isFalse);
+    }
+    tester.view.physicalSize = const Size(900, 720);
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+    expect(find.byType(Image), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Linux 虚拟窗框铺满主题背景，只有普通窗口启用边缘缩放', (tester) async {

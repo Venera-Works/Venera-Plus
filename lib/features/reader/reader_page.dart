@@ -1,6 +1,7 @@
 import 'screen_awake.dart';
 import 'system_bars.dart';
 import 'diagnostics_dialog.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
 import 'dart:async';
@@ -1101,42 +1102,48 @@ class ReaderState extends State<Reader>
       );
     }
     if (_showProgressConflict) {
+      final count = _readingCatalog == null ? 1 : _readingChapters.length;
       return ReaderStatusFrame(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: Text(
-                'Saved reading position is ambiguous. Select a chapter to continue.'
-                    .tl,
-                textAlign: TextAlign.center,
+        child: PageContent(
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(
+                  'Saved reading position is ambiguous. Select a chapter to continue.'
+                      .tl,
+                  textAlign: TextAlign.center,
+                ),
               ),
-            ),
-            Expanded(
-              child: ListView.builder(
-                itemCount: _readingCatalog == null
-                    ? 1
-                    : _readingChapters.length,
-                itemBuilder: (context, index) {
-                  final chapterEntry = _readingCatalog == null
-                      ? null
-                      : _readingChapters[index];
-                  final title = chapterEntry == null
-                      ? widget.name
-                      : currentChapters?.allChapters[chapterEntry.id] ??
-                            chapterEntry.id;
-                  return ListTile(
-                    title: Text(
-                      chapterEntry?.groupId == null
-                          ? title
-                          : '${chapterEntry?.groupId} · $title',
-                    ),
-                    onTap: () => _selectProgressConflictChapter(index + 1),
-                  );
-                },
+              Expanded(
+                child: ListView.builder(
+                  itemCount: count,
+
+                  itemBuilder: (context, index) {
+                    final chapterEntry = _readingCatalog == null
+                        ? null
+                        : _readingChapters[index];
+                    final title = chapterEntry == null
+                        ? widget.name
+                        : currentChapters?.allChapters[chapterEntry.id] ??
+                              chapterEntry.id;
+                    return PanelListItem(
+                      index: index,
+                      count: count,
+                      child: ListTile(
+                        title: Text(
+                          chapterEntry?.groupId == null
+                              ? title
+                              : '${chapterEntry?.groupId} · $title',
+                        ),
+                        onTap: () => _selectProgressConflictChapter(index + 1),
+                      ),
+                    );
+                  },
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/keyword_filter.dart';
 import 'package:venera_plus/foundation/keyword_settings_store.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -171,7 +173,7 @@ class _KeywordBlockingSettingsState extends State<KeywordBlockingSettings> {
               .tl,
       tailing: [
         TextButton.icon(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           onPressed: () =>
               showKeywordRuleEditor(context, target: target, store: store),
           icon: const Icon(Icons.add),
@@ -184,7 +186,7 @@ class _KeywordBlockingSettingsState extends State<KeywordBlockingSettings> {
             ListTile(
               title: Text('Failed to save keyword rules'.tl),
               trailing: TextButton(
-                style: actionButtonStyle,
+                style: context.modernTheme == null ? actionButtonStyle : null,
                 onPressed: store.pending == 0
                     ? () async {
                         try {
@@ -227,23 +229,27 @@ class _KeywordBlockingSettingsState extends State<KeywordBlockingSettings> {
                     itemCount: rules.length,
                     itemBuilder: (context, index) {
                       final rule = rules[index];
-                      return ListTile(
-                        title: Text(
-                          rule.keyword.isEmpty
-                              ? 'Empty keyword'.tl
-                              : rule.keyword,
-                        ),
-                        subtitle: Text(keywordRuleSummary(rule)),
-                        onTap: () => showKeywordRuleEditor(
-                          context,
-                          target: target,
-                          rule: rule,
-                          store: store,
-                        ),
-                        trailing: IconButton(
-                          tooltip: 'Delete'.tl,
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () => _delete(rule),
+                      return PanelListItem(
+                        index: index,
+                        count: rules.length,
+                        child: ListTile(
+                          title: Text(
+                            rule.keyword.isEmpty
+                                ? 'Empty keyword'.tl
+                                : rule.keyword,
+                          ),
+                          subtitle: Text(keywordRuleSummary(rule)),
+                          onTap: () => showKeywordRuleEditor(
+                            context,
+                            target: target,
+                            rule: rule,
+                            store: store,
+                          ),
+                          trailing: IconButton(
+                            tooltip: 'Delete'.tl,
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () => _delete(rule),
+                          ),
                         ),
                       );
                     },
@@ -378,7 +384,9 @@ class _KeywordRuleEditorState extends State<KeywordRuleEditor> {
           maxLines: 3,
           decoration: InputDecoration(
             isDense: true,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            border: context.modernTheme == null
+                ? OutlineInputBorder(borderRadius: BorderRadius.circular(10))
+                : null,
             labelText:
                 (comments
                         ? 'Sample comment'
@@ -417,9 +425,9 @@ class _KeywordRuleEditorState extends State<KeywordRuleEditor> {
             decoration: InputDecoration(
               labelText: 'Keyword'.tl,
               isDense: true,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
+              border: context.modernTheme == null
+                  ? OutlineInputBorder(borderRadius: BorderRadius.circular(10))
+                  : null,
               suffixIcon: SettingHelpButton(
                 help: 'Keywords are literal text, not regular expressions.'.tl,
               ),
@@ -440,15 +448,19 @@ class _KeywordRuleEditorState extends State<KeywordRuleEditor> {
               key: ValueKey(_mode),
               isExpanded: true,
               isDense: true,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(
+                context.modernTheme?.controlRadius ?? 12,
+              ),
               dropdownColor: Theme.of(context).colorScheme.surfaceContainerHigh,
               menuMaxHeight: 320,
               decoration: InputDecoration(
                 labelText: 'Match mode'.tl,
                 isDense: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
+                border: context.modernTheme == null
+                    ? OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      )
+                    : null,
               ),
               items: [
                 for (final mode in KeywordMatchMode.values)
@@ -488,7 +500,7 @@ class _KeywordRuleEditorState extends State<KeywordRuleEditor> {
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: TextButton(
-              style: actionButtonStyle,
+              style: context.modernTheme == null ? actionButtonStyle : null,
               onPressed: () => setState(() {
                 _preview = !_preview;
               }),
@@ -509,12 +521,12 @@ class _KeywordRuleEditorState extends State<KeywordRuleEditor> {
     ),
     actions: [
       TextButton(
-        style: actionButtonStyle,
+        style: context.modernTheme == null ? actionButtonStyle : null,
         onPressed: () => Navigator.of(context).pop(),
         child: Text('Close'.tl),
       ),
       FilledButton(
-        style: actionButtonStyle,
+        style: context.modernTheme == null ? actionButtonStyle : null,
         onPressed: _saving || _stale ? null : _save,
         child: Text(
           (_saving

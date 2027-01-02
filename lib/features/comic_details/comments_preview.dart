@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:sliver_tools/sliver_tools.dart';
 import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/rich_comment_content.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/comic_details/action_button.dart';
 import 'package:venera_plus/features/comic_details/comments_page.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -51,7 +52,7 @@ class _ComicCommentsPreviewState extends State<ComicCommentsPreview> {
             title: Text("Comments".tl),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
-              children: [
+              children: selectionBarActions(context, [
                 IconButton(
                   tooltip: MaterialLocalizations.of(
                     context,
@@ -76,7 +77,7 @@ class _ComicCommentsPreviewState extends State<ComicCommentsPreview> {
                     );
                   },
                 ),
-              ],
+              ]),
             ),
           ),
         ),
@@ -110,7 +111,8 @@ class _ComicCommentsPreviewState extends State<ComicCommentsPreview> {
             ],
           ),
         ),
-        const SliverToBoxAdapter(child: Divider()),
+        if (context.modernTheme == null)
+          const SliverToBoxAdapter(child: Divider()),
       ],
     );
   }
@@ -130,7 +132,9 @@ class _CommentWidget extends StatelessWidget {
       width: 324,
       decoration: BoxDecoration(
         color: context.colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(
+          context.modernTheme?.panelRadius ?? 12,
+        ),
       ),
       child: Column(
         children: [

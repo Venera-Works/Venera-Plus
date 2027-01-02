@@ -23,6 +23,8 @@ const _kTitleBarHeight = 36.0;
 class WindowFrameController extends InheritedWidget {
   /// Whether the window frame is hidden.
   final bool isWindowFrameHidden;
+  final bool sidebarCollapsed;
+  final VoidCallback? toggleSidebar;
 
   /// Sets the visibility of the window frame.
   final void Function(bool) setWindowFrame;
@@ -37,6 +39,8 @@ class WindowFrameController extends InheritedWidget {
 
   const WindowFrameController._create({
     required this.isWindowFrameHidden,
+    required this.sidebarCollapsed,
+    required this.toggleSidebar,
     required this.setWindowFrame,
     required this.addCloseListener,
     required this.removeCloseListener,
@@ -44,9 +48,10 @@ class WindowFrameController extends InheritedWidget {
   });
 
   @override
-  bool updateShouldNotify(covariant InheritedWidget oldWidget) {
-    return false;
-  }
+  bool updateShouldNotify(WindowFrameController oldWidget) =>
+      oldWidget.isWindowFrameHidden != isWindowFrameHidden ||
+      oldWidget.sidebarCollapsed != sidebarCollapsed ||
+      oldWidget.toggleSidebar != toggleSidebar;
 }
 
 class WindowFrame extends StatefulWidget {
@@ -60,26 +65,30 @@ class WindowFrame extends StatefulWidget {
   State<WindowFrame> createState() => _WindowFrameState();
 
   static WindowFrameController of(BuildContext context) {
-    return context.dependOnInheritedWidgetOfExactType<WindowFrameController>()!;
+    return maybeOf(context)!;
   }
+
+  static WindowFrameController? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<WindowFrameController>();
 }
 
 typedef WindowCloseListener = bool Function();
 
 class _WindowFrameState extends State<WindowFrame> with WindowListener {
   bool isWindowFrameHidden = false;
+  bool _sidebarCollapsed = false;
   bool useDarkTheme = false;
   var closeListeners = <WindowCloseListener>[];
 
   @override
   void initState() {
     super.initState();
-    if (App.isMacOS) windowManager.addListener(this);
+    if (App.isDesktop) windowManager.addListener(this);
   }
 
   @override
   void dispose() {
-    if (App.isMacOS) windowManager.removeListener(this);
+    if (App.isDesktop) windowManager.removeListener(this);
     super.dispose();
   }
 
@@ -91,10 +100,14 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
 
   /// Sets the visibility of the window frame.
   void setWindowFrame(bool show) {
+    if (isWindowFrameHidden == !show) return;
     setState(() {
       isWindowFrameHidden = !show;
     });
   }
+
+  void _toggleSidebar() =>
+      setState(() => _sidebarCollapsed = !_sidebarCollapsed);
 
   /// Adds a listener that will be called when close button is clicked.
   /// The listener should return `true` to allow the window to be closed.
@@ -131,6 +144,8 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
   Widget build(BuildContext context) {
     if (App.isMobile) return widget.child;
 
+    final modern = context.modernTheme != null;
+    final canToggle = modern && context.width > changePoint2;
     Widget body = Stack(
       children: [
         Positioned.fill(
@@ -149,7 +164,10 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
             left: 0,
             right: 0,
             child: Material(
-              color: Colors.transparent,
+              key: const Key('window-title-bar'),
+              color: modern
+                  ? context.colorScheme.surfaceContainerLow
+                  : Colors.transparent,
               child: Theme(
                 data: Theme.of(
                   context,
@@ -169,15 +187,14 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
                             ).paddingRight(52)
                           else
                             const SizedBox(width: 12),
-                          const SizedBox(width: 12),
                           Expanded(
-                            child: DragToMoveArea(
-                              child: _WindowBrand(
-                                showTitle: context.width >= changePoint2,
-                                dark:
-                                    useDarkTheme ||
-                                    context.brightness == Brightness.dark,
-                              ),
+                            child: _WindowBrand(
+                              showTitle: modern
+                                  ? canToggle && !_sidebarCollapsed
+                                  : context.width >= changePoint2,
+                              dark:
+                                  useDarkTheme ||
+                                  context.brightness == Brightness.dark,
                             ),
                           ),
                           if (kDebugMode && widget.debugAction != null)
@@ -203,6 +220,8 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
 
     return WindowFrameController._create(
       isWindowFrameHidden: isWindowFrameHidden,
+      sidebarCollapsed: canToggle && _sidebarCollapsed,
+      toggleSidebar: canToggle ? _toggleSidebar : null,
       setWindowFrame: setWindowFrame,
       addCloseListener: addCloseListener,
       removeCloseListener: removeCloseListener,
@@ -241,24 +260,56 @@ class _WindowBrand extends StatelessWidget {
       filterQuality: FilterQuality.medium,
     );
 
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Semantics(
-        label: 'VeneraPlus',
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 32),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              logo,
-              if (showTitle) ...[
-                const SizedBox(width: 8),
-                Flexible(child: title),
+    final frame = WindowFrame.of(context);
+    // 图标独享点击手势，标题和空白区域保留拖动、双击最大化。
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (frame.toggleSidebar != null) ...[
+          const SizedBox(width: 6),
+          SizedBox(
+            width: _kTitleBarHeight,
+            // 系统标题栏在导航器的 Overlay 外，悬停或键盘聚焦时直接显示操作图标。
+            child: Semantics(
+              label:
+                  (frame.sidebarCollapsed
+                          ? 'Expand sidebar'
+                          : 'Collapse sidebar')
+                      .tl,
+              child: IconButton(
+                key: const Key('window-sidebar-toggle'),
+                onPressed: frame.toggleSidebar,
+                padding: const EdgeInsets.all(6),
+                style: ButtonStyle(
+                  foregroundBuilder: (_, states, child) =>
+                      states.contains(WidgetState.hovered) ||
+                          states.contains(WidgetState.focused)
+                      ? Icon(
+                          frame.sidebarCollapsed ? Icons.menu : Icons.menu_open,
+                        )
+                      : child!,
+                ),
+                icon: logo,
+              ),
+            ),
+          ),
+        ],
+        Expanded(
+          child: DragToMoveArea(
+            child: Row(
+              children: [
+                if (frame.toggleSidebar == null) ...[
+                  const SizedBox(width: 12),
+                  Semantics(label: 'VeneraPlus', child: logo),
+                  const SizedBox(width: 8),
+                ] else
+                  const SizedBox(width: 2),
+                if (showTitle) Flexible(child: title),
               ],
-            ],
+            ),
           ),
         ),
-      ),
+      ],
     );
   }
 }
@@ -279,7 +330,7 @@ class _WindowButtonsState extends State<_WindowButtons> with WindowListener {
   void initState() {
     windowManager.addListener(this);
     windowManager.isMaximized().then((value) {
-      if (value) {
+      if (mounted && value) {
         setState(() {
           isMaximized = true;
         });

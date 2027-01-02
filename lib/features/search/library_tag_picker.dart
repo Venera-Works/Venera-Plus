@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/res.dart';
@@ -124,7 +125,9 @@ class _LibraryTagPickerState extends State<_LibraryTagPicker> {
               decoration: InputDecoration(
                 prefixIcon: const Icon(Icons.search),
                 labelText: 'Search tags'.tl,
-                border: const OutlineInputBorder(),
+                border: context.modernTheme == null
+                    ? const OutlineInputBorder()
+                    : null,
               ),
               onChanged: (value) => setState(() => _query = value),
             ),
@@ -137,17 +140,21 @@ class _LibraryTagPickerState extends State<_LibraryTagPicker> {
                     itemBuilder: (context, index) {
                       final label = labels[index];
                       final key = sqliteNoCaseKey(label);
-                      return CheckboxListTile(
-                        title: Text(label),
-                        value: _selected.contains(key),
-                        onChanged: (checked) => setState(() {
-                          if (checked == true) {
-                            _labels[key] = label;
-                            _selected.add(key);
-                          } else {
-                            _selected.remove(key);
-                          }
-                        }),
+                      return PanelListItem(
+                        index: index,
+                        count: labels.length,
+                        child: CheckboxListTile(
+                          title: Text(label),
+                          value: _selected.contains(key),
+                          onChanged: (checked) => setState(() {
+                            if (checked == true) {
+                              _labels[key] = label;
+                              _selected.add(key);
+                            } else {
+                              _selected.remove(key);
+                            }
+                          }),
+                        ),
                       );
                     },
                   ),

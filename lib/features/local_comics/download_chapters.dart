@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/components/side_bar.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -495,172 +496,196 @@ class _SelectDownloadChapterState extends State<_SelectDownloadChapter>
         ? null
         : widget.singleVolume;
     final rowCount = chapters?.length ?? (volume == null ? 0 : 1);
+    final modern = context.modernTheme != null;
     return Scaffold(
       appBar: Appbar(
         title: Text("Download".tl),
-        backgroundColor: context.colorScheme.surfaceContainerLow,
+        backgroundColor: modern
+            ? null
+            : context.colorScheme.surfaceContainerLow,
       ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (_catalogToken != null) const LinearProgressIndicator(),
-          if (chapters != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Wrap(
-                spacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      'Selected @count chapters'.tlParams({
-                        'count': selected.length,
-                      }),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: selectable.isEmpty ? null : _invertSelection,
-                    child: Text('Invert Selection'.tl),
-                  ),
-                  TextButton(
-                    onPressed: selected.isEmpty
-                        ? null
-                        : () => setState(_selected.clear),
-                    child: Text('Clear selection'.tl),
-                  ),
-                ],
-              ),
-            ),
-          Expanded(
-            child: Listener(
-              onPointerCancel: (_) => _stopDrag(),
-              child: GestureDetector(
-                key: _viewportKey,
-                excludeFromSemantics: true,
-                onLongPressStart: _startDrag,
-                onLongPressMoveUpdate: (details) =>
-                    _moveDrag(details.globalPosition),
-                onLongPressEnd: (_) => _stopDrag(),
-                onLongPressCancel: _stopDrag,
-                child: ListView.builder(
-                  controller: _scrollController,
-                  padding: EdgeInsets.zero,
-                  itemCount: rowCount + (widget.isCloud ? 1 : 0),
-                  itemBuilder: (context, i) {
-                    if (widget.isCloud && i == 0) {
-                      return DownloadAsImagesTile(
-                        value: _asImages,
-                        onChanged: _changeFormat,
-                        formatConflict: _downloadable.isEmpty
-                            ? null
-                            : _formatConflictMessage,
-                      );
-                    }
-                    if (chapters == null) {
-                      return ListTile(
-                        title: Text(volume!.title),
-                        subtitle: volume.downloaded
-                            ? Text('Downloaded'.tl)
-                            : null,
-                      );
-                    }
-                    final index = widget.isCloud ? i - 1 : i;
-                    final chapter = chapters[index];
-                    final downloaded = _isDownloaded(chapter.id);
-                    final queued = widget.queued.contains(chapter.id);
-                    final group = chapter.group;
-                    return MetaData(
-                      metaData: (chapterIndex: index),
-                      behavior: HitTestBehavior.translucent,
-                      child: CheckboxListTile(
-                        title: Text(chapter.title),
-                        subtitle: queued
-                            ? Text('Already queued'.tl)
-                            : volume != null && downloaded
-                            ? Text('Downloaded'.tl)
-                            : group == null
-                            ? null
-                            : Text(group),
-                        value:
-                            downloaded ||
-                            queued ||
-                            selected.contains(chapter.id),
-                        onChanged: !selectable.contains(chapter.id)
-                            ? null
-                            : (checked) {
-                                setState(() {
-                                  if (checked == true) {
-                                    _selected.add(chapter.id);
-                                  } else {
-                                    _selected.remove(chapter.id);
-                                  }
-                                });
-                              },
+      body: PageContent(
+        maxWidth: 760,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (_catalogToken != null) const LinearProgressIndicator(),
+            if (chapters != null)
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: modern ? 24 : 16,
+                  vertical: modern ? 8 : 0,
+                ),
+                child: Wrap(
+                  spacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        'Selected @count chapters'.tlParams({
+                          'count': selected.length,
+                        }),
                       ),
-                    );
-                  },
+                    ),
+                    TextButton(
+                      onPressed: selectable.isEmpty ? null : _invertSelection,
+                      child: Text('Invert Selection'.tl),
+                    ),
+                    TextButton(
+                      onPressed: selected.isEmpty
+                          ? null
+                          : () => setState(_selected.clear),
+                      child: Text('Clear selection'.tl),
+                    ),
+                  ],
+                ),
+              ),
+            Expanded(
+              child: Listener(
+                onPointerCancel: (_) => _stopDrag(),
+                child: GestureDetector(
+                  key: _viewportKey,
+                  excludeFromSemantics: true,
+                  onLongPressStart: _startDrag,
+                  onLongPressMoveUpdate: (details) =>
+                      _moveDrag(details.globalPosition),
+                  onLongPressEnd: (_) => _stopDrag(),
+                  onLongPressCancel: _stopDrag,
+                  child: ListView.builder(
+                    controller: _scrollController,
+                    padding: modern
+                        ? const EdgeInsets.only(bottom: 12)
+                        : EdgeInsets.zero,
+                    itemCount: rowCount + (widget.isCloud ? 1 : 0),
+                    itemBuilder: (context, i) {
+                      if (widget.isCloud && i == 0) {
+                        return ModernPanel(
+                          child: DownloadAsImagesTile(
+                            value: _asImages,
+                            onChanged: _changeFormat,
+                            formatConflict: _downloadable.isEmpty
+                                ? null
+                                : _formatConflictMessage,
+                          ),
+                        );
+                      }
+                      if (chapters == null) {
+                        return ModernPanel(
+                          child: ListTile(
+                            title: Text(volume!.title),
+                            subtitle: volume.downloaded
+                                ? Text('Downloaded'.tl)
+                                : null,
+                          ),
+                        );
+                      }
+                      final index = widget.isCloud ? i - 1 : i;
+                      final chapter = chapters[index];
+                      final downloaded = _isDownloaded(chapter.id);
+                      final queued = widget.queued.contains(chapter.id);
+                      final group = chapter.group;
+                      return MetaData(
+                        metaData: (chapterIndex: index),
+                        behavior: HitTestBehavior.translucent,
+                        child: PanelListItem(
+                          index: index,
+                          count: rowCount,
+                          child: CheckboxListTile(
+                            title: Text(chapter.title),
+                            subtitle: queued
+                                ? Text('Already queued'.tl)
+                                : volume != null && downloaded
+                                ? Text('Downloaded'.tl)
+                                : group == null
+                                ? null
+                                : Text(group),
+                            value:
+                                downloaded ||
+                                queued ||
+                                selected.contains(chapter.id),
+                            onChanged: !selectable.contains(chapter.id)
+                                ? null
+                                : (checked) {
+                                    setState(() {
+                                      if (checked == true) {
+                                        _selected.add(chapter.id);
+                                      } else {
+                                        _selected.remove(chapter.id);
+                                      }
+                                    });
+                                  },
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
-          ),
-          if (volume == null && chapters != null && _downloadable.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Text(
-                widget.queued.isEmpty
-                    ? "All chapters downloaded".tl
-                    : "All chapters downloaded or queued".tl,
+            if (volume == null && chapters != null && _downloadable.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                child: Text(
+                  widget.queued.isEmpty
+                      ? "All chapters downloaded".tl
+                      : "All chapters downloaded or queued".tl,
+                ),
               ),
-            ),
-          Container(
-            height: 50,
-            decoration: BoxDecoration(
-              border: Border(
-                top: BorderSide(color: context.colorScheme.outlineVariant),
+            Container(
+              height: modern ? null : 50,
+              padding: modern ? const EdgeInsets.symmetric(vertical: 8) : null,
+              decoration: BoxDecoration(
+                color: modern ? context.colorScheme.surfaceContainerLow : null,
+                border: Border(
+                  top: BorderSide(color: context.colorScheme.outlineVariant),
+                ),
               ),
-            ),
-            child: Row(
-              children: [
-                const SizedBox(width: 16),
-                if (chapters != null) ...[
+              child: Row(
+                children: [
+                  const SizedBox(width: 16),
+                  if (chapters != null) ...[
+                    Expanded(
+                      child: TextButton(
+                        onPressed: selectable.isEmpty
+                            ? null
+                            : () => _submit(selectable.toList()),
+                        child: Text("Download All".tl),
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                  ],
                   Expanded(
-                    child: TextButton(
-                      onPressed: selectable.isEmpty
+                    child: FilledButton(
+                      onPressed:
+                          _catalogToken != null ||
+                              (chapters == null
+                                  ? volume?.downloaded == true
+                                  : selected.isEmpty)
                           ? null
-                          : () => _submit(selectable.toList()),
-                      child: Text("Download All".tl),
+                          : () => _submit(
+                              chapters == null ? null : selected.toList(),
+                            ),
+                      child: Text(
+                        (chapters != null
+                                ? "Download Selected"
+                                : _wholeFile
+                                ? "Download original file"
+                                : "Download")
+                            .tl,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 16),
                 ],
-                Expanded(
-                  child: FilledButton(
-                    onPressed:
-                        _catalogToken != null ||
-                            (chapters == null
-                                ? volume?.downloaded == true
-                                : selected.isEmpty)
-                        ? null
-                        : () => _submit(
-                            chapters == null ? null : selected.toList(),
-                          ),
-                    child: Text(
-                      (chapters != null
-                              ? "Download Selected"
-                              : _wholeFile
-                              ? "Download original file"
-                              : "Download")
-                          .tl,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 16),
-              ],
+              ),
             ),
-          ),
-          SizedBox(height: MediaQuery.of(context).padding.bottom),
-        ],
+            SizedBox(height: MediaQuery.of(context).padding.bottom),
+          ],
+        ),
       ),
     );
   }

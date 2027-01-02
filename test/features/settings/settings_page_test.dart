@@ -17,6 +17,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/context.dart';
+import 'package:venera_plus/foundation/log.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/remote_storage/remote_storage.dart';
 
@@ -166,6 +167,50 @@ void main() {
     if (root != null && await root.exists()) {
       await root.delete(recursive: true);
     }
+  });
+
+  testWidgets('现代运行日志按条目居中分组，筛选和更多操作在窄屏可用', (tester) async {
+    _setupTestView(tester, const Size(1680, 900));
+    final original = List.of(Log.logs);
+    addTearDown(
+      () => Log.logs
+        ..clear()
+        ..addAll(original),
+    );
+    Log.logs
+      ..clear()
+      ..add(LogItem(LogLevel.info, '同步记录', '同步完成'))
+      ..add(LogItem(LogLevel.error, '目录记录', '路径无效'));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: const ModernTheme().apply(ThemeData()),
+        home: const LogsPage(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Finder group(String text) =>
+        find.ancestor(of: find.text(text), matching: find.byType(Card));
+    final recent = tester.getRect(group('目录记录'));
+    expect(recent.center.dx, closeTo(840, 1));
+    expect(recent.width, lessThanOrEqualTo(960));
+    expect(tester.getRect(group('路径无效')), recent);
+    expect(tester.getRect(group('同步记录')).bottom, lessThanOrEqualTo(recent.top));
+    tester.view.physicalSize = const Size(320, 800);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.filter_list_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'Error'.tl));
+    await tester.pumpAndSettle();
+    expect(find.text('同步完成'), findsNothing);
+    expect(find.text('路径无效'), findsOneWidget);
+    expect(find.byIcon(Icons.copy_outlined).hitTestable(), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.more_horiz));
+    await tester.pumpAndSettle();
+    expect(find.text('Export'.tl), findsOneWidget);
+    expect(find.text('Clear'.tl), findsOneWidget);
+    await tester.tapAt(const Offset(24, 720));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('简体中文目录保留五组入口，按原名和意图都可找到同一设置', (tester) async {

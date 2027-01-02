@@ -89,7 +89,9 @@ class _WorkEditorDialogState extends State<_WorkEditorDialog> {
                           .tl
                     : null,
                 errorMaxLines: 3,
-                border: const OutlineInputBorder(),
+                border: context.modernTheme == null
+                    ? const OutlineInputBorder()
+                    : null,
               ),
               onChanged: (_) => setState(() {}),
             ),
@@ -129,7 +131,9 @@ class _WorkEditorDialogState extends State<_WorkEditorDialog> {
                 maxLength: 80,
                 decoration: InputDecoration(
                   labelText: 'Author'.tl,
-                  border: const OutlineInputBorder(),
+                  border: context.modernTheme == null
+                      ? const OutlineInputBorder()
+                      : null,
                 ),
                 onChanged: (text) => _author = text,
               ),
@@ -184,7 +188,9 @@ class _VolumeNumberDialogState extends State<_VolumeNumberDialog> {
               decoration: InputDecoration(
                 labelText: 'Volume number'.tl,
                 helperText: 'Enter 1 to 5 digits.'.tl,
-                border: const OutlineInputBorder(),
+                border: context.modernTheme == null
+                    ? const OutlineInputBorder()
+                    : null,
               ),
               onChanged: (text) => setState(() => _value = text.trim()),
             ),
@@ -237,38 +243,42 @@ class _OrganizationFilesDialog extends StatelessWidget {
             final path = files[index].path;
             final volume = volumes[path];
             final destination = paths[path];
-            return ListTile(
-              title: SelectableText(path),
-              subtitle: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (destination != null) SelectableText('→ $destination'),
-                  if (volume != null)
-                    Wrap(
-                      children: [
-                        if (mode == OrganizationMode.full && work!.canRegroup)
-                          TextButton.icon(
-                            onPressed: () =>
-                                context.pop((volume: volume, serial: false)),
-                            icon: const Icon(Icons.drive_file_move_outline),
-                            label: Text('Assign to work'.tl),
-                          ),
-                        if (mode != OrganizationMode.metadata &&
-                            volume.canEditSerial)
-                          TextButton.icon(
-                            onPressed: () =>
-                                context.pop((volume: volume, serial: true)),
-                            icon: const Icon(Icons.numbers),
-                            label: Text(
-                              [
-                                'Edit volume number'.tl,
-                                if (volume.serial.isNotEmpty) volume.serial,
-                              ].join(' · '),
+            return PanelListItem(
+              index: index,
+              count: files.length,
+              child: ListTile(
+                title: SelectableText(path),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (destination != null) SelectableText('→ $destination'),
+                    if (volume != null)
+                      Wrap(
+                        children: [
+                          if (mode == OrganizationMode.full && work!.canRegroup)
+                            TextButton.icon(
+                              onPressed: () =>
+                                  context.pop((volume: volume, serial: false)),
+                              icon: const Icon(Icons.drive_file_move_outline),
+                              label: Text('Assign to work'.tl),
                             ),
-                          ),
-                      ],
-                    ),
-                ],
+                          if (mode != OrganizationMode.metadata &&
+                              volume.canEditSerial)
+                            TextButton.icon(
+                              onPressed: () =>
+                                  context.pop((volume: volume, serial: true)),
+                              icon: const Icon(Icons.numbers),
+                              label: Text(
+                                [
+                                  'Edit volume number'.tl,
+                                  if (volume.serial.isNotEmpty) volume.serial,
+                                ].join(' · '),
+                              ),
+                            ),
+                        ],
+                      ),
+                  ],
+                ),
               ),
             );
           },

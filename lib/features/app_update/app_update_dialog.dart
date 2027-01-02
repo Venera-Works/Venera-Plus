@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher_string.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
@@ -423,21 +424,25 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Wrap(
-                        spacing: 16,
-                        runSpacing: 4,
-                        children: [
-                          Text(
-                            'Current version: @v'.tlParams({
-                              'v': widget.currentVersion,
-                            }),
-                          ),
-                          Text(
-                            'New version: @v'.tlParams({
-                              'v': widget.release.version,
-                            }),
-                          ),
-                        ],
+                      ModernPanel(
+                        margin: const EdgeInsets.only(top: 8),
+                        padding: const EdgeInsets.all(12),
+                        child: Wrap(
+                          spacing: 16,
+                          runSpacing: 4,
+                          children: [
+                            Text(
+                              'Current version: @v'.tlParams({
+                                'v': widget.currentVersion,
+                              }),
+                            ),
+                            Text(
+                              'New version: @v'.tlParams({
+                                'v': widget.release.version,
+                              }),
+                            ),
+                          ],
+                        ),
                       ),
                       const SizedBox(height: 16),
                       MarkdownBody(

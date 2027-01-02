@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/settings/settings.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/keyword_settings_store.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'keyword_comic_filter.dart';
@@ -17,16 +19,22 @@ class KeywordHiddenNotice extends StatelessWidget {
   final List<Comic> Function() comics;
   final KeywordSettingsStore? store;
   @override
-  Widget build(BuildContext context) => ListTile(
-    title: Text('Hidden by keyword filters: @a comics'.tlParams({'a': count})),
-    subtitle: Text('View reasons'.tl),
-    trailing: const Icon(Icons.chevron_right),
-    onTap: () => showDialog<void>(
-      context: context,
-      animationStyle: MediaQuery.disableAnimationsOf(context)
-          ? AnimationStyle.noAnimation
-          : null,
-      builder: (_) => _KeywordHiddenDialog(comics: comics, store: store),
+  Widget build(BuildContext context) => ModernPanel(
+    child: ListTile(
+      title: Text(
+        'Hidden by keyword filters: @a comics'.tlParams({'a': count}),
+      ),
+      subtitle: Text('View reasons'.tl),
+      trailing: Icon(
+        context.modernTheme == null ? Icons.chevron_right : Icons.arrow_right,
+      ),
+      onTap: () => showDialog<void>(
+        context: context,
+        animationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : null,
+        builder: (_) => _KeywordHiddenDialog(comics: comics, store: store),
+      ),
     ),
   );
 }

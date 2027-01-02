@@ -40,7 +40,9 @@ With **Modern** enabled, tap the navigation icons in the Appearance preview to t
 
 In **Modern**, content on Home and Explore scrolls behind the floating navigation controls. Drag the slim scrollbar on the right of Home or local favorites to move through a long list. In Explore, **Browse** and **Categories** share a row with the comic source selector and switch to icons when space is tight. On desktop, the source list opens next to the selector.
 
-In **Modern**, Library tabs adjust their spacing to fit the available width. Swipe horizontally if the labels need more room. In both styles, Reading Records, local favorites, and Local Comics keep the title and actions on one row. Open **More** to find actions that don't fit.
+On a wide desktop window in **Modern**, click the app icon in the top-left corner to switch between the full sidebar and icons only. In full screen, use the button at the top of the sidebar. Narrower windows automatically switch to icons or bottom navigation. Widen the window again to restore your choice for the current session.
+
+In **Modern**, Library tabs adjust their spacing to fit the available width. Swipe horizontally if the labels need more room. Image Favorites groups search, sort, and multi-select at the top right. In both styles, Reading Records, local favorites, and Local Comics keep the title and actions on one row. Open **More** to find actions that don't fit.
 
 On new installations, **Home folder** defaults to **All**, which includes every local favorites folder. Comics with the same source and ID appear only once. Choose **Home → More → Folders** or **Settings → Appearance → Home folder** to select a specific folder. You can also unlink Home from your favorites.
 

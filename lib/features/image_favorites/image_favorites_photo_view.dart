@@ -6,6 +6,7 @@ import 'package:photo_view/photo_view_gallery.dart';
 import 'package:venera_plus/components/effects.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -242,9 +243,22 @@ class _ImageFavoritesPhotoViewState extends State<ImageFavoritesPhotoView> {
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(widget.comic.title, style: TextStyle(fontSize: 18)),
+                child: Text(
+                  widget.comic.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.modernTheme == null
+                      ? const TextStyle(fontSize: 18)
+                      : Theme.of(context).textTheme.titleMedium,
+                ),
               ),
-              IconButton(icon: Icon(Icons.more_vert), onPressed: showMenu),
+              ...selectionBarActions(context, [
+                IconButton(
+                  tooltip: 'More'.tl,
+                  icon: const Icon(Icons.more_vert),
+                  onPressed: showMenu,
+                ),
+              ]),
               const SizedBox(width: 8),
             ],
           ),

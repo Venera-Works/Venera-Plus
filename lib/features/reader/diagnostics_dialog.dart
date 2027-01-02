@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:venera_plus/components/message.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/reader_diagnostics.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
@@ -88,7 +89,9 @@ class _ReaderDiagnosticsDialogState extends State<ReaderDiagnosticsDialog> {
                       border: Border.all(
                         color: theme.colorScheme.outlineVariant,
                       ),
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(
+                        context.modernTheme?.controlRadius ?? 12,
+                      ),
                     ),
                     child: Scrollbar(
                       controller: _previewScroll,

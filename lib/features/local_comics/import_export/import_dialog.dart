@@ -96,11 +96,23 @@ class _ImportComicsDialogState extends State<ImportComicsDialog> {
                 children: [
                   const SizedBox(width: 600),
                   ...List.generate(importMethods.length, (index) {
-                    return RadioListTile<int>(
-                      title: Text(importMethods[index]),
-                      value: index,
+                    final modern = context.modernTheme != null;
+                    return Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: modern ? 12 : 0,
+                      ),
+                      child: RadioListTile<int>(
+                        selected: modern && type == index,
+                        selectedTileColor: modern
+                            ? context.colorScheme.primaryContainer
+                            : null,
+                        title: Text(importMethods[index]),
+                        value: index,
+                      ),
                     );
                   }),
+                  if (context.modernTheme != null)
+                    const Divider(indent: 24, endIndent: 24),
                   if (type != 6 && type != 7)
                     ListTile(
                       title: Text("Add to favorites".tl),

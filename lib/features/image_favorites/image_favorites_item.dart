@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/image.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -175,54 +176,67 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
   @override
   Widget build(BuildContext context) {
     final imageFavorites = widget.imageFavoritesComic.images.toList();
+    final modern = context.modernTheme;
+    final radius = BorderRadius.circular(modern?.panelRadius ?? 8);
+    final content = ClickInkWell(
+      borderRadius: radius,
+      onSecondaryTapDown: onSecondaryTap,
+      onLongPress: onLongPress,
+      onTap: () {
+        if (widget.multiSelectMode) {
+          for (var ele in widget.imageFavoritesComic.images) {
+            widget.addSelected(ele);
+          }
+        } else {
+          final comic = widget.imageFavoritesComic;
+          if (comic.sourceKey == 'local' || !readComicOnTap) {
+            goComicInfo(comic);
+          } else {
+            readComic();
+          }
+        }
+      },
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          buildTop(imageFavorites.length),
+          SizedBox(
+            height: modern == null
+                ? 145
+                : 134 + MediaQuery.textScalerOf(context).scale(12) * 1.5,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              itemBuilder: (context, index) =>
+                  buildItem(context, imageFavorites[index]),
+              itemCount: imageFavorites.length,
+            ),
+          ).paddingHorizontal(8),
+          buildBottom(),
+        ],
+      ),
+    );
+    if (modern != null) {
+      return ModernPanel(
+        margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: content,
+      );
+    }
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      margin: const EdgeInsets.all(8),
       decoration: BoxDecoration(
         border: Border.all(
-          color: Theme.of(context).colorScheme.outlineVariant,
+          color: context.colorScheme.outlineVariant,
           width: 0.6,
         ),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: radius,
       ),
-      child: ClickInkWell(
-        borderRadius: BorderRadius.circular(8),
-        onSecondaryTapDown: onSecondaryTap,
-        onLongPress: onLongPress,
-        onTap: () {
-          if (widget.multiSelectMode) {
-            for (var ele in widget.imageFavoritesComic.images) {
-              widget.addSelected(ele);
-            }
-          } else {
-            final comic = widget.imageFavoritesComic;
-            if (comic.sourceKey == 'local' || !readComicOnTap) {
-              goComicInfo(comic);
-            } else {
-              readComic();
-            }
-          }
-        },
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            buildTop(imageFavorites.length),
-            SizedBox(
-              height: 145,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                itemBuilder: (context, index) =>
-                    buildItem(context, imageFavorites[index]),
-                itemCount: imageFavorites.length,
-              ),
-            ).paddingHorizontal(8),
-            buildBottom(),
-          ],
-        ),
-      ),
+      child: content,
     );
   }
 
   Widget buildItem(BuildContext context, ImageFavorite image) {
+    final modern = context.modernTheme;
+    final radius = BorderRadius.circular(modern?.coverRadius ?? 8);
     bool isSelected = widget.selectedImageFavorites[image] ?? false;
     int curPage = image.page;
     String pageText = curPage == firstPage
@@ -245,12 +259,12 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
           goPhotoView(image);
         }
       },
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: radius,
       child: Container(
         width: 98,
         height: 128,
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: radius,
           color: isSelected
               ? Theme.of(context).colorScheme.primaryContainer
               : null,
@@ -261,7 +275,7 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
             Container(
               height: 128,
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: radius,
                 color: Theme.of(context).colorScheme.secondaryContainer,
               ),
               clipBehavior: Clip.antiAlias,
@@ -276,9 +290,12 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
                 ),
               ),
             ),
+            if (modern != null) const SizedBox(height: 4),
             Text(
               pageText,
-              style: ts.s10,
+              style: modern == null
+                  ? ts.s10
+                  : Theme.of(context).textTheme.labelMedium,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -289,12 +306,15 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
   }
 
   Widget buildTop(int imageCount) {
+    final modern = context.modernTheme;
     return Row(
       children: [
         Expanded(
           child: Text(
             widget.imageFavoritesComic.title,
-            style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 16.0),
+            style: modern == null
+                ? const TextStyle(fontWeight: FontWeight.w500, fontSize: 16.0)
+                : Theme.of(context).textTheme.titleSmall,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             softWrap: true,
@@ -317,12 +337,18 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.secondaryContainer,
-            borderRadius: BorderRadius.circular(8),
+            color: modern == null
+                ? context.colorScheme.secondaryContainer
+                : context.colorScheme.primaryContainer,
+            borderRadius: BorderRadius.circular(modern?.controlRadius ?? 8),
           ),
           child: Text(
             "$imageCount/${widget.imageFavoritesComic.maxPageFromEp}",
-            style: ts.s12,
+            style: modern == null
+                ? ts.s12
+                : Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: context.colorScheme.onPrimaryContainer,
+                  ),
           ),
         ),
       ],
@@ -346,6 +372,22 @@ class _ImageFavoritesItemState extends State<ImageFavoritesItem> {
       }
     }
     var comicSource = ComicSource.find(widget.imageFavoritesComic.sourceKey);
+    if (context.modernTheme != null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Text(
+            [time, comicSource?.name ?? 'Unknown'.tl, ...tags].join(' · '),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: context.colorScheme.onSurfaceVariant,
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      );
+    }
     return Row(
       children: [
         Text(

@@ -4,6 +4,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorites_display.dart';
 import 'package:venera_plus/features/favorites/favorites_manager.dart';
@@ -106,7 +107,7 @@ class _ReorderComicsPageState extends State<ReorderComicsPage> {
     final page = Scaffold(
       appBar: Appbar(
         title: Text("Reorder".tl),
-        actions: [
+        actions: selectionBarActions(context, [
           Tooltip(
             message: "Information".tl,
             child: IconButton(
@@ -140,7 +141,7 @@ class _ReorderComicsPageState extends State<ReorderComicsPage> {
               context.pop();
             },
           ),
-        ],
+        ]),
       ),
       body: ReorderableBuilder<FavoriteItem>(
         key: reorderWidgetKey,

@@ -117,42 +117,53 @@ class _LocalCategoryPickerState extends State<_LocalCategoryPicker> {
                   padding: const EdgeInsets.all(16),
                   child: Text('No categories found'.tl),
                 ),
+              if (context.modernTheme != null) const SizedBox(height: 8),
               for (final category in choices)
-                ListTile(
-                  leading: Icon(
-                    category.id == widget.selectedCategory && !widget.moving
-                        ? Icons.check
-                        : Icons.folder_outlined,
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: context.modernTheme == null ? 0 : 12,
                   ),
-                  title: Text(category.name),
-                  selected:
-                      category.id == widget.selectedCategory && !widget.moving,
-                  onTap: () => context.pop(category.id),
-                  trailing:
-                      category.id > LocalManager.uncategorized && !widget.moving
-                      ? MenuButton(
-                          entries: [
-                            MenuEntry(
-                              icon: Icons.edit_outlined,
-                              text: 'Rename category'.tl,
-                              onClick: () => _editCategory(category),
-                            ),
-                            MenuEntry(
-                              icon: Icons.delete_outline,
-                              text: 'Delete category'.tl,
-                              onClick: () => showConfirmDialog(
-                                context: context,
-                                title: 'Delete category'.tl,
-                                content:
-                                    'Comics will move to Uncategorized.'.tl,
-                                onConfirm: () =>
-                                    _manager.deleteComicCategory(category.id),
-                                confirmText: 'Delete',
+                  child: ListTile(
+                    selectedTileColor: context.modernTheme == null
+                        ? null
+                        : context.colorScheme.primaryContainer,
+                    leading: Icon(
+                      category.id == widget.selectedCategory && !widget.moving
+                          ? Icons.check
+                          : Icons.folder_outlined,
+                    ),
+                    title: Text(category.name),
+                    selected:
+                        category.id == widget.selectedCategory &&
+                        !widget.moving,
+                    onTap: () => context.pop(category.id),
+                    trailing:
+                        category.id > LocalManager.uncategorized &&
+                            !widget.moving
+                        ? MenuButton(
+                            entries: [
+                              MenuEntry(
+                                icon: Icons.edit_outlined,
+                                text: 'Rename category'.tl,
+                                onClick: () => _editCategory(category),
                               ),
-                            ),
-                          ],
-                        )
-                      : null,
+                              MenuEntry(
+                                icon: Icons.delete_outline,
+                                text: 'Delete category'.tl,
+                                onClick: () => showConfirmDialog(
+                                  context: context,
+                                  title: 'Delete category'.tl,
+                                  content:
+                                      'Comics will move to Uncategorized.'.tl,
+                                  onConfirm: () =>
+                                      _manager.deleteComicCategory(category.id),
+                                  confirmText: 'Delete',
+                                ),
+                              ),
+                            ],
+                          )
+                        : null,
+                  ),
                 ),
             ],
           );

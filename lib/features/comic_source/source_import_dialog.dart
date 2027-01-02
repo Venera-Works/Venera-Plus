@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/file_interaction.dart';
 import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/network/app_dio.dart';
@@ -294,7 +295,14 @@ class _SourceImportDialogState extends State<SourceImportDialog> {
                       ),
                       for (final entry in catalog.entries)
                         CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
+                          contentPadding: context.modernTheme == null
+                              ? EdgeInsets.zero
+                              : const EdgeInsets.symmetric(horizontal: 12),
+                          selected:
+                              context.modernTheme != null &&
+                              _selected.contains(entry.key),
+                          selectedTileColor:
+                              context.colorScheme.primaryContainer,
                           title: Text(entry.name),
                           subtitle: Text(
                             ComicSource.find(entry.key) != null

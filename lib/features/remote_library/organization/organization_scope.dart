@@ -55,41 +55,60 @@ class _ScopePageState extends State<_ScopePage> {
   Widget build(BuildContext context) => Scaffold(
     appBar: Appbar(title: Text('Select Remote Directory'.tl)),
     body: SafeArea(
-      child: FutureBuilder<List<RemoteEntry>>(
-        future: _listing,
-        builder: (context, snapshot) {
-          final current = _path.lastOrNull;
-          // 仅顶层的“整个漫画库”无需列目录；切换目录时不能沿用上一层的结果。
-          final ready =
-              current == null ||
-              snapshot.connectionState == ConnectionState.done &&
-                  snapshot.hasData;
-          return Column(
-            children: [
-              if (_path.length > (_standalone ? 1 : 0))
-                ListTile(
-                  leading: const Icon(Icons.arrow_upward),
-                  title: Text('Parent directory'.tl),
-                  onTap: () => _open(null),
+      child: PageContent(
+        maxWidth: 760,
+        child: FutureBuilder<List<RemoteEntry>>(
+          future: _listing,
+          builder: (context, snapshot) {
+            final current = _path.lastOrNull;
+            final modern = context.modernTheme != null;
+            // 仅顶层的“整个漫画库”无需列目录；切换目录时不能沿用上一层的结果。
+            final ready =
+                current == null ||
+                snapshot.connectionState == ConnectionState.done &&
+                    snapshot.hasData;
+            return Column(
+              children: [
+                ModernPanel(
+                  margin: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: SettingsRows(
+                    children: [
+                      if (_path.length > (_standalone ? 1 : 0))
+                        ListTile(
+                          leading: Icon(
+                            Icons.arrow_upward,
+                            color: modern ? context.colorScheme.primary : null,
+                          ),
+                          title: Text('Parent directory'.tl),
+                          onTap: () => _open(null),
+                        ),
+                      ListTile(
+                        leading: Icon(
+                          Icons.folder_open,
+                          color: modern ? context.colorScheme.primary : null,
+                        ),
+                        title: Text(
+                          current ?? 'Entire library'.tl,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: FilledButton(
+                          style: modern ? null : actionButtonStyle,
+                          onPressed: ready
+                              ? () => context.pop(current ?? '')
+                              : null,
+                          child: Text('Select'.tl),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ListTile(
-                leading: const Icon(Icons.folder_open),
-                title: Text(
-                  current ?? 'Entire library'.tl,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: FilledButton(
-                  style: actionButtonStyle,
-                  onPressed: ready ? () => context.pop(current ?? '') : null,
-                  child: Text('Select'.tl),
-                ),
-              ),
-              const Divider(height: 1),
-              Expanded(child: _directories(snapshot)),
-            ],
-          );
-        },
+                if (!modern) const Divider(height: 1),
+                Expanded(child: _directories(snapshot)),
+              ],
+            );
+          },
+        ),
       ),
     ),
   );
@@ -121,19 +140,31 @@ class _ScopePageState extends State<_ScopePage> {
     final count = entries?.length ?? widget.library.directories.length;
     if (count == 0) return Center(child: Text('No subfolders'.tl));
     return ListView.builder(
+      padding: context.modernTheme == null
+          ? null
+          : const EdgeInsets.only(bottom: 16),
       itemCount: count,
       itemBuilder: (context, index) {
         final entry = entries?[index];
         final path = entry?.path ?? widget.library.directories[index];
-        return ListTile(
-          leading: const Icon(Icons.folder_outlined),
-          title: Text(
-            entry?.name ?? path,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+        return PanelListItem(
+          index: index,
+          count: count,
+          child: ListTile(
+            leading: Icon(
+              Icons.folder_outlined,
+              color: context.modernTheme == null
+                  ? null
+                  : context.colorScheme.primary,
+            ),
+            title: Text(
+              entry?.name ?? path,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Icon(Icons.arrow_right),
+            onTap: () => _open(path),
           ),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: () => _open(path),
         );
       },
     );

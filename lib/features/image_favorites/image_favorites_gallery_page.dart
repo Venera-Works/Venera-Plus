@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/image.dart';
 import 'package:venera_plus/components/scroll.dart';
@@ -126,57 +126,47 @@ class _ImageFavoritesGalleryPageState extends State<ImageFavoritesGalleryPage> {
   Widget build(BuildContext context) {
     final imgList = images;
 
-    Widget buildSliverAppBar() {
-      if (multiSelectMode) {
-        return SliverAppbar(
-          leading: Tooltip(
-            message: "Cancel".tl,
-            child: IconButton(
+    Widget buildSliverAppBar() => selectionSliverAppbar(
+      context,
+      selecting: multiSelectMode,
+      leading: multiSelectMode
+          ? IconButton(
+              tooltip: 'Cancel'.tl,
               icon: const Icon(Icons.close),
               onPressed: deselectAll,
-            ),
+            )
+          : null,
+      title: multiSelectMode
+          ? selectedImages.length.toString()
+          : comic?.title ?? widget.comic.title,
+      actions: [
+        if (multiSelectMode) ...[
+          IconButton(
+            icon: const Icon(Icons.select_all),
+            tooltip: 'Select All'.tl,
+            onPressed: selectAll,
           ),
-          title: Text(selectedImages.length.toString()),
-          actions: [
-            IconButton(
-              icon: const Icon(Icons.select_all),
-              tooltip: "Select All".tl,
-              onPressed: selectAll,
-            ),
-            IconButton(
-              icon: const Icon(Icons.deselect),
-              tooltip: "Deselect".tl,
-              onPressed: deselectAll,
-            ),
-            IconButton(
-              icon: const Icon(Icons.delete_outline),
-              tooltip: "Delete".tl,
-              onPressed: selectedImages.isEmpty ? null : deleteSelected,
-            ),
-          ],
-        );
-      }
-
-      return SliverAppbar(
-        title: Text(comic?.title ?? widget.comic.title),
-        actions: [
-          if (imgList.isNotEmpty)
-            Tooltip(
-              message: "Multi-Select".tl,
-              child: IconButton(
-                icon: const Icon(Icons.checklist),
-                onPressed: () {
-                  setState(() {
-                    multiSelectMode = true;
-                  });
-                },
-              ),
-            ),
-        ],
-      );
-    }
-
+          IconButton(
+            icon: const Icon(Icons.deselect),
+            tooltip: 'Deselect'.tl,
+            onPressed: deselectAll,
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_outline),
+            tooltip: 'Delete'.tl,
+            onPressed: selectedImages.isEmpty ? null : deleteSelected,
+          ),
+        ] else if (imgList.isNotEmpty)
+          IconButton(
+            tooltip: 'Multi-Select'.tl,
+            icon: const Icon(Icons.checklist),
+            onPressed: () => setState(() => multiSelectMode = true),
+          ),
+      ],
+    );
     Widget buildGridItem(int index) {
+      final radius = Radius.circular(context.modernTheme?.coverRadius ?? 8);
+      final corners = BorderRadius.all(radius);
       var image = imgList[index];
       bool isSelected = selectedImages[image] ?? false;
       int curPage = image.page;
@@ -199,10 +189,10 @@ class _ImageFavoritesGalleryPageState extends State<ImageFavoritesGalleryPage> {
             goPhotoView(image);
           }
         },
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: corners,
         child: Container(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: corners,
             border: isSelected
                 ? Border.all(
                     color: Theme.of(context).colorScheme.primary,
@@ -218,7 +208,7 @@ class _ImageFavoritesGalleryPageState extends State<ImageFavoritesGalleryPage> {
             children: [
               Container(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: corners,
                   color: Theme.of(context).colorScheme.secondaryContainer,
                 ),
                 clipBehavior: Clip.antiAlias,
@@ -261,10 +251,7 @@ class _ImageFavoritesGalleryPageState extends State<ImageFavoritesGalleryPage> {
                 bottom: 0,
                 child: Container(
                   decoration: BoxDecoration(
-                    borderRadius: const BorderRadius.only(
-                      bottomLeft: Radius.circular(8),
-                      bottomRight: Radius.circular(8),
-                    ),
+                    borderRadius: BorderRadius.vertical(bottom: radius),
                     color: Theme.of(context).colorScheme.surface.toOpacity(0.7),
                   ),
                   padding: const EdgeInsets.symmetric(

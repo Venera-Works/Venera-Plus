@@ -1,5 +1,6 @@
 import "package:flutter/material.dart";
 import "package:venera_plus/components/appbar.dart";
+import "package:venera_plus/components/layout.dart";
 import "package:venera_plus/components/select.dart";
 import "package:venera_plus/features/comic_widgets/comic_widgets.dart";
 import "package:venera_plus/features/comic_source/comic_source.dart";
@@ -74,20 +75,24 @@ class _RankingPageState extends State<RankingPage> {
   }
 
   Widget buildOptions() {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final option in options.entries)
-              buildOptionItem(option.value.tl, option.key),
-          ],
-        ),
-        const Divider(),
-      ],
-    ).paddingHorizontal(8);
+    final modern = context.modernTheme != null;
+    return ModernPanel(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final option in options.entries)
+                buildOptionItem(option.value.tl, option.key),
+            ],
+          ),
+          if (!modern) const Divider(),
+        ],
+      ).paddingHorizontal(modern ? 0 : 8),
+    );
   }
 }

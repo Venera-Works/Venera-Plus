@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/layout.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -90,90 +92,99 @@ class _OrganizationHistoryPageState extends State<OrganizationHistoryPage> {
     child: Scaffold(
       appBar: Appbar(
         title: Text('Organization history'.tl),
-        actions: [
+        actions: selectionBarActions(context, [
           IconButton(
             tooltip: 'Refresh'.tl,
             onPressed: _refresh,
             icon: const Icon(Icons.refresh),
           ),
-        ],
+        ]),
       ),
       body: SafeArea(
-        child: FutureBuilder<List<_LogFile>>(
-          future: _files,
-          builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return Center(
-                child: Text('Could not read organization history.'.tl),
-              );
-            }
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            final files = snapshot.data!;
-            if (files.isEmpty) {
-              return Center(child: Text('No organization history yet.'.tl));
-            }
-            final sources = files.map((item) => item.source).toSet().toList();
-            final visible = _filter == null
-                ? files
-                : files.where((item) => item.source == _filter).toList();
-            return Column(
-              children: [
-                if (sources.length > 1)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
-                    ),
-                    child: Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            'Source'.tl,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+        child: PageContent(
+          maxWidth: 900,
+          child: FutureBuilder<List<_LogFile>>(
+            future: _files,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return Center(
+                  child: Text('Could not read organization history.'.tl),
+                );
+              }
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final files = snapshot.data!;
+              if (files.isEmpty) {
+                return Center(child: Text('No organization history yet.'.tl));
+              }
+              final sources = files.map((item) => item.source).toSet().toList();
+              final visible = _filter == null
+                  ? files
+                  : files.where((item) => item.source == _filter).toList();
+              return Column(
+                children: [
+                  if (sources.length > 1)
+                    ModernPanel(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          flex: 2,
-                          child: Align(
-                            alignment: AlignmentDirectional.centerEnd,
-                            child: Select(
-                              current: _filter?.label ?? 'All sources'.tl,
-                              values: [
-                                'All sources'.tl,
-                                for (final s in sources) s.label,
-                              ],
-                              selectedIndex: _filter == null
-                                  ? 0
-                                  : sources.indexOf(_filter!) + 1,
-                              onTap: (i) => setState(
-                                () => _filter = i == 0 ? null : sources[i - 1],
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                'Source'.tl,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                          ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              flex: 2,
+                              child: Align(
+                                alignment: AlignmentDirectional.centerEnd,
+                                child: Select(
+                                  current: _filter?.label ?? 'All sources'.tl,
+                                  values: [
+                                    'All sources'.tl,
+                                    for (final s in sources) s.label,
+                                  ],
+                                  selectedIndex: _filter == null
+                                      ? 0
+                                      : sources.indexOf(_filter!) + 1,
+                                  onTap: (i) => setState(
+                                    () => _filter = i == 0
+                                        ? null
+                                        : sources[i - 1],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
+                    ),
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: visible.length,
+                      itemBuilder: (context, index) {
+                        final item = visible[index];
+                        return ModernPanel(
+                          key: ValueKey(item.file),
+                          child: _HistoryItem(
+                            item: item,
+                            onOpen: (record) => _open(item, record),
+                          ),
+                        );
+                      },
                     ),
                   ),
-                Expanded(
-                  child: ListView.builder(
-                    itemCount: visible.length,
-                    itemBuilder: (context, index) {
-                      final item = visible[index];
-                      return _HistoryItem(
-                        key: ValueKey(item.file),
-                        item: item,
-                        onOpen: (record) => _open(item, record),
-                      );
-                    },
-                  ),
-                ),
-              ],
-            );
-          },
+                ],
+              );
+            },
+          ),
         ),
       ),
     ),
@@ -181,7 +192,7 @@ class _OrganizationHistoryPageState extends State<OrganizationHistoryPage> {
 }
 
 class _HistoryItem extends StatefulWidget {
-  const _HistoryItem({super.key, required this.item, required this.onOpen});
+  const _HistoryItem({required this.item, required this.onOpen});
   final _LogFile item;
   final ValueChanged<OrganizationRecord> onOpen;
 
@@ -506,54 +517,61 @@ class _RecordPageState extends State<_RecordPage> {
       child: Scaffold(
         appBar: Appbar(title: Text(record.date)),
         body: SafeArea(
-          child: ListView.builder(
-            padding: const EdgeInsets.only(bottom: 16),
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            itemCount: _visible.isEmpty ? 2 : _visible.length + 1,
-            itemBuilder: (context, index) {
-              if (index == 0) return _header(context);
-              if (_visible.isEmpty) {
-                return ListTile(title: Text('No matching operations'.tl));
-              }
-              final row = _visible[index - 1];
-              final check = _needsCheck(row);
-              final status = !_confirmed(row)
-                  ? 'Unconfirmed'.tl
-                  : check
-                  ? 'Confirmed. Check the current file.'.tl
-                  : record.undoState == 'done' && !row.directory
-                  ? 'Undone'.tl
-                  : record.verified
-                  ? 'Verified'.tl
-                  : 'Confirmed'.tl;
-              return ListTile(
-                leading: Icon(
-                  check
-                      ? Icons.warning_amber_outlined
-                      : row.directory
-                      ? Icons.create_new_folder_outlined
-                      : Icons.check_circle_outline,
-                ),
-                title: Text(
-                  [
-                    if (row.directory)
-                      'Created folder'.tl
-                    else if (row.from == null)
-                      'Create metadata'.tl
-                    else
-                      'Move file'.tl,
-                    status,
-                  ].join(' · '),
-                ),
-                subtitle: SelectableText(
-                  [
-                    if (row.from case final from?)
-                      'Original path: @path'.tlParams({'path': from}),
-                    'Target path: @path'.tlParams({'path': row.path}),
-                  ].join('\n'),
-                ),
-              );
-            },
+          child: PageContent(
+            maxWidth: 900,
+            child: ListView.builder(
+              padding: const EdgeInsets.only(bottom: 16),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              itemCount: _visible.isEmpty ? 2 : _visible.length + 1,
+              itemBuilder: (context, index) {
+                if (index == 0) return ModernPanel(child: _header(context));
+                if (_visible.isEmpty) {
+                  return ListTile(title: Text('No matching operations'.tl));
+                }
+                final row = _visible[index - 1];
+                final check = _needsCheck(row);
+                final status = !_confirmed(row)
+                    ? 'Unconfirmed'.tl
+                    : check
+                    ? 'Confirmed. Check the current file.'.tl
+                    : record.undoState == 'done' && !row.directory
+                    ? 'Undone'.tl
+                    : record.verified
+                    ? 'Verified'.tl
+                    : 'Confirmed'.tl;
+                return PanelListItem(
+                  index: index - 1,
+                  count: _visible.length,
+                  child: ListTile(
+                    leading: Icon(
+                      check
+                          ? Icons.warning_amber_outlined
+                          : row.directory
+                          ? Icons.create_new_folder_outlined
+                          : Icons.check_circle_outline,
+                    ),
+                    title: Text(
+                      [
+                        if (row.directory)
+                          'Created folder'.tl
+                        else if (row.from == null)
+                          'Create metadata'.tl
+                        else
+                          'Move file'.tl,
+                        status,
+                      ].join(' · '),
+                    ),
+                    subtitle: SelectableText(
+                      [
+                        if (row.from case final from?)
+                          'Original path: @path'.tlParams({'path': from}),
+                        'Target path: @path'.tlParams({'path': row.path}),
+                      ].join('\n'),
+                    ),
+                  ),
+                );
+              },
+            ),
           ),
         ),
       ),

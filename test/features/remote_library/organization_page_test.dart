@@ -121,7 +121,7 @@ Future<void> _open(
   });
   await tester.pumpWidget(
     MaterialApp(
-      theme: ThemeData(extensions: [if (modern) const ModernTheme()]),
+      theme: modern ? const ModernTheme().apply(ThemeData()) : null,
       home: RemoteOrganizationPage(
         library: library,
         initialDirectory: directory,
@@ -162,6 +162,41 @@ void main() {
     await RemoteLibrarySource.resetCacheForTesting();
     RemoteLibrarySource.archiveSchedulerFactory = null;
     await root.delete(recursive: true);
+  });
+
+  testWidgets('现代整理分组限宽，切换模式后可以进入并选择库内子目录', (tester) async {
+    store.add('/books/sub/');
+    await _open(tester, modern: true);
+    tester.view.physicalSize = const Size(1600, 1000);
+    await tester.pumpAndSettle();
+    Finder panel(String label) =>
+        find.ancestor(of: find.text(label), matching: find.byType(Card));
+    final options = tester.getRect(panel('Books'));
+    expect(options.width, lessThanOrEqualTo(900));
+    expect(options.center.dx, closeTo(800, 1));
+    expect(options, tester.getRect(panel('Organization mode')));
+    expect(
+      tester.getRect(panel('AI services')).top,
+      greaterThanOrEqualTo(options.bottom),
+    );
+    await _tap(tester, find.text('Organization mode'));
+    await _tap(tester, find.text('Standardize file names'));
+    expect(find.text('Volume naming'), findsOneWidget);
+    await _tap(tester, find.text('Books'));
+    final root = tester.getRect(panel('Entire library'));
+    expect(root.width, lessThanOrEqualTo(760));
+    expect(root.center.dx, closeTo(800, 1));
+    await _tap(tester, find.text('/books/'));
+    expect(
+      tester.getRect(panel('Parent directory')),
+      tester.getRect(panel('/books/')),
+    );
+    await _tap(tester, find.text('sub'));
+    await _tap(tester, find.text('Select'));
+    expect(find.text('/books/sub/'), findsOneWidget);
+    expect(find.text('Volume naming'), findsOneWidget);
+    expect(store.writes, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('范围选择回显当前目录，取消扫描后没有预览和写入', (tester) async {

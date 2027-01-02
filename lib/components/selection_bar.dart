@@ -2,6 +2,59 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/foundation/animation_policy.dart';
 import 'package:venera_plus/foundation/context.dart';
+import 'package:venera_plus/foundation/translations.dart';
+
+/// 图标工具栏空间不足时把末尾操作移入菜单，保留原有禁用状态。
+Widget selectionSliverAppbar(
+  BuildContext context, {
+  required String title,
+  required List<IconButton> actions,
+  Widget? leading,
+  bool showBack = true,
+  bool selecting = false,
+}) {
+  final start = showBack ? leading : const SizedBox.shrink();
+  if (context.modernTheme == null) {
+    return SliverAppbar(title: Text(title), leading: start, actions: actions);
+  }
+  final height = selectionBarHeight(context);
+  return SliverAppbar.adaptive(
+    context,
+    title: title,
+    hasLeading: showBack && (leading != null || context.canPop()),
+    builder: (slots) {
+      final visible = actions.length > slots ? slots - 1 : actions.length;
+      return SliverAppbar(
+        leading: start,
+        toolbarHeight: height,
+        title: selectionBarTitle(context, Text(title), selecting: selecting),
+        actions: selectionBarActions(context, [
+          ...actions.take(visible),
+          if (visible < actions.length)
+            PopupMenuButton<VoidCallback>(
+              icon: const Icon(Icons.more_horiz),
+              tooltip: 'More'.tl,
+              onSelected: (action) => action(),
+              itemBuilder: (context) => [
+                for (final action in actions.skip(visible))
+                  PopupMenuItem(
+                    enabled: action.onPressed != null,
+                    value: action.onPressed,
+                    child: Row(
+                      children: [
+                        action.icon,
+                        const SizedBox(width: 12),
+                        Expanded(child: Text(action.tooltip!)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+        ], selecting: selecting),
+      );
+    },
+  );
+}
 
 double selectionBarHeight(BuildContext context) {
   final style = appbarTitleStyle(context);

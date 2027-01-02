@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/history/history_manager.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/translations.dart';
@@ -96,7 +97,7 @@ class _ReadingStatsPageState extends State<ReadingStatsPage> {
         slivers: [
           SliverAppbar(
             title: Text('Reading statistics'.tl),
-            actions: [
+            actions: selectionBarActions(context, [
               IconButton(
                 icon: const Icon(Icons.clear_all),
                 tooltip: 'Clear reading statistics'.tl,
@@ -115,7 +116,7 @@ class _ReadingStatsPageState extends State<ReadingStatsPage> {
                         },
                       ),
               ).markSetting(context, SettingEntry.clearReadingStats),
-            ],
+            ]),
           ),
           SliverToBoxAdapter(
             child: ReadingStatsSummary(

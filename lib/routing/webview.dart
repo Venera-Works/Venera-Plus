@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/menu.dart';
 import 'package:venera_plus/components/message.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -279,7 +280,7 @@ class _AppWebviewState extends State<AppWebview> {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
-        actions: actions,
+        actions: selectionBarActions(context, actions),
       ),
       body: body,
     );

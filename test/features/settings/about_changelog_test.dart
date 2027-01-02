@@ -10,6 +10,7 @@ import 'package:venera_plus/features/settings/settings.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 import 'package:venera_plus/foundation/translations.dart';
 
 void main() {
@@ -212,6 +213,37 @@ void main() {
       }
       return null;
     }
+
+    testWidgets('现代更新日志按版本居中分组，窄屏保留正文和选择能力', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1680, 900);
+      addTearDown(tester.view.reset);
+      setupMockChangelog(tester, '## 未发布\n\n- **更新内容**\n\n## 上个版本\n\n- 旧版功能');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: const ModernTheme().apply(ThemeData()),
+          home: const ChangelogPage(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Finder group(String text) => find.ancestor(
+        of: findRichTextContaining(text),
+        matching: find.byType(Card),
+      );
+      final first = tester.getRect(group('未发布'));
+      expect(first.width, lessThanOrEqualTo(960));
+      expect(first.center.dx, closeTo(840, 1));
+      expect(tester.getRect(group('更新内容')), first);
+      expect(tester.getRect(group('旧版功能')).top, greaterThan(first.bottom));
+      tester.view.physicalSize = const Size(320, 800);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(group('未发布')).width, lessThanOrEqualTo(320));
+      expect(
+        find.ancestor(of: group('旧版功能'), matching: find.byType(SelectionArea)),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets(
       'changelog renders rich markdown formatting without raw syntax, supports nested list indentation, and preserves vertical order',

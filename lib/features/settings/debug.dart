@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/settings/logs.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
@@ -56,52 +57,79 @@ class _JsEvaluatorPageState extends State<_JsEvaluatorPage> {
       child: SmoothCustomScrollView(
         slivers: [
           SliverAppbar(title: Text('JS Evaluator'.tl)),
-          SliverPadding(
-            padding: const EdgeInsets.all(16),
-            sliver: SliverList.list(
-              children: [
-                SizedBox(
-                  height: 200,
-                  child: TextField(
-                    controller: _controller,
-                    maxLines: null,
-                    expands: true,
-                    textAlign: TextAlign.start,
-                    textAlignVertical: TextAlignVertical.top,
-                    decoration: const InputDecoration(
-                      border: OutlineInputBorder(),
-                      contentPadding: EdgeInsets.all(8),
-                    ),
+          SliverToBoxAdapter(
+            child: PageContent(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: ModernPanel(
+                  margin: EdgeInsets.zero,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(
+                        height: 200,
+                        child: TextField(
+                          controller: _controller,
+                          maxLines: null,
+                          expands: true,
+                          textAlign: TextAlign.start,
+                          textAlignVertical: TextAlignVertical.top,
+                          decoration: InputDecoration(
+                            border: context.modernTheme == null
+                                ? const OutlineInputBorder()
+                                : null,
+                            contentPadding: const EdgeInsets.all(8),
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        style: context.modernTheme == null
+                            ? actionButtonStyle
+                            : null,
+                        onPressed: () {
+                          String result;
+                          try {
+                            result = JsEngine()
+                                .runCode(_controller.text, '<debug>')
+                                .toString();
+                          } catch (error) {
+                            result = error.toString();
+                          }
+                          setState(() => _result = result);
+                        },
+                        child: Text('Run'.tl),
+                      ).toAlign(Alignment.centerRight),
+                      Text(
+                        'Result'.tl,
+                        style: context.modernTheme == null
+                            ? const TextStyle(fontSize: 16)
+                            : Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        height: 200,
+                        decoration: BoxDecoration(
+                          border: context.modernTheme == null
+                              ? Border.all(color: context.colorScheme.outline)
+                              : null,
+                          color: context.modernTheme == null
+                              ? null
+                              : context.colorScheme.surfaceContainer,
+                          borderRadius: BorderRadius.circular(
+                            context.modernTheme?.controlRadius ?? 4,
+                          ),
+                        ),
+                        child: SingleChildScrollView(
+                          child: SelectableText(
+                            _result,
+                          ).paddingAll(context.modernTheme == null ? 4 : 12),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                TextButton(
-                  style: actionButtonStyle,
-                  onPressed: () {
-                    String result;
-                    try {
-                      result = JsEngine()
-                          .runCode(_controller.text, '<debug>')
-                          .toString();
-                    } catch (error) {
-                      result = error.toString();
-                    }
-                    setState(() => _result = result);
-                  },
-                  child: Text('Run'.tl),
-                ).toAlign(Alignment.centerRight),
-                Text('Result'.tl, style: const TextStyle(fontSize: 16)),
-                const SizedBox(height: 8),
-                Container(
-                  height: 200,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: context.colorScheme.outline),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: SingleChildScrollView(
-                    child: Text(_result).paddingAll(4),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ],

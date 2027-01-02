@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/storage/storage.dart';
@@ -214,8 +215,13 @@ class _OrganizationTargetPickerState extends State<_OrganizationTargetPicker> {
             if (targets.isNotEmpty) ...[
               const Divider(height: 28),
               Text('Cloud Comic Libraries'.tl, style: style.titleMedium),
-              for (final target in targets)
-                _library(target.library, target.directory),
+              for (final (index, target) in targets.indexed)
+                PanelListItem(
+                  index: index,
+                  count: targets.length,
+                  inset: 0,
+                  child: _library(target.library, target.directory),
+                ),
             ],
           ],
         );

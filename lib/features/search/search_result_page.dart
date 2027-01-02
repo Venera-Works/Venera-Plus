@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/select.dart';
 import 'package:venera_plus/components/side_bar.dart';
@@ -264,20 +265,29 @@ class _SearchResultPageState extends State<SearchResultPage> {
     final source = _target;
     if (source == null) {
       return Scaffold(
-        appBar: AppBar(title: Text(text)),
+        appBar: context.modernTheme == null
+            ? AppBar(title: Text(text))
+            : Appbar(title: Text(text)),
         body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'This search source is unavailable. Choose another source.'
-                      .tl,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: context.modernTheme == null ? double.infinity : 480,
+            ),
+            child: ModernPanel(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'This search source is unavailable. Choose another source.'
+                          .tl,
+                    ),
+                    const SizedBox(height: 16),
+                    buildAction(),
+                  ],
                 ),
-                const SizedBox(height: 16),
-                buildAction(),
-              ],
+              ),
             ),
           ),
         ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/side_bar.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -370,20 +371,11 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
                       itemCount: directories.length,
                       itemBuilder: (context, index) {
                         final entry = directories[index];
-                        final tile = _folderTile(entry.path, entry.name);
-                        if (modern == null) return tile;
-                        return Material(
-                          color: colors.surfaceContainerLow,
-                          borderRadius: BorderRadius.vertical(
-                            top: index == 0
-                                ? Radius.circular(modern.panelRadius)
-                                : Radius.zero,
-                            bottom: index == directories.length - 1
-                                ? Radius.circular(modern.panelRadius)
-                                : Radius.zero,
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: tile,
+                        return PanelListItem(
+                          index: index,
+                          count: directories.length,
+                          inset: 0,
+                          child: _folderTile(entry.path, entry.name),
                         );
                       },
                     ),
@@ -417,18 +409,15 @@ class _RemoteDirectoryPickerState extends State<RemoteDirectoryPicker> {
     return Scaffold(
       appBar: Appbar(title: Text('Select Remote Directory'.tl)),
       body: SafeArea(
-        child: modern == null
-            ? body
-            : Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 760),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                    child: body,
-                  ),
-                ),
-              ),
+        child: PageContent(
+          maxWidth: 760,
+          child: Padding(
+            padding: modern == null
+                ? EdgeInsets.zero
+                : const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: body,
+          ),
+        ),
       ),
     );
   }

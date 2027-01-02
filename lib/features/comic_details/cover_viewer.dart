@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:venera_plus/components/effects.dart';
 import 'package:venera_plus/components/image.dart';
+import 'package:venera_plus/components/selection_bar.dart';
 import 'package:venera_plus/features/comic_storage/comic_storage.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
@@ -441,33 +442,37 @@ class _ComicCoverViewerState extends State<ComicCoverViewer> {
               Expanded(
                 child: Text(
                   widget.title,
-                  style: const TextStyle(fontSize: 18),
+                  style: context.modernTheme == null
+                      ? const TextStyle(fontSize: 18)
+                      : Theme.of(context).textTheme.titleMedium,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              IconButton(
-                tooltip: 'Save Image'.tl,
-                icon: const Icon(Icons.save_alt),
-                onPressed: _isUpdatingCover || _imageProvider == null
-                    ? null
-                    : _saveCover,
-              ),
-              if (replaceCover != null)
+              ...selectionBarActions(context, [
                 IconButton(
-                  icon: const Icon(Icons.add_photo_alternate_outlined),
-                  tooltip: 'Replace cover'.tl,
-                  onPressed: _isUpdatingCover
+                  tooltip: 'Save Image'.tl,
+                  icon: const Icon(Icons.save_alt),
+                  onPressed: _isUpdatingCover || _imageProvider == null
                       ? null
-                      : () => _updateCover(replaceCover),
+                      : _saveCover,
                 ),
-              if (_canRestoreDefaultCover && restoreCover != null)
-                IconButton(
-                  icon: const Icon(Icons.restore),
-                  tooltip: 'Restore default cover'.tl,
-                  onPressed: _isUpdatingCover
-                      ? null
-                      : () => _updateCover(restoreCover),
-                ),
+                if (replaceCover != null)
+                  IconButton(
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                    tooltip: 'Replace cover'.tl,
+                    onPressed: _isUpdatingCover
+                        ? null
+                        : () => _updateCover(replaceCover),
+                  ),
+                if (_canRestoreDefaultCover && restoreCover != null)
+                  IconButton(
+                    icon: const Icon(Icons.restore),
+                    tooltip: 'Restore default cover'.tl,
+                    onPressed: _isUpdatingCover
+                        ? null
+                        : () => _updateCover(restoreCover),
+                  ),
+              ]),
               const SizedBox(width: 8),
             ],
           ),

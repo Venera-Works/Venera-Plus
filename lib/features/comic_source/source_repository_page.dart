@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart' show CancelToken;
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/foundation/context.dart';
@@ -454,39 +455,48 @@ class _SourceRepositoryCatalogPageState
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
-                  Text(
-                    widget.repository.name,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  SelectableText(
-                    widget.repository.url,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 12),
-                  if (widget.sourceToLink != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        'Choose the variant to use for "@name".'.tlParams({
-                          'name': widget.sourceToLink!.name,
-                        }),
-                      ),
-                    ),
-                  TextField(
-                    onChanged: (text) => setState(() => query = text),
-                    decoration: InputDecoration(
-                      labelText: 'Search sources'.tl,
-                      prefixIcon: const Icon(Icons.search),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton.icon(
-                      onPressed: loading ? null : load,
-                      icon: const Icon(Icons.refresh),
-                      label: Text('Refresh list'.tl),
+                  ModernPanel(
+                    margin: EdgeInsets.zero,
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          widget.repository.name,
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 8),
+                        SelectableText(
+                          widget.repository.url,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 12),
+                        if (widget.sourceToLink != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Text(
+                              'Choose the variant to use for "@name".'.tlParams(
+                                {'name': widget.sourceToLink!.name},
+                              ),
+                            ),
+                          ),
+                        TextField(
+                          onChanged: (text) => setState(() => query = text),
+                          decoration: InputDecoration(
+                            labelText: 'Search sources'.tl,
+                            prefixIcon: const Icon(Icons.search),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: loading ? null : load,
+                            icon: const Icon(Icons.refresh),
+                            label: Text('Refresh list'.tl),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   if (loading) const LinearProgressIndicator(),
@@ -553,94 +563,102 @@ class _SourceRepositoryCatalogPageState
         installed &&
         origin?.repositoryId == widget.repository.id &&
         origin?.url == entry.url;
-    return Padding(
+    return ModernPanel(
       key: ObjectKey(entry),
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(entry.name, style: Theme.of(context).textTheme.titleMedium),
-          Text(entry.version, style: Theme.of(context).textTheme.bodySmall),
-          if (entry.description.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(entry.description),
-            ),
-          const SizedBox(height: 8),
-          if (task != null && (task.active || (!installed && task.canRetry)))
-            SourceInstallationStatus(
-              task: task,
-              originLabel: task.repository?.id != widget.repository.id
-                  ? 'Installation task from @origin'.tlParams({
-                      'origin': task.originLabel,
-                    })
-                  : null,
-            )
-          else
-            SourceInstallationRow(
-              text: installed
-                  ? 'Installed · @origin'.tlParams({
-                      'origin': SourceRepositories.instance.originLabel(
-                        entry.key,
-                      ),
-                    })
-                  : '',
-              action: linked
-                  ? Tooltip(
-                      message: 'Linked to this repository'.tl,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.check,
-                              size: 18,
-                              color: Theme.of(context).colorScheme.primary,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                'Installed'.tl,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.primary,
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.all(16),
+      child: Padding(
+        padding: context.modernTheme == null
+            ? const EdgeInsets.symmetric(vertical: 12)
+            : EdgeInsets.zero,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(entry.name, style: Theme.of(context).textTheme.titleMedium),
+            Text(entry.version, style: Theme.of(context).textTheme.bodySmall),
+            if (entry.description.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(entry.description),
+              ),
+            const SizedBox(height: 8),
+            if (task != null && (task.active || (!installed && task.canRetry)))
+              SourceInstallationStatus(
+                task: task,
+                originLabel: task.repository?.id != widget.repository.id
+                    ? 'Installation task from @origin'.tlParams({
+                        'origin': task.originLabel,
+                      })
+                    : null,
+              )
+            else
+              SourceInstallationRow(
+                text: installed
+                    ? 'Installed · @origin'.tlParams({
+                        'origin': SourceRepositories.instance.originLabel(
+                          entry.key,
+                        ),
+                      })
+                    : '',
+                action: linked
+                    ? Tooltip(
+                        message: 'Linked to this repository'.tl,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.check,
+                                size: 18,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Installed'.tl,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
+                        ),
+                      )
+                    : Tooltip(
+                        message: installed
+                            ? 'Use this repository'.tl
+                            : 'Install source'.tl,
+                        child: FilledButton.tonal(
+                          onPressed: linkingUrls.contains(entry.url) || loading
+                              ? null
+                              : () => act(entry),
+                          child: linkingUrls.contains(entry.url)
+                              ? const SizedBox.square(
+                                  dimension: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Text(
+                                  installed
+                                      ? 'Use this repository'.tl
+                                      : 'Install source'.tl,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                         ),
                       ),
-                    )
-                  : Tooltip(
-                      message: installed
-                          ? 'Use this repository'.tl
-                          : 'Install source'.tl,
-                      child: FilledButton.tonal(
-                        onPressed: linkingUrls.contains(entry.url) || loading
-                            ? null
-                            : () => act(entry),
-                        child: linkingUrls.contains(entry.url)
-                            ? const SizedBox.square(
-                                dimension: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : Text(
-                                installed
-                                    ? 'Use this repository'.tl
-                                    : 'Install source'.tl,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                      ),
-                    ),
-            ),
-          const SizedBox(height: 8),
-          const Divider(),
-        ],
+              ),
+            if (context.modernTheme == null) const SizedBox(height: 8),
+            if (context.modernTheme == null) const Divider(),
+          ],
+        ),
       ),
     );
   }

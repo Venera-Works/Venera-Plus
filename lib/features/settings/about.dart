@@ -4,6 +4,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/scroll.dart';
 import 'package:venera_plus/features/app_update/app_update.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
@@ -187,6 +188,7 @@ class _ChangelogPageState extends State<ChangelogPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final modern = context.modernTheme != null;
     return Material(
       child: SelectionArea(
         child: SmoothCustomScrollView(
@@ -209,9 +211,13 @@ class _ChangelogPageState extends State<ChangelogPage> {
                     child: Center(child: CircularProgressIndicator()),
                   );
                 }
-                final sections = snapshot.data!;
+                final sections = snapshot.data!
+                    .where((section) => section.trim().isNotEmpty)
+                    .toList();
                 final styleSheet = MarkdownStyleSheet.fromTheme(theme).copyWith(
-                  p: theme.textTheme.bodyMedium?.copyWith(height: 1.35),
+                  p: theme.textTheme.bodyMedium?.copyWith(
+                    height: modern ? 1.55 : 1.35,
+                  ),
                   h1: theme.textTheme.headlineSmall?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
@@ -220,6 +226,7 @@ class _ChangelogPageState extends State<ChangelogPage> {
                   ),
                   h3: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
+                    color: modern ? colorScheme.primary : null,
                   ),
                   code: theme.textTheme.bodyMedium?.copyWith(
                     fontFamily: 'monospace',
@@ -231,12 +238,18 @@ class _ChangelogPageState extends State<ChangelogPage> {
                   padding: const EdgeInsets.all(16),
                   sliver: SliverList.separated(
                     itemCount: sections.length,
-                    itemBuilder: (context, index) => MarkdownBody(
-                      data: sections[index],
-                      styleSheet: styleSheet,
+                    itemBuilder: (context, index) => PageContent(
+                      child: ModernPanel(
+                        margin: EdgeInsets.zero,
+                        padding: const EdgeInsets.all(18),
+                        child: MarkdownBody(
+                          data: sections[index],
+                          styleSheet: styleSheet,
+                        ),
+                      ),
                     ),
                     separatorBuilder: (context, index) =>
-                        SizedBox(height: styleSheet.blockSpacing),
+                        SizedBox(height: modern ? 14 : styleSheet.blockSpacing),
                   ),
                 );
               },

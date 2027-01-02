@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/features/bangumi/bangumi.dart';
 import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
@@ -260,9 +262,11 @@ Future<({int? ep, int? group})?> _chooseChapter(
             child: SmoothCustomScrollView(
               slivers: [
                 SliverToBoxAdapter(
-                  child: ListTile(
-                    title: Text('Original reading position'.tl),
-                    subtitle: Text(description),
+                  child: ModernPanel(
+                    child: ListTile(
+                      title: Text('Original reading position'.tl),
+                      subtitle: Text(description),
+                    ),
                   ),
                 ),
                 ComicChaptersView(
@@ -382,8 +386,7 @@ Future<bool?> _chooseProgress(
     context: context,
     builder: (context) => ContentDialog(
       title: 'Choose where to continue'.tl,
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
+      content: SettingsRows(
         children: [
           ListTile(
             key: const Key('source-progress-original'),

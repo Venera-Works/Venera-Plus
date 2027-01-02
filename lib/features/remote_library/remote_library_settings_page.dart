@@ -126,9 +126,11 @@ Future<void> showRemoteLibraryEditor(
                 decoration: InputDecoration(
                   labelText: 'Name'.tl,
                   isDense: true,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+                  border: context.modernTheme == null
+                      ? OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        )
+                      : null,
                   errorText: showValidation ? nameError() : null,
                 ),
               ),
@@ -161,7 +163,9 @@ Future<void> showRemoteLibraryEditor(
                 Align(
                   alignment: AlignmentDirectional.centerEnd,
                   child: TextButton(
-                    style: actionButtonStyle,
+                    style: context.modernTheme == null
+                        ? actionButtonStyle
+                        : null,
                     onPressed: () =>
                         setDialogState(() => accountLocked = false),
                     child: Text('Rebind account'.tl),
@@ -185,7 +189,9 @@ Future<void> showRemoteLibraryEditor(
                     isExpanded: true,
                     isDense: true,
                     initialValue: refreshIntervalMinutes,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(
+                      context.modernTheme?.controlRadius ?? 12,
+                    ),
                     dropdownColor: Theme.of(
                       context,
                     ).colorScheme.surfaceContainerHigh,
@@ -193,9 +199,11 @@ Future<void> showRemoteLibraryEditor(
                     decoration: InputDecoration(
                       labelText: 'Update interval'.tl,
                       isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
+                      border: context.modernTheme == null
+                          ? OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            )
+                          : null,
                     ),
                     items: [
                       for (final interval in intervals.entries)
@@ -226,12 +234,12 @@ Future<void> showRemoteLibraryEditor(
         ),
         actions: [
           TextButton(
-            style: actionButtonStyle,
+            style: context.modernTheme == null ? actionButtonStyle : null,
             onPressed: () => Navigator.pop(context),
             child: Text('Cancel'.tl),
           ),
           FilledButton(
-            style: actionButtonStyle,
+            style: context.modernTheme == null ? actionButtonStyle : null,
             onPressed: () {
               final trimmed = name.trim();
               final selectedAccount = account;

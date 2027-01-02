@@ -3,8 +3,10 @@ import 'dart:io' show InternetAddress;
 import 'package:flutter/material.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/appbar.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
 import 'package:venera_plus/components/scroll.dart';
+import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/settings/setting_search.dart';
 import 'package:venera_plus/foundation/app.dart';
@@ -176,13 +178,21 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
               appdata.saveData();
             }
           },
-          child: Column(
-            children: [
-              RadioListTile<String>(title: Text("Direct".tl), value: 'direct'),
-              RadioListTile<String>(title: Text("System".tl), value: 'system'),
-              RadioListTile(title: Text("Manual".tl), value: 'manual'),
-              if (type == 'manual') buildManualProxy(),
-            ],
+          child: ModernPanel(
+            child: SettingsRows(
+              children: [
+                RadioListTile<String>(
+                  title: Text("Direct".tl),
+                  value: 'direct',
+                ),
+                RadioListTile<String>(
+                  title: Text("System".tl),
+                  value: 'system',
+                ),
+                RadioListTile(title: Text("Manual".tl), value: 'manual'),
+                if (type == 'manual') buildManualProxy(),
+              ],
+            ),
           ),
         ),
       ),
@@ -193,7 +203,9 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
       InputDecoration(
         labelText: label.tl,
         isDense: true,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+        border: context.modernTheme == null
+            ? OutlineInputBorder(borderRadius: BorderRadius.circular(10))
+            : null,
         suffixIcon: suffixIcon,
       );
 
@@ -259,7 +271,7 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
           ),
           const SizedBox(height: 16),
           FilledButton(
-            style: actionButtonStyle,
+            style: context.modernTheme == null ? actionButtonStyle : null,
             onPressed: () {
               if (_formKey.currentState?.validate() ?? false) {
                 appdata.settings['proxy'] = toProxyStr();
@@ -354,17 +366,20 @@ class __DNSOverridesState extends State<_DNSOverrides> {
           key: _formKey,
           child: Column(
             children: [
-              SwitchListTile(
-                title: Text('Enable DNS Overrides'.tl),
-                value: _enabled,
-                onChanged: (value) => setState(() => _enabled = value),
+              ModernPanel(
+                child: SwitchListTile(
+                  title: Text('Enable DNS Overrides'.tl),
+                  value: _enabled,
+                  onChanged: (value) => setState(() => _enabled = value),
+                ),
               ),
-              const SizedBox(height: 8),
-              Container(
-                height: 1,
-                margin: const EdgeInsets.symmetric(horizontal: 8),
-                color: context.colorScheme.outlineVariant,
-              ),
+              if (context.modernTheme == null) const SizedBox(height: 8),
+              if (context.modernTheme == null)
+                Container(
+                  height: 1,
+                  margin: const EdgeInsets.symmetric(horizontal: 8),
+                  color: context.colorScheme.outlineVariant,
+                ),
               for (final entry in overrides) buildOverride(entry),
               Padding(
                 padding: const EdgeInsets.all(16),
@@ -372,7 +387,9 @@ class __DNSOverridesState extends State<_DNSOverrides> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     TextButton.icon(
-                      style: actionButtonStyle,
+                      style: context.modernTheme == null
+                          ? actionButtonStyle
+                          : null,
                       onPressed: () => setState(() {
                         overrides.add((
                           TextEditingController(),
@@ -383,7 +400,9 @@ class __DNSOverridesState extends State<_DNSOverrides> {
                       label: Text('Add'.tl),
                     ),
                     FilledButton(
-                      style: actionButtonStyle,
+                      style: context.modernTheme == null
+                          ? actionButtonStyle
+                          : null,
                       onPressed: _saving ? null : _save,
                       child: Text('Save'.tl),
                     ),
@@ -398,22 +417,34 @@ class __DNSOverridesState extends State<_DNSOverrides> {
   }
 
   Widget buildOverride((TextEditingController, TextEditingController) entry) {
+    final modern = context.modernTheme;
     return Container(
       key: ObjectKey(entry.$1),
-      margin: const EdgeInsets.symmetric(horizontal: 8),
+      margin: modern == null
+          ? const EdgeInsets.symmetric(horizontal: 8)
+          : const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      padding: modern == null
+          ? null
+          : const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
       decoration: BoxDecoration(
-        border: Border(
-          bottom: BorderSide(color: context.colorScheme.outlineVariant),
-          left: BorderSide(color: context.colorScheme.outlineVariant),
-          right: BorderSide(color: context.colorScheme.outlineVariant),
-        ),
+        color: modern == null ? null : context.colorScheme.surfaceContainerLow,
+        borderRadius: modern == null
+            ? null
+            : BorderRadius.circular(modern.panelRadius),
+        border: modern == null
+            ? Border(
+                bottom: BorderSide(color: context.colorScheme.outlineVariant),
+                left: BorderSide(color: context.colorScheme.outlineVariant),
+                right: BorderSide(color: context.colorScheme.outlineVariant),
+              )
+            : null,
       ),
       child: Row(
         children: [
           Expanded(
             child: TextFormField(
               decoration: InputDecoration(
-                border: InputBorder.none,
+                border: modern == null ? InputBorder.none : null,
                 hintText: "Domain".tl,
               ),
               controller: entry.$1,
@@ -433,7 +464,7 @@ class __DNSOverridesState extends State<_DNSOverrides> {
           Expanded(
             child: TextFormField(
               decoration: InputDecoration(
-                border: InputBorder.none,
+                border: modern == null ? InputBorder.none : null,
                 hintText: "IP".tl,
               ),
               controller: entry.$2,

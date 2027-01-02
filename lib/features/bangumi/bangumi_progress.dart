@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:venera_plus/components/button.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/message.dart';
 import 'package:venera_plus/components/pop_up_widget.dart';
+import 'package:venera_plus/components/setting_tile.dart';
 import 'package:venera_plus/features/bangumi/bangumi_models.dart';
 import 'package:venera_plus/features/bangumi/bangumi_server.dart';
 import 'package:venera_plus/features/bangumi/bangumi_service.dart';
@@ -131,7 +133,9 @@ class _BangumiProgressPanelState extends State<BangumiProgressPanel> {
       InputDecoration(
         labelText: label.tl,
         isDense: true,
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+        border: context.modernTheme == null
+            ? OutlineInputBorder(borderRadius: BorderRadius.circular(10))
+            : null,
         suffixIcon: suffixIcon,
       );
 
@@ -160,10 +164,14 @@ class _BangumiProgressPanelState extends State<BangumiProgressPanel> {
         ),
       if (_selected != null) ...[
         const SizedBox(height: 12),
-        _subjectTile(_selected!),
+        ModernPanel(
+          margin: EdgeInsets.zero,
+          padding: const EdgeInsets.all(12),
+          child: _subjectTile(_selected!),
+        ),
         const SizedBox(height: 12),
         FilledButton(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           key: const Key('bangumi-bind'),
           onPressed: _loading ? null : _confirmSubject,
           child: Text(
@@ -177,16 +185,22 @@ class _BangumiProgressPanelState extends State<BangumiProgressPanel> {
           child: Text('No matching subjects'.tl),
         ),
       if (_results != null)
-        for (final subject in _results!.where((item) => item != _selected))
-          ListTile(
-            leading: Icon(
-              _selected == subject
-                  ? Icons.radio_button_checked
-                  : Icons.radio_button_off,
-            ),
-            title: _subjectTile(subject),
-            onTap: _loading ? null : () => setState(() => _selected = subject),
-          ),
+        SettingsRows(
+          children: [
+            for (final subject in _results!.where((item) => item != _selected))
+              ListTile(
+                leading: Icon(
+                  _selected == subject
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_off,
+                ),
+                title: _subjectTile(subject),
+                onTap: _loading
+                    ? null
+                    : () => setState(() => _selected = subject),
+              ),
+          ],
+        ),
     ],
   );
 
@@ -264,21 +278,21 @@ class _BangumiProgressPanelState extends State<BangumiProgressPanel> {
           const SizedBox(height: 12),
         ],
         FilledButton(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           key: const Key('bangumi-save'),
           onPressed: _loading ? null : _save,
           child: Text('Save'.tl),
         ),
         const SizedBox(height: 8),
         OutlinedButton(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           key: const Key('bangumi-sync-now'),
           onPressed: _loading ? null : _syncNow,
           child: Text('Refresh / Sync now'.tl),
         ),
         const SizedBox(height: 8),
         OutlinedButton(
-          style: actionButtonStyle,
+          style: context.modernTheme == null ? actionButtonStyle : null,
           key: const Key('bangumi-rebind'),
           onPressed: _loading
               ? null

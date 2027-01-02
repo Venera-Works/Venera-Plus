@@ -3,6 +3,7 @@ import 'package:venera_plus/components/appbar.dart';
 import 'package:venera_plus/components/button.dart';
 import 'package:venera_plus/components/gesture.dart';
 import 'package:venera_plus/components/image.dart';
+import 'package:venera_plus/components/layout.dart';
 import 'package:venera_plus/components/loading.dart';
 import 'package:venera_plus/components/rich_comment_content.dart';
 import 'package:venera_plus/components/scroll.dart';
@@ -169,7 +170,7 @@ class _CommentsPageState extends State<CommentsPage> {
     return Scaffold(
       resizeToAvoidBottomInset: false,
       appBar: Appbar(title: Text("Comments".tl), style: AppbarStyle.shadow),
-      body: buildBody(context),
+      body: PageContent(child: buildBody(context)),
     );
   }
 
@@ -359,7 +360,9 @@ class _CommentsPageState extends State<CommentsPage> {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
+        color: context.modernTheme == null
+            ? context.colorScheme.surface
+            : context.colorScheme.surfaceContainerLow,
         border: Border(
           top: BorderSide(
             color: context.colorScheme.outlineVariant,
@@ -409,7 +412,10 @@ class _CommentsPageState extends State<CommentsPage> {
             ),
           Material(
             color: context.colorScheme.surfaceContainer,
-            borderRadius: BorderRadius.circular(24),
+            borderRadius: BorderRadius.circular(
+              context.modernTheme?.controlRadius ?? 24,
+            ),
+            clipBehavior: Clip.antiAlias,
             child: Row(
               children: [
                 Expanded(
@@ -491,63 +497,69 @@ class _CommentTileState extends State<_CommentTile> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (widget.showAvatar)
-            Container(
-              width: 36,
-              height: 36,
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
-                color: Theme.of(context).colorScheme.secondaryContainer,
-              ),
-              child: widget.comment.avatar == null
-                  ? null
-                  : AnimatedImage(
-                      image: CachedImageProvider(
-                        widget.comment.avatar!,
-                        sourceKey: widget.source.key,
+    return ModernPanel(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.showAvatar)
+              Container(
+                width: 36,
+                height: 36,
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(18),
+                  color: Theme.of(context).colorScheme.secondaryContainer,
+                ),
+                child: widget.comment.avatar == null
+                    ? null
+                    : AnimatedImage(
+                        image: CachedImageProvider(
+                          widget.comment.avatar!,
+                          sourceKey: widget.source.key,
+                        ),
+                      ),
+              ).paddingRight(8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(widget.comment.userName, style: ts.bold),
+                  if (widget.comment.time != null)
+                    Text(widget.comment.time!, style: ts.s12),
+                  if (widget.comment.replyToUserName != null &&
+                      widget.comment.replyToUserName!.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2, bottom: 2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.reply,
+                            size: 14,
+                            color: context.colorScheme.primary,
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              "${"Replies".tl} @${widget.comment.replyToUserName}",
+                              style: ts.s12.withColor(
+                                context.colorScheme.primary,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-            ).paddingRight(8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(widget.comment.userName, style: ts.bold),
-                if (widget.comment.time != null)
-                  Text(widget.comment.time!, style: ts.s12),
-                if (widget.comment.replyToUserName != null &&
-                    widget.comment.replyToUserName!.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, bottom: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.reply,
-                          size: 14,
-                          color: context.colorScheme.primary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          "${"Replies".tl} @${widget.comment.replyToUserName}",
-                          style: ts.s12.withColor(context.colorScheme.primary),
-                        ),
-                      ],
-                    ),
-                  ),
-                const SizedBox(height: 4),
-                _CommentContent(text: widget.comment.content),
-                buildActions(),
-              ],
+                  const SizedBox(height: 4),
+                  _CommentContent(text: widget.comment.content),
+                  buildActions(),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -571,16 +583,25 @@ class _CommentTileState extends State<_CommentTile> {
     if (!canVote && !canLike && !canOpenReplies && !canReply) {
       return const SizedBox();
     }
-    return SizedBox(
-      height: 36,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          if (canVote) buildVote(),
-          if (canLike) buildLike(),
-          if (canOpenReplies) buildReply(),
-          if (canReply) buildReplyAction(),
-        ],
+    final actions = <Widget>[
+      if (canVote) buildVote(),
+      if (canLike) buildLike(),
+      if (canOpenReplies) buildReply(),
+      if (canReply) buildReplyAction(),
+    ];
+    if (context.modernTheme == null) {
+      return SizedBox(
+        height: 36,
+        child: Row(mainAxisAlignment: MainAxisAlignment.end, children: actions),
+      ).paddingTop(8);
+    }
+    return Align(
+      alignment: AlignmentDirectional.centerEnd,
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        runSpacing: 6,
+        children: actions,
       ),
     ).paddingTop(8);
   }

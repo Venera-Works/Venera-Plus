@@ -8,6 +8,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
 import 'package:venera_plus/foundation/consts.dart';
 import 'package:venera_plus/foundation/context.dart';
+import 'package:venera_plus/foundation/translations.dart';
 import 'package:venera_plus/foundation/widget_utils.dart';
 import 'package:venera_plus/foundation/edge_back_gesture.dart';
 import 'package:window_manager/window_manager.dart';
@@ -15,6 +16,7 @@ import 'package:window_manager/window_manager.dart';
 import 'consts.dart';
 import 'gesture.dart';
 import 'scroll.dart';
+import 'window_frame.dart';
 
 class PaneItemEntry {
   String label;
@@ -243,7 +245,8 @@ class NaviPaneState extends State<NaviPane>
     if (width > changePoint) {
       target = 2;
     }
-    if (width > changePoint2) {
+    if (width > changePoint2 &&
+        WindowFrame.maybeOf(context)?.sidebarCollapsed != true) {
       target = 3;
     }
     return target;
@@ -566,6 +569,11 @@ class NaviPaneState extends State<NaviPane>
 
   Widget buildLeft() {
     final value = controller.value;
+    final frame = WindowFrame.maybeOf(context);
+    final showToggle =
+        frame != null &&
+        frame.isWindowFrameHidden &&
+        frame.toggleSidebar != null;
     final mq = MediaQuery.of(context);
     // 桌面窗口的自定义标题栏只在 padding.top 中预留高度。
     final topPadding = math.max(
@@ -653,12 +661,48 @@ class NaviPaneState extends State<NaviPane>
 
                   final inset = math.min(16.0, constraints.maxHeight / 8);
                   // 现代导航首项本身高 52，与设置栏和详情栏的标题对齐。
-                  final top = context.modernTheme == null ? inset : 0.0;
+                  final top = showToggle
+                      ? math.min(
+                          kMinInteractiveDimension,
+                          constraints.maxHeight / 2,
+                        )
+                      : context.modernTheme == null
+                      ? inset
+                      : 0.0;
                   final height = constraints.maxHeight - top - inset;
                   return Padding(
-                    padding: EdgeInsets.only(top: top, bottom: inset),
+                    padding: EdgeInsets.only(bottom: inset),
                     child: Column(
                       children: [
+                        SizedBox(
+                          height: top,
+                          child: showToggle
+                              ? Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: Padding(
+                                    padding: const EdgeInsetsDirectional.only(
+                                      start: 12,
+                                    ),
+                                    child: IconButton(
+                                      key: const Key(
+                                        'fullscreen-sidebar-toggle',
+                                      ),
+                                      tooltip:
+                                          (frame.sidebarCollapsed
+                                                  ? 'Expand sidebar'
+                                                  : 'Collapse sidebar')
+                                              .tl,
+                                      icon: Icon(
+                                        frame.sidebarCollapsed
+                                            ? Icons.menu
+                                            : Icons.menu_open,
+                                      ),
+                                      onPressed: frame.toggleSidebar,
+                                    ),
+                                  ),
+                                )
+                              : null,
+                        ),
                         Expanded(child: entries(main)),
                         if (footer.isNotEmpty)
                           ConstrainedBox(
