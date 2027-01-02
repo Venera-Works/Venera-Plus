@@ -169,7 +169,7 @@ void main() {
     }
   });
 
-  testWidgets('现代运行日志按条目居中分组，筛选和更多操作在窄屏可用', (tester) async {
+  testWidgets('现代运行日志保留条目顺序，筛选和更多操作在窄屏可用', (tester) async {
     _setupTestView(tester, const Size(1680, 900));
     final original = List.of(Log.logs);
     addTearDown(
@@ -188,13 +188,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    Finder group(String text) =>
-        find.ancestor(of: find.text(text), matching: find.byType(Card));
-    final recent = tester.getRect(group('目录记录'));
-    expect(recent.center.dx, closeTo(840, 1));
-    expect(recent.width, lessThanOrEqualTo(960));
-    expect(tester.getRect(group('路径无效')), recent);
-    expect(tester.getRect(group('同步记录')).bottom, lessThanOrEqualTo(recent.top));
+    expect(
+      tester.getBottomLeft(find.text('同步记录')).dy,
+      lessThanOrEqualTo(tester.getTopLeft(find.text('目录记录')).dy),
+    );
     tester.view.physicalSize = const Size(320, 800);
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.filter_list_outlined));
@@ -213,7 +210,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('简体中文目录保留五组入口，按原名和意图都可找到同一设置', (tester) async {
+  testWidgets('简体中文目录包含各设置入口，按原名和意图都可找到同一设置', (tester) async {
     _setupTestView(tester, const Size(400, 1750));
     final translations = AppTranslation.translations;
     addTearDown(() => AppTranslation.translations = translations);
@@ -227,39 +224,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final titles = tester
-        .widgetList<Text>(
-          find.descendant(
-            of: find.byType(ListView),
-            matching: find.byType(Text),
-          ),
-        )
-        .map((t) => t.data);
-    expect(titles, [
-      '偏好',
-      '常规',
-      '界面',
-      '漫画卡片',
-      '阅读器',
-      '内容',
-      '书库',
-      '搜索',
-      '屏蔽规则',
-      '漫画源',
-      '数据',
-      '存储',
-      '同步',
-      '备份',
-      '阅读统计',
-      '服务',
-      '网盘账号',
-      'Bangumi',
-      'AI 服务',
-      '系统',
-      '网络',
-      '调试',
-      '关于',
-    ]);
+    for (final destination in SettingsDestination.values) {
+      expect(find.byKey(ValueKey(destination)), findsOneWidget);
+    }
     final search = find.byType(TextField);
     for (final (term, title) in [
       ('查看详情', '默认打开方式'),

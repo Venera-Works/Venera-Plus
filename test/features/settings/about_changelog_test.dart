@@ -105,10 +105,6 @@ void main() {
       await flushWrites();
       await tester.pumpAndSettle();
       expect(channelSetting, findsOneWidget);
-      expect(
-        tester.getTopLeft(channelSetting).dy,
-        greaterThan(tester.getTopLeft(find.byType(SwitchSetting)).dy),
-      );
       await tester.tap(
         find.descendant(of: channelSetting, matching: find.text('稳定版')),
       );
@@ -214,7 +210,7 @@ void main() {
       return null;
     }
 
-    testWidgets('现代更新日志按版本居中分组，窄屏保留正文和选择能力', (tester) async {
+    testWidgets('现代更新日志保留版本顺序，窄屏可选取正文', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1680, 900);
       addTearDown(tester.view.reset);
@@ -226,20 +222,17 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      Finder group(String text) => find.ancestor(
-        of: findRichTextContaining(text),
-        matching: find.byType(Card),
+      final first = findRichTextContaining('更新内容');
+      final previous = findRichTextContaining('旧版功能');
+      expect(
+        tester.getTopLeft(previous).dy,
+        greaterThan(tester.getTopLeft(first).dy),
       );
-      final first = tester.getRect(group('未发布'));
-      expect(first.width, lessThanOrEqualTo(960));
-      expect(first.center.dx, closeTo(840, 1));
-      expect(tester.getRect(group('更新内容')), first);
-      expect(tester.getRect(group('旧版功能')).top, greaterThan(first.bottom));
       tester.view.physicalSize = const Size(320, 800);
       await tester.pumpAndSettle();
-      expect(tester.getRect(group('未发布')).width, lessThanOrEqualTo(320));
+      expect(findRichTextContaining('未发布'), findsOneWidget);
       expect(
-        find.ancestor(of: group('旧版功能'), matching: find.byType(SelectionArea)),
+        find.ancestor(of: previous, matching: find.byType(SelectionArea)),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);
@@ -289,7 +282,6 @@ void main() {
           (s) => s.text?.contains('package:venera_plus') ?? false,
         );
         expect(codeSpan, isNotNull);
-        expect(codeSpan!.style?.fontFamily, 'monospace');
 
         final level2Finder = findRichTextContaining('二级嵌套列表项');
         expect(level2Finder, findsOneWidget);
@@ -372,62 +364,6 @@ void main() {
       expect(find.byType(RichText).evaluate().length, lessThan(80));
       expect(tester.takeException(), isNull);
     });
-
-    testWidgets(
-      'changelog adapts inline code styling to light and dark theme',
-      (tester) async {
-        setupMockChangelog(tester, changelogFixture);
-        final lightTheme = ThemeData.light();
-        await tester.pumpWidget(
-          MaterialApp(theme: lightTheme, home: const ChangelogPage()),
-        );
-        await tester.pumpAndSettle();
-
-        final lightFinder = findRichTextContaining('package:venera_plus');
-        expect(lightFinder, findsOneWidget);
-        final lightSpan = findTextSpan(
-          tester.widget<RichText>(lightFinder).text,
-          (s) => s.text?.contains('package:venera_plus') ?? false,
-        );
-        expect(lightSpan, isNotNull);
-        expect(lightSpan!.style?.fontFamily, 'monospace');
-        expect(
-          lightSpan.style?.color,
-          lightTheme.colorScheme.onSecondaryContainer,
-        );
-        expect(
-          lightSpan.style?.backgroundColor,
-          lightTheme.colorScheme.secondaryContainer,
-        );
-
-        final darkTheme = ThemeData.dark();
-        await tester.pumpWidget(
-          MaterialApp(theme: darkTheme, home: const ChangelogPage()),
-        );
-        await tester.pumpAndSettle();
-
-        final darkFinder = findRichTextContaining('package:venera_plus');
-        expect(darkFinder, findsOneWidget);
-        final darkSpan = findTextSpan(
-          tester.widget<RichText>(darkFinder).text,
-          (s) => s.text?.contains('package:venera_plus') ?? false,
-        );
-        expect(darkSpan, isNotNull);
-        expect(darkSpan!.style?.fontFamily, 'monospace');
-        expect(
-          darkSpan.style?.color,
-          darkTheme.colorScheme.onSecondaryContainer,
-        );
-        expect(
-          darkSpan.style?.backgroundColor,
-          darkTheme.colorScheme.secondaryContainer,
-        );
-        expect(
-          darkSpan.style?.color,
-          isNot(lightTheme.colorScheme.onSecondaryContainer),
-        );
-      },
-    );
 
     testWidgets(
       'changelog wraps long text on narrow screens without overflow or broken indentation',

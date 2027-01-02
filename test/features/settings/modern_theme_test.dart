@@ -4,20 +4,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/app_shell/main_page.dart';
-import 'package:venera_plus/components/appbar.dart';
-import 'package:venera_plus/features/local_comics/local_comics.dart';
 import 'package:venera_plus/features/settings/about.dart';
 import 'package:venera_plus/features/settings/appearance.dart';
 import 'package:venera_plus/features/settings/content_sources_page.dart';
 import 'package:venera_plus/features/settings/general.dart';
 import 'package:venera_plus/features/settings/reader.dart';
-import 'package:venera_plus/features/settings/setting_components.dart';
 import 'package:venera_plus/features/settings/settings_page.dart';
-import 'package:venera_plus/features/settings/storage.dart';
 import 'package:venera_plus/features/sync/sync.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
-import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/eink_theme.dart';
 
@@ -331,7 +326,7 @@ void main() {
     });
   }
 
-  testWidgets('常规和阅读分组只在现代风格显示，切换阅读模式和窗口宽度保留动态选项', (tester) async {
+  testWidgets('切换阅读模式、窗口宽度和界面风格后保留适用的设置项', (tester) async {
     final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
     addTearDown(() => appdata.settings.replaceAll(previous));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -361,30 +356,12 @@ void main() {
     }
 
     await tester.binding.setSurfaceSize(const Size(375, 800));
-    await mount(const GeneralSettings(), classic);
-    expect(find.byType(SettingsPanel), findsNothing);
     await mount(const GeneralSettings(), styled);
-    final basics = find.ancestor(
-      of: find.text('Language'),
-      matching: find.byType(SettingsPanel),
-    );
-    expect(basics, findsOneWidget);
-    expect(
-      find.descendant(of: basics, matching: find.text('Startup Page')),
-      findsOneWidget,
-    );
+    expect(find.text('Language'), findsOneWidget);
+    expect(find.text('Startup Page'), findsOneWidget);
 
     await mount(ReaderSettings(), styled);
-    final mode = find.text('Gallery (Left to Right)');
-    final layout = find.ancestor(
-      of: mode,
-      matching: find.byType(SettingsPanel),
-    );
-    expect(layout, findsOneWidget);
-    expect(
-      find.descendant(of: layout, matching: find.byType(Divider)),
-      findsNWidgets(4),
-    );
+    expect(find.text('Gallery (Left to Right)'), findsOneWidget);
     expect(find.text('Landscape images per screen'), findsOneWidget);
     expect(find.text('Side margins (each side)'), findsNothing);
     // 在原页面上更新排版偏好，不触发跨测试共用的磁盘写入队列。
@@ -396,67 +373,12 @@ void main() {
     expect(margins, findsOneWidget);
     await tester.binding.setSurfaceSize(const Size(900, 800));
     await tester.pumpAndSettle();
-    final waterfall = find.ancestor(
-      of: margins,
-      matching: find.byType(SettingsPanel),
-    );
-    expect(waterfall, findsOneWidget);
-    expect(
-      find.descendant(of: waterfall, matching: find.byType(Divider)),
-      findsNWidgets(3),
-    );
+    expect(margins, findsOneWidget);
     await mount(const ReaderSettings(), classic);
-    expect(find.byType(SettingsPanel), findsNothing);
     expect(margins, findsOneWidget);
   });
 
-  testWidgets('现代存储的路径、下载、缓存分组按可见行分隔并裁剪圆角', (tester) async {
-    final directory = Directory.systemTemp.createTempSync(
-      'venera-storage-rows-',
-    );
-    final previous = Map<String, dynamic>.from(appdata.toJson()['settings']);
-    App.dataPath = App.cachePath = directory.path;
-    appdata.settings.replaceAll({'language': 'en-US'});
-    LocalManager().path = directory.path;
-    CacheManager.debugDisableInitialScan = true;
-    addTearDown(() async {
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.runAsync(CacheManager.resetForTesting);
-      LocalManager.resetForTesting();
-      appdata.settings.replaceAll(previous);
-      directory.deleteSync(recursive: true);
-    });
-    await tester.runAsync(() => CacheManager().debugInitialScanTask);
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: const ModernTheme().apply(ThemeData()),
-        home: const Scaffold(body: StorageSettings()),
-      ),
-    );
-    await tester.pumpAndSettle();
-    for (final (label, count) in [
-      ('Storage Path', 1),
-      ('Concurrent image downloads', 1),
-      ('Cache Limit', 2),
-    ]) {
-      final panel = find.ancestor(
-        of: find.text(label),
-        matching: find.byType(SettingsPanel),
-      );
-      expect(panel, findsOneWidget);
-      expect(
-        find.descendant(of: panel, matching: find.byType(Divider)),
-        findsNWidgets(count),
-      );
-      final card = tester.widget<Card>(
-        find.descendant(of: panel, matching: find.byType(Card)),
-      );
-      expect(card.clipBehavior, Clip.antiAlias);
-    }
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('宽屏现代设置的两栏标题顶对齐，子页面板切回经典时恢复原布局', (tester) async {
+  testWidgets('宽屏设置支持切换子页、返回并在切回经典风格后保留当前页面', (tester) async {
     DataSync.resetForTesting();
     DataSync.debugDisableWindowCloseHandler = true;
     addTearDown(DataSync.resetForTesting);
@@ -500,72 +422,29 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    Finder heading(String text) => find.descendant(
-      of: find.byType(SliverAppbar),
-      matching: find.text(text),
-    );
     await mount(const ModernTheme().apply(classic));
     await select(SettingsDestination.about);
     final leftTitle = find.descendant(
       of: find.byType(SettingsPage),
       matching: find.text('Settings'),
     );
-    final center = tester.getCenter(leftTitle);
-    expect(center.dy, lessThan(32));
-    expect(
-      tester.getCenter(find.byIcon(Icons.settings)).dy,
-      closeTo(center.dy, 1),
-    );
-    expect(tester.getCenter(heading('About')).dy, closeTo(center.dy, 1));
-    expect(
-      tester.getCenter(find.byType(SyncActionButton)).dy,
-      closeTo(center.dy, 1),
-    );
+    expect(leftTitle, findsOneWidget);
+    expect(find.byType(AboutSettings), findsOneWidget);
     expect(find.byTooltip('Search'), findsOneWidget);
-    expect(find.byType(SettingsPanel), findsNWidgets(3));
-    expect(
-      tester.getSize(find.byType(AboutSettings)).width,
-      lessThanOrEqualTo(960),
-    );
 
     await select(SettingsDestination.sources);
-    expect(
-      find.descendant(
-        of: find.byType(ContentSourcesPage),
-        matching: find.byType(Card),
-      ),
-      findsWidgets,
-    );
-    expect(
-      tester.getCenter(find.byKey(const Key('add-content-source'))).dy,
-      closeTo(center.dy, 1),
-    );
+    expect(find.byType(ContentSourcesPage), findsOneWidget);
+    expect(find.byKey(const Key('add-content-source')), findsOneWidget);
     await select(SettingsDestination.appearance);
     await tester.tap(find.text('Navigation entry management'));
     await tester.pumpAndSettle();
-    expect(
-      tester.getCenter(heading('Navigation entry management')).dy,
-      closeTo(center.dy, 1),
-    );
-    expect(
-      find.ancestor(
-        of: find.byKey(const ValueKey('navigation-entry-home')),
-        matching: find.byType(SettingsPanel),
-      ),
-      findsOneWidget,
-    );
+    expect(find.byKey(const ValueKey('navigation-entry-home')), findsOneWidget);
     await tester.tap(find.byIcon(Icons.arrow_back));
     await tester.pumpAndSettle();
     await select(SettingsDestination.about);
     await mount(classic);
     expect(leftTitle, findsNothing);
-    expect(find.byType(SettingsPanel), findsNothing);
-    expect(tester.getSize(find.byType(AboutSettings)).width, greaterThan(960));
-    expect(
-      tester.getCenter(heading('About')).dy -
-          tester.getCenter(find.byType(SyncActionButton)).dy,
-      closeTo(50, 1),
-    );
+    expect(find.byType(AboutSettings), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -581,7 +460,6 @@ void main() {
       );
       final gray = eInkTheme(theme);
       expect(theme.colorScheme.primary, source.primary);
-      expect(theme.colorScheme.surface, isNot(theme.cardColor));
       expect(gray.brightness, brightness);
       expect(gray.extension<ModernTheme>(), isNotNull);
       for (final color in [

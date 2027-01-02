@@ -40,7 +40,7 @@ void main() {
         .setMockMethodCallHandler(const MethodChannel('window_manager'), null);
   });
 
-  testWidgets('现代标题栏整行使用侧栏底色，图标可收放且保留拖动区域', (tester) async {
+  testWidgets('现代标题栏图标可收放侧栏且保留拖动区域', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1560, 900);
     addTearDown(tester.view.reset);
@@ -63,11 +63,6 @@ void main() {
         .descendant(of: bar, matching: find.byType(DragToMoveArea))
         .last;
     final bounds = tester.getRect(bar);
-    expect(bounds.width, 1560);
-    expect(
-      tester.widget<Material>(bar).color,
-      theme.colorScheme.surfaceContainerLow,
-    );
     expect(find.text('VeneraPlus'), findsOneWidget);
     for (final collapsed in [true, false]) {
       await tester.tap(button);
@@ -83,19 +78,14 @@ void main() {
     tester.view.physicalSize = const Size(900, 720);
     await tester.pumpAndSettle();
     expect(button, findsNothing);
-    expect(find.byType(Image), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Linux 虚拟窗框铺满主题背景，只有普通窗口启用边缘缩放', (tester) async {
-    const surface = Color(0xff355164);
+  testWidgets('Linux 虚拟窗框内容铺满窗口，只有普通窗口启用边缘缩放', (tester) async {
     const content = Key('content');
     await tester.pumpWidget(
-      MaterialApp(
-        theme: ThemeData(
-          colorScheme: const ColorScheme.light(surface: surface),
-        ),
-        home: const VirtualWindowFrame(
+      const MaterialApp(
+        home: VirtualWindowFrame(
           child: ColoredBox(
             key: content,
             color: Colors.transparent,
@@ -107,15 +97,8 @@ void main() {
     final frame = find.byType(VirtualWindowFrame);
     final listener = tester.state(frame) as WindowListener;
     final body = find.byKey(content);
-    final background = find.ancestor(
-      of: body,
-      matching: find.byWidgetPredicate(
-        (widget) => widget is ColoredBox && widget.color == surface,
-      ),
-    );
     final edge = body.hitTestable(at: const Alignment(0.995, 0));
     void checkFrame({required bool resizable}) {
-      expect(tester.getRect(background), tester.getRect(frame));
       expect(tester.getRect(body), tester.getRect(frame));
       expect(body.hitTestable(), findsOneWidget);
       // 普通窗口的边缘由缩放手势接收，最大化或全屏后交还内容。

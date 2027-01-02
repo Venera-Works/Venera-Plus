@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_qjs/flutter_qjs.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -246,16 +247,32 @@ void main() {
               return {'loadBytes': loadBytes};
             },
           );
-          final result = ImageDownloader.loadThumbnail(
-            'stalled-cover',
-            'cloud',
-          ).toList();
+          // 只推进缩略图的超时计时器，缓存查询仍使用真实的文件和 SQLite 异步操作。
+          const timeout = Duration(seconds: 30);
+          final clock = FakeAsync();
+          final result = runZoned(
+            () => ImageDownloader.loadThumbnail(
+              'stalled-cover',
+              'cloud',
+            ).toList(),
+            zoneSpecification: ZoneSpecification(
+              createTimer: (self, parent, zone, duration, callback) {
+                if (duration != timeout) {
+                  return parent.createTimer(zone, duration, callback);
+                }
+                return clock.run(
+                  (_) => Timer(duration, zone.bindCallback(callback)),
+                );
+              },
+            ),
+          );
           final failed = expectLater(result, throwsA(isA<TimeoutException>()));
           final token = await started.future.timeout(
             const Duration(seconds: 5),
           );
           try {
-            await failed.timeout(const Duration(seconds: 35));
+            clock.elapse(timeout);
+            await failed;
             expect(token.isCancelled, isTrue);
           } finally {
             release.complete(Uint8List.fromList([1, 2, 3]));
@@ -263,7 +280,7 @@ void main() {
           await pumpEventQueue();
           expect(await CacheManager().findCache('stalled-cover@cloud'), isNull);
         },
-        timeout: const Timeout(Duration(seconds: 45)),
+        timeout: const Timeout(Duration(seconds: 10)),
       );
 
       test(

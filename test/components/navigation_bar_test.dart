@@ -122,7 +122,7 @@ void main() {
     final brand = find.byKey(const Key('window-sidebar-toggle'));
     final fullScreenButton = find.byKey(const Key('fullscreen-sidebar-toggle'));
     double width() => tester.getTopLeft(find.byKey(navigator)).dx;
-    expect(width(), 224);
+    final expanded = width();
     await tester.tap(find.byIcon(Icons.book_outlined));
     await tester.pumpAndSettle();
     expect(find.text('标签 1'), findsOneWidget);
@@ -134,12 +134,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(brand);
     await tester.pumpAndSettle();
-    expect(width(), 72);
+    final collapsed = width();
+    expect(collapsed, inExclusiveRange(0, expanded));
     expect(fullScreenButton, findsNothing);
     for (final size in [880.0, 520.0, 1440.0]) {
       tester.view.physicalSize = Size(size, 900);
       await tester.pumpAndSettle();
-      expect(width(), size == 520 ? 0 : 72);
+      expect(width(), size == 520 ? 0 : collapsed);
       expect(find.text('子页'), findsOneWidget);
     }
     WindowFrame.of(navigator.currentContext!).setWindowFrame(false);
@@ -150,7 +151,7 @@ void main() {
       tester.getBottomLeft(fullScreenButton).dy,
       lessThanOrEqualTo(tester.getTopLeft(find.byIcon(Icons.home_outlined)).dy),
     );
-    for (final expected in [224, 72, 224]) {
+    for (final expected in [expanded, collapsed, expanded]) {
       await tester.tap(fullScreenButton);
       await tester.pumpAndSettle();
       expect(width(), expected);
@@ -208,6 +209,8 @@ void main() {
     await tester.pumpAndSettle();
     final pane = tester.state<NaviPaneState>(find.byType(NaviPane));
     double contentLeft() => tester.getTopLeft(find.byKey(content)).dx;
+    final expanded = contentLeft();
+    late final double collapsed;
 
     for (final maximize in [false, true]) {
       final before = contentLeft();
@@ -224,16 +227,21 @@ void main() {
         pane.onWindowRestore();
       }
       await tester.pump();
-      expect(contentLeft(), maximize ? 224 : 72);
+      if (maximize) {
+        expect(contentLeft(), expanded);
+      } else {
+        collapsed = contentLeft();
+        expect(collapsed, inExclusiveRange(0, expanded));
+      }
       expect(pane.controller.isAnimating, isFalse);
     }
 
     tester.view.physicalSize = const Size(880, 900);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 40));
-    expect(contentLeft(), inExclusiveRange(72, 224));
+    expect(contentLeft(), inExclusiveRange(collapsed, expanded));
     await tester.pumpAndSettle();
-    expect(contentLeft(), 72);
+    expect(contentLeft(), collapsed);
   });
 
   testWidgets('桌面侧栏首项避开标题栏，隐藏标题栏后收回留白', (tester) async {
