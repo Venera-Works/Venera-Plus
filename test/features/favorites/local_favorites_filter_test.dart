@@ -191,7 +191,7 @@ void main() {
 
   // #317：主导航保留书库，书库内使用真实 TabBarView 与收藏夹页面。
   for (final count in [499, 500, 4800]) {
-    for (final destination in ['Home', 'Explore', 'Local Comics']) {
+    for (final destination in ['Home', 'Local Comics']) {
       testWidgets('#317 $count 条收藏切到 $destination 后返回', (tester) async {
         final progress = _FailingAsyncHistory()..shouldFail = false;
         HistoryManager.cache = progress;

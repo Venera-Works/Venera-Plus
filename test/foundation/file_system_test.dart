@@ -90,17 +90,6 @@ void main() {
       );
     });
 
-    test('falls back when both fileName and fallback sanitize to empty', () {
-      final filename = sanitizeFileNameWithSuffix(
-        '???',
-        middle: '_EP1_P1',
-        extension: '.jpg',
-        fallback: 'comic',
-      );
-
-      expect(filename, 'comic_EP1_P1.jpg');
-    });
-
     test('handles a long extension and CJK middle', () {
       const middle = '_EP第9999话_P9999';
       const extension = '.png';

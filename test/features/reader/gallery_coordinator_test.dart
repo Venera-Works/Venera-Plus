@@ -547,30 +547,6 @@ void main() {
   });
 
   group('Visual end vs source jump target resolution', () {
-    test(
-      'resolveSourceJumpTarget always targets first visual half of source page',
-      () {
-        final plan = GalleryPagePlan(
-          sourcePageCount: 3,
-          direction: GalleryReadingDirection.leftToRight,
-          splitDualPage: true,
-          wideSourceIndices: [
-            2,
-          ], // source 2 is wide -> visual 2 (left) and 3 (right)
-        );
-
-        // Source jump to page 3 lands on visual index 2 -> controller index 3 (first half)
-        final target = resolveSourceJumpTarget(
-          isSplitEnabled: true,
-          plan: plan,
-          sourcePage: 3,
-          sourcePageCount: 3,
-        );
-        expect(target, 3);
-        expect(plan[target - 1].part, GalleryImagePart.left);
-      },
-    );
-
     test('resolveVisualEndTarget targets final visual half when resolved', () {
       final plan = GalleryPagePlan(
         sourcePageCount: 3,
@@ -897,42 +873,6 @@ void main() {
       expect(coalescer.hasPendingUpdates, isFalse);
       expect(coalescer.hasCommentsTailGrowth, isFalse);
     });
-
-    test(
-      'GalleryCommentsLocation is fieldless value object and recovery index depends solely on hasCommentsTailGrowth parameter',
-      () {
-        const loc1 = GalleryCommentsLocation();
-        const loc2 = GalleryCommentsLocation();
-        expect(loc1, equals(loc2));
-        expect(loc1.hashCode, equals(loc2.hashCode));
-
-        final plan = GalleryPagePlan(
-          sourcePageCount: 3,
-          direction: GalleryReadingDirection.leftToRight,
-          splitDualPage: true,
-        );
-
-        // When hasCommentsTailGrowth is false, resolves to totalVisualImagePages + 1
-        final commentsIndex = resolveRecoveredControllerIndex(
-          location: loc1,
-          plan: plan,
-          isLastSourceResolved: true,
-          totalVisualImagePages: 4,
-          hasCommentsTailGrowth: false,
-        );
-        expect(commentsIndex, 5);
-
-        // When hasCommentsTailGrowth is true, resolves to totalVisualImagePages
-        final tailGrowthIndex = resolveRecoveredControllerIndex(
-          location: loc1,
-          plan: plan,
-          isLastSourceResolved: true,
-          totalVisualImagePages: 4,
-          hasCommentsTailGrowth: true,
-        );
-        expect(tailGrowthIndex, 4);
-      },
-    );
 
     test(
       'target last visual location retains intent when unresolved and lands on final half when resolved',

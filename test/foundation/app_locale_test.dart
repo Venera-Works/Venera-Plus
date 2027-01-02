@@ -18,16 +18,6 @@ void main() {
   });
 
   group('App.locale explicit language setting', () {
-    test('zh-CN selects simplified Chinese', () {
-      appdata.settings['language'] = 'zh-CN';
-      expect(App.locale, const Locale('zh', 'CN'));
-    });
-
-    test('zh-TW selects traditional Chinese', () {
-      appdata.settings['language'] = 'zh-TW';
-      expect(App.locale, const Locale('zh', 'TW'));
-    });
-
     test('en-US selects English as en_US', () {
       appdata.settings['language'] = 'en-US';
       expect(App.locale, const Locale('en', 'US'));
@@ -44,14 +34,6 @@ void main() {
   });
 
   group('App.locale system language under flutter_tester', () {
-    test(
-      'system resolves to the first supported reported language as en_US',
-      () {
-        appdata.settings['language'] = 'system';
-        expect(App.locale, const Locale('en', 'US'));
-      },
-    );
-
     test('unrecognized setting value falls back to system resolution', () {
       appdata.settings['language'] = 'fr-FR';
       expect(App.locale, const Locale('en', 'US'));

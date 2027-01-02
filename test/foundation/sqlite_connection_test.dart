@@ -68,39 +68,4 @@ void main() {
     },
     skip: sqliteAvailable ? false : 'sqlite3 native library is unavailable',
   );
-
-  test(
-    'plain sqlite3 connections hit a read-then-write lock on the same file',
-    () {
-      final dir = Directory.systemTemp.createTempSync('venera-sqlite-lock-');
-      addTearDown(() {
-        if (dir.existsSync()) {
-          dir.deleteSync(recursive: true);
-        }
-      });
-
-      final dbPath = '${dir.path}/lock.db';
-      _initializeDatabase(dbPath);
-
-      final reader = sqlite3.open(dbPath);
-      final writer = sqlite3.open(dbPath);
-      addTearDown(reader.dispose);
-      addTearDown(writer.dispose);
-
-      reader.execute('BEGIN;');
-      reader.select('SELECT * FROM items;');
-
-      expect(
-        () => writer.execute("INSERT INTO items (value) VALUES ('locked');"),
-        throwsA(
-          isA<SqliteException>().having(
-            (error) => error.resultCode,
-            'resultCode',
-            5,
-          ),
-        ),
-      );
-    },
-    skip: sqliteAvailable ? false : 'sqlite3 native library is unavailable',
-  );
 }

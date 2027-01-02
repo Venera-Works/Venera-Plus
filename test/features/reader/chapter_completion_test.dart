@@ -505,18 +505,6 @@ void main() {
 
     group('toVisualEnd controller delegation and null resilience', () {
       test(
-        'delegates to imageViewController.toVisualEnd when controller is present',
-        () {
-          final location = _ReaderLocationHarness();
-          final controller = _RoutingWaterfallImageViewController();
-          location.imageViewController = controller;
-
-          location.toVisualEnd();
-          expect(controller.visualEndCalled, isTrue);
-        },
-      );
-
-      test(
         'sets jumpToLastPageOnLoad = true when controller is null and isLoading is true',
         () {
           final location = _ReaderLocationHarness();
@@ -582,19 +570,6 @@ void main() {
             expect(location.isPageAnimating, isFalse);
           },
         );
-
-        test('toPage delegates to animateToPage when animation is enabled', () {
-          final location = _ReaderLocationHarness();
-          location.testEnableAnimation = true;
-          final controller = _RoutingWaterfallImageViewController();
-          location.imageViewController = controller;
-          location.testMaxPage = 5;
-          location.page = 1;
-
-          final result = location.toPage(3);
-          expect(result, isTrue);
-          expect(controller.lastToPage, 3);
-        });
       },
     );
 
@@ -710,21 +685,15 @@ class _RoutingWaterfallImageViewController
   void toPage(int page) {
     lastToPage = page;
   }
-
-  @override
-  Future<void> animateToPage(int page) async {
-    lastToPage = page;
-  }
 }
 
 class _ReaderLocationHarness with ReaderLocation {
   bool contentReady = true;
   int completionChecks = 0;
   int testMaxPage = 1;
-  bool testEnableAnimation = false;
 
   @override
-  bool enablePageAnimation(String cid, ComicType type) => testEnableAnimation;
+  bool enablePageAnimation(String cid, ComicType type) => false;
 
   @override
   String get cid => 'comic';

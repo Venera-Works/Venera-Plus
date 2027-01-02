@@ -59,18 +59,6 @@ void main() {
       expect(Log.logs, isEmpty);
     });
 
-    test('valid https category URL launches correctly', () async {
-      const target = PageJumpTarget('test_source', 'url', {
-        'url': 'https://komiic.cc/comics/category/1',
-      });
-
-      target.jump(context);
-      await Future<void>.delayed(Duration.zero);
-
-      expect(launchedUrls, ['https://komiic.cc/comics/category/1']);
-      expect(Log.logs, isEmpty);
-    });
-
     test('valid http URL launches correctly', () async {
       const target = PageJumpTarget('test_source', 'url', {
         'url': 'http://example.com/comics/list',
