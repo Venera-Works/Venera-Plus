@@ -1199,6 +1199,116 @@ void main() {
     }, skip: !isSqliteAvailable());
   }
 
+  testWidgets('阅读器可从换源上方查看当前漫画详情，返回保留原章节和页码', (tester) async {
+    final fixture = await _createFixture(tester, grouped: false);
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        theme: const ModernTheme().apply(ThemeData()),
+        builder: (_, child) => WindowFrame(child!),
+        home: ReaderWithLoading(
+          id: fixture.comicId,
+          sourceKey: fixture.sourceKey,
+          initialEp: 2,
+          initialPage: 3,
+        ),
+      ),
+    );
+    final reader = await _waitForReaderRoute(tester);
+    await _waitForReader(tester, reader, 3);
+    final controller = reader.imageViewController;
+    final scaffold = tester.state<ReaderScaffoldState>(
+      find.byType(ReaderScaffold),
+    );
+    scaffold.openOrClose();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_horiz));
+    await tester.pumpAndSettle();
+    final details = find.text('Details');
+    expect(
+      tester.getBottomLeft(details).dy,
+      lessThan(tester.getTopLeft(find.text('Switch source')).dy),
+    );
+    await tester.tap(details);
+    await _waitForText(tester, 'Fixture Author');
+    await tester.pumpAndSettle();
+    final page = tester.widget<ComicPage>(find.byType(ComicPage));
+    expect(page.id, fixture.comicId);
+    expect(page.sourceKey, fixture.sourceKey);
+    expect(page.comicType, fixture.type);
+    expect(find.text('Continue'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(ComicPage), findsNothing);
+    expect(tester.state<ReaderState>(find.byType(Reader)), same(reader));
+    expect(reader.imageViewController, same(controller));
+    expect(reader.chapter, 2);
+    expect(reader.page, 3);
+    expect(_visibleReaderPage(3), findsOneWidget);
+    expect(fixture.requestedChapterIds, ['c2']);
+    expect(tester.takeException(), isNull);
+  }, skip: !isSqliteAvailable());
+
+  testWidgets('现代桌面详情单栏按钮等大且阅读靠右，宽屏两栏都用纯色背景', (tester) async {
+    final fixture = await _createFixture(tester, grouped: false);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(700, 800);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: App.rootNavigatorKey,
+        theme: const ModernTheme().apply(
+          ThemeData(platform: TargetPlatform.windows),
+        ),
+        home: ComicPage(id: fixture.comicId, sourceKey: fixture.sourceKey),
+      ),
+    );
+    await _waitForText(tester, 'Read');
+    await tester.pumpAndSettle();
+    Finder action(String label) => find.ancestor(
+      of: find.text(label),
+      matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+    );
+    final read = action('Read');
+    final download = action('Download');
+    final heading = find.text('Fixture Author');
+    BoxDecoration panel(Finder child) {
+      final container = find.ancestor(
+        of: child,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is AnimatedContainer && widget.decoration is BoxDecoration,
+        ),
+      );
+      return tester.widget<AnimatedContainer>(container.first).decoration!
+          as BoxDecoration;
+    }
+
+    for (final width in [700.0, 1200.0, 320.0]) {
+      tester.view.physicalSize = Size(width, 800);
+      await tester.pumpAndSettle();
+      final left = tester.getRect(download);
+      final right = tester.getRect(read);
+      if (width == 1200) {
+        expect(right.right, lessThan(tester.getTopLeft(heading).dx));
+        expect(right.bottom, lessThanOrEqualTo(left.top));
+        final background = Theme.of(
+          tester.element(read),
+        ).colorScheme.surfaceContainerLow;
+        for (final area in [read, heading]) {
+          expect(panel(area).gradient, isNull);
+          expect(panel(area).color, background);
+        }
+      } else {
+        expect(left.right, lessThan(right.left));
+        expect(left.top, right.top);
+        expect(left.size, right.size);
+        expect(panel(heading).gradient, isA<LinearGradient>());
+      }
+      expect(tester.takeException(), isNull);
+    }
+  }, skip: !isSqliteAvailable());
+
   testWidgets('现代手机详情的下载在左，阅读和继续在右且两侧等大', (tester) async {
     final fixture = await _createFixture(tester, grouped: false);
     tester.view.devicePixelRatio = 1;

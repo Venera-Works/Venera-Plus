@@ -405,6 +405,11 @@ class ReaderScaffoldState extends State<ReaderScaffold>
       MenuButton(
         entries: [
           MenuEntry(
+            icon: Icons.chrome_reader_mode_outlined,
+            text: 'Details'.tl,
+            onClick: context.reader.showDetails,
+          ),
+          MenuEntry(
             icon: Icons.swap_horiz,
             text: 'Switch source'.tl,
             onClick: changeSource,

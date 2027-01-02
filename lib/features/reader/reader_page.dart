@@ -20,6 +20,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_memory_info/flutter_memory_info.dart';
 import 'package:venera_plus/components/window_frame.dart';
+import 'package:venera_plus/features/comic_details/comic_details.dart';
 import 'package:venera_plus/features/comic_source/comic_source.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
@@ -44,6 +45,7 @@ import 'package:venera_plus/foundation/volume_navigation.dart';
 import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/context.dart';
 import 'package:venera_plus/foundation/log.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -233,6 +235,29 @@ class ReaderState extends State<Reader>
   void stopDiagnostics(ReaderDiagnosticStop reason) {
     _diagnosticGeneration++;
     diagnostics.stop(reason);
+  }
+
+  bool _viewingDetails = false;
+
+  Future<void> showDetails() async {
+    if (_viewingDetails) return;
+    _viewingDetails = true;
+    unawaited(_readingSession.pause());
+    try {
+      await context.to<void>(
+        () => ComicPage(
+          id: cid,
+          sourceKey: sourceKey,
+          comicType: type,
+          title: widget.name,
+        ),
+      );
+    } finally {
+      _viewingDetails = false;
+      if (mounted && _foreground && _readerContentReady) {
+        _readingSession.start();
+      }
+    }
   }
 
   Future<void> showDiagnostics() async {
@@ -1034,7 +1059,9 @@ class ReaderState extends State<Reader>
       initImagesPerPage(pageValue);
     }
     final lifecycleState = WidgetsBinding.instance.lifecycleState;
-    if (lifecycleState == null || lifecycleState == AppLifecycleState.resumed) {
+    if (!_viewingDetails &&
+        (lifecycleState == null ||
+            lifecycleState == AppLifecycleState.resumed)) {
       _readingSession.start();
     }
     unawaited(_notifyChapterCompletedIfNeeded());
@@ -1058,7 +1085,7 @@ class ReaderState extends State<Reader>
     switch (state) {
       case AppLifecycleState.resumed:
         if (_readerContentReady) {
-          _readingSession.start();
+          if (!_viewingDetails) _readingSession.start();
           unawaited(_notifyChapterCompletedIfNeeded());
         }
         return;

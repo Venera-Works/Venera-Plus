@@ -36,7 +36,7 @@ The main navigation shows **Home**, **Library**, **Explore**, and **Settings** b
 
 **New installations use Modern by default. Upgrades keep your existing settings.** Choose **Classic** or **Modern** under **Settings → Appearance → Interface style**. The change takes effect immediately on this device only. Theme mode, theme color, card layout, and reading preferences stay the same.
 
-With **Modern** enabled, tap the navigation icons in the Appearance preview to try the current colors and transitions. On phones, comic details show two equal-sized buttons with **Download** on the left and **Read** or **Continue** on the right. Drag the handle at the top of the folder, search filter, reader settings, or chapter panel to adjust its height. On wide screens these panels open from the side. When space allows, comic details keep the cover and reading controls on the left while the right pane scrolls independently. System reduced motion and E-Ink display settings limit interface animations.
+With **Modern** enabled, tap the navigation icons in the Appearance preview to try the current colors and transitions. On phones and in narrow desktop windows, comic details show two equal-sized buttons with **Download** on the left and **Read** or **Continue** on the right. Drag the handle at the top of the folder, search filter, reader settings, or chapter panel to adjust its height. On wide screens these panels open from the side. When space allows, comic details keep the cover and reading controls on the left while the right pane scrolls independently. System reduced motion and E-Ink display settings limit interface animations.
 
 In **Modern**, content on Home and Explore scrolls behind the floating navigation controls. Drag the slim scrollbar on the right of Home or local favorites to move through a long list. In Explore, **Browse** and **Categories** share a row with the comic source selector and switch to icons when space is tight. On desktop, the source list opens next to the selector.
 
@@ -49,6 +49,8 @@ On new installations, **Home folder** defaults to **All**, which includes every 
 **Show continue reading** is on by default for new installations and saved on this device only. In Modern, with favorites linked to Home and Reading Records accessible, you can change it under **Settings → Appearance → Home** or in the top-right menu on Home. The card shows the most recent comic among the last 20 records that appears in your Home collection, has reading progress, and passes your keyword filters. Tap to resume reading. If none qualify, the card stays hidden.
 
 Under **Settings → Comic Cards → Comic taps**, new installations set **Default opening action** to **View Detail** and **Local favorites** to **Read directly**. Local favorites can also follow the default or open details. The same choice applies to favorites on Home. Local-only comics and online favorites always follow the default. Direct reading prefers a complete local copy and can fall back to the details page.
+
+While reading, open **More → Details** in the upper-right corner to see the current comic’s description and chapters. Go back to pick up where you left off.
 
 New installations also use the following defaults.
 

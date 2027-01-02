@@ -537,7 +537,7 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
               : AnimatedImage(
                   key: coverKey,
                   image: image,
-                  onFirstFrame: eInk
+                  onFirstFrame: wide || eInk
                       ? null
                       : (frame) => _sampleCover(coverKey, frame),
                   cacheWidth: comicCoverCacheWidth(
@@ -558,33 +558,35 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
           child: cover,
         ),
       );
-      final mobile = switch (Theme.of(context).platform) {
-        TargetPlatform.android || TargetPlatform.iOS => true,
-        _ => false,
-      };
       final stacked =
-          !mobile &&
-          (wide ||
-              size.maxWidth < 360 ||
-              MediaQuery.textScalerOf(context).scale(15) > 20);
+          wide &&
+          switch (Theme.of(context).platform) {
+            TargetPlatform.android || TargetPlatform.iOS => false,
+            _ => true,
+          };
       final buttons = !showActions
           ? const SizedBox.shrink()
           : loading
           ? placeholder(double.infinity, stacked ? 104 : 48)
-          : reveal(_mainActions(stacked: stacked, mobile: mobile));
+          : reveal(_mainActions(stacked: stacked));
       final backdrop = BoxDecoration(
         borderRadius: BorderRadius.circular(modern.panelRadius),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color.alphaBlend(
-              tint.withValues(alpha: !eInk && _coverTint != null ? .17 : .10),
-              colors.surfaceContainerLow,
-            ),
-            colors.surfaceContainerLow,
-          ],
-        ),
+        color: wide ? colors.surfaceContainerLow : null,
+        gradient: wide
+            ? null
+            : LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color.alphaBlend(
+                    tint.withValues(
+                      alpha: !eInk && _coverTint != null ? .17 : .10,
+                    ),
+                    colors.surfaceContainerLow,
+                  ),
+                  colors.surfaceContainerLow,
+                ],
+              ),
       );
       final heading = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1237,14 +1239,15 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     ];
   }
 
-  Widget _mainActions({bool stacked = false, bool mobile = false}) {
+  Widget _mainActions({bool stacked = false}) {
     final modern = context.modernTheme;
+    final inline = modern != null && !stacked;
     final labelSize = MediaQuery.textScalerOf(context).scale(15);
     final primaryStyle = modern == null
         ? null
         : FilledButton.styleFrom(
             minimumSize: const Size(0, 46),
-            fixedSize: mobile
+            fixedSize: inline
                 ? Size.fromHeight(math.max(46, labelSize * 1.5 + 12))
                 : null,
             padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1271,13 +1274,13 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         children: [
           if (showIcon) Icon(icon, size: 20),
           Flexible(
-            child: mobile
+            child: inline
                 ? FittedBox(fit: BoxFit.scaleDown, child: label)
                 : label,
           ),
         ],
       );
-      if (!mobile) return content(true);
+      if (!inline) return content(true);
       // 两侧使用同一宽度判断，窄屏或大字号时一起让出图标空间。
       return LayoutBuilder(
         builder: (_, constraints) =>
@@ -1332,14 +1335,11 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         ],
       );
     }
-    final primaryFirst = modern != null && !mobile;
     return Row(
       spacing: modern == null ? 16 : 10,
       children: [
-        if (primaryFirst) Expanded(flex: 3, child: primary),
-        if (secondary != null)
-          Expanded(flex: primaryFirst ? 2 : 1, child: secondary),
-        if (!primaryFirst) Expanded(child: primary),
+        if (secondary != null) Expanded(child: secondary),
+        Expanded(child: primary),
       ],
     );
   }
