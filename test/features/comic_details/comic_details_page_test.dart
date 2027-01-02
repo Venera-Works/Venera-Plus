@@ -1199,6 +1199,48 @@ void main() {
     }, skip: !isSqliteAvailable());
   }
 
+  testWidgets('现代手机详情的下载在左，阅读和继续在右且两侧等大', (tester) async {
+    final fixture = await _createFixture(tester, grouped: false);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final (platform, label) in [
+      (TargetPlatform.android, 'Read'),
+      (TargetPlatform.iOS, 'Continue'),
+    ]) {
+      if (label == 'Continue') {
+        fixture.histories.addHistory(fixture.makeHistory(ep: 1, page: 2));
+      }
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: App.rootNavigatorKey,
+          theme: const ModernTheme().apply(ThemeData(platform: platform)),
+          home: ComicPage(id: fixture.comicId, sourceKey: fixture.sourceKey),
+        ),
+      );
+      await _waitForText(tester, label);
+      await tester.pumpAndSettle();
+      Finder action(String text) => find.ancestor(
+        of: find.text(text),
+        matching: find.byWidgetPredicate((w) => w is FilledButton),
+      );
+      for (final width in [390.0, 320.0]) {
+        tester.view.physicalSize = Size(width, 844);
+        await tester.pumpAndSettle();
+        final download = tester.getRect(action('Download'));
+        final read = tester.getRect(action(label));
+        expect(download.right, lessThan(read.left));
+        expect(download.top, read.top);
+        expect(download.size, read.size);
+        expect(action(label).hitTestable(), findsOneWidget);
+        expect(action('Download').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
+  }, skip: !isSqliteAvailable());
+
   for (final modern in [false, true]) {
     testWidgets('网络详情挂起时复用列表信息，未取得目录前不开放阅读 (modern=$modern)', (tester) async {
       final response = Completer<Res<ComicDetails>>();

@@ -1566,12 +1566,13 @@ class ReaderState extends State<Reader>
   @override
   bool get isLastChapterOfGroup => isLastChapterOfGroupFor(chapter);
 
-  /// Get the size of the reader.
-  /// The size is not always the same as the size of the screen.
-  Size get size {
-    var renderBox = context.findRenderObject() as RenderBox;
-    return renderBox.size;
-  }
+  RenderBox get _viewport => context.findRenderObject() as RenderBox;
+
+  Size get size => _viewport.size;
+
+  /// 翻页热区和缩放中心以阅读区域为准，图片命中检测仍使用全局坐标。
+  Offset localPosition(Offset globalPosition) =>
+      _viewport.globalToLocal(globalPosition);
 }
 
 mixin ReaderImagePerPageHandler on ReaderLocation {

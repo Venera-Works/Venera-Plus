@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:venera_plus/components/navigation_bar.dart';
 import 'package:venera_plus/foundation/app_page_route.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 
 const _labels = ['Home', 'Library', 'Explore', 'Settings', 'Reading Records'];
 const _icons = [
@@ -32,7 +33,7 @@ class _NavigationHarness {
   final observer = NaviObserver();
   final selectedPages = <int>[];
 
-  Future<void> mount(WidgetTester tester) async {
+  Future<void> mount(WidgetTester tester, {bool modern = false}) async {
     addTearDown(visiblePages.dispose);
     addTearDown(footerPages.dispose);
     tester.view.devicePixelRatio = 1;
@@ -41,6 +42,7 @@ class _NavigationHarness {
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
+        theme: modern ? const ModernTheme().apply(ThemeData()) : null,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(
             padding: safePadding,
@@ -203,14 +205,54 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('bottom-left history stays above Settings and taps stable IDs', (
-    tester,
-  ) async {
+  testWidgets('经典底栏不因左下角选项改变顺序和高度，切换到侧栏才固定到底部', (tester) async {
     final harness = _NavigationHarness(
       visiblePages: [0, 1, 2, 4, 3],
       safePadding: const EdgeInsets.only(bottom: 20),
     );
     await harness.mount(tester);
+    final history = find.byIcon(Icons.history).hitTestable();
+    final settings = find.byIcon(Icons.settings).hitTestable();
+    final originalHistory = tester.getRect(history);
+    final originalSettings = tester.getRect(settings);
+    final height = harness.key.currentState!.bottomBarHeight;
+    for (final footer in [
+      <int>[3],
+      <int>[4, 3],
+    ]) {
+      harness.footerPages.value = footer;
+      await tester.pumpAndSettle();
+      expect(tester.getRect(history), originalHistory);
+      expect(tester.getRect(settings), originalSettings);
+      expect(harness.key.currentState!.bottomBarHeight, height);
+    }
+    await tester.tap(history);
+    await tester.pumpAndSettle();
+    await tester.tap(settings);
+    await tester.pumpAndSettle();
+    expect(harness.selectedPages, [4, 3]);
+    tester.view.physicalSize = const Size(900, 844);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(settings).dx, lessThan(72));
+    expect(tester.getCenter(settings).dy, greaterThan(744));
+    expect(
+      tester.getCenter(history).dy,
+      lessThan(tester.getCenter(settings).dy),
+    );
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(settings).dx, originalSettings.center.dx);
+    expect(harness.key.currentState!.currentPage, 3);
+    expect(harness.key.currentState!.bottomBarHeight, height);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('现代底栏的左下角选项保留独立分组和点击目标', (tester) async {
+    final harness = _NavigationHarness(
+      visiblePages: [0, 1, 2, 4, 3],
+      safePadding: const EdgeInsets.only(bottom: 20),
+    );
+    await harness.mount(tester, modern: true);
     final history = find.byIcon(Icons.history).hitTestable();
     final settings = find.byIcon(Icons.settings).hitTestable();
     final originalHistory = tester.getCenter(history);

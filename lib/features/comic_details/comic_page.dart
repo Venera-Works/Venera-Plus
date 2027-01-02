@@ -558,15 +558,20 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
           child: cover,
         ),
       );
+      final mobile = switch (Theme.of(context).platform) {
+        TargetPlatform.android || TargetPlatform.iOS => true,
+        _ => false,
+      };
       final stacked =
-          wide ||
-          size.maxWidth < 360 ||
-          MediaQuery.textScalerOf(context).scale(15) > 20;
+          !mobile &&
+          (wide ||
+              size.maxWidth < 360 ||
+              MediaQuery.textScalerOf(context).scale(15) > 20);
       final buttons = !showActions
           ? const SizedBox.shrink()
           : loading
           ? placeholder(double.infinity, stacked ? 104 : 48)
-          : reveal(_mainActions(stacked: stacked));
+          : reveal(_mainActions(stacked: stacked, mobile: mobile));
       final backdrop = BoxDecoration(
         borderRadius: BorderRadius.circular(modern.panelRadius),
         gradient: LinearGradient(
@@ -1232,12 +1237,16 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
     ];
   }
 
-  Widget _mainActions({bool stacked = false}) {
+  Widget _mainActions({bool stacked = false, bool mobile = false}) {
     final modern = context.modernTheme;
+    final labelSize = MediaQuery.textScalerOf(context).scale(15);
     final primaryStyle = modern == null
         ? null
         : FilledButton.styleFrom(
             minimumSize: const Size(0, 46),
+            fixedSize: mobile
+                ? Size.fromHeight(math.max(46, labelSize * 1.5 + 12))
+                : null,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(modern.controlRadius),
@@ -1254,16 +1263,25 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       foregroundColor: WidgetStatePropertyAll(context.colorScheme.onSurface),
     );
     Widget buildMainButtonChild(IconData icon, String text) {
-      return Row(
+      final label = Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
+      Widget content(bool showIcon) => Row(
         mainAxisAlignment: MainAxisAlignment.center,
         mainAxisSize: MainAxisSize.min,
+        spacing: 8,
         children: [
-          Icon(icon, size: 20),
-          const SizedBox(width: 8),
+          if (showIcon) Icon(icon, size: 20),
           Flexible(
-            child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
+            child: mobile
+                ? FittedBox(fit: BoxFit.scaleDown, child: label)
+                : label,
           ),
         ],
+      );
+      if (!mobile) return content(true);
+      // 两侧使用同一宽度判断，窄屏或大字号时一起让出图标空间。
+      return LayoutBuilder(
+        builder: (_, constraints) =>
+            content(constraints.maxWidth >= labelSize * 5 + 28),
       );
     }
 
@@ -1314,15 +1332,14 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
         ],
       );
     }
+    final primaryFirst = modern != null && !mobile;
     return Row(
+      spacing: modern == null ? 16 : 10,
       children: [
-        if (modern != null) Expanded(flex: 3, child: primary),
-        if (secondary != null) ...[
-          if (modern != null) const SizedBox(width: 10),
-          Expanded(flex: modern == null ? 1 : 2, child: secondary),
-          if (modern == null) const SizedBox(width: 16),
-        ],
-        if (modern == null) Expanded(child: primary),
+        if (primaryFirst) Expanded(flex: 3, child: primary),
+        if (secondary != null)
+          Expanded(flex: primaryFirst ? 2 : 1, child: secondary),
+        if (!primaryFirst) Expanded(child: primary),
       ],
     );
   }

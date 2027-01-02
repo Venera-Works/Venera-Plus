@@ -1798,10 +1798,9 @@ class GalleryModeState extends State<_GalleryMode>
     final target = controllerForPage!.scale == initialScale
         ? initialScale * 1.75
         : initialScale;
-    final size = reader.size;
     controllerForPage.animateScale?.call(
       target,
-      Offset(size.width / 2 - location.dx, size.height / 2 - location.dy),
+      reader.size.center(Offset.zero) - reader.localPosition(location),
     );
   }
 
@@ -3506,10 +3505,9 @@ class ContinuousModeState extends State<_ContinuousMode>
     } else {
       target = photoViewController.getInitialScale!.call()! * 1.75;
     }
-    var size = MediaQuery.of(context).size;
     photoViewController.animateScale?.call(
       target,
-      Offset(size.width / 2 - location.dx, size.height / 2 - location.dy),
+      reader.size.center(Offset.zero) - reader.localPosition(location),
     );
     onScaleUpdate(target);
   }

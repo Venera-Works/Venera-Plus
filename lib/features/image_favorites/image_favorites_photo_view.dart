@@ -270,7 +270,10 @@ class _ImageFavoritesPhotoViewState extends State<ImageFavoritesPhotoView> {
   void showMenu() {
     final index = currentPage;
     final image = images[index];
-    final location = Offset(context.width, context.padding.top + 52);
+    final box = context.findRenderObject() as RenderBox;
+    final location = box.localToGlobal(
+      Offset(box.size.width, context.padding.top + 52),
+    );
     showMenuX(context, location, [
       MenuEntry(
         icon: Icons.image_outlined,

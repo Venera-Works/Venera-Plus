@@ -200,7 +200,10 @@ class _AppWebviewState extends State<AppWebview> {
         child: IconButton(
           icon: const Icon(Icons.more_horiz),
           onPressed: () {
-            final location = Offset(context.width, context.padding.top + 52);
+            final box = context.findRenderObject() as RenderBox;
+            final location = box.localToGlobal(
+              Offset(box.size.width, context.padding.top + 52),
+            );
             showMenuX(context, location, [
               if (widget.allowUrlSharing) ...[
                 MenuEntry(

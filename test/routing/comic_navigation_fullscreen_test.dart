@@ -14,6 +14,7 @@ import 'package:venera_plus/features/comic_widgets/comic_widgets.dart';
 import 'package:venera_plus/features/favorites/favorites.dart';
 import 'package:venera_plus/features/history/history.dart';
 import 'package:venera_plus/features/local_comics/local_comics.dart';
+import 'package:venera_plus/features/reader/comic_image.dart';
 import 'package:venera_plus/features/reader/reader.dart';
 import 'package:venera_plus/features/reader/reader_page.dart';
 import 'package:venera_plus/features/reader/scaffold.dart';
@@ -21,6 +22,7 @@ import 'package:venera_plus/foundation/app.dart';
 import 'package:venera_plus/foundation/appdata.dart';
 import 'package:venera_plus/foundation/cache_manager.dart';
 import 'package:venera_plus/foundation/comic_type.dart';
+import 'package:venera_plus/foundation/modern_theme.dart';
 import 'package:venera_plus/foundation/res.dart';
 import 'package:venera_plus/routing/comic_navigation.dart';
 
@@ -181,7 +183,6 @@ void main() {
   tearDown(() async {
     configureComicWidgets();
     ComicSourceManager().remove(_comic.sourceKey);
-    await histories.flushReadingProgress();
     histories.close();
     HistoryManager.cache = previousHistory;
     LocalFavoritesManager.cache = previousFavorites;
@@ -204,8 +205,9 @@ void main() {
   });
 
   Future<(GlobalKey<NavigatorState>, NaviObserver)> mount(
-    WidgetTester tester,
-  ) async {
+    WidgetTester tester, {
+    bool modern = false,
+  }) async {
     tester.view.physicalSize = _size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -215,6 +217,7 @@ void main() {
     App.mainNavigatorKey = nested;
     await tester.pumpWidget(
       MaterialApp(
+        theme: modern ? const ModernTheme().apply(ThemeData()) : null,
         navigatorKey: App.rootNavigatorKey,
         builder: (_, child) => WindowFrame(child!),
         home: NaviPane(
@@ -243,6 +246,8 @@ void main() {
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 1));
+      // 阅读时长和进度可能由测试时钟中的回调排队，须在仍能推进帧时等它们写完。
+      await runWidgetIo(tester, ReadingSessionTracker.finishAll);
       await runWidgetIo(tester, histories.flushReadingProgress);
     });
     await tester.pumpAndSettle();
@@ -283,6 +288,53 @@ void main() {
     expect(find.byIcon(Icons.home).hitTestable(), findsOneWidget);
     expect(find.text(_comic.title).hitTestable(), findsOneWidget);
   }
+
+  testWidgets('现代桌面阅读区避开标题栏，全屏收放后保留漫画和进度', (tester) async {
+    loadDetails = (_) async => Res(details);
+    final (nested, observer) = await mount(tester, modern: true);
+    final titleBar = find.byKey(const Key('window-title-bar'));
+    final bounds = tester.getRect(titleBar);
+    await tester.tap(find.text(_comic.title));
+    final image = find.descendant(
+      of: find.byType(ComicImage),
+      matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null),
+    );
+    await _waitFor(tester, () => image.evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    final reader = tester.state<ReaderState>(find.byType(Reader));
+    final page = reader.page;
+    final controller = reader.imageViewController;
+    void checkViewport({required bool fullscreen}) {
+      final root = tester.getRect(find.byKey(App.rootNavigatorKey));
+      final canvas = tester.getRect(find.byType(ReaderScaffold));
+      expect(titleBar, fullscreen ? findsNothing : findsOneWidget);
+      expect(canvas.top, closeTo(fullscreen ? bounds.top : bounds.bottom, .01));
+      expect(canvas.bottom, closeTo(rootRect.bottom, .01));
+      expect(canvas, root);
+      expect(tester.getRect(image).top, closeTo(canvas.top, .01));
+      expect(tester.getRect(image).bottom, closeTo(canvas.bottom, .01));
+      expect(MediaQuery.sizeOf(tester.element(image)), canvas.size);
+      expect(MediaQuery.paddingOf(tester.element(image)).top, 0);
+      expect(tester.state<ReaderState>(find.byType(Reader)), same(reader));
+      expect(reader.imageViewController, same(controller));
+      expect(reader.page, page);
+      expect(pageCalls, 1);
+    }
+
+    try {
+      checkViewport(fullscreen: false);
+      for (final fullscreen in [true, false]) {
+        WindowFrame.of(App.rootContext).setWindowFrame(!fullscreen);
+        await tester.pumpAndSettle();
+        // 视口高度改变会更新目标解码尺寸，实际文件读取不受测试时钟驱动。
+        await _waitFor(tester, () => image.evaluate().isNotEmpty);
+        checkViewport(fullscreen: fullscreen);
+      }
+    } finally {
+      await returnToShelf(tester, nested, observer);
+    }
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'remote direct entry covers the navigation rail while loading and reading',

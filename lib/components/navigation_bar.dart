@@ -54,7 +54,7 @@ class NaviPane extends StatefulWidget {
   /// Callers that omit this keep the original zero-based IDs.
   final List<int>? pageIds;
 
-  /// Destinations kept together at the lower-left edge of the navigation.
+  /// 固定在侧栏底部的入口。只有现代风格的底栏也将这些入口独立放在左侧。
   final List<int> footerPageIds;
 
   final List<Widget> paneActions;
@@ -146,7 +146,7 @@ class NaviPaneState extends State<NaviPane>
   static const _modernTopHeight = 60.0;
 
   double get _bottomNavigationHeight => context.modernTheme == null
-      ? _kBottomBarHeight * math.max(1, _footerIndices.length)
+      ? _kBottomBarHeight
       : 14 + math.max(64.0, 52.0 * _footerIndices.length);
 
   double get bottomBarHeight =>
@@ -476,9 +476,9 @@ class NaviPaneState extends State<NaviPane>
   }
 
   Widget buildBottom(BuildContext context) {
-    final footerIndices = _footerIndices;
-    final mainIndices = _mainIndices;
     if (context.modernTheme != null) {
+      final footerIndices = _footerIndices;
+      final mainIndices = _mainIndices;
       Widget dock(List<int> indices) => ModernNavigationBar(
         items: [for (final i in indices) widget.paneItems[i]],
         selectedIndex: indices.indexWhere((i) => _pageIdAt(i) == currentPage),
@@ -537,30 +537,11 @@ class NaviPaneState extends State<NaviPane>
             ),
           ),
         ),
+        // 经典风格的「左下角」只适用于侧栏，底栏保持单排和原始顺序。
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            if (footerIndices.isNotEmpty)
-              SizedBox(
-                width: _kFoldedSideBarWidth,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final index in footerIndices) _buildBottomEntry(index),
-                  ],
-                ),
-              ),
-            Expanded(
-              child: SizedBox(
-                height: _kBottomBarHeight,
-                child: Row(
-                  children: [
-                    for (final index in mainIndices)
-                      Expanded(child: _buildBottomEntry(index)),
-                  ],
-                ),
-              ),
-            ),
+            for (var i = 0; i < widget.paneItems.length; i++)
+              Expanded(child: _buildBottomEntry(i)),
           ],
         ),
       ),
@@ -575,7 +556,7 @@ class NaviPaneState extends State<NaviPane>
         frame.isWindowFrameHidden &&
         frame.toggleSidebar != null;
     final mq = MediaQuery.of(context);
-    // 桌面窗口的自定义标题栏只在 padding.top 中预留高度。
+    // 经典桌面标题栏通过 padding.top 预留高度，现代标题栏已在内容区域之外。
     final topPadding = math.max(
       mq.padding.top,
       math.max(mq.viewPadding.top, mq.viewInsets.top),

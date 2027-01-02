@@ -146,16 +146,23 @@ class _WindowFrameState extends State<WindowFrame> with WindowListener {
 
     final modern = context.modernTheme != null;
     final canToggle = modern && context.width > changePoint2;
+    final media = MediaQuery.of(context);
     Widget body = Stack(
       children: [
         Positioned.fill(
-          child: MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              padding: isWindowFrameHidden
-                  ? null
-                  : const EdgeInsets.only(top: _kTitleBarHeight),
+          // 现代标题栏不透明，图片画布和手势必须使用栏下的实际区域。
+          // 经典标题栏仍覆盖在内容上方，由页面按顶部安全边距避让。
+          top: modern && !isWindowFrameHidden ? _kTitleBarHeight : 0,
+          child: LayoutBuilder(
+            builder: (context, constraints) => MediaQuery(
+              data: media.copyWith(
+                size: modern ? constraints.biggest : null,
+                padding: !modern && !isWindowFrameHidden
+                    ? const EdgeInsets.only(top: _kTitleBarHeight)
+                    : null,
+              ),
+              child: widget.child,
             ),
-            child: widget.child,
           ),
         ),
         if (!isWindowFrameHidden)

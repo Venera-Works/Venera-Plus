@@ -487,10 +487,8 @@ class ReaderGestureDetectorState
         'enableTapToTurnPages',
       )) {
         bool isLeft = false, isRight = false, isTop = false, isBottom = false;
-        final width = context.width;
-        final height = context.height;
-        final x = location.dx;
-        final y = location.dy;
+        final Size(:width, :height) = reader.size;
+        final Offset(dx: x, dy: y) = reader.localPosition(location);
         if (x < width * _kTapToTurnPagePercent) {
           isLeft = true;
         } else if (x > width * (1 - _kTapToTurnPagePercent)) {
