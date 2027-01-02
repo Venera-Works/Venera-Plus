@@ -38,6 +38,8 @@
 - **漫画详情**打开时先显示列表信息或缓存的详情与章节，再后台刷新。网络收藏夹查询不再阻塞阅读，支持按需加载相关推荐。
 - **漫画源脚本和图片加载**复用符合条件的网络连接，减少重复建连的开销。
 - **发布校验与 Windows ARM64 构建脚本**移除未使用的 Python 导入。by [@Augus1217](https://github.com/Augus1217) in [#22](https://github.com/Venera-Works/Venera-Plus/pull/22)
+- **压缩包与网络请求**更新 ZIP 解码、图片处理和字符编码等依赖，改进异常压缩包处理及流式请求的超时与取消行为。by [@dependabot\[bot\]](https://github.com/apps/dependabot) in [#23](https://github.com/Venera-Works/Venera-Plus/pull/23)（部分采纳）
+- **更新说明**中的 Markdown 链接颜色跟随主题，改善深色模式下的可读性。by [@dependabot\[bot\]](https://github.com/apps/dependabot) in [#24](https://github.com/Venera-Works/Venera-Plus/pull/24)
 
 ### 修复
 

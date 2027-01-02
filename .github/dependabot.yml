@@ -9,6 +9,8 @@ updates:
       dart-production-dependencies:
         dependency-type: production
         update-types: ["minor", "patch"]
+        # 5.10.0 未通过收藏和设置页的拖拽排序回归测试，暂时单独提 PR。
+        exclude-patterns: ["flutter_reorderable_grid_view"]
       dart-development-dependencies:
         dependency-type: development
         update-types: ["minor", "patch"]
